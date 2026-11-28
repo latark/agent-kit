@@ -73,6 +73,10 @@ STATE_DIR, PANTHEON, HOME, DOMAINS_FILE…) берутся через G — ег
    «модель: claude-opus» (metis-0176) — но лишь в PR, который задевает ядро (или ядро не проверить): вне ядра один
    argus на любой модели, в том числе Sonnet (упрощение п. 9, 27.10). accept другой модели в PR ядра — как будто его
    нет, reject любой модели в силе.
+   Ревью ядра отложено владельцем (metis-1445): пока [merge_core_review] policy.toml в силе (off_until — строка
+   «ГГГГ-ММ-ДДTЧЧ:ММ» в будущем, не дальше 7 дней; decision по образцу — core_review_off), PR ядра (CORE_FILES,
+   CORE_DIR, сборка окон BUILD_ROOTS) latark/agent-kit проходит без accept argus; reject, тесты или CI, строка merge-approve и прочее в силе.
+   Перед пропуском — строка STATE_DIR/logs/merge-unreviewed.jsonl и тревога в alerts.md; не записались — отказ.
    Незаменённый шаблон «<ID>» в ran — отказ ещё до записи. Модель сверяется и с транскриптом argus: record пишет в
    accept и reject поле "models" — значения message.model его assistant-записей; в PR ядра accept засчитывается,
    только если все они claude-opus и среди них модель из ran. Транскрипта нет — поле "models_note": у главной сессии
@@ -2386,6 +2390,83 @@ def owner_approved(repo, pr, sha, now=None):
     return False
 
 
+# --- ревью ядра отложено владельцем (metis-1445, решение владельца 29.11) ----------------------------------------
+# Переключатель [merge_core_review] в policy.toml: off_until = "ГГГГ-ММ-ДДTЧЧ:ММ" (местное время), decision = "[id]".
+# Пока он в силе, PR ядра CORE_REVIEW_REPOS сливается без «принять» argus (правило «ядро — два Opus»), но со всем
+# остальным: тесты или CI, один --match-head-commit, [merge_repos], строка согласия владельца (Touch ID), без --auto.
+# Нет раздела, поле не строка или не по образцу, срок прошёл или дальше CORE_REVIEW_MAX от сейчас — переключателя нет.
+# policy.toml роли не пишут: его правит только owner-edit по «да» владельца (`pantheon gate core-review off|on`).
+# core_review_off и CORE_REVIEW_* дословно те же в pantheon/lib/merge.py — сверяет test_merge_core_review (AST)
+CORE_REVIEW_SECTION = "merge_core_review"
+CORE_REVIEW_MAX = 7 * 86400
+CORE_REVIEW_UNTIL = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}")
+CORE_REVIEW_DECISION = re.compile(r"\[[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\]|[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+CORE_REVIEW_REPOS = ("latark/agent-kit",)
+CORE_REVIEW_JOURNAL = "merge-unreviewed.jsonl"
+CORE_REVIEW_TASK = "metis-1445"
+
+
+def core_review_off(policy, now=None):
+    """Переключатель [merge_core_review] policy.toml → {"until", "decision", "end"} или None — не в силе (fail closed):
+    раздела нет, off_until не строка «ГГГГ-ММ-ДДTЧЧ:ММ» местного времени, decision не по образцу, срок прошёл или
+    дальше CORE_REVIEW_MAX от now."""
+    sec = policy.get(CORE_REVIEW_SECTION) if isinstance(policy, dict) else None
+    if not isinstance(sec, dict):
+        return None
+    until, decision = sec.get("off_until"), sec.get("decision")
+    if not isinstance(until, str) or not CORE_REVIEW_UNTIL.fullmatch(until) or not isinstance(decision, str) \
+            or not CORE_REVIEW_DECISION.fullmatch(decision):
+        return None
+    try:
+        end = datetime.strptime(until, "%Y-%m-%dT%H:%M").timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
+    t = time.time() if now is None else now
+    if not t < end <= t + CORE_REVIEW_MAX:
+        return None
+    return {"until": until, "decision": decision, "end": end}
+
+
+def unreviewed_file():
+    """Журнал слияний ядра без ревью (metis-1445) — рядом с merge.jsonl прохода слияния."""
+    return os.path.join(G.STATE_DIR, "logs", CORE_REVIEW_JOURNAL)
+
+
+def core_review_skip(policy, repo, protect, view, core_why):
+    """Переключатель для этого PR (metis-1445): его данные или None — правило «ядро — два Opus» в силе. Только защиты
+    (protect), репозиторий из CORE_REVIEW_REPOS и PR задевает ядро: core_why — отказ Д3 «PR задевает …», то есть
+    CORE_FILES/CORE_DIR или сборку окон BUILD_ROOTS (вариант Б лида 29.11, как window_core прохода владельца). «Ядро
+    не проверить» (список файлов не получен, другой head) — не задевает: правило в силе."""
+    if not protect or repo not in CORE_REVIEW_REPOS or not (core_why or "").startswith(MERGE_CORE_HIT):
+        return None
+    off = core_review_off(policy)
+    return off if off is not None and isinstance(view, dict) else None
+
+
+def note_unreviewed(repo, pr, sha, off, me):
+    """Строка журнала merge-unreviewed.jsonl и тревога в alerts.md: слияние ядра без ревью (metis-1445). Сбой —
+    OSError: шлюз тогда не пускает (fail closed)."""
+    d = os.path.dirname(unreviewed_file())
+    if os.path.islink(d):
+        raise OSError(f"{d} — симлинк")
+    os.makedirs(d, exist_ok=True)
+    rec = {"time": datetime.now().astimezone().isoformat(timespec="seconds"), "repo": repo, "pr": pr, "sha": sha,
+           "decision": off["decision"], "until": off["until"], "how": "guard",
+           "by": {"session_id": me[0], "agent_id": me[1]}}
+    fd = os.open(unreviewed_file(), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        os.write(fd, (json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+    fd = os.open(os.path.join(G.PANTHEON, "alerts.md"), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+    try:
+        os.write(fd, (f"{datetime.now().strftime('%Y-%m-%d %H:%M')} · guard · ядро слито без ревью: {repo}#{pr} "
+                      f"{sha[:12]} — ревью после срока ({off['decision']}, {CORE_REVIEW_TASK}); шлюз guard пустил "
+                      "gh pr merge\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+
+
 # перенос «принять» после подтягивания main (metis-0415, решение владельца 24.10 17:54 [metis-0384b]): «принять»
 # с прошлого head переходит на новый, только если собственный дифф PR от merge-base с base PR тот же — по содержимому
 # файлов (git diff --raw, решение владельца 25.10 23:05), кроме строки version в plugin.json; сбой git и неполная
@@ -3368,7 +3449,14 @@ def gate_problem(event, policy, repo_name, cmd_repos, numbers, auto, heads, advi
                 + why_fp() + _empty_field_hint(verdicts) + f" {advice}")
     latest, direct, cut = head_verdicts(verdicts, sha)
     carried = [] if direct else _carried(verdicts, sha, fp, cut, fp.merged)
-    if not direct and not carried:
+    # metis-1445: ревью ядра отложено владельцем ([merge_core_review]) — PR ядра без «принять» argus, остальной шлюз
+    # (тесты или CI, строка согласия Touch ID, version) в силе; без журнала и тревоги ниже — отказ
+    unreviewed = None
+    if not direct and not carried and protect and repo in CORE_REVIEW_REPOS and core_review_off(policy) \
+            and pr_view() is not None:
+        unreviewed = core_review_skip(policy, repo, protect, pr_view(),
+                                      _core_problem(repo, pr, sha, pr_view(), pr_files(), cwd, tips))
+    if not direct and not carried and unreviewed is None:
         lied_here = [(r, bad) for r, bad in lied if r["sha"] == sha]
         if lied_here:
             return (f"«принять» на {repo}#{pr}@{sha[:12]} от "
@@ -3451,6 +3539,15 @@ def gate_problem(event, policy, repo_name, cmd_repos, numbers, auto, heads, advi
             return (f"перенос «принять» на {repo}#{pr}@{sha[:12]} не записать в журнал "
                     f"~/.local/state/pantheon/merge-gate/carry.jsonl ({e}) — без записи переноса шлюз не пускает. "
                     f"{MERGE_OWNER}")
+    if unreviewed is not None:
+        try:
+            note_unreviewed(repo, pr, sha, unreviewed, me)
+        except (OSError, TypeError, ValueError) as e:
+            return (f"ядро {repo}#{pr}@{sha[:12]} без ревью ({CORE_REVIEW_TASK}): журнал "
+                    f"~/.local/state/pantheon/logs/{CORE_REVIEW_JOURNAL} или тревога alerts.md не записаны ({e}) — "
+                    f"без записи шлюз не пускает. {MERGE_OWNER}")
+        notes = list(notes) + [f"ядро без ревью argus до {unreviewed['until']} ({unreviewed['decision']}, "
+                               f"{CORE_REVIEW_TASK}) — записано в журнал {CORE_REVIEW_JOURNAL}"]
     return allow(notes)
 
 # аварийный путь (metis-0655): слияние, которое шлюз не пускает, а ждать нельзя, — владелец сам в своём терминале
