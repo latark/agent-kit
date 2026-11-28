@@ -110,6 +110,9 @@ hosts = "primary" идут только на главном Mac (primary_host).
                                         белого списка (worktree-remove, deploy, cdp-restart) → проход вне окна → окно
                                         Touch ID с этим действием целиком → исполнение один раз по sha256 текста
   pantheon denials report|backfill      журнал и отчёт отказов окон по классам (lib/denials.py, metis-1135 Д)
+  pantheon brew request install|upgrade <формула> [--cask] --task ID --why "…" | status [ID] | cancel ID | run
+                                        brew install/upgrade по «да» владельца без команды в терминал (lib/brew_req.py,
+                                        metis-1054): заявка → вопрос Зевсу, исполняет плановый проход вне окна
   pantheon owner-edit propose|status|cancel|run   правка файла владельца (policy.toml, ~/.claude/agents/_parts/*.part)
                                         без окна роли (lib/owner_edit.py, metis-0910): propose — заявка с диффом и sha
                                         диффа; проход вне окна применяет по «да» в окне вопросов Зевса на вопрос
@@ -7550,6 +7553,7 @@ def owner_edit_kick():
     Тем же путём — заметки окон ролей в карточки чужих направлений (`pantheon task run`, lib/tasknote.py, metis-1187)."""
     for cmd, pending in (("owner-edit", lambda: owner_edit_mod().pending()),
                          ("config", lambda: config_edit_mod().pending()), ("task", task_note_pending),
+                         ("brew", lambda: brew_req_mod().pending()),   # brew install/upgrade по «да» (metis-1054)
                          ("secret", lambda: outside_mod().sub_mod("secret").pending())):   # ввод ключа (1135)
         run = {"config": "config-edit", "task": "task-note"}.get(cmd, cmd)
         try:
@@ -8057,6 +8061,21 @@ def outside_mod():
         spec.loader.exec_module(_OUTSIDE)
         _OUTSIDE.set_core(sys.modules[__name__])
     return _OUTSIDE
+
+_BREW_REQ = None
+
+
+def brew_req_mod():
+    """lib/brew_req.py — brew install/upgrade по «да» владельца, исполняет проход вне окна (metis-1054)."""
+    global _BREW_REQ
+    if _BREW_REQ is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("pantheon_brew_req", os.path.join(LIB, "brew_req.py"))
+        _BREW_REQ = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_BREW_REQ)
+        _BREW_REQ.set_core(sys.modules[__name__])
+    return _BREW_REQ
+
 
 _OWNER_EDIT = None
 
@@ -10324,6 +10343,8 @@ def main(argv):
         return denials_mod().main(rest, STATE, now())
     if cmd == "owner-edit":
         return owner_edit_mod().main(rest)
+    if cmd == "brew":
+        return brew_req_mod().main(rest)
     if cmd == "policy":
         return owner_edit_mod().cmd_policy(rest)
     if cmd == "gate":

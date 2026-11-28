@@ -934,6 +934,12 @@
   по классам, окнам, источникам и топ «класс @ окно». `pantheon denials backfill --since ДАТА --until ДАТА` строит журнал
   из транскриптов `~/.claude/projects`: только tool_result-ошибки с отказом, в вывод — счётчики; повтор не дублирует
   (по tool_use_id). Плановый проход по понедельникам кладёт отчёт за 7 дней в `STATE/denials/report-<дата>.md`.
+- `plugins/pantheon/lib/brew_req.py` — `brew install|upgrade` по «да» владельца без команды в терминал (metis-1054):
+  `pantheon brew request install|upgrade <формула> [--cask] --task ID --why "…"` кладёт заявку (очередь как у owner-edit)
+  и печатает строку вопроса Зевсу с id; плановый проход (`pantheon brew run`) после «да» на эту строку зовёт
+  `/opt/homebrew/bin/brew` без оболочки, с таймаутом 30 мин, лог — `STATE/logs/brew-req/`; итог — `pantheon brew status [ID]`.
+  Имя — строгий шаблон (tap только homebrew/core и homebrew/cask), флагов `--HEAD`/`--build-from-source` нет.
+  Тест — `tests/test_brew_req.py`.
 - `plugins/pantheon/lib/owner_edit.py` — правка файла владельца без окна роли (metis-0910, план 0907 (а)): только
   `~/.claude/pantheon/policy.toml` и `~/.claude/agents/_parts/*.part`, уже существующие; settings.json — нет.
   Ещё `~/.claude/pantheon/packs/<направление>/hooks/hooks.json` (metis-1435) — только сужение: убрать событие, группу,

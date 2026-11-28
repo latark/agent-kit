@@ -197,6 +197,7 @@
   "pantheon/test_workshop_sockets.py": 2.0,
   "pantheon/test_wt_cleanup.py": 14.2,
   "project-tools/test_project_tools.py": 8.0,
+  "pantheon/test_brew_req.py": 1.0,
   "guard/test_merge_gate_switch.py": 40.0,
   "pantheon/test_merge_core_switch.py": 60.0
  },
@@ -223,6 +224,7 @@
   "pantheon/test_outside_narrow.py",
   "pantheon/test_outside_rerun.py",
   "pantheon/test_outside_tree.py",
+  "pantheon/test_brew_req.py",
   "guard/test_merge_gate_switch.py",
   "pantheon/test_merge_core_switch.py"
  ]

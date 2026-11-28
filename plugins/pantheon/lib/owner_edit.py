@@ -710,12 +710,17 @@ MD_SAFE = frozenset('/.-:[]="\',(){}$?+;#')
 MD_LINK = re.compile(r"\]\(|\]\[|~(?!/)")
 
 
+def plain_ok_text(q):
+    """plain_ok для готового текста вопроса без md (им пользуется и lib/brew_req.py)."""
+    q = re.sub(r"(?<=[^\W_])_+(?=[^\W_])", "", q)
+    return all(c in MD_SAFE or c == "~" for c in q if c in MD_PUNCT) and not MD_LINK.search(q)
+
+
 def plain_ok(req):
     """metis-1252: вопрос без md годится окну вопросов, только если каждый знак ASCII-пунктуации в нём из MD_SAFE, «~»
     только перед «/», «_» только внутри слова и нет «](» и «][»: тогда текст одинаков, рисует окно Markdown или нет (находки проверки
     безопасности PR #493). Иначе — только вопрос в чате с md."""
-    q = re.sub(r"(?<=[^\W_])_+(?=[^\W_])", "", question(req, plain=True))   # «_» внутри слова (env_from) — не курсив
-    return all(c in MD_SAFE or c == "~" for c in q if c in MD_PUNCT) and not MD_LINK.search(q)
+    return plain_ok_text(question(req, plain=True))   # «_» внутри слова (env_from) — не курсив
 
 
 def question(req, plain=False):
