@@ -23,7 +23,7 @@ allowLocalBinding не открываем (отказ 15.10). Поэтому о�
   pantheon browser status [ID]                           итог заявки или последние итоги
   pantheon browser run                                   проход вне окна: только тик, не окно Claude Code
 
-  Общие ключи: --browser comet (по умолчанию) или chrome; --wait С — ждать итога до С секунд (по умолчанию 120, у
+  Общие ключи: --browser comet (по умолчанию) или chrome; --wait С — ждать итога до С секунд (по умолчанию 240, у
   allow, submit и delete — 300: окно Touch ID ждёт пальца до 120 с; до 590; 0 — не ждать). Код выхода: 0 — сделано,
   1 — отказ или сбой (причина в последней строке), 2 — неверный вызов, 75 — итога за --wait нет (pantheon browser
   status ID).
@@ -85,6 +85,10 @@ allowLocalBinding не открываем (отказ 15.10). Поэтому о�
   блока; type — любое текстовое поле (input, textarea, в форме и вне её). По поручению остаются поле пароля, почты,
   телефона, адреса, кода (type_secret), ссылка с действием в надписи (LINK_ACT_WORDS), ссылка на «#» или ту же
   страницу, отправка и удаление (с согласием); оплата и важная форма — отказ (classify). Общее правило, без списков сайтов.
+  Отправка формы поиска (search_submit, metis-1447): submit и click по элементу отправки — без поручения, если в форме
+  (или на странице, когда элемент вне form, как у КАД) нет секретных полей (type_secret), личных данных (PERSONAL_DATA:
+  имя, адрес, паспорт, ИНН, СНИЛС, дата рождения), заполненной textarea, а надпись без слов действия (LINK_ACT_WORDS,
+  EXPAND_DENY); метод формы не важен.
 - Поиск, фильтр и листание (metis-1120) — без поручения и согласия на читаемом сайте (free_reason): форма с полями
   только однострочными (без email и tel), флажками, датами и списками и GET, или role=search, или поле type=search с
   кнопкой «найти/поиск/find/search», или кнопка поиска (SEARCH_BUTTON: надпись целиком «Найти», «Поиск лотов») — с
@@ -128,8 +132,8 @@ allowLocalBinding не открываем (отказ 15.10). Поэтому о�
 browser/; кэш — по PANTHEON_TMP, а у окна hq, где его нет, — по XDG_CACHE_HOME=<кэш>/xdg), вне окна — в
 STATE/browser/queue. Вывод демона — ~/.config/cdp-daemon/pantheon-daemon.log: папка закрыта окнам на чтение. Имя окна проход берёт по папке
 кэша, а не из текста заявки. Итог `<ID>.result.json` проход пишет туда же; журнал без текста страниц —
-STATE/logs/browser.jsonl. Проход запускает тик (kick), пока есть заявки; он живёт до 2 мин без заявок (до 15 мин всего),
-чтобы следующая заявка шла без минуты ожидания тика.
+STATE/logs/browser.jsonl. Проход запускает тик (kick), пока есть заявки; он живёт до 10 мин без заявок (до 30 мин всего),
+чтобы следующая заявка шла без ожидания тика; тик зовёт его первым делом, до задач и слияний (metis-1447).
 """
 import base64
 import binascii
@@ -195,13 +199,14 @@ ID_RE = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")
 WINDOW_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 TASK_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 LIMITS = {"url": 2000, "expr": 4000, "selector": 500, "text": 4000, "why": 200, "site": 300, "actions": 60}
-WAIT_DEFAULT, WAIT_MAX = 120, 590
+WAIT_DEFAULT, WAIT_MAX = 240, 590
 WAIT_ACT = 300                                # allow, submit, delete: окно Touch ID ждёт пальца до 120 с
-REQ_TTL = 300                                 # заявка старше 5 мин — сбой: роль уже не ждёт
+REQ_TTL = 300                                 # нажатие, ввод, отправка, удаление, allow старше 5 мин — сбой
+REQ_TTL_READ = 900                            # чтение (open, read, eval, net, health, download) — 15 мин: тик под нагрузкой Mac (metis-1447)
 REQ_MAX = 32 * 1024
 TEXT_MAX = 200_000                            # текст страницы в итоге
 LINKS_MAX = 300
-IDLE, LIFE = 120, 900                         # проход: выход после 2 мин без заявок, не дольше 15 мин
+IDLE, LIFE = 600, 1800                        # проход: выход после 10 мин без заявок, не дольше 30 мин (metis-1447)
 RESULT_TTL = 86400
 CONSENT_DAYS = 7.0
 START_COOLDOWN, START_WAIT = 600, 60          # запуск демона: не чаще раза в 10 мин, ждать подключения до 60 с
@@ -1693,6 +1698,57 @@ def type_secret(el, facts):
     return False
 
 
+PERSONAL_DATA = re.compile(r"(?<![\wа-яё])(?:имя|фамили[яи]|отчество|фио|паспорт\w*|инн|снилс|"
+                           r"дата\s+рождения|рождени[яе]|адрес\w*)(?![\wа-яё])|first.?name|last.?name|full.?name|"
+                           r"given-name|family-name|passport|birth|bday|street-address|postal-code|\bsnils\b|\binn\b|"
+                           r"address", re.I)
+SEARCH_SUBMIT = "поиск (отправка формы)"
+SEARCH_SUBMIT_LABEL = re.compile(r"(?:найти|поиск|искать|применить|показать|фильтр\S*|подобрать|search|find|apply|filter|show)(?:\s+\S+){0,2}", re.I)
+SUBMIT_TYPES = ("", "submit", "image")
+
+
+def is_submit_button(n):
+    """Элемент отправки формы: button без type или type=submit, input submit или image (metis-1447)."""
+    return bool((n.get("tag") == "button" and (n.get("type") or "") in SUBMIT_TYPES
+                 and (n.get("role") or "") in ("", "button"))
+                or (n.get("tag") == "input" and n.get("type") in ("submit", "image")))
+
+
+def search_submit(facts, op):
+    """Отправка формы, которая только ищет (metis-1447, [charon-simplify]) → SEARCH_SUBMIT или None. Согласие нужно на
+    необратимое, а поиск им не является, каким бы ни был метод формы. Условия все сразу: есть хоть одно поле; поля —
+    однострочные, флажки, даты, списки (FREE_TYPES) и textarea без текста (с текстом — сообщение людям); ни одно поле не
+    секретное (type_secret: пароль, почта, телефон, файл, код) и не личные данные (PERSONAL_DATA: имя, адрес, паспорт,
+    ИНН, СНИЛС, дата рождения — в имени и autocomplete поля всегда, в подписи только у поля с текстом: у КАД подпись пустого
+    поля «название, ИНН или ОГРН» — это поиск); надпись нажимаемого элемента и всех отправляющих элементов формы без слов
+    действия (LINK_ACT_WORDS, EXPAND_DENY). Оплату, важную форму и удаление classify отсёк до этого (free_reason зовут
+    только для ordinary)."""
+    fields = [f for f in facts.get("fields") or [] if isinstance(f, dict)]
+    if not fields:
+        return None
+    for f in fields:
+        tag, typ, value = f.get("tag"), f.get("type") or "", str(f.get("value") or "").strip()
+        if tag == "textarea":
+            if value:
+                return None
+        elif tag != "select" and not (tag == "input" and typ in FREE_TYPES):
+            return None
+        label, attrs = str(f.get("label") or ""), f"{f.get('name') or ''} {f.get('auto') or ''}"
+        if type_secret({"type": typ, "attrs": attrs, "label": label}, {}):
+            return None
+        if PERSONAL_DATA.search(attrs) or (value and PERSONAL_DATA.search(label)):
+            return None
+    buttons = [_label(facts)] + [" ".join(str(b).split()) for b in facts.get("buttons") or []]
+    if any(LINK_ACT_WORDS.search(x) or EXPAND_DENY.search(x) for x in buttons):
+        return None
+    # нужен признак поиска (fail closed): надпись нажимаемого — «Найти», «Применить», «Показать»…, поле type=search
+    # или role=search; без него — по поручению (проверка безопасности #579: одного отсутствия слов действия мало)
+    if not (SEARCH_SUBMIT_LABEL.fullmatch(_label(facts)) or facts.get("srch") is True
+            or any(f.get("type") == "search" for f in fields)):
+        return None
+    return SEARCH_SUBMIT
+
+
 def free_reason(facts, op, cls):
     """Действие без поручения на читаемом сайте (metis-1120, [charon-relax]) → причина или None: нажатие ссылки, которая
     уводит на другую страницу того же сайта (nav_link — белый список; надпись листания — «листание»; отклик, отправка,
@@ -1711,6 +1767,9 @@ def free_reason(facts, op, cls):
         label = " ".join(str(btn.get("label") or "").split())
         if LINK_ACT_WORDS.search(label) or LINK_ACT_WORDS.search(str(btn.get("attrs") or "")):
             return None           # «Отправить», «Откликнуться», «Выйти» — на любом элементе, не только на ссылке
+        if is_submit_button(btn):
+            # metis-1447: «Найти» формы поиска (в форме или вне её, как у КАД) — поиск; иная отправка — «это submit»
+            return search_submit(facts, op) or "нажатие"
         if btn.get("tag") == "a":
             if not nav_link(btn, facts.get("url")):
                 return None       # якорь и своя страница — обработчик мог быть повешен снаружи: по поручению
@@ -1728,7 +1787,7 @@ def free_reason(facts, op, cls):
         if el.get("type") == "search" or facts.get("srch") is True:
             return "поле поиска"
         return "ввод"
-    return free_form(facts, op)
+    return free_form(facts, op) or search_submit(facts, op)
 
 
 def page_sig(b, win):
@@ -1803,25 +1862,29 @@ def act(req, win, domains):
         return "done", f"введено в {sel} на {site}{by}: {len(req['text'])} знаков", ""
     if facts.get("hit") is not True:
         raise Refuse(f"{op} {sel}: точку нажатия закрыл другой элемент — нажатия нет")
+    sub_click = False
     if op == "click":
         kind, why = click_kind(facts, host)
         if why and cls == "ordinary" and expand_click(facts):
             kind, why = "раскрытие", None          # metis-1268: div, кнопка, вкладка без формы — чтение
+        sub_click = bool(why and free == SEARCH_SUBMIT and is_submit_button(tgt))   # metis-1447: «Найти» — как submit
+        if sub_click:
+            why = None
         if why:
             raise Refuse(f"click {sel}: {why} (pantheon browser submit — с согласием владельца на каждую отправку)")
-        if cls == "ordinary":                     # без отдельного согласия — только обычное нажатие
+        if cls == "ordinary" and not sub_click:   # без отдельного согласия — только обычное нажатие
             point_ok(b, sel, facts, win)
             mouse_click(b, facts["x"], facts["y"], win)
             return "done", f"нажато {sel} {chosen} ({kind}) на {site}{by}; теперь {after_click(b, domains, task, win)}", ""
         # удаляющее нажатие (надпись, атрибуты или адрес ссылки) — дальше как delete: поручение и согласие (F3)
     kind = cls if cls.startswith("delete") else "ordinary"
-    if op != "click":                             # <base href> чужого origin: относительные адреса страницы — туда
+    if op != "click" or sub_click:                # <base href> чужого origin: относительные адреса страницы — туда
         base = facts.get("base")
         if not isinstance(base, str) or _url_origin(base) is None or _url_origin(base) != _url_origin(facts["url"]):
             raise Refuse(f"{op} {sel}: <base href> страницы ведёт на {str(base)[:120]}, а не на адрес вкладки — "
                          "отправки нет")
     form = facts.get("form") if isinstance(facts.get("form"), dict) else None
-    if form is not None and op != "click":       # click — флажок, label или ссылка: форму не отправляет
+    if form is not None and (op != "click" or sub_click):   # click — флажок, label или ссылка: форму не отправляет
         action = form.get("action")               # C13: действующий адрес — formaction кнопки или action формы
         try:
             to = site_word(url_host(str(action or "")))
@@ -1834,7 +1897,7 @@ def act(req, win, domains):
         if target not in ("", "_self"):           # итог отправки ушёл бы в другое окно, мимо проверок прохода
             raise Refuse(f"{op} {sel}: форма отправляется в окно «{target[:40]}», а не в эту вкладку — отправки нет")
     need = "delete" if kind.startswith("delete") else "submit"
-    if need != op and not mandate_for(task, host, need):
+    if need != op and not sub_click and not mandate_for(task, host, need):
         raise Refuse(f"{op} {sel}: это {'удаление' if need == 'delete' else 'отправка формы'} ({why}), а в поручении на "
                      f"{site} «{ACT_WORDS[need]}» нет — pantheon browser allow {site} {need} --task {task}")
     if free:
@@ -2402,8 +2465,8 @@ def handle(text, win, cfg):
         CLOSED_EXTRA = tuple(cfg[3]) if len(cfg) > 3 else ()
         if win is not None and win not in windows:
             raise Refuse(f"окну {win} браузер не дан (reads.toml: windows = {list(windows)}) — задачей Харону через Зевса")
-        if isinstance(req, dict) and isinstance(req.get("t"), (int, float)) and P.now() - req["t"] > REQ_TTL:
-            raise Fail(f"заявка старше {REQ_TTL // 60} мин — подайте заново")
+        if isinstance(req, dict) and isinstance(req.get("t"), (int, float)) and P.now() - req["t"] > req_ttl(req):
+            raise Fail(f"заявка старше {req_ttl(req) // 60} мин — подайте заново")
         state, out, why = execute(req, win, domains, eval_on)
         res.update(state=state, code=0, text=out[:TEXT_MAX + 20000], why=why)
     except Blocked as e:
@@ -2431,6 +2494,11 @@ def _req_names(d):
 
 def pending():
     return any(_req_names(d) for d, _ in queue_dirs())
+
+
+def req_ttl(req):
+    """Срок заявки: действия на странице — REQ_TTL, чтение — REQ_TTL_READ (опоздавшее нажатие роль уже не ждёт)."""
+    return REQ_TTL if req.get("op") in ACTS + ("allow",) else REQ_TTL_READ
 
 
 def run_once():

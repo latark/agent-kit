@@ -889,8 +889,8 @@ for argv, op, wait in ((["allow", "avito.ru", "click,submit", "--task", TASK, "-
                        (["type", "#q", "диван", "--task", TASK], "type", None),
                        (["delete", "#d", "--task", TASK], "delete", None)):
     req_, w = B.parse(argv)
-    check(f"parse {op}: поля заявки и ожидание {'300' if op in ('allow', 'delete') else '120'} с",
-          req_["op"] == op and req_["task"] == TASK and w == (300 if op in ("allow", "delete") else 120)
+    check(f"parse {op}: поля заявки и ожидание {'300' if op in ('allow', 'delete') else '240'} с",
+          req_["op"] == op and req_["task"] == TASK and w == (300 if op in ("allow", "delete") else 240)
           and (op != "allow" or (req_["site"], req_["actions"], req_["why"]) == ("avito.ru", "click,submit", "объявление"))
           and (op != "type" or req_["text"] == "диван"), (req_, w))
 r = subprocess.run([PY311, "-I", RUN_PY, "browser", "submit", "#send", "--task", TASK, "--wait", "0"], env=win_env,
@@ -963,12 +963,15 @@ res = act("submit", "#inn", SRCH)
 check("[S3][metis-1268] POST с кнопкой «Найти» и полем ИНН — поиск без поручения (кнопка поиска)",
       res["state"] == "done" and "кнопка поиска" in res["text"] and not touches() and not mandates(), res)
 for sel, what in (("#apply", "POST «Apply» с полями ФИО и address"),
-                  ("#show", "POST «Show» с полем type=search"), ("#next", "submit «Далее» вне формы"),
+                  ("#next", "submit «Далее» вне формы"),
                   ("#wiz", "submit «Далее» вне формы с ФИО и телефоном (шаг мастера)"),
                   ("#mail", "GET-форма с полем email")):
     res = act("submit", sel, SRCH)
     check(f"[S3][charon-relax] {what} — не поиск: отказ без поручения, нажатия и окна нет",
           res["state"] == "refused" and "поручения" in res["why"] and not D.clicked() and not touches(), res)
+res = act("submit", "#show", SRCH)
+check("[S3][metis-1447] POST «Show» с полем type=search — поиск (метод не важен, слов действия нет): без поручения",
+      res["state"] == "done" and "поиск (отправка формы)" in res["text"] and not touches() and not mandates(), res)
 res = act("click", "#news", SRCH)
 check("[S3][metis-1447] флажок «Получать рассылку» вне формы — нажат без поручения (обратимое нажатие)",
       res["state"] == "done" and "без поручения" in res["text"] and len(D.clicked()) == 1, res)
@@ -1187,6 +1190,8 @@ D.page(KAD, {
                          fields=[field("login", "me"), field("pass", "", type_="password", label="Пароль")],
                          form={"action": KAD + "Account/Login", "label": "", "method": "post"}, buttons=["Войти"]),
                    x=73.5),
+    "#neutral": dict(facts(node("button", "", label="Готово"), fields=KFIELDS), x=69.5),
+    "#nolabel": dict(facts(node("button", "", label=""), fields=KFIELDS), x=69.25),
     "#login-get": dict(facts(node("button", "submit", label="Войти"), fields=[field("login", "me")],
                              form={"action": KAD, "label": "", "method": "get"}, buttons=["Войти"]), x=74.5)})
 ED = node("div", attrs="b-case-chrono-button js-case-chrono-button js-case-chrono-button--ed")
@@ -1204,6 +1209,11 @@ res = act("type", "#num", KAD, text="А28-9941/2024")
 check("[S6][metis-1120] КАД: ввод номера дела в поле вне формы — без поручения и allow",
       res["state"] == "done" and "без поручения" in res["text"] and any(
           c["method"] == "Input.insertText" for c in D.cmds()) and not mandates(), res)
+for sel, what in (("#neutral", "«Готово»"), ("#nolabel", "без надписи")):
+    for op in ("click", "submit"):
+        res = act(op, sel, KAD)
+        check(f"[S6][metis-1447] {op} по элементу отправки {what} без признака поиска — по поручению, без нажатия",
+              res["state"] == "refused" and not D.clicked(), (sel, op, res))
 # metis-1447: общее правило — ввод в любое поле вне формы на читаемом сайте без списков сайтов; секретные поля — как раньше
 KADFREE = "https://example-reads.ru/cases"
 LOGINF = {"action": KADFREE + "/Account/Login", "label": "", "method": "post"}
@@ -1248,12 +1258,69 @@ res = act("submit", "#find", KAD)
 check("[S6][metis-1120] КАД: «Найти» вне формы (пустая textarea участника) — поиск без поручения, allow и Touch ID",
       res["state"] == "done" and "кнопка поиска" in res["text"] and len(D.clicked()) == 1 and not touches()
       and not mandates(), res)
+res = act("submit", "#find", KAD)
+check("[S6][metis-1447] КАД: submit «Найти» (button[type=submit] вне form, поля поиска) — без поручения как «поиск»",
+      res["state"] == "done" and ("поиск (отправка формы)" in res["text"] or "кнопка поиска" in res["text"])
+      and not touches() and not mandates(), res)
 res = act("click", "#find", KAD)
-# metis-1268 (87f6fc89): кнопка без формы-владельца раскрывается через click только по признаку раскрытия; у «Найти» его
-# нет — поиск идёт через submit (выше, без поручения), click отвечает «это submit» и не жмёт
-check("[S6][metis-1268] КАД: «Найти» через click — отказ «это submit», нажатия нет, поиск — через submit",
-      res["state"] == "refused" and "это submit" in res["why"] and "pantheon browser submit" in res["why"]
-      and not D.clicked(), res)
+# metis-1447 (проба на 0.11.440): click по кнопке отправки формы поиска — как submit, без поручения. Раньше
+# click отвечал «это submit» (metis-1268, 87f6fc89) и поиск шёл только через pantheon browser submit
+check("[S6][metis-1447] КАД: «Найти» через click — поиск без поручения и Touch ID, нажато один раз",
+      res["state"] == "done" and "поиск (отправка формы)" in res["text"] and len(D.clicked()) == 1
+      and not touches() and not mandates(), res)
+res = act("click", "#find-who", KAD)
+check("[S6][metis-1447] КАД: click «Найти» при заполненной textarea (сообщение людям) — не поиск, нажатия нет",
+      res["state"] == "refused" and "это submit" in res["why"] and not D.clicked(), res)
+# metis-1447: форма поиска общего вида — что считается поиском, а что нет, и для submit, и для click
+SF = "https://example-reads.ru/find"
+PF = {"action": SF, "label": "", "method": "post"}
+QX = field("q", "", label="Строка")
+
+
+def sbtn(label, fields, form=PF, x=0.0):
+    return dict(facts(node("button", "submit", label=label), fields=fields, form=form, buttons=[label]), x=x)
+
+
+D.page(SF, {
+    "#s-post": sbtn("Показать", [QX], x=90.5),
+    "#s-get": sbtn("Показать", [QX], form={"action": SF, "label": "", "method": "get"}, x=90.6),
+    "#s-msg": sbtn("Показать", [QX, field("msg", "Здравствуйте", type_="", tag="textarea", label="Сообщение")], x=91.5),
+    "#s-mail": sbtn("Показать", [QX, field("contact", "", type_="email", label="Почта")], x=92.5),
+    "#s-mail2": sbtn("Показать", [QX, field("contact", "", label="Ваша почта")], x=92.6),
+    "#s-tel": sbtn("Показать", [QX, field("phone", "")], x=93.5),
+    "#s-file": sbtn("Показать", [QX, field("f", "", type_="file")], x=93.6),
+    "#s-code": sbtn("Показать", [QX, field("c", "", label="Код из СМС")], x=93.7),
+    "#s-pass": sbtn("Показать", [QX, field("pw", "", type_="password", label="Пароль")], x=93.8),
+    "#s-passp": sbtn("Показать", [QX, field("passport_no", "")], x=94.5),
+    "#s-inn": sbtn("Показать", [QX, field("x1", "770000", label="ИНН")], x=94.6),
+    "#s-snils": sbtn("Показать", [QX, field("x2", "")], x=94.7),
+    "#s-bday": sbtn("Показать", [QX, field("bday", "", type_="date")], x=94.8),
+    "#s-name": sbtn("Показать", [QX, field("x3", "Иван", label="Имя")], x=94.9),
+    "#s-nof": sbtn("Показать", [], x=95.4),
+    "#s-color": sbtn("Показать", [QX, field("c1", "", type_="color")], x=95.45),
+    "#s-ce": sbtn("Показать", [QX, field("c2", "", type_="", tag="div")], x=95.46),
+    "#s-send": sbtn("Отправить", [QX], x=95.5),
+    "#s-resp": sbtn("Откликнуться", [QX], x=95.6),
+    "#s-buy": sbtn("Купить", [QX], x=95.7),
+    "#s-pub": sbtn("Опубликовать", [QX], x=95.8)})
+D.els[SF]["#s-snils"]["fields"][1]["auto"] = "snils"
+for sel in ("#s-post", "#s-get"):
+    for op in ("submit", "click"):
+        res = act(op, sel, SF)
+        check(f"[S6][metis-1447] форма поиска {sel}, {op}: метод не важен — без поручения, нажато один раз",
+              res["state"] == "done" and len(D.clicked()) == 1 and not touches() and not mandates(), res)
+for sel, what in (("#s-msg", "заполненная textarea «Сообщение»"), ("#s-mail", "поле почты type=email"),
+                  ("#s-mail2", "поле «Ваша почта»"), ("#s-tel", "поле phone"), ("#s-file", "поле файла"),
+                  ("#s-code", "поле «Код из СМС»"), ("#s-pass", "поле пароля"), ("#s-passp", "поле passport_no"),
+                  ("#s-inn", "ИНН с текстом"), ("#s-snils", "autocomplete snils"), ("#s-bday", "поле bday"),
+                  ("#s-name", "«Имя» с текстом"), ("#s-nof", "кнопка без полей"), ("#s-color", "поле type=color"), ("#s-ce", "contenteditable"), ("#s-send", "кнопка «Отправить»"),
+                  ("#s-resp", "кнопка «Откликнуться»"), ("#s-buy", "кнопка «Купить»"),
+                  ("#s-pub", "кнопка «Опубликовать»")):
+    for op in ("submit", "click"):
+        res = act(op, sel, SF)
+        check(f"[S6][metis-1447] {what}, {op} — не поиск: по поручению, нажатия и окна нет",
+              res["state"] in ("refused", "blocked", "asked") and not D.clicked() and not touches()
+              and "без поручения" not in str(res), (sel, op, res))
 res = act("submit", "#find-who", KAD)
 check("[S6] КАД: textarea участника заполнена — не свободный поиск: отказ по поручению, нажатия нет",
       res["state"] == "refused" and "поручения" in res["why"] and not D.clicked(), res)

@@ -1527,6 +1527,13 @@ def job_cap_hold(name, argv, st, t, memo=None):
     return True
 
 
+def browser_kick_safe():
+    try:
+        browser_mod().kick()  # браузер владельца для ролей вне окна (lib/browser.py, metis-0760)
+    except Exception as e:  # сбой браузера не должен останавливать тик
+        alert_once("browser-kick", type(e).__name__, f"браузер ролей: {type(e).__name__}: {e}", "pantheon-tick")
+
+
 def tick():
     os.makedirs(STATE, exist_ok=True)
     with lock("tick", block=False) as got:
@@ -1535,6 +1542,7 @@ def tick():
         t = now()
         with open(path("last-tick"), "w") as fh:
             fh.write(f"{int(t)}\n")
+        browser_kick_safe()  # заявки браузера — первыми: ниже задачи и слияния под нагрузкой идут минутами (metis-1447)
         try:
             roster_snapshot()   # окнам ролей реестр демона закрыт — снимок без ключей (metis-1026)
         except OSError as e:
@@ -1620,10 +1628,6 @@ def tick():
         outside_kick()
         handoff_kick()
         owner_edit_kick()
-        try:
-            browser_mod().kick()  # браузер владельца для ролей вне окна (lib/browser.py, metis-0760)
-        except Exception as e:  # сбой браузера не должен останавливать тик
-            alert_once("browser-kick", type(e).__name__, f"браузер ролей: {type(e).__name__}: {e}", "pantheon-tick")
         probes_tick(t)
         try:
             roles_tick()  # личные роли по вашей галочке на доске (metis-0262 PR 4)
