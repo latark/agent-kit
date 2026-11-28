@@ -936,6 +936,9 @@
   (по tool_use_id). Плановый проход по понедельникам кладёт отчёт за 7 дней в `STATE/denials/report-<дата>.md`.
 - `plugins/pantheon/lib/owner_edit.py` — правка файла владельца без окна роли (metis-0910, план 0907 (а)): только
   `~/.claude/pantheon/policy.toml` и `~/.claude/agents/_parts/*.part`, уже существующие; settings.json — нет.
+  Ещё `~/.claude/pantheon/packs/<направление>/hooks/hooks.json` (metis-1435) — только сужение: убрать событие, группу,
+  хук или флаг `--always` в command можно; добавить хук, сменить matcher, timeout, onFailure, порядок или другие слова
+  command нельзя — отказ в propose и в проходе (`pack_hooks_narrow`). Новый хук в пакет — через сборку окна, не заявкой.
   `pantheon owner-edit propose <файл> --from <новый текст> --task ID` кладёт заявку (sha до, дифф, sha диффа) и печатает
   вопрос Зевсу «[<id>] …» с sha диффа. Роль файл не пишет: плановый проход (`owner-edit run` отдельным процессом, пока
   есть заявки) применяет по одному действию владельца на выбор — «да» в окне вопросов или ответом в чате на этот вопрос
