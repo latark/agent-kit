@@ -139,8 +139,13 @@ def resume_session(name, a, text, origin, recheck=None):
         # resume_or_start и pantheon wake: ждущая сессия, после недельного лимита, техперезапуск, снятие паузы
         fresh = P.fresh_reason(a)
         if fresh:
-            return _fresh_start(name, a, fresh_text("свежий старт", name, a.get("id"), text), origin, fresh), None
-        return P._resume_session(name, a, text, origin)
+            rc = _fresh_start(name, a, fresh_text("свежий старт", name, a.get("id"), text), origin, fresh)
+            new = None
+        else:
+            rc, new = P._resume_session(name, a, text, origin)
+        if rc == 0:
+            P.night_mod().allow_spend(name)  # metis-1285: запуск по разрешению [limits.allow] с runs
+        return rc, new
 
 
 def transcript_path(a):
@@ -1096,8 +1101,11 @@ def start(rest):
             print(f"pantheon start: {name} — блокировка имени не взята: уже запускается другой командой или запись блокировки "
                   f"подложена (строка выше)", file=sys.stderr)
             return 1
-        return _start_session(name, role, folder, window, default_task, rest, origin, dry, restart, win,
-                              over_cap=over, race_skip=(origin == "tick"))
+        rc = _start_session(name, role, folder, window, default_task, rest, origin, dry, restart, win,
+                            over_cap=over, race_skip=(origin == "tick"))
+        if rc == 0 and not dry:
+            P.night_mod().allow_spend(name)  # metis-1285: запуск по разрешению [limits.allow] с runs
+        return rc
 
 
 def run_closed():

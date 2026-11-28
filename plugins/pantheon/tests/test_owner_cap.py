@@ -445,7 +445,7 @@ def test_allow_target_1128():
     bad = (('until = "2020-01-01"\n', "истекло"), ('until = "2030-01-01"\ntarget = 5\n', "target"),
            ('until = "2030-01-01"\ntarget = []\n', "target"), ('until = "2030-01-01"\ntarget = ["a", 3]\n', "target"))
     for body, why_part in bad:
-        env(90.0, 90.0, sec=cap100 + "[limits.allow]\npct = 100\ndecision = \"x-1\"\n"
+        env(90.0, 90.0, sec=cap100 + "[limits.allow]\npct = 100\ndecision = \"limit-x-1\"\n"
             + body + ("" if "target" in body else 'target = "dir-alpha"\n'))
         ok, why = N.gate("autostart", T, heavy=0, target="dir-alpha")
         st = "\n".join(N.status_lines(T))
@@ -454,9 +454,40 @@ def test_allow_target_1128():
     ok, why = N.gate("autostart", T, heavy=0, target="dir-alpha")
     check(not ok and "красная" in why and "нет decision" in "\n".join(N.status_lines(T)), f"1128: без decision: {ok} {why}")
     # target строкой
-    env(90.0, 90.0, sec=cap100 + '[limits.allow]\npct = 100\nuntil = "2030-01-01"\ndecision = "x-1"\n'
+    env(90.0, 90.0, sec=cap100 + '[limits.allow]\npct = 100\nuntil = "2030-01-01"\ndecision = "limit-x-1"\n'
         'target = "dir-alpha"\n')
     check(N.gate("autostart", T, heavy=0, target="dir-alpha") == (True, ""), "1128: target строкой")
+
+
+def test_allow_runs_1285():
+    """metis-1285: [limit-…] с runs = N и target пускает ровно N запусков (allow_spend списывает), (N+1)-й — отказ;
+    слово с посторонним [id] красную зону и потолок не открывает."""
+    cap = '[limits.owner_cap]\npct = 100\ndecision = "zeus-limit"\n'
+    al = ('[limits.allow]\npct = 100\nuntil = "2030-01-01"\ndecision = "limit-1285-test"\n'
+          'target = "dir-alpha"\nruns = 2\n')
+    env(90.0, 90.0, sec=cap + al)  # красная зона
+    for i in (1, 2):
+        check(N.gate("autostart", T, heavy=0, target="dir-alpha") == (True, ""), f"1285: запуск {i} открыт")
+        check(N.allow_spend("dir-alpha", T) is True, f"1285: запуск {i} списан")
+    ok, why = N.gate("autostart", T, heavy=0, target="dir-alpha")
+    check(not ok and "красная" in why, f"1285: (N+1)-й открыт: {ok} {why}")
+    check("кончились" in "\n".join(N.status_lines(T)), "1285: status не говорит, что запуски кончились")
+    check(N.allow_spend("dir-alpha", T) is False, "1285: сверх N списан")
+    # чужой target и разрешение без runs не списываются
+    env(90.0, 90.0, sec=cap + al)
+    check(N.allow_spend("dir-gamma", T) is False, "1285: чужой target списан")
+    env(90.0, 90.0, sec=cap + al.replace("runs = 2\n", ""))
+    check(N.allow_spend("dir-alpha", T) is False, "1285: без runs списан")
+    # кривой runs не действует
+    for bad in ("runs = 0\n", "runs = true\n", 'runs = "2"\n'):
+        env(90.0, 90.0, sec=cap + al.replace("runs = 2\n", bad))
+        ok, why = N.gate("autostart", T, heavy=0, target="dir-alpha")
+        check(not ok and "красная" in why, f"1285: {bad!r} открыт")
+    # посторонний [id] в красной зоне запуск не открывает
+    env(90.0, 90.0, sec=cap + al.replace("limit-1285-test", "zeus-other-1"))
+    ok, why = N.gate("autostart", T, heavy=0, target="dir-alpha")
+    check(not ok and "красная" in why and "[limit-" in "\n".join(N.status_lines(T)),
+          f"1285: посторонний [id] открыл: {ok} {why}")
 
 
 def test_launch_cap():
