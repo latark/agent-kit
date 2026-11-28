@@ -77,7 +77,7 @@ allowLocalBinding не открываем (отказ 15.10). Поэтому о�
   запрещает eval («eval запрещён настройкой …»), health, open и read работают; ключа или файла нет — eval разрешён.
 - Сырые /cmd, /events, /console и /close демона наружу не выходят. Проход зовёт /health, /open, /eval и /cmd — только
   с Input.dispatchMouseEvent, Input.insertText и Emulation.setFocusEmulationEnabled (CMD_ALLOWED, для click, type,
-  submit, delete; фокус — только с --focus, выключается после действия); /events, /console и /close — нет. --focus у
+  submit, delete; фокус у действий — по умолчанию перед первым нажатием, --no-focus — без него, выключается после); /events, /console и /close — нет. --focus у
   open и чтения по адресу — поле focus в /open. net — performance.getEntriesByType('resource') своей вкладки: адрес,
   код, размер; cookie и заголовков там нет, значения секретных параметров адреса (token, key, sig, session…) — ***.
 - Нажатие и ввод без поручения (metis-1447, решение владельца 29.11 [charon-simplify] «сам решает, кроме необратимого»):
@@ -975,8 +975,9 @@ ACT_WORDS = {"click": "нажатия", "type": "ввод", "submit": "отпр�
 MANDATE_TTL = 24 * 3600                       # поручение живёт сутки от согласия
 ASK_TTL = 24 * 3600                           # код вопроса на отправку — сутки
 TOUCH_CANCEL = "Отказать"                     # надпись кнопки отказа в окне Touch ID (у слияния — «Не сливать»)
-# единственные команды /cmd демона из прохода; фокус — только у действия с --focus, и выключается в finally
+# единственные команды /cmd демона из прохода; фокус у действия — по умолчанию (--no-focus — без), выключается в finally
 CMD_ALLOWED = ("Input.dispatchMouseEvent", "Input.insertText", "Emulation.setFocusEmulationEnabled")
+_FOCUS = {}   # эмуляция фокуса текущего действия: want — нужна, on — включена (do_act, cmd)
 # Поиск, фильтр и листание без поручения (metis-1120): кнопка и поле поиска, листание — по надписи целиком
 # ([charon-relax], круг argus 438/439): POST-форма — только с полем type=search и кнопкой «найти/поиск»; «Apply»,
 # «Применить», «Показать» и поля адреса, номера, дела формы поиском не делают — отклик с полем address ушёл бы без «да»
@@ -1533,6 +1534,9 @@ def cmd(browser, method, params, win=None):
     """/cmd демона — только CMD_ALLOWED (нажатие мышью и ввод текста)."""
     if method not in CMD_ALLOWED:
         raise Fail(f"/cmd {method} — не из CMD_ALLOWED")
+    if method.startswith("Input.") and _FOCUS.get("want") and not _FOCUS.get("on"):
+        _FOCUS["on"] = True   # metis-1447: фокус — перед первым настоящим нажатием или вводом, не на отказе
+        cmd(browser, "Emulation.setFocusEmulationEnabled", {"enabled": True}, win)
     out = call(browser, "/cmd", with_session({"method": method, "params": params, "target": "work"}, win))
     if isinstance(out, dict) and out.get("error"):
         raise Fail(f"{method}: {str(out['error'])[:300]}")
@@ -1796,18 +1800,20 @@ def page_sig(b, win):
 
 
 def do_act(req, win, domains):
-    """click, type, submit, delete во вкладке окна: --focus — эмуляция фокуса на время действия; дальше act."""
+    """click, type, submit, delete во вкладке окна; дальше act. Эмуляция фокуса — по умолчанию (metis-1447: фоновая
+    вкладка скрыта, и сайт без неё не реагирует на нажатие), включается перед первым Input (cmd) и выключается после
+    действия; --no-focus — без неё."""
     op, b, task = req["op"], req["browser"], req["task"]
     ensure_daemon(b, f"Харон ({win or 'ваша сессия'}): {op} по задаче {task}")
-    focus = req.get("focus") is True
-    if focus:
-        cmd(b, "Emulation.setFocusEmulationEnabled", {"enabled": True}, win)
+    _FOCUS.clear()
+    _FOCUS["want"] = req.get("focus") is not False
     try:
         return act(req, win, domains)
     finally:
-        if focus:
+        if _FOCUS.get("on"):
             with contextlib.suppress(Refuse, Fail, OSError):
                 cmd(b, "Emulation.setFocusEmulationEnabled", {"enabled": False}, win)
+        _FOCUS.clear()
 
 
 def need_mandate(req, win, task, host, site, op, sel):
@@ -2594,7 +2600,8 @@ USAGE = """pantheon browser health|open|read|eval|net|status [--browser comet|ch
   submit СЕЛЕКТОР --task ID      отправка формы: Touch ID или «да» на каждую; поиск, фильтр, листание (GET-форма,
                                  role=search, поле type=search, кнопка «Найти»/«Поиск …» и в POST, и вне формы)
                                  — без поручения и согласия
-  --focus                        эмуляция фокуса вкладки (open, read/eval/net по адресу, действия)
+  --focus                        эмуляция фокуса вкладки (open, read/eval/net по адресу; у действий — по умолчанию)
+  --no-focus                     действие без эмуляции фокуса
   Селектор — ровно один элемент; не прошедшая обычная отправка (страница не изменилась) — один повтор без нового
   согласия; удаление — только новое «да».
   Отказ сверх прав — сам заводит владельцу вопрос: «отправлен вопрос [id]»
@@ -2619,6 +2626,8 @@ def parse(args):
             opts["here"] = True
         elif a == "--focus":
             opts["focus"] = True
+        elif a == "--no-focus":
+            opts["focus"] = False
         else:
             pos.append(a)
         i += 1

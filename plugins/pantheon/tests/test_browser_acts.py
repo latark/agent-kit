@@ -179,8 +179,11 @@ class Daemon:
             return 200, json.dumps({"result": {}})
         return 404, "нет"
 
-    def cmds(self):
+    def allcmds(self):
         return [b for p, b in self.calls if p == "/cmd"]
+
+    def cmds(self):   # нажатия и ввод; эмуляция фокуса (по умолчанию у действий, metis-1447) — в allcmds
+        return [b for b in self.allcmds() if not b["method"].startswith("Emulation.")]
 
     def clicked(self):
         return [b["params"] for b in self.cmds() if b["method"] == "Input.dispatchMouseEvent"
@@ -1164,15 +1167,23 @@ clear_touch()
 # --focus у действия: эмуляция фокуса до действия и выключение после
 D.calls.clear()
 res = act("submit", "#find", SRCH, focus=True)
-foc = [c["params"]["enabled"] for c in D.cmds() if c["method"] == "Emulation.setFocusEmulationEnabled"]
+foc = [c["params"]["enabled"] for c in D.allcmds() if c["method"] == "Emulation.setFocusEmulationEnabled"]
 check("[F3] submit --focus: фокус включён до нажатия и выключен после", res["state"] == "done" and foc == [True, False]
-      and D.cmds()[0]["method"] == "Emulation.setFocusEmulationEnabled", (res, foc))
+      and D.allcmds()[0]["method"] == "Emulation.setFocusEmulationEnabled", (res, foc))
 res = act("submit", "#login", SRCH, focus=True)
-foc = [c["params"]["enabled"] for c in D.cmds() if c["method"] == "Emulation.setFocusEmulationEnabled"]
-check("[F3] --focus и отказ — фокус всё равно выключен", res["state"] == "refused" and foc == [True, False], foc)
+foc = [c["params"]["enabled"] for c in D.allcmds() if c["method"] == "Emulation.setFocusEmulationEnabled"]
+check("[F3][metis-1447] --focus и отказ до нажатия — фокус не включался", res["state"] == "refused" and foc == [], foc)
 res = act("submit", "#find", SRCH)
-check("[F3] без --focus — Emulation не зовётся",
-      not any(c["method"].startswith("Emulation") for c in D.cmds()), D.cmds())
+foc = [c["params"]["enabled"] for c in D.allcmds() if c["method"] == "Emulation.setFocusEmulationEnabled"]
+check("[F3][metis-1447] без --focus — фокус по умолчанию: включён перед нажатием, выключен после",
+      res["state"] == "done" and foc == [True, False] and D.allcmds()[0]["method"] == "Emulation.setFocusEmulationEnabled",
+      (res, foc))
+res = act("submit", "#find", SRCH, focus=False)
+check("[F3][metis-1447] --no-focus — Emulation не зовётся",
+      res["state"] == "done" and not any(c["method"].startswith("Emulation") for c in D.allcmds()), D.allcmds())
+res = act("submit", "#login", SRCH)
+check("[F3][metis-1447] отказ без нажатия — фокус не включается вовсе", res["state"] == "refused" and not D.allcmds(),
+      D.allcmds())
 
 # --- metis-1268, metis-1120: КАД, А-КОСТА, fedresurs — поиск и раскрытие блоков без поручения ------------------------
 reset_mandates()
