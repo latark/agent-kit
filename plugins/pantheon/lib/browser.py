@@ -103,7 +103,7 @@ allowLocalBinding не открываем (отказ 15.10). Поэтому о�
   оплата, договор, торги — отказ, как раньше (classify до free_reason). Остальное без поручения — отказ и
   карточка с вопросом поручения; «да» на неё — поручение. Селектор, который находит больше одного элемента, — отказ со
   списком найденных; итог называет выбранный элемент. Обычная отправка по согласию без textarea, после которой
-  страница не изменилась (адрес, число узлов, длина текста — SIG_JS), согласие не съедает: один повтор той же формы за
+  страница не изменилась (адрес, число узлов, длина и хеш текста, число запросов сети — SIG_JS; на AJAX-сайте хватает любого из них), согласие не съедает: один повтор той же формы за
   час, если подпись страницы с тех пор та же (запись grant в asks). Удаление повтора не даёт — только новое «да».
 - Своя вкладка на окно (metis-0774): заявка из окна идёт в /open и /eval с полем session = имя окна — демон заводит
   этому окну отдельную вкладку (первый /open), чужие окна страницу не уводят. Сессия владельца — без поля, общая
@@ -1015,9 +1015,13 @@ EXPAND_WORDS = re.compile(r"подробн|показать|развернуть
                           r"\bmore\b|details?\b|\bshow\b|expand|collapse|history|documents?\b|\binfo\b", re.I)
 FREE_TYPES = ("", "text", "search", "url", "number", "checkbox", "radio", "date",   # email и tel — не поиск
                                 "month", "week", "time", "datetime-local", "range")
-# Подпись страницы до и после отправки: адрес, число узлов, длина текста — не изменилась, значит отправка не прошла
-SIG_JS = ("/*charon-sig*/(() => [location.href, document.getElementsByTagName('*').length, "
-          "document.body ? document.body.innerText.length : 0])()")
+# Подпись страницы до и после отправки: адрес, число узлов, длина и хеш видимого текста, число записей performance
+# resource (новые запросы сети). Не изменилось ничего — отправка не прошла; на AJAX-сайтах адрес тот же, а текст или
+# запросы другие (metis-1447)
+SIG_JS = ("/*charon-sig*/(() => { const t = document.body ? document.body.innerText : ''; let h = 0; "
+          "for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) | 0; "
+          "return [location.href, document.getElementsByTagName('*').length, t.length, h, "
+          "performance.getEntriesByType('resource').length]; })()")
 CODE_RE = re.compile(r"[0-9a-f]{6}")
 
 # F1: оплата — поле карты, платёжный сайт или путь, надпись оплаты (у цели и у кнопок, заголовков, полей её формы)
@@ -1249,6 +1253,20 @@ def _path_query(u):
     return "/"
 
 
+OWN_TEXT_MAX = 80
+
+
+def own_label(btn):
+    """Собственная подпись элемента для ключевых слов важной формы и оплаты (metis-1447): короткий текст, до 80 знаков.
+    У нажимаемого элемента (a, button, input, select, onclick, роль виджета) — надпись целиком. У простого блока длинный
+    текст — его содержимое (решение суда внутри заголовка записи), слов в нём не ищем; aria-label, title и value идут
+    отдельно, в attrs; важную форму по полям, адресу и надписям формы classify видит и так."""
+    t = " ".join(str(btn.get("label") or "").split())
+    if btn.get("tag") in ("a", "button", "input", "select") or btn.get("onclick") or btn.get("role") in WIDGET_ROLES:
+        return t          # у нажимаемого элемента надпись — его собственная, целиком (проверка безопасности)
+    return t if len(t) <= OWN_TEXT_MAX else ""
+
+
 def classify(facts, op):
     """Вид формы → (вид, причина): pay (оплата), important (важная), delete-batch, delete, ordinary. Порядок — оплата,
     важная, удаление, обычная (F1–F3). Слова — у цели (надпись и атрибуты), а в форме ещё у её кнопок, заголовков,
@@ -1258,7 +1276,7 @@ def classify(facts, op):
     fields = [f for f in facts.get("fields") or [] if isinstance(f, dict)]
     form = facts.get("form") if isinstance(facts.get("form"), dict) else None
     _, btn = target_of(facts)
-    own = " ".join(str(btn.get(k) or "") for k in ("label", "attrs"))
+    own = " ".join([own_label(btn), str(btn.get("attrs") or "")])
     texts = [own]
     if form:
         texts += [str(x) for x in (facts.get("buttons") or []) + (facts.get("heads") or [])] + [str(form.get("label") or "")]
@@ -1281,7 +1299,7 @@ def classify(facts, op):
         name = f"{f.get('name') or ''} {f.get('label') or ''}"
         if f.get("type") == "password" or f.get("auto") in IMPORTANT_AUTO or IMPORTANT_FIELD.search(name):
             return "important", f"поле «{name.strip()[:60] or f.get('type')}» — пароль или код"
-    labels = " | ".join(str(x) for x in [btn.get("label")] + list(facts.get("buttons") or []))
+    labels = " | ".join(str(x) for x in [own_label(btn)] + list(facts.get("buttons") or []))
     for f in fields:                              # Д1 metis-0765: «Подтвердить» + код, «Изменить» + почта или телефон
         name = f"{f.get('name') or ''} {f.get('label') or ''}"
         if CODE_FIELD.search(name) and CONFIRM_BUTTON.search(labels):
