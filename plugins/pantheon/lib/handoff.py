@@ -11,6 +11,7 @@
                                          после пальца исполнит его один раз; --wait — ждать итога до С секунд (≤590)
   pantheon handoff status [ID]           заявки и итоги
   pantheon handoff cancel ID             снять свою заявку
+  pantheon handoff unpin OWNER/REPO      снять закрепления выкладки репозитория (только ваш терминал, не Claude Code)
   pantheon handoff run                   проход по заявкам — только плановый проход (из окна Claude Code — отказ)
 
 Кто что умеет (ROUTES, первый подходящий по тексту отказа и команде):
@@ -63,6 +64,19 @@
      исполняется, итог — <id>.result.json рядом с заявкой и строка в журнал отказов.
   4. Отказ («Не сливать» в окне) — снята, итог declined. Время вышло — ждёт RETRY_SEC. Окно не показать или помощника
      нет — ждёт, тревога один раз: «да» словами тут не замена — исполнителя по «да» у белого списка нет.
+
+Закрепление выкладки (metis-0861, слово владельца 05.11 «координаторы направления должны могли это делать»):
+  deploy из окна направления, чьи папки реестра (domains.json) держат основную копию, показывает в окне Touch ID
+  «Палец закрепит deploy.sh <sha12> за <окно>: дальше выкладки из main этим окном — без пальца, пока скрипт тот же».
+  После пальца проход пишет строку pin {окно, репозиторий, папка, sha256 deploy.sh} в owner-log/deploy-pins.jsonl —
+  туда не пишет ни одна сессия Claude (guard: owner-log; песочница: STATE). Следующая заявка того же окна с теми же
+  четырьмя полями идёт без окна Touch ID и без проверки «владелец у Mac», но со всеми прочими шагами: коммит в main по
+  живому ответу GitHub, байты deploy.sh коммита, своя копия, ключи STATE/outside/env; под замком прохода, на фактах после
+  забора заявки закрепление проверяется ещё раз. Сменилось любое поле (правка deploy.sh, другое окно, папка,
+  репозиторий), тот же коммит, что выложен последним, или больше PIN_RATE выкладок без пальца за час — снова окно
+  Touch ID, не отказ. Окно не направления, ваша сессия, чужая папка — только разовый палец, без закрепления. Каждая
+  выкладка без пальца — строка в alerts.md с коммитом, итогом и откатом; журнал выкладок — STATE/handoff/deploys.jsonl.
+  Снять: `pantheon handoff unpin OWNER/REPO` в вашем терминале.
 
 Журнал отказов — STATE/logs/handoff.jsonl: время, источник, вид, кому передано, итог (передано | ждёт Touch ID |
 сделано | не вышло | отклонено | только владелец | только «да»), окно, роль, задача, id заявки. Хуки пишут туда сами
@@ -677,8 +691,12 @@ def describe(req):
     who = req.get("window") or "сессия владельца"
     role = f" ({req['role']} со слов заявки)" if req.get("role") else ""
     why = f" Зачем: {req['why']}." if req.get("why") else ""
+    tail = "Палец разрешит только это действие, один раз."
+    if kind == "deploy" and pin_window(req.get("window"), facts):
+        tail = (f"Палец закрепит deploy.sh {facts['script'][:12]} за {who}: дальше выкладки из main этим окном — без "
+                "пальца, пока скрипт тот же.")
     text = (f"{facts['desc'][0].upper()}{facts['desc'][1:]}. Просит {who}{role}, задача {req.get('task')}.{why} "
-            "Палец разрешит только это действие, один раз.")
+            f"{tail}")
     if not showable(text):
         raise no_touch("unshowable", f" (текст окна {len(text)} знаков, предел {WINDOW_MAX})")
     return text, facts
@@ -686,6 +704,92 @@ def describe(req):
 
 def sha(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+# --- закрепление выкладки за окном направления (metis-0861) ----------------------------------------------------------
+
+PIN_FILE = "deploy-pins.jsonl"   # в owner-log: пишет только проход после пальца, сессии Claude туда не пишут (guard)
+PIN_RATE = 6                     # выкладок без пальца на репозиторий за час; сверх — снова окно Touch ID
+PIN_KEYS = ("window", "repo", "path", "script")
+
+
+def pin_window(win, facts):
+    """Окно направления, в чьих папках реестра лежит основная копия, → его имя (закрепление возможно), иначе None.
+    Ваша сессия, мастерская, задачи и чужое направление — только разовый палец."""
+    if not win or P is None:
+        return None
+    O = P.outside_mod()
+    roots = O.registry(win)
+    return win if roots and O.inside(os.path.realpath(facts["path"]), roots) else None
+
+
+def pin_key(win, facts):
+    return {"window": win, "repo": facts["repo"].lower(), "path": facts["path"], "script": facts["script"]}
+
+
+def _read_jsonl(path):
+    out = []
+    for ln in (read_file(path, limit=1024 * 1024) or "").splitlines():
+        with contextlib.suppress(ValueError):
+            e = json.loads(ln)
+            if isinstance(e, dict):
+                out.append(e)
+    return out
+
+
+def pinned(win, facts):
+    """Закрепление в силе: последняя строка pin со всеми полями ключа и после неё нет unpin этого репозитория."""
+    if not pin_window(win, facts):
+        return False
+    key, on = pin_key(win, facts), False
+    for e in _read_jsonl(state("owner-log", PIN_FILE)):
+        if e.get("op") == "pin" and all(e.get(k) == key[k] for k in PIN_KEYS):
+            on = True
+        elif e.get("op") == "unpin" and e.get("repo") == key["repo"]:
+            on = False
+    return on
+
+
+def deploys_log():
+    return state("handoff", "deploys.jsonl")
+
+
+def last_deploy(repo):
+    rows = [e for e in _read_jsonl(deploys_log()) if e.get("repo") == repo.lower() and e.get("state") == "done"]
+    return rows[-1] if rows else None
+
+
+def standing_ok(win, facts):
+    """Выкладка без пальца: закреплено за этим окном, коммит не тот же, что выложен последним, и не больше PIN_RATE за
+    час. Иначе — обычное окно Touch ID (не отказ)."""
+    if not pinned(win, facts):
+        return False
+    prev = last_deploy(facts["repo"])
+    if prev and prev.get("head") == facts["head"]:
+        return False
+    hour = [e for e in _read_jsonl(deploys_log()) if e.get("repo") == facts["repo"].lower() and e.get("standing")
+            and now() - float(e.get("t") or 0) < 3600]
+    return len(hour) < PIN_RATE
+
+
+def owner_append(name, line):
+    d = state("owner-log")
+    if os.path.islink(d):
+        raise OSError("owner-log — ссылка")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    fd = os.open(os.path.join(d, name), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as fh:
+        fh.write(line)
+
+
+def write_pin(req, facts, digest):
+    owner_append(PIN_FILE, json.dumps({"op": "pin", **pin_key(req["window"], facts), "id": req["id"],
+                                       "approve": digest, "time": now()}, ensure_ascii=False) + "\n")
+
+
+def note_deploy(req, facts, st, standing):
+    _append(deploys_log(), {"t": now(), "repo": facts["repo"].lower(), "head": facts["head"], "state": st,
+                            "window": req.get("window"), "id": req["id"], "standing": standing})
 
 
 # --- исполнение после пальца -----------------------------------------------------------------------------------------
@@ -1008,15 +1112,16 @@ def finish(d, req, st, note, outcome, win):
 
 
 def approve_line(req, digest):
-    d = state("owner-log")
-    if os.path.islink(d):
-        raise OSError("owner-log — ссылка")
-    os.makedirs(d, mode=0o700, exist_ok=True)
-    line = (f"{datetime.fromtimestamp(now()).astimezone().isoformat(timespec='seconds')} handoff-approve "
-            f"{req['id']} {digest}\n")
-    fd = os.open(os.path.join(d, "handoff-approve.log"), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "a", encoding="utf-8") as fh:
-        fh.write(line)
+    owner_append("handoff-approve.log", f"{datetime.fromtimestamp(now()).astimezone().isoformat(timespec='seconds')} "
+                                        f"handoff-approve {req['id']} {digest}\n")
+
+
+def standing_alert(req, facts, st, note):
+    prev = last_deploy(facts["repo"])
+    back = (f"откат: основная копия на {prev['head'][:12]} и `pantheon handoff touch deploy {tilde(facts['path'])}`"
+            if prev and prev.get("head") != facts["head"] else "прошлой выкладки в журнале нет")
+    P.alert(f"выкладка без пальца: {facts['repo']} {facts['head'][:12]} окном {req.get('window')} (deploy.sh "
+            f"{facts['script'][:12]} закреплён), итог {st}: {str(note)[:160]}; {back}", "handoff")
 
 
 def retry_mark(req):
@@ -1058,7 +1163,7 @@ def process(d, win, name):
             os.unlink(path)
         return finish(d, req, "dropped", f"заявка старше {REQ_TTL // 60} мин — снята, подай заново", "dropped", win)
     try:
-        text, _ = describe(req)
+        text, facts0 = describe(req)
     except Refuse as e:
         with contextlib.suppress(OSError):
             os.unlink(path)
@@ -1071,13 +1176,18 @@ def process(d, win, name):
         with contextlib.suppress(OSError):
             os.unlink(path)
         return finish(d, req, "dropped", "действие изменилось с заявки — подай новую заявку", "dropped", win)
-    with contextlib.suppress(OSError):
-        if now() - os.stat(retry_mark(req)).st_mtime < RETRY_SEC:
-            return None
-    if P.idle_sec() > PRESENT_SEC:
-        return None
+    # metis-0861: deploy.sh этого окна закреплён прошлым пальцем владельца — окна Touch ID нет; всё прочее как после пальца
+    standing = req.get("kind") == "deploy" and standing_ok(win, facts0)
     shown = sha(text)
-    code = ask(text)
+    if standing:
+        code = 0
+    else:
+        with contextlib.suppress(OSError):
+            if now() - os.stat(retry_mark(req)).st_mtime < RETRY_SEC:
+                return None
+        if P.idle_sec() > PRESENT_SEC:
+            return None
+        code = ask(text)
     if code is None or code == 2:
         P.alert_once("handoff-window", str(code), "Touch ID для действий роли: окно не показать (помощника нет или "
                      "проход не в сессии владельца) — заявки ждут", "handoff")
@@ -1114,17 +1224,34 @@ def process(d, win, name):
         os.rename(path, taken)   # одно применение: второй проход эту заявку уже не найдёт
     except OSError:
         return None
+    deploy = req2["kind"] == "deploy"
+    st, note = "failed", ""
     try:
-        approve_line(req2, shown)
+        if standing:
+            # под замком прохода, на свежих фактах: закрепление всё ещё в силе (тот же скрипт, окно, папка, репозиторий)
+            if not standing_ok(win, facts):
+                return finish(d, req2, "dropped", "закрепление выкладки не в силе — подай заявку заново: будет окно "
+                              "Touch ID", "dropped", win)
+        else:
+            approve_line(req2, shown)
+            if deploy and pin_window(win, facts):
+                write_pin(req2, facts, shown)
         note = EXEC[req2["kind"]](req2, facts)
+        st = "done"
         finish(d, req2, "done", note, "done", win)
     except Refuse as e:
-        finish(d, req2, "failed", str(e), "failed", win)
+        note = str(e)
+        finish(d, req2, "failed", note, "failed", win)
     except Exception as e:  # noqa: BLE001 — сбой исполнителя — итог роли, проход идёт дальше
-        finish(d, req2, "failed", f"{type(e).__name__}: {e}"[:300], "failed", win)
+        note = f"{type(e).__name__}: {e}"[:300]
+        finish(d, req2, "failed", note, "failed", win)
     finally:
         with contextlib.suppress(OSError):
             os.unlink(taken)
+    if deploy and note:
+        if standing:
+            standing_alert(req2, facts, st, note)
+        note_deploy(req2, facts, st, standing)
     return None
 
 
@@ -1171,7 +1298,18 @@ def cmd_run():
 
 
 USAGE = ("pantheon handoff route [--source S] [--task ID] [--] <текст отказа> | touch <вид> <цель> --task ID "
-         "[--why …] [--wait С] | status [ID] | cancel ID | run")
+         "[--why …] [--wait С] | status [ID] | cancel ID | unpin OWNER/REPO | run")
+
+
+def cmd_unpin(args):
+    """Снять закрепления выкладки репозитория: только вне Claude Code (owner-log сессии не пишут), дальше — палец."""
+    if "CLAUDECODE" in os.environ or "CLAUDE_CODE_ENTRYPOINT" in os.environ:
+        return err("pantheon handoff unpin: только в вашем терминале, не из окна Claude Code")
+    if len(args) != 1 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", args[0]):
+        return err("вызов: pantheon handoff unpin OWNER/REPO")
+    owner_append(PIN_FILE, json.dumps({"op": "unpin", "repo": args[0].lower(), "time": now()}) + "\n")
+    print(f"закрепления выкладки {args[0]} сняты: следующая выкладка — снова с окном Touch ID")
+    return 0
 
 
 def main(rest):
@@ -1186,6 +1324,8 @@ def main(rest):
         return cmd_status(args)
     if cmd == "cancel":
         return cmd_cancel(args)
+    if cmd == "unpin":
+        return cmd_unpin(args)
     if cmd == "run" and not args:
         return cmd_run()
     return err(USAGE)

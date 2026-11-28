@@ -860,6 +860,118 @@ check("[T6] main переписан force-push'ем после пальца (к�
       ASKED and not os.path.exists(marker) and result(qdir(), rid)["state"] != "done", result(qdir(), rid))
 g(MAIN, "push", "-q", "-f", "origin", "main")
 
+# [0861] закрепление выкладки за окном направления: первый раз палец, дальше без окна, пока deploy.sh тот же
+PINS = os.path.join(STATE, "owner-log", "deploy-pins.jsonl")
+DEPLOYS = os.path.join(STATE, "handoff", "deploys.jsonl")
+for p in (PINS, DEPLOYS):
+    os.unlink(p) if os.path.exists(p) else None
+with open(os.path.join(STATE, "domains.json"), "w", encoding="utf-8") as fh:
+    json.dump({"domains": {"dir-a": [MAIN]}}, fh)
+SENT = []
+_real_alert = P.alert
+P.alert = lambda text, who="pantheon": SENT.append(text)
+n_pin = [0]
+
+
+def bump(msg):
+    n_pin[0] += 1
+    commit_push(f"pin{n_pin[0]}.txt", msg, msg)
+
+
+def pin_lines():
+    return [json.loads(x) for x in open(PINS, encoding="utf-8")] if os.path.exists(PINS) else []
+
+
+def deploy_from(win, code=0, idle=0.0):
+    reset(code=code)
+    IDLE[0] = idle
+    SENT.clear()
+    os.unlink(marker) if os.path.exists(marker) else None
+    rc, rid, out = touch("deploy", "~/projects/repo", "--task", "metis-0861", win=win)
+    run()
+    return rid, out
+
+
+rid, out = deploy_from("dir-a")
+check("[0861] первая выкладка окна направления: окно Touch ID обещает закрепление, палец → сделано и строка pin",
+      "Палец закрепит deploy.sh" in out and len(ASKED) == 1 and result(qdir("dir-a"), rid)["state"] == "done" and
+      [(e["op"], e["window"], e["repo"]) for e in pin_lines()] == [("pin", "dir-a", "t/repo")], (out, pin_lines()))
+FIRST = head_main()
+bump("a")
+rid, out = deploy_from("dir-a", idle=H.PRESENT_SEC + 60)
+check("[0861] следующий коммит main тем же окном, deploy.sh тот же → без окна Touch ID и без «владелец у Mac», "
+      "выложено, строка в alerts с откатом на прошлый коммит", not ASKED and os.path.exists(marker) and
+      result(qdir("dir-a"), rid)["state"] == "done" and SENT and "без пальца" in SENT[0] and
+      f"откат: основная копия на {FIRST[:12]}" in SENT[0],
+      (ASKED, result(qdir("dir-a"), rid), SENT))
+rid, _ = deploy_from("dir-a", code=1)
+check("[0861] тот же коммит, что выложен последним → снова окно Touch ID", len(ASKED) == 1 and not os.path.exists(marker),
+      ASKED)
+bump("b")
+_real_load = H.load_req
+_calls = [0]
+
+
+def load_then_unpin(path):
+    _calls[0] += 1
+    if _calls[0] == 2:   # второе чтение заявки — уже после решения «без пальца»: закрепление сняли
+        with open(PINS, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"op": "unpin", "repo": "t/repo"}) + "\n")
+    return _real_load(path)
+
+
+H.load_req = load_then_unpin
+rid, _ = deploy_from("dir-a")
+H.load_req = _real_load
+check("[0861] закрепление сняли между решением и запуском → перепроверка под замком, снято, deploy.sh не исполнен",
+      not ASKED and not os.path.exists(marker) and result(qdir("dir-a"), rid)["state"] == "dropped",
+      result(qdir("dir-a"), rid))
+rid, _ = deploy_from("dir-a", code=1)
+check("[0861] после unpin → снова окно Touch ID", len(ASKED) == 1 and not os.path.exists(marker), ASKED)
+good = pin_lines()[0]
+with open(PINS, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({k: v for k, v in good.items() if k != "script"}) + "\n")
+    fh.write(json.dumps(dict(good, window="dir-b")) + "\n")
+    fh.write(json.dumps(dict(good, op="note")) + "\n")
+rid, _ = deploy_from("dir-a", code=1)
+check("[0861] строка pin без поля, на другое окно или не pin → не закрепление, окно Touch ID", len(ASKED) == 1, ASKED)
+with open(PINS, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(good) + "\n")
+_rate = H.PIN_RATE
+H.PIN_RATE = 1
+rid, _ = deploy_from("dir-a", code=1)
+H.PIN_RATE = _rate
+check("[0861] лимит выкладок без пальца за час исчерпан → окно Touch ID", len(ASKED) == 1, ASKED)
+rid, _ = deploy_from("dir-a")
+check("[0861] закрепление снова в силе → без окна", not ASKED and os.path.exists(marker), result(qdir("dir-a"), rid))
+bump("c")
+rid, out = deploy_from("dir-z", code=1)
+check("[0861] окно не направления этой папки → разовый палец, без обещания закрепления, строки pin нет",
+      len(ASKED) == 1 and "один раз" in out and "закрепит" not in out and
+      all(e.get("window") != "dir-z" for e in pin_lines()), out)
+rid, out = deploy_from(None, code=1)
+check("[0861] ваша сессия (вне окна) → разовый палец, без закрепления", len(ASKED) == 1 and "один раз" in out, out)
+commit_push("deploy.sh", 'echo deployed > "$PWD/.deployed-marker"\necho v2\n', "deploy v2")
+n_lines = len(pin_lines())
+rid, out = deploy_from("dir-a", code=1)
+check("[0861] deploy.sh сменился → окно Touch ID с новым закреплением; отказ в окне — строки pin нет (не при заявке)",
+      len(ASKED) == 1 and "закрепит" in out and len(pin_lines()) == n_lines, (out, pin_lines()[n_lines:]))
+with env(CLAUDECODE="1"):
+    rc, _, er = quiet(H.main, ["unpin", "t/repo"])
+check("[0861] unpin из окна Claude Code → код 2, owner-log не тронут", rc == 2 and er.strip() and
+      pin_lines()[-1]["op"] == "pin", er)
+for bad in ([], ["t"], ["t/repo", "x"], ["../x"]):
+    with env(CLAUDECODE=None, CLAUDE_CODE_ENTRYPOINT=None):
+        rc, _, er = quiet(H.main, ["unpin", *bad])
+    check(f"[0861] unpin {bad} → код 2", rc == 2 and er.strip(), (rc, er))
+with env(CLAUDECODE=None, CLAUDE_CODE_ENTRYPOINT=None):
+    rc, out, _ = quiet(H.main, ["unpin", "T/Repo"])
+check("[0861] unpin в терминале владельца → код 0, строка unpin", rc == 0 and pin_lines()[-1] == {
+    "op": "unpin", "repo": "t/repo", "time": pin_lines()[-1].get("time")}, pin_lines()[-1])
+os.unlink(os.path.join(STATE, "domains.json"))
+P.alert = _real_alert
+reset()
+
 # [T5] node_modules/.bin и файл со skip-worktree в основной копии на выкладку не влияют; ключи — из STATE/outside/env
 NM_EVIL, SKIP_EVIL = os.path.join(_ROOT, "nm-ran"), os.path.join(_ROOT, "skip-ran")
 with open(os.path.join(MAIN, ".gitignore"), "w") as fh:
