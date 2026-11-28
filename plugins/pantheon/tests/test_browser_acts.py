@@ -128,6 +128,7 @@ class Daemon:
         self.after = {}                 # селектор → адрес, куда уводит нажатие
         self.on_facts, self.n_facts = None, 0   # [T2] изменить страницу на n-м замере
         self.dom, self.stuck = 0, False   # metis-1120: подпись страницы; stuck — нажатие страницу не меняет
+        self.text, self.net, self.ajax = 0, 0, None   # metis-1447: хеш текста, записи resource; ajax — что меняет нажатие
 
     def page(self, url, els):
         self.els[url] = els
@@ -161,7 +162,7 @@ class Daemon:
                 out["focused"] = "e.focus();" in expr and self.focusable
                 return 200, json.dumps(out)
             if expr.startswith("/*charon-sig*/"):
-                return 200, json.dumps([self.tab, self.dom, 0])
+                return 200, json.dumps([self.tab, self.dom, 0, self.text, self.net])
             if expr.startswith("/*charon-point*/"):
                 if el is None:
                     return 200, json.dumps(None)
@@ -172,6 +173,10 @@ class Daemon:
             if body.get("method") == "Input.dispatchMouseEvent" and body["params"].get("type") == "mouseReleased":
                 if not self.stuck:
                     self.dom += 1
+                elif self.ajax == "text":
+                    self.text += 1
+                elif self.ajax == "net":
+                    self.net += 1
                 for sel, el in (self.els.get(self.tab) or {}).items():
                     if (el["x"], el["y"]) == (body["params"]["x"], body["params"]["y"]) and sel in self.after:
                         self.tab = self.after[sel]
@@ -1107,6 +1112,21 @@ res = act("submit", "#send", SITE + "/items/new")
 check("[P1] второй повтор — снова согласие (повтор не даёт повтора)", res["state"] == "refused"
       and len(touches()) == 2 and not D.clicked(), res)
 D.stuck = False
+for mode in ("text", "net"):                      # metis-1447: AJAX — адрес и число узлов те же, текст или сеть другие
+    reset_mandates()
+    give()
+    D.stuck, D.ajax = True, mode
+    finger(0)
+    res = act("submit", "#send", SITE + "/items/new")
+    check(f"[A1][metis-1447] AJAX, изменился {mode} при том же адресе и числе узлов — done без «не прошла»",
+          res["state"] == "done" and "не изменилась" not in res["text"] and len(D.clicked()) == 1, res)
+    finger(3)
+    res2 = act("submit", "#send", SITE + "/items/new")
+    check(f"[A1][metis-1447] {mode}: страница изменилась — согласие съедено, повтора нет",
+          res2["state"] == "refused", res2)
+    D.stuck, D.ajax = False, None
+reset_mandates()
+give()
 finger(0)
 res = act("submit", "#send", SITE + "/items/new")
 finger(3)
@@ -1457,6 +1477,24 @@ for lab in ("Участвовать", "Отозвать"):
           B.classify(dict(facts(node("button", "", label=lab)), url=K), "click")[0] == "important", lab)
 clear_touch()
 reset_mandates()
+
+check("[A1][metis-1447] SIG_JS: хеш текста и записи performance resource в подписи",
+      "charCodeAt" in B.SIG_JS and "getEntriesByType('resource')" in B.SIG_JS, B.SIG_JS)
+# metis-1447: слова важной формы и оплаты — в собственной подписи элемента, а не во всём тексте блока
+LONG = ("Определение суда: принять к производству заявление финансового управляющего о признании договора "
+        "недействительным, оплата услуг по договору подтверждена")
+for lab in (LONG, "Определение\n" + LONG):
+    got = B.classify(dict(facts(node("div", "", label=lab, attrs="js-chrono-item-header")), url=K), "click")[0]
+    check("[F3][metis-1447] блок с длинным текстом («заявление», «договор», «оплата») — не важная и не оплата",
+          got == "ordinary", got)
+for lab, want in (("Подать заявление", "important"), ("Оплатить заказ", "pay")):
+    got = B.classify(dict(facts(node("button", "", label=lab)), url=K), "click")[0]
+    check(f"[F3][metis-1447] элемент «{lab}» — {want}", got == want, got)
+got = B.classify(dict(facts(node("div", "", label=LONG, attrs="Подать заявление")), url=K), "click")[0]
+check("[F3][metis-1447] подпись в aria-label (attrs) при длинном тексте — важная", got == "important", got)
+got = B.classify(dict(facts(node("div", "", label=LONG), fields=[field("pwd", type_="password")],
+                                form=FORM), url=K), "click")[0]
+check("[F3][metis-1447] форма с полем пароля остаётся важной при длинном тексте цели", got == "important", got)
 
 print(f"\n{sum(results)}/{len(results)} прошли")
 sys.exit(0 if all(results) else 1)
