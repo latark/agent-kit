@@ -269,8 +269,10 @@ def _scene(h, kind):
     if kind == "past":
         on(h, minutes=-5)
         return core_pr(h), False, None
-    on(h)   # fail: logs — файл
+    on(h)   # fail: logs — файл (прошлый случай мог оставить папку)
     cmd = core_pr(h)
+    if os.path.isdir(logs) and not os.path.islink(logs):
+        shutil.rmtree(logs)
     os.makedirs(os.path.dirname(logs), exist_ok=True)
     open(logs, "w").close()
     return cmd, False, None
