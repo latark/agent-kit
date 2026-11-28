@@ -20,9 +20,11 @@ import pantheon as p  # noqa: E402
 
 m = p.merge_mod()
 FAILS = []
+N = [0]
 
 
 def check(name, cond, detail=""):
+    N[0] += 1
     print(("ok   " if cond else "FAIL ") + name + ("" if cond else f" — {detail}"))
     if not cond:
         FAILS.append(name)
@@ -76,5 +78,5 @@ check("ротация: большой журнал ушёл в .1, новый н
 m.log({"repo": "o/r", "pr": 1, "sha": "a" * 40}, "request")
 check("ротация: малый журнал не трогают", len(open(f, encoding="utf-8").read().splitlines()) == 2)
 
-print(f"\n{'ПРОВАЛ: ' + ', '.join(FAILS) if FAILS else 'все прошли'}")
+print(f"\nтестов: {N[0] - len(FAILS)} прошло, {len(FAILS)} не прошло")
 sys.exit(1 if FAILS else 0)
