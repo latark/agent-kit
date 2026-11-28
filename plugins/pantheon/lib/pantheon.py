@@ -116,7 +116,7 @@ hosts = "primary" идут только на главном Mac (primary_host).
                                         «[id] …» дословно или по Touch ID, если файл с заявки не изменился; хеши — в журнал
   pantheon policy set <раздел> <ключ> <значение>... --task ID [--why "зачем"] [--list]   один ключ policy.toml той же
                                         заявкой owner-edit (metis-1122): роль Edit/Write policy.toml не делает
-  pantheon grant request [--write П]... [--allow П]... [--domain Д]... [--days N] --task ID --why "…"   право своему окну
+  pantheon grant request [--read П]... [--write П]... [--allow П]... [--domain Д]... [--days N] --task ID --why "…"   право своему окну
                                         в grants.toml той же заявкой owner-edit (metis-0680): вопрос Зевсу, «да» — до срока
   pantheon config request|status|cancel|run   .mcp.json, .claude/settings*.json, .claude/hooks/* своей worktree
                                         (lib/config_edit.py, metis-0844): заявка с новым текстом → проход вне окна пишет
@@ -2990,6 +2990,10 @@ def sandbox_size(data):
 GRANTS = os.path.join(HOME, ".claude", "pantheon", "grants.toml")
 GRANT_KEYS = {"allow": ("permissions", "allow"), "write": ("sandbox", "filesystem", "allowWrite"),
               "domains": ("sandbox", "network", "allowedDomains")}
+# read (metis-1346, владелец 29.11: «пользователь сам даёт доступ к папкам, Пантеон сам запрашивает разрешение»): чтение
+# папки или файла HOME сверх HOME_READ_OPEN — открывает их в home_read_deny; секреты (WINDOW_SECRET_*) закрыты прямыми
+# путями и так остаются. Не ключ настроек: применяется пересборкой denyRead окна (grants_apply)
+GRANT_LIST_KEYS = (*GRANT_KEYS, "read")
 # запись не даётся в ключи, конфиг, автозапуск, код и состояние Пантеона (STATE, ~/.local целиком, PANTHEON) и в папку
 # демона хуков guard (HOOKD_DIR, metis-0845): окно с записью туда подменило бы клиент с его меткой — «пропустить» на всё.
 # Папка выше тоже не даётся: grant write = ["~/.cache"] отклоняется целиком, как ["~"]
@@ -3021,10 +3025,10 @@ def grants_load(text=None):
         if not isinstance(win, str) or not re.fullmatch(r"[a-z0-9-]+|\*", win):
             errors.append(f"grant {i}: window — имя окна или «*», а не {win!r}")
             continue
-        bad = [k for k in g if k not in GRANT_KEYS and k not in ("window", "until", "why")]
-        lists = {k: g[k] for k in GRANT_KEYS if k in g}
+        bad = [k for k in g if k not in GRANT_LIST_KEYS and k not in ("window", "until", "why")]
+        lists = {k: g[k] for k in GRANT_LIST_KEYS if k in g}
         if bad or not lists or not all(isinstance(v, list) and all(isinstance(x, str) for x in v) for v in lists.values()):
-            errors.append(f"grant {i} ({win}): ключи — {', '.join(GRANT_KEYS)} списками строк" +
+            errors.append(f"grant {i} ({win}): ключи — {', '.join(GRANT_LIST_KEYS)} списками строк" +
                           (f"; лишние: {', '.join(bad)}" if bad else ""))
             continue
         # правило Edit/Write/MultiEdit/NotebookEdit в permissions.allow Claude Code добавляет в allowWrite песочницы —
@@ -3035,6 +3039,11 @@ def grants_load(text=None):
             continue
         # macOS не различает регистр: ~/.CLAUDE — тот же ~/.claude (ревью argus #477 Д1, metis-1218)
         norm = lambda x: os.path.realpath(os.path.expanduser(x)).casefold()  # noqa: E731
+        glob_r = [x for x in lists.get("read", []) if re.search(r"[*?\[\]{}]", x) or not x.startswith("~/") or ".." in x.split("/")
+                  or norm(x) == norm("~")]
+        if glob_r:
+            errors.append(f"grant {i} ({win}): read — только путь внутри ~/ без шаблонов и «..»: {', '.join(glob_r)}")
+            continue
         glob_w = [x for x in lists.get("write", []) if re.search(r"[*?\[\]{}]", x) or not x.startswith(("/", "~/"))]
         if glob_w:
             errors.append(f"grant {i} ({win}): write — только путь от / или ~/ без шаблонов: {', '.join(glob_w)}")
@@ -3073,12 +3082,26 @@ def grant_over_own(name, g, folders):
     return {**g, "write": [x for x in g["write"] if x not in bad]}
 
 
+def grant_read_apply(data, paths):
+    """read из grants.toml: домашняя часть denyRead окна (home_read_deny от его allowWrite) — заново, с paths открытыми.
+    Окно без домашней части (её шаблонов нет в denyRead — штаб и прочие свои сборки) не трогается."""
+    fs = data.setdefault("sandbox", {}).setdefault("filesystem", {})
+    dr, base = list(fs.get("denyRead") or []), [*(fs.get("allowWrite") or []), STATE, PANTHEON, CLAUDE_TMP]
+    old = _deny_forms(home_read_deny(base))
+    if not old or not set(old) <= set(dr):
+        return
+    new = set(_deny_forms(home_read_deny(base + [os.path.expanduser(x) for x in paths])))
+    fs["denyRead"] = [x for x in dr if x not in old or x in new] + [x for x in sorted(new) if x not in dr]
+
+
 def grants_apply(name, data, grants, folders=()):
     """Разрешения окна name (и «*») — в его настройки, без повторов. folders — свои папки окна (grant_over_own)."""
     for g in grants:
         if g["window"] != name and not (g["window"] == "*" and not GRANT_STAR_SKIP.fullmatch(name)):
             continue
         g = grant_over_own(name, g, folders)
+        if g.get("read"):
+            grant_read_apply(data, g["read"])
         for k, keys in GRANT_KEYS.items():
             if k not in g:
                 continue

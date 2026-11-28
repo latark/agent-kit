@@ -387,6 +387,27 @@ def home_whitelist(check):
     build(env)
     dr2 = json.load(open(os.path.join(state, "settings", "athena-shop.json")))["sandbox"]["filesystem"]["denyRead"]
     print("     новые:", sorted(set(dr2) - set(dr)))
+    # read из grants.toml (заявка pantheon grant request --read, «да» или Touch ID владельца): Desktop окну открыт,
+    # Documents и Downloads рядом — нет, секреты закрыты как были
+    gfile = os.path.join(tmp, ".claude", "pantheon", "grants.toml")
+    os.makedirs(os.path.dirname(gfile), exist_ok=True)
+    os.makedirs(os.path.join(tmp, "Desktop", ".ssh"), exist_ok=True)
+    with open(gfile, "w") as fh:
+        fh.write('[[grant]]\nwindow = "athena-shop"\nuntil = "2099-01-01"\nwhy = "файл на столе"\nread = ["~/Desktop", "~/.ssh"]\n')
+    build(env)
+    w6 = json.load(open(os.path.join(state, "settings", "athena-shop.json")))["sandbox"]["filesystem"]["denyRead"]
+    p6 = [re.compile(glob_re(g, sandbox=True).pattern, re.I) for g in w6]
+    shut6 = lambda rel: any(pt.fullmatch(os.path.join(base, rel)) for pt in p6)  # noqa: E731
+    check("1346: grant read ~/Desktop — Desktop открыт, Documents и Downloads закрыты, .ssh (секрет) закрыт и через grant",
+          not shut6("Desktop") and not shut6("Desktop/a.txt") and shut6("Documents") and shut6("Downloads")
+          and shut6(".ssh") and not any(shut6(x) for x in opened))
+    with open(gfile, "w") as fh:
+        fh.write('[[grant]]\nwindow = "athena-shop"\nuntil = "2099-01-01"\nwhy = "x"\nread = ["~/D*"]\n')
+    build(env)
+    w7 = json.load(open(os.path.join(state, "settings", "athena-shop.json")))["sandbox"]["filesystem"]["denyRead"]
+    check("1346: grant read шаблоном (~/D*) — не применён, Desktop снова закрыт",
+          any(re.compile(glob_re(g, sandbox=True).pattern, re.I).fullmatch(os.path.join(base, "Desktop")) for g in w7))
+    os.remove(gfile)
     # имена, которые префиксом-шаблоном не закрыть (пробел, «${…}», не-ASCII рядом с открытым), — точным путём или
     # префиксом до знака шаблона (проверка безопасности PR #576); не закрыть ничем — сборка падает
     odd = ["ai b", ".cache/${projectName}", "aï", ".cache/u v"]
