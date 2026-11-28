@@ -1,5 +1,5 @@
 {
- "source": "run 43407050859 (PR metis-1111, 13.11); замер 179 файлов, 2026-11-13; estimated — оценка до первого замера: test_outside_narrow, _rerun, _tree — время на Linux (affected-shard того же прогона) × 3 после metis-1117 (на macOS шли 480–522 с из-за ожидания спада нагрузки); test_merge_gate_*: 335.8 с старого файла, поделено по числу строк частей (metis-1125), до первого замера; test_guard_* и test_shell_diff (metis-1148): время на Mac после разреза и guard внутри процесса × (CI старого файла / его время на Mac), до первого замера",
+ "source": "run 43407050859 (PR metis-1111, 13.11); замер 179 файлов, 2026-11-13; estimated — оценка до первого замера: test_outside_narrow, _rerun, _tree — время на Linux (affected-shard того же прогона) × 3 после metis-1117 (на macOS шли 480–522 с из-за ожидания спада нагрузки); test_merge_gate_*: 335.8 с старого файла, поделено по числу строк частей (metis-1125), до первого замера; test_guard_* и test_shell_diff (metis-1148): время на Mac после разреза и guard внутри процесса × (CI старого файла / его время на Mac), до первого замера; test_merge_gate_switch и test_merge_core_switch (metis-1445): оценка по числу вызовов хука и прохода, до первого замера",
  "times": {
   "guard/test_canaries.py": 1.3,
   "guard/test_context.py": 9.6,
@@ -102,6 +102,7 @@
   "pantheon/test_merge_batch.py": 53.8,
   "pantheon/test_merge_ci.py": 18.3,
   "pantheon/test_merge_env.py": 9.6,
+  "pantheon/test_merge_method.py": 0.1,
   "pantheon/test_merge_window.py": 31.1,
   "pantheon/test_metrics.py": 2.8,
   "pantheon/test_migrate_batches.py": 3.3,
@@ -196,7 +197,9 @@
   "pantheon/test_workshop_sockets.py": 2.0,
   "pantheon/test_wt_cleanup.py": 14.2,
   "project-tools/test_project_tools.py": 8.0,
-  "pantheon/test_brew_req.py": 1.0
+  "pantheon/test_brew_req.py": 1.0,
+  "guard/test_merge_gate_switch.py": 40.0,
+  "pantheon/test_merge_core_switch.py": 60.0
  },
  "estimated": [
   "guard/test_guard_acl.py",
@@ -221,6 +224,8 @@
   "pantheon/test_outside_narrow.py",
   "pantheon/test_outside_rerun.py",
   "pantheon/test_outside_tree.py",
-  "pantheon/test_brew_req.py"
+  "pantheon/test_brew_req.py",
+  "guard/test_merge_gate_switch.py",
+  "pantheon/test_merge_core_switch.py"
  ]
 }

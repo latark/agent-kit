@@ -1269,6 +1269,18 @@ rc, out, errs = propose("~/.claude/settings.json", '{"sandbox": {"enabled": 1}, 
 check("settings.json: true → 1 рядом — отказ", rc == 2 and not reqs(), (rc, errs))
 rc, out, errs = propose("~/.claude/settings.json", '{"sandbox": {"enabled": true, "x": NaN}, "autoMode": {"environment": ["a", "b"]}}\n')
 check("settings.json: NaN — отказ", rc == 2 and not reqs(), (rc, errs))
+# Прежняя строка записана `\\/` (так Claude Code сам пишет settings.json): правка, которая её не трогает и добавляет
+# видимую новую, проходит; новая строка с `\\/` — отказ, как с \\u-кодами (sb-friction-now, metis-1286)
+write(SET, '{"permissions": {"allow": ["Read"]}, "autoMode": {"environment": ["a\\/b"]}}\n')
+rc, out, errs = propose("~/.claude/settings.json",
+                        '{"permissions": {"allow": ["Read"]}, "autoMode": {"environment": ["a\\/b", "c/d"]}}\n')
+check("settings.json: прежняя строка с \\/ не мешает новой", rc == 0 and len(reqs()) == 1, (rc, errs))
+fresh()
+write(SET, '{"permissions": {"allow": ["Read"]}, "autoMode": {"environment": ["a\\/b"]}}\n')
+rc, out, errs = propose("~/.claude/settings.json",
+                        '{"permissions": {"allow": ["Read"]}, "autoMode": {"environment": ["a\\/b", "c\\/d"]}}\n')
+check("settings.json: новая строка с \\/ — отказ", rc == 2 and not reqs(), (rc, errs))
+fresh()
 write(SET, SET_OLD)
 SET_NEW = '{"permissions": {"allow": ["Read"]}, "autoMode": {"environment": ["a", "Согласие [id] — из consent show"]}}\n'
 rc, out, errs = propose("~/.claude/settings.json", SET_NEW)

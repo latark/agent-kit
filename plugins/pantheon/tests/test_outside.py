@@ -1104,6 +1104,12 @@ check("ключи — только по origin клона: лишний remote �
 check("origin_id: только origin", O.origin_id(os.path.realpath(os.path.join(APP, ".git"))) == "latark/app")
 kill_all_servers()
 git(APP, "remote", "remove", "upstream")
+# metis-1135 п. 7: штаб (hq) — test и serve в папке любого направления; claude-sync (пишет в копию) и прочие окна — нет
+for _w, _k, _ok in (("hq", "serve", True), ("hq", "test", True), ("hq", "claude-sync", False),
+                    ("workshop", "serve", False), ("athena-y", "test", False), ("athena-x", "claude-sync", True)):
+    _r, _why = O.resolve_dir(WT, _w, _k)
+    check(f"[1135] окно {_w}, {_k} в папке athena-x → {'можно' if _ok else 'отказ'}",
+          isinstance(_r, O.Repo) == _ok and (_ok or "не направление" in _why or "не из папок" in _why), _why)
 # проверка и использование — одно: после resolve_dir git по папке идёт через проверенный gitdir, а не через .git-файл
 _r, _ = O.resolve_dir(WT, "athena-x")
 _saved = open(os.path.join(WT, ".git")).read()

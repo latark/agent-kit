@@ -189,7 +189,11 @@ def settings_env_only(old, new):
     env = (b.get("autoMode") or {}).get("environment") if isinstance(b.get("autoMode"), dict) else None
     if not isinstance(env, list) or not all(isinstance(x, str) for x in env):
         raise Refuse(f"~/{SETTINGS_REL}: autoMode.environment — не список строк")
-    for x in env:   # строка видна владельцу как есть: без \\u-кодов, невидимых знаков и переводов строки
+    was = (a.get("autoMode") or {}).get("environment") if isinstance(a.get("autoMode"), dict) else None
+    was = set(x for x in was if isinstance(x, str)) if isinstance(was, list) else set()
+    # строка видна владельцу как есть: без \\u-кодов, невидимых знаков и переводов строки. Проверяются только новые
+    # строки: прежние уже стоят в файле, их запись (например `\\/` вместо `/`) правкой не трогается — в вопрос не идёт
+    for x in (x for x in env if x not in was):
         if len(x) > 2000 or hidden_at(x, keep="") or json.dumps(x, ensure_ascii=False) not in new:
             raise Refuse(f"~/{SETTINGS_REL}: строка autoMode.environment длиннее 2000 знаков, с невидимым знаком "
                          "или записана \\u-кодами — в вопросе её не видно")

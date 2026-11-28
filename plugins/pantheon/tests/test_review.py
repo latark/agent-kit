@@ -558,7 +558,8 @@ def run_all(tmp):
     _M = _load("merge_for_test", os.path.join(os.path.dirname(LIB), "merge.py"))
     _P = _types.SimpleNamespace(review_records=lambda repo: [x for x in tally if x["sha"] == S5],
                                 review_accept_counts=_load("pantheon_for_test", LIB).review_accept_counts,
-                                review_decisions=lambda repo, pr: [], now=lambda: 0)   # решений шлюза нет (metis-0966)
+                                review_decisions=lambda repo, pr: [], now=lambda: 0,   # решений шлюза нет (metis-0966)
+                                HOME=tmp)   # policy.toml без [merge_core_review] (metis-1445)
     _M.P = _P
     # запуски Actions (metis-0633) — подмена вместо настоящего gh: тест в сеть не ходит; обязательные agent-kit зелёные;
     # fork — голова PR из форка (metis-0649), у этого PR её нет

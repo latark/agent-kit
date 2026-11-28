@@ -7,7 +7,8 @@ PostToolUse Bash на stdin guard.py через _guard_shim.py, как test_prot
 <папка направления>/.claude/agents, изменённый мимо Write/Edit (скрипт, git), после команды Bash судит тот же
 _text_risk: находка — {"decision": "block"} с причиной и строка в logs/guard-agents.log; метка сессии
 STATE/guard-agents/<sid> не сдвигается, пока файл не исправлен. Без находки, у чужого направления, у координатора
-с привилегией, с негодным session_id и для путей защит (~/.claude/agents) — ничего.
+с привилегией, с негодным session_id и для путей защит (~/.claude/agents) — ничего. Роль, байт в байт равная тому
+же пути в origin/main (выписанная git в новую worktree), — тоже ничего; её правка и коммит в ветку — отказ (metis-1444).
 GUARD_BRANCH=1: хук плагина при управляемых настройках не выходит раньше правил (проба guard ветки, metis-1227).
 """
 import json
@@ -189,6 +190,39 @@ try:
     rc, dec, why = post(h, APP, COORD)
     check("agents проекта — ссылка в путь защит (~/.claude/agents) — не судится", rc == 0 and dec is None,
           (rc, dec, why))
+
+    # --- metis-1444: роль из git в новой worktree — не правка; правка в ней — отказ ---------------------------------
+    def g(cwd, *args):
+        env = {"PATH": os.environ["PATH"], "HOME": ROOT, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        return subprocess.run(["git", "-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", "-c",
+                               "init.defaultBranch=main", *args], capture_output=True, text=True, env=env,
+                              timeout=SUB_TIMEOUT, check=True).stdout
+
+    def repo(origin=True):
+        h = fresh()
+        top = os.path.join(h, APP)
+        shutil.rmtree(os.path.join(top, ".git"))
+        g(top, "init", "-q")
+        put(h, APP + "/.claude/agents/r.md", RISKY)
+        g(top, "add", ".claude/agents/r.md")
+        g(top, "commit", "-qm", "роль")
+        if origin:
+            g(top, "update-ref", "refs/remotes/origin/main", "HEAD")
+        g(top, "worktree", "add", "-q", "-b", "w", os.path.join(top, ".claude/worktrees/w"))
+        return h, top
+    h, top = repo()
+    rc, dec, why = post(h, APP, COORD)
+    check("новая worktree: роль из git, равная origin/main, — без отказа", rc == 0 and dec is None, (rc, dec, why))
+    wt = APP + "/.claude/worktrees/w/.claude/agents/r.md"
+    put(h, wt, RISKY + "правка\n")
+    rc, dec, why = post(h, APP, COORD)
+    check("правка роли в этой worktree — отказ", dec == "block" and "worktrees/w" in why, (rc, dec, why))
+    g(os.path.join(top, ".claude/worktrees/w"), "commit", "-qam", "правка")
+    rc, dec, why = post(h, APP, COORD)
+    check("правка, закоммиченная в ветку worktree (равна HEAD, не origin), — отказ", dec == "block", (rc, dec, why))
+    h, top = repo(origin=False)
+    rc, dec, why = post(h, APP, COORD)
+    check("роль из git без слитой ветки origin — отказ, как прежде", dec == "block", (rc, dec, why))
 
     # --- сбой проверки: журнал сбоев, ход не ломается --------------------------------------------------------------
     h = fresh()

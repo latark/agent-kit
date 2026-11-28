@@ -105,6 +105,8 @@ answer_at, answers_seen, pack_jobs, spent, last_used, resets_at, closed, last_ni
   until = "2026-11-14 23:59"  # обязателен: дата (по конец суток), «ГГГГ-ММ-ДД ЧЧ:ММ» или дата-время TOML; после него
                            # правило не действует само, owner_cap не трогается
   decision = "owner-word-ref"  # строка-ссылка на слово владельца
+  runs = 2               # необязателен (metis-1285): сколько запусков названных открыто; (N+1)-й — отказ, счёт ведёт
+                           # allow_spend (limit-runs.json); decision с target — только [limit-…], другой [id] не открывает
   target = "dir-alpha"   # необязателен (metis-1128): строка или список имён — разрешение только на запуск этих направлений
                            # (pantheon start, wake, самозапуск, разовый запуск и субагенты из окна с таким PANTHEON_SESSION);
                            # для них оно заменяет и красную, и жёлтую зону, и потолок владельца — в том числе выше него
@@ -318,7 +320,38 @@ def allow_read(t):
     decision = " ".join(str(c.get("decision") or "").split())[:80]
     if targets and not decision:  # разрешение на названный запуск — только по слову владельца с [id]
         return None, "запись [limits.allow] не разобрана: у разрешения с target нет decision ([id] слова владельца)"
-    return {"pct": float(pct), "until": end, "targets": targets, "decision": decision}, ""
+    if targets and not decision.strip("[]").startswith("limit-"):  # metis-1285: слово с другим [id] запуск не открывает
+        return None, "запись [limits.allow] не разобрана: decision с target должен быть [limit-…]"
+    runs = c.get("runs")
+    if runs is not None and (isinstance(runs, bool) or not isinstance(runs, int) or runs < 1 or not targets):
+        return None, "запись [limits.allow] не разобрана: runs — целое от 1 и только с target"
+    if runs is not None and _runs_spent(decision) >= runs:
+        return None, f"запуски по {decision} кончились ({runs} из {runs})"
+    return {"pct": float(pct), "until": end, "targets": targets, "decision": decision, "runs": runs}, ""
+
+
+def _runs_spent(decision):
+    """Сколько запусков уже взято по разрешению decision (файл limit-runs.json, пишет только allow_spend)."""
+    st = P.read_json(P.path("limit-runs.json"), {})
+    n = st.get(decision) if isinstance(st, dict) else 0
+    return n if isinstance(n, int) and n >= 0 else 0
+
+
+def allow_spend(target, t=None):
+    """Запуск target состоялся: списывает один из runs действующего [limits.allow] с target (metis-1285). Разрешение без
+    runs и чужой target не считаются. → True, если запуск списан."""
+    if os.environ.get("PANTHEON_DRYRUN") == "1":
+        return False
+    t = P.now() if t is None else t
+    al = allow_for(t, target)
+    if not al or not al.get("runs"):
+        return False
+    with P.lock("limit-runs"):
+        st = P.read_json(P.path("limit-runs.json"), {})
+        st = st if isinstance(st, dict) else {}
+        st[al["decision"]] = _runs_spent(al["decision"]) + 1
+        P.write_json(P.path("limit-runs.json"), st)
+    return True
 
 
 def allow_for(t, target=None):
