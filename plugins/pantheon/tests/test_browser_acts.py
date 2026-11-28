@@ -990,6 +990,16 @@ for sel, what in (("#lsend", "ссылка «Отправить» в POST-фор
     res = act("click", sel, SRCH)
     check(f"[S4][argus-439-2] {what} без поручения — отказ, без нажатия",
           res["state"] == "refused" and "поручения" in res["why"] and not D.clicked(), (sel, res))
+# metis-1447: надпись действия держит поручение на любом нажатии, не только на ссылке (кнопка вне формы с обработчиком)
+D.page(SITE + "/msg", {"#bsend": dict(facts(node("button", label="Отправить сообщение", onclick=True)), x=63.5),
+                       "#bresp": dict(facts(node("div", role="button", label="Откликнуться", onclick=True)), x=64.5),
+                       "#bsub": dict(facts(node("span", label="Подробнее", attrs="data-action=send", onclick=True)),
+                                     x=65.5)})
+for sel, what in (("#bsend", "кнопка «Отправить сообщение» вне формы"), ("#bresp", "div role=button «Откликнуться»"),
+                  ("#bsub", "элемент с действием send в атрибутах")):
+    res = act("click", sel, SITE + "/msg")
+    check(f"[S6][metis-1447] {what} — по поручению, без нажатия",
+          res["state"] == "refused" and "поручения" in res["why"] and not D.clicked(), (sel, res))
 # argus-438-3: белый список ссылок (nav_link) — без поручения только переход на другую страницу того же сайта
 SPA = SITE + "/spa"
 D.page(SPA, {"#lpub": dict(facts(node("a", href=SPA + "#", label="Опубликовать"),

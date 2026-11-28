@@ -1708,9 +1708,11 @@ def free_reason(facts, op, cls):
         # metis-1447 [charon-simplify]: нажатие, не ведущее к необратимому, — без поручения. Необратимое — другие виды
         # (classify: оплата, вход, удаление) и надписи действия (LINK_ACT_WORDS: отклик, отправка, выход, жалоба);
         # кнопки отправки и обработчики click_kind отсекает дальше («это submit»)
+        label = " ".join(str(btn.get("label") or "").split())
+        if LINK_ACT_WORDS.search(label) or LINK_ACT_WORDS.search(str(btn.get("attrs") or "")):
+            return None           # «Отправить», «Откликнуться», «Выйти» — на любом элементе, не только на ссылке
         if btn.get("tag") == "a":
-            label = " ".join(str(btn.get("label") or "").split())
-            if LINK_ACT_WORDS.search(label) or not nav_link(btn, facts.get("url")):
+            if not nav_link(btn, facts.get("url")):
                 return None       # якорь и своя страница — обработчик мог быть повешен снаружи: по поручению
             return "листание" if PAGE_WORDS.fullmatch(label) else "ссылка"
         if form is None and expand_click(facts):
