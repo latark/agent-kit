@@ -2906,19 +2906,23 @@ except ValueError:
 GLOB_SAFE = re.compile(r"[A-Za-z0-9._-]+")
 
 
-def _others_globs(names, own, keep=()):
+def _others_globs(names, own, keep=(), fold=False):
     """Папки чужих сессий среди names → немного шаблонов «<префикс>*» (и точных имён), ни один из которых не совпадает
     со своими: own (имя или список имён), own--claude-worktrees-* и имена на префиксы keep (они остаются открыты).
     Префикс — до первой буквы, где имя расходится со всеми своими, поэтому тысячи guard-test-* дают один «g*»: список
-    не растёт с числом папок. Имя с символами шаблона пропускается — вернётся в skipped."""
+    не растёт с числом папок. Имя с символами шаблона пропускается — вернётся в skipped.
+    fold — без различия регистра (metis-1346): регулярное выражение Seatbelt на macOS не различает «P*» и «projects», и
+    шаблон «P*» закрыл бы свою папку projects; префикс берётся так, чтобы ни одно своё имя не совпало с ним и без регистра."""
     owns = (own,) if isinstance(own, str) else tuple(own)
     wts = tuple(o + "--claude-worktrees-" for o in owns)
     mine = owns + wts + tuple(keep)
+    f = str.casefold if fold else str
+    fmine = tuple(f(m) for m in mine)
     out, skipped = set(), []
     for n in names:
-        if n in owns or n.startswith(wts + tuple(keep)):
+        if f(n) in tuple(f(o) for o in owns) or f(n).startswith(tuple(f(x) for x in wts + tuple(keep))):
             continue
-        p = next((n[:i] for i in range(1, len(n) + 1) if not any(m.startswith(n[:i]) for m in mine)), None)
+        p = next((n[:i] for i in range(1, len(n) + 1) if not any(m.startswith(f(n[:i])) for m in fmine)), None)
         x = n if p is None else p + "*"
         if GLOB_SAFE.fullmatch(n if p is None else p):
             out.add(x)
@@ -3197,6 +3201,108 @@ def _deny_forms(paths):
     return out
 
 
+# Белый список чтения домашней папки (metis-1346, вариант А владельца 23.11): окну открыто то, что он получает по
+# роли и что нужно его инструментам, остальное в HOME (Documents, Desktop, Downloads, Library/Mail, Messages, чужие
+# точки .bankcode, .3T, .anydesk, …) закрыто чтению. Дерево «имя → None | поддерево»: None — открыто целиком (секреты из
+# WINDOW_SECRET_* и личное из deny_read закрыты своими denyRead, они сильнее), поддерево — открыты только перечисленные
+# имена. Закрывается остальное: _home_read_deny даёт шаблоны «<префикс>*» (как _others_globs у штаба) — не перечислением
+# папок, профиль Seatbelt ≤ 64 КБ. Не allowRead: он сильнее любого denyRead, и «~/.claude» в нём открыл бы ~/.claude/daemon,
+# а корни с секретами (~/.config, ~/.claude, ~/ai) нельзя открыть целиком иначе (проверка metis-0771, _allow_blocked).
+# Слабое место: имя, появившееся в HOME после сборки, открыто до следующей сборки (`pantheon domains build`).
+HOME_READ_OPEN = {
+    "ai": None,          # ~/ai/pantheon (STATE, задачи), knowledge, workshop, agent-kit, life: папки окон; личное закрыто deny_read
+    "projects": None,    # проекты направлений: folders окна (SANDBOX_ROOTS)
+    ".claude": None,     # Claude Code окна: plugins (bin pantheon, guard), shell-snapshots, settings, автопамять; daemon, Keychains — секреты
+    ".nvm": None,        # node, npm, corepack и pnpm (shim → corepack) на PATH окна
+    ".gitconfig": None,  # git: user, алиасы; помощники учётных данных — отдельно (.git-credentials, .config/git/credentials закрыты)
+    ".zshenv": None, ".zprofile": None, ".zshrc": None, ".zlogin": None, ".zlogout": None,  # оболочка: Bash окна читает снимок и rc
+    ".iterm2_shell_integration.zsh": None,  # его подключает ~/.zshrc
+    ".CFUserTextEncoding": None,  # системные библиотеки читают при старте любой программы
+    ".local": {
+        "bin": None,     # uv, uvx, python3.14, pantheon, heavy, claude (ссылки на share/*)
+        "share": {"pantheon": None,  # current/ — код Пантеона: bin/pantheon, hooks
+                  "uv": None,        # python (интерпретаторы uv), tools (corpus и т. п.)
+                  "claude": None},   # бинарник Claude Code (`claude -p` из окна)
+        "state": {"pantheon": None,  # STATE: задачи, очереди, снимки (ключи outside закрыты секретами)
+                  "claude": None, "claude-statusline": None,  # блокировки Claude Code и снимок лимита (LIMIT_SNAPSHOT)
+                  "pnpm": None},     # состояние pnpm
+    },
+    ".config": {
+        "git": None,     # git: ignore, attributes; credentials в нём — секрет (WINDOW_SECRET_FILES)
+        "uv": None,      # uv.toml
+    },
+    ".cache": {
+        "pantheon": None,  # hookd: сокет демона хуков (HOOKD_DIR)
+        "uv": None, "node": None,  # кэш uv; ~/.cache/node/corepack — кэш corepack вне окна
+        "agent-kit-run-tests": None,  # кэш прогона тестов agent-kit
+    },
+    "Library": {
+        "Preferences": None,  # настройки macOS: CFPreferences читают git, python, curl напрямую; pnpm/rc лежит здесь
+        "pnpm": None,         # домашняя папка pnpm на macOS (store, nodejs)
+        "Caches": {"pantheon-sandbox": None},  # кэши окон (TMP, npm, uv): корни окон добавляет и allowWrite
+        "LaunchAgents": None,  # plist тика и служб: их читает Гестия и pantheon check
+    },
+}
+# Имена, которые открыты по началу: .claude.json (его читает `claude` из песочницы, правило Read ему отдельно, К12) и его
+# копии, .zcompdump* (кэш автодополнения zsh, читается при каждом старте оболочки)
+HOME_READ_OPEN_PREFIX = (".claude.json", ".zcompdump")
+
+
+_HOME_SKIPPED = set()
+
+
+def _home_read_tree(extra=()):
+    """HOME_READ_OPEN плюс пути extra под HOME (allowWrite окна, его кэши): свои папки читаются всегда."""
+    tree = json.loads(json.dumps(HOME_READ_OPEN))
+    for e in map(os.path.expanduser, extra):
+        for h in dict.fromkeys((HOME, os.path.realpath(HOME))):
+            if e.startswith(h + "/"):
+                node = tree
+                parts = [x for x in e[len(h):].split("/") if x]
+                for i, part in enumerate(parts):
+                    if i == len(parts) - 1:
+                        node[part] = None  # папка окна открыта целиком, и то, что глубже неё, уже не нужно
+                    elif node.setdefault(part, {}) is None:
+                        break  # выше уже открыто целиком
+                    else:
+                        node = node[part]
+                break
+    return tree
+
+
+def home_read_deny(extra=()):
+    """→ denyRead домашней папки: шаблоны «~/<префикс>*» на всё, что есть в HOME и не в белом списке HOME_READ_OPEN
+    (и глубже, в поддеревьях). extra — пути окна под HOME, открытые сверх списка. Число записей — десятки, а не по
+    записи на папку. Имя с символами шаблона в начале не закрывается (строка в stderr)."""
+    out, skipped = [], []
+
+    def walk(base, tree, prefixes):
+        try:
+            names = os.listdir(base)
+        except (FileNotFoundError, NotADirectoryError):
+            names = []  # папки нет — закрывать нечего
+        except OSError as e:
+            # fail closed: папку не прочитать — её детей не закрыть, и окно открыло бы их чтению. Сборка прерывается,
+            # прежние настройки окон остаются; тревога — пока папка не читается
+            alert_once("home-read-unreadable", base, f"песочница окон не собрана: не читается {base} ({e}) — закрыть "
+                       "чтению её содержимое нечем; починить права папки и повторить `pantheon domains build`", "pantheon")
+            raise RuntimeError(f"home_read_deny: не читается {base}: {e}") from e
+        globs, skip = _others_globs(names, tuple(tree), prefixes, fold=True)
+        rel = "~" + base[len(HOME):]
+        out.extend(f"{rel}/{g}" for g in globs)
+        skipped.extend(f"{rel}/{n}" for n in skip)
+        for k, sub in tree.items():
+            if isinstance(sub, dict):
+                walk(os.path.join(base, k), sub, ())
+
+    walk(HOME, _home_read_tree(extra), HOME_READ_OPEN_PREFIX)
+    fresh = [x for x in skipped if x not in _HOME_SKIPPED]
+    if fresh:
+        _HOME_SKIPPED.update(fresh)
+        print(f"песочница: имена с символами шаблона в HOME не закрыты чтению: {fresh[:5]}", file=sys.stderr)
+    return out
+
+
 # Строгий guard окна роли (SEC-29): тот же guard.py, но с --strict и onFailure "block" — сбой, таймаут, плохой вход
 # или пропавший файл защиты останавливают действие, а не пропускают. Путь — только клон маркетплейса внутри
 # ~/.claude/plugins (туда ролям писать нельзя: protect-config), а не «рядом с этим плагином»: рабочая копия
@@ -3381,7 +3487,8 @@ def role_settings(folders, own_dir, extra_write, cache, ssh, deny_read, compact=
                 "denyWrite": deny_write,
                 # secrets — ~/.config/*-dev и [window_secrets] policy.toml (window_secret_extra); путь без файла на
                 # диске — в обоих списках; дубли (и с папками окна) снимает dict.fromkeys, порядок прежний
-                "denyRead": list(dict.fromkeys(_deny_forms(deny_read) + list(NOTIFIER_PATHS) + _deny_forms(
+                "denyRead": list(dict.fromkeys(_deny_forms(deny_read) + list(NOTIFIER_PATHS)
+                                               + _deny_forms(home_read_deny([*allow, STATE, PANTHEON, CLAUDE_TMP])) + _deny_forms(
                     list(WINDOW_SECRET_DIRS) + list(WINDOW_SECRET_FILES) + list(secrets[0]) + list(secrets[1])))),
             },
             "network": {"allowedDomains": SANDBOX_DOMAINS},
