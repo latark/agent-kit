@@ -69,8 +69,11 @@
   deploy из окна направления, чьи папки реестра (domains.json) держат основную копию, показывает в окне Touch ID
   «Палец закрепит deploy.sh <sha12> за <окно>: дальше выкладки из main этим окном — без пальца, пока скрипт тот же».
   После пальца проход пишет строку pin {окно, репозиторий, папка, sha256 deploy.sh, exec — sha256 файлов выкладки:
-  манифесты и lockfile в любой папке, файлы, которые deploy.sh называет, и исполняемые и *.sh в папках, которые он
-  называет (exec_digest)} в owner-log/deploy-pins.jsonl —
+  манифесты, lockfile и конфиги сборки в любой папке, .yarn/releases и plugins, файлы, которые называют deploy.sh и
+  скрипты установки package.json, ссылки вместе с целью (lib/deploy_exec.py)} в owner-log/deploy-pins.jsonl —
+  при сомнении закрепления нет: $-подстановка в пути, source, «.», eval, `sh -c`, ссылка наружу дерева, непрозрачный
+  скрипт установки — палец на каждую выкладку, и окно Touch ID называет причину. Исходники сайта в ключ не входят —
+  осознанная граница: в main их пускает только шлюз слияния, а закрепление держит то, как выкладка исполняется. В deploy-pins.jsonl —
   туда не пишет ни одна сессия Claude (guard: owner-log; песочница: STATE). Следующая заявка того же окна с теми же
   четырьмя полями идёт без окна Touch ID и без проверки «владелец у Mac», но со всеми прочими шагами: коммит в main по
   живому ответу GitHub, байты deploy.sh коммита, своя копия, ключи STATE/outside/env; под замком прохода, на фактах после
@@ -640,38 +643,19 @@ def in_main(repo, d, env, head, tip):
                               "шлюз: сначала PR и слияние")
 
 
-# что выкладка исполняет кроме deploy.sh (metis-0861, проверка безопасности): установка зависимостей своей копии
-# (манифесты и lockfile в любой папке — lifecycle-скрипты workspace) и файлы и папки, которые deploy.sh называет путём
-EXEC_NAMES = frozenset(("package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml",
-                        "pnpm-workspace.yaml", ".pnpmfile.cjs", "yarn.lock", ".yarnrc", ".yarnrc.yml", ".npmrc",
-                        "bun.lock", "bun.lockb", ".gitmodules", ".nvmrc", ".node-version", ".tool-versions"))
-TOKEN_RE = re.compile(r"[A-Za-z0-9_.@/+-]+")
+_DX = None
 
 
-def exec_digest(tree, script):
-    """sha256 списка «путь, режим, blob» файлов выкладки в коммите: EXEC_NAMES в любой папке, файлы, которые deploy.sh
-    называет путём, и в папках, которые он называет, — исполняемые (100755) и *.sh. Сменился любой — закрепление не в
-    силе, снова палец. Исходники сайта сюда не входят: их проверяет шлюз слияния (в main только через него), а
-    закрепление держит то, как выкладка исполняется."""
-    toks = set()
-    for t in TOKEN_RE.findall(script.decode("utf-8", "replace")):
-        while t.startswith("./"):
-            t = t[2:]
-        t = t.rstrip("/")
-        if t and t not in (".", "..") and ".." not in t.split("/"):
-            toks.add(t)
-    rows = []
-    for ent in tree.split(b"\0"):
-        if b"\t" not in ent:
-            continue
-        meta, path = ent.split(b"\t", 1)
-        name = path.decode("utf-8", "surrogateescape")
-        parts = name.split("/")
-        runnable = meta.startswith(b"100755") or name.endswith(".sh")
-        if parts[-1] in EXEC_NAMES or name in toks or \
-                (runnable and any("/".join(parts[:i]) in toks for i in range(1, len(parts)))):
-            rows.append(f"{name}\0{meta.decode('ascii', 'replace')}\n")
-    return hashlib.sha256("".join(sorted(rows)).encode("utf-8", "surrogateescape")).hexdigest()
+def exec_mod():
+    """lib/deploy_exec.py — что исполняет выкладка кроме кода сайта: поле exec ключа закрепления (metis-0861)."""
+    global _DX
+    if _DX is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "pantheon_deploy_exec", os.path.join(os.path.dirname(os.path.abspath(__file__)), "deploy_exec.py"))
+        _DX = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_DX)
+    return _DX
 
 
 def facts_deploy(target):
@@ -701,8 +685,10 @@ def facts_deploy(target):
     if len(data) > SCRIPT_MAX:
         raise Refuse("bad", "deploy.sh больше 1 МБ")
     digest = hashlib.sha256(data).hexdigest()
+    ex, ex_why = exec_mod().digest(run_git(["ls-tree", "-r", "-z", "--full-tree", head], env, d, 120), data,
+                                   lambda obj: run_git(["cat-file", "blob", obj], env, d))
     return {"path": p, "repo": repo, "copy": d, "head": head, "script": digest, "bytes": data,
-            "exec": exec_digest(run_git(["ls-tree", "-r", "-z", "--full-tree", head], env, d, 120), data),
+            "exec": ex, "exec_why": ex_why,
             "desc": f"выложить {tilde(p)} на коммите {head[:12]} из main {repo} (ответ GitHub): deploy.sh "
                     f"{digest[:12]}, в своей копии, не в папке роли"}
 
@@ -731,6 +717,8 @@ def describe(req):
     role = f" ({req['role']} со слов заявки)" if req.get("role") else ""
     why = f" Зачем: {req['why']}." if req.get("why") else ""
     tail = "Палец разрешит только это действие, один раз."
+    if kind == "deploy" and not facts.get("exec") and pin_window(req.get("window"), facts, need_exec=False):
+        tail += f" Закрепления нет: {str(facts.get('exec_why'))[:90]}."
     if kind == "deploy" and pin_window(req.get("window"), facts):
         tail = (f"Палец закрепит deploy.sh {facts['script'][:12]} и файлы выкладки {facts['exec'][:12]} за {who}: "
                 "дальше выкладки из main этим окном — без пальца, пока они те же.")
@@ -752,10 +740,11 @@ PIN_RATE = 6                     # выкладок без пальца на р�
 PIN_KEYS = ("window", "repo", "path", "script", "exec")
 
 
-def pin_window(win, facts):
+def pin_window(win, facts, need_exec=True):
     """Окно направления, в чьих папках реестра лежит основная копия, → его имя (закрепление возможно), иначе None.
-    Ваша сессия, мастерская, задачи и чужое направление — только разовый палец."""
-    if not win or P is None:
+    Ваша сессия, мастерская, задачи и чужое направление — только разовый палец. Файлы выкладки не разобрать
+    (facts["exec"] пуст, deploy_exec) — тоже разовый палец на каждую выкладку."""
+    if not win or P is None or (need_exec and not facts.get("exec")):
         return None
     O = P.outside_mod()
     roots = O.registry(win)
