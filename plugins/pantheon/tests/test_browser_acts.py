@@ -1190,6 +1190,8 @@ D.page(KAD, {
                          fields=[field("login", "me"), field("pass", "", type_="password", label="Пароль")],
                          form={"action": KAD + "Account/Login", "label": "", "method": "post"}, buttons=["Войти"]),
                    x=73.5),
+    "#neutral": dict(facts(node("button", "", label="Готово"), fields=KFIELDS), x=69.5),
+    "#nolabel": dict(facts(node("button", "", label=""), fields=KFIELDS), x=69.25),
     "#login-get": dict(facts(node("button", "submit", label="Войти"), fields=[field("login", "me")],
                              form={"action": KAD, "label": "", "method": "get"}, buttons=["Войти"]), x=74.5)})
 ED = node("div", attrs="b-case-chrono-button js-case-chrono-button js-case-chrono-button--ed")
@@ -1207,6 +1209,11 @@ res = act("type", "#num", KAD, text="А28-9941/2024")
 check("[S6][metis-1120] КАД: ввод номера дела в поле вне формы — без поручения и allow",
       res["state"] == "done" and "без поручения" in res["text"] and any(
           c["method"] == "Input.insertText" for c in D.cmds()) and not mandates(), res)
+for sel, what in (("#neutral", "«Готово»"), ("#nolabel", "без надписи")):
+    for op in ("click", "submit"):
+        res = act(op, sel, KAD)
+        check(f"[S6][metis-1447] {op} по элементу отправки {what} без признака поиска — по поручению, без нажатия",
+              res["state"] == "refused" and not D.clicked(), (sel, op, res))
 # metis-1447: общее правило — ввод в любое поле вне формы на читаемом сайте без списков сайтов; секретные поля — как раньше
 KADFREE = "https://example-reads.ru/cases"
 LOGINF = {"action": KADFREE + "/Account/Login", "label": "", "method": "post"}

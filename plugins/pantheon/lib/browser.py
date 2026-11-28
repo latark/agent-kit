@@ -1703,6 +1703,7 @@ PERSONAL_DATA = re.compile(r"(?<![\wа-яё])(?:имя|фамили[яи]|отч
                            r"given-name|family-name|passport|birth|bday|street-address|postal-code|\bsnils\b|\binn\b|"
                            r"address", re.I)
 SEARCH_SUBMIT = "поиск (отправка формы)"
+SEARCH_SUBMIT_LABEL = re.compile(r"(?:найти|поиск|искать|применить|показать|фильтр\S*|подобрать|search|find|apply|filter|show)(?:\s+\S+){0,2}", re.I)
 SUBMIT_TYPES = ("", "submit", "image")
 
 
@@ -1739,6 +1740,11 @@ def search_submit(facts, op):
             return None
     buttons = [_label(facts)] + [" ".join(str(b).split()) for b in facts.get("buttons") or []]
     if any(LINK_ACT_WORDS.search(x) or EXPAND_DENY.search(x) for x in buttons):
+        return None
+    # нужен признак поиска (fail closed): надпись нажимаемого — «Найти», «Применить», «Показать»…, поле type=search
+    # или role=search; без него — по поручению (проверка безопасности #579: одного отсутствия слов действия мало)
+    if not (SEARCH_SUBMIT_LABEL.fullmatch(_label(facts)) or facts.get("srch") is True
+            or any(f.get("type") == "search" for f in fields)):
         return None
     return SEARCH_SUBMIT
 
