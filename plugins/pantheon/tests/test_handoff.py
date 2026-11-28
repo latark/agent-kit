@@ -963,7 +963,8 @@ check("[0861] палец на новых файлах выкладки → вы�
       os.path.exists(marker), result(qdir("dir-a"), rid))
 put("ops0861/notes.md", "x\n")
 rid, _ = deploy_from("dir-a")
-check("[0861] в названной папке сменился не исполняемый файл → без окна", not ASKED and os.path.exists(marker), ASKED)
+check("[0861] в названной папке сменился любой файл → окно Touch ID", len(ASKED) == 1 and os.path.exists(marker),
+      ASKED)
 put("ops0861/step.sh", "true # v2\n")
 rid, _ = deploy_from("dir-a", code=1)
 check("[0861] в названной папке сменился *.sh → окно Touch ID", len(ASKED) == 1, ASKED)
@@ -1076,8 +1077,40 @@ check("[0861] deploy_exec: -r и -c на другой строке, чем node 
       dx(SRC, "node build.js\nrsync -r x host:\nsh ./a.sh\nssh -c aes host true\n")[0])
 check("[0861] deploy_exec: sh и -c на разных строках — закрепление даётся", dx(SRC, "bash -x\n-c\n")[0])
 OPS = dict(SRC, **{"ops/notes.md": "v1", "ops/run.sh": "v1", "ops/tool": ("x", "v1")})
-check("[0861] deploy_exec: в названной папке не исполняемый файл — не в ключе",
-      dx(OPS, "ls ops/\n")[0] == dx(dict(OPS, **{"ops/notes.md": "v2"}), "ls ops/\n")[0])
+check("[0861] deploy_exec: в названной папке любой файл в ключе", counts(OPS, "ops/notes.md", "v2", "ls ops/\n"))
+T = dict(SRC, **{"a.sh": "node lib/b.js\n", "lib/b.js": "require('./c.js')\n", "lib/c.js": "x\n"})
+check("[0861] deploy_exec: файл, который зовёт названный, — в ключе (транзитивно)",
+      counts(T, "lib/b.js", "v2", "sh a.sh\n") and counts(T, "lib/c.js", "y\n", "sh a.sh\n"))
+check("[0861] deploy_exec: три звена от deploy.sh — закрепление даётся", dx(T, "sh a.sh\n")[0])
+r = dx(dict(T, **{"lib/c.js": "require('./d.js')\n", "lib/d.js": "x\n"}), "sh a.sh\n")
+check("[0861] deploy_exec: четвёртое звено → без закрепления (предел глубины)", r[0] is None and "глубже 3" in r[1], r)
+check("[0861] deploy_exec: файлы зовут друг друга — посещённый не разбирается снова, закрепление даётся",
+      dx(dict(SRC, **{"a.sh": "sh b.sh\n", "b.sh": "sh a.sh\n"}), "sh a.sh\n")[0])
+for body, why in (("source ./env\n", "source"), ("x=$(id)\n", "подстановка"), ("sh ../../x.sh\n", "вне дерева")):
+    r = dx(dict(SRC, **{"a/a.sh": body}), "sh a/a.sh\n")
+    check(f"[0861] deploy_exec: названный файл {body.strip()!r} → без закрепления", r[0] is None and why in r[1], r)
+r = dx(dict(SRC, **{"a/a.sh": "sh ../tools/y.sh\n", "tools/y.sh": "v1"}), "sh a/a.sh\n")
+check("[0861] deploy_exec: путь с «..» в названном файле — от его папки",
+      counts(dict(SRC, **{"a/a.sh": "sh ../tools/y.sh\n", "tools/y.sh": "v1"}), "tools/y.sh", "v2", "sh a/a.sh\n"), r)
+for body in ("\x00\x01bin", "\udcff"):
+    try:
+        files = dict(SRC, **{"bin/tool": ("x", body)})
+        r = dx(files, "bin/tool\n")
+    except UnicodeEncodeError:   # \udcff не закодировать в тесте — байты не UTF-8 даёт blob ниже
+        r = DX.digest(b"100755 blob " + b"f" * 40 + b"\tbin/tool\0", b"bin/tool\n", lambda o: b"\xff\xfe")
+    check(f"[0861] deploy_exec: названный файл не текст ({body!r}) → без закрепления",
+          r[0] is None and "не текст" in r[1], r)
+r = DX.digest(b"160000 commit " + b"e" * 40 + b"\tvendor/sub\0", b"ls vendor/\n", lambda o: b"")
+check("[0861] deploy_exec: названный подмодуль → без закрепления", r[0] is None and "не обычный" in r[1], r)
+check("[0861] deploy_exec: цель ссылки разбирается — что она зовёт, в ключе",
+      counts(dict(SRC, **{"run": ("l", "real.sh"), "real.sh": "sh x.sh\n", "x.sh": "v1"}), "x.sh", "v2", "./run\n"))
+check("[0861] deploy_exec: файл скрипта установки разбирается транзитивно",
+      counts(dict(SRC, **{"package.json": json.dumps({"scripts": {"postinstall": "node s.js"}}),
+                          "s.js": "require('./t.js')\n", "t.js": "v1"}), "t.js", "v2"))
+r = dx(dict(SRC, **{"package.json": json.dumps({"scripts": {"postinstall": "node s.js"}}), "s.js": "eval x\n"}))
+check("[0861] deploy_exec: файл скрипта установки непрозрачен → без закрепления", r[0] is None and "s.js" in r[1], r)
+r = DX.digest(b"100644 blob " + b"a" * 40 + b"\ta.sh\0", b"sh a.sh\n", lambda o: (_ for _ in ()).throw(OSError("git")))
+check("[0861] deploy_exec: объект не прочитать → без закрепления, не исключение", r[0] is None and "git" in r[1], r)
 check("[0861] deploy_exec: в названной папке *.sh и исполняемый — в ключе",
       counts(OPS, "ops/run.sh", "v2", "ls ops/\n") and counts(OPS, "ops/tool", ("x", "v2"), "ls ops/\n"))
 check("[0861] deploy_exec: «cd ../..» — не путь, закрепление даётся", dx(SRC, "cd apps/x && cd ../..\n")[0])

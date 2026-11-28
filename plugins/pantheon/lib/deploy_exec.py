@@ -8,13 +8,15 @@ digest(tree, script, blob) → (sha256, None) или (None, причина). Non
   - EXEC_NAMES и конфиги сборки (CONFIG_RE) в любой папке: манифесты и lockfile (lifecycle-скрипты workspace при
     установке зависимостей), Makefile, justfile, Taskfile, build.sh, Dockerfile, vite/next/astro… .config.*;
   - всё под .yarn/releases/ и .yarn/plugins/, цели yarnPath и plugins[].path из .yarnrc.yml (yarn-path из .yarnrc);
-  - файлы, которые deploy.sh и скрипты установки package.json (INSTALL_HOOKS) называют путём, — от корня, от папки
-    пакета для путей с «..» и по хвосту пути (после cd путь не от корня — берём с запасом); в названных папках — исполняемые, *.sh и
-    ссылки;
+  - файлы, которые deploy.sh и скрипты установки package.json (INSTALL_HOOKS) называют путём, — по хвосту пути
+    (после cd путь не от корня — берём с запасом), пути с «..» — от папки файла; названная папка — все её файлы;
+  - транзитивно: каждый такой файл разбирается так же (_check и tokens), что он называет — тоже в ключ, до MAX_DEPTH
+    звеньев; посещённые не разбираются второй раз;
   - ссылки (120000) разрешаются внутри дерева, в хеш идут и ссылка, и цель.
 Закрепление не даётся (при сомнении — палец): в deploy.sh или в скрипте установки есть подстановка ($ в пути, $( ),
 обратные кавычки, $ в начале команды), source, «.», eval, `sh -c`, `node -e` и подобное; ссылка наружу дерева,
-абсолютная, битая или по кругу; yarnPath или plugins[].path с $, абсолютный, вне дерева или не найден;
+абсолютная, битая или по кругу; названный файл не текст, подмодуль, сам непрозрачен или цепочка глубже
+MAX_DEPTH; объект не прочитать; yarnPath или plugins[].path с $, абсолютный, вне дерева или не найден;
 package.json не JSON или скрипт установки не строка.
 
 Исходники сайта в хеш не входят — это осознанная граница: в main они попадают только через шлюз слияния (ревью и
@@ -34,6 +36,7 @@ EXEC_NAMES = frozenset((
 CONFIG_RE = re.compile(r"(?:vite|vitest|next|astro|svelte|nuxt|remix|webpack|rollup|esbuild|postcss|tailwind|"
                        r"babel|eleventy|gatsby|docusaurus|tsup)\.config\.[A-Za-z0-9]+$")
 INSTALL_HOOKS = ("preinstall", "install", "postinstall", "preprepare", "prepare", "postprepare", "prepublish")
+MAX_DEPTH = 3   # звеньев «файл называет файл» от deploy.sh и скриптов установки
 TOKEN_RE = re.compile(r"[A-Za-z0-9_.@/+-]+")
 _CMD = r"(?:^|[;&|(\n{]|&&|\|\||\bthen|\bdo|\belse)\s*"
 OPAQUE = (
@@ -74,7 +77,7 @@ class Opaque(Exception):
 
 class Tree:
     def __init__(self, raw, blob):
-        self.ents, self.blob, self.rows = {}, blob, {}
+        self.ents, self.blob, self.rows, self.scanned = {}, blob, {}, set()
         for ent in raw.split(b"\0"):
             if b"\t" not in ent:
                 continue
@@ -85,7 +88,7 @@ class Tree:
 
     def add(self, path, chain=()):
         """Файл (или папку целиком) — в хеш; ссылку — вместе с целью внутри дерева. chain — ссылки, через которые
-        сюда пришли: снова одна из них — петля."""
+        сюда пришли: снова одна из них — петля. → файлы, до которых дошли (цели ссылок вместо ссылок)."""
         if path in chain:
             raise Opaque(f"ссылка {path}: петля")
         ent = self.ents.get(path)
@@ -93,11 +96,7 @@ class Tree:
             under = [p for p in self.ents if p.startswith(path + "/")]
             if not under:
                 raise Opaque(f"{path}: нет в коммите")
-            for p in under:
-                self.add(p, chain)
-            return
-        if path in self.rows:
-            return
+            return [q for p in under for q in self.add(p, chain)]
         self.rows[path] = f"{path}\0{' '.join(ent)}\n"
         if ent[0] == "120000":
             target = self.blob(ent[2]).decode("utf-8", "surrogateescape")
@@ -106,11 +105,13 @@ class Tree:
             real = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
             if real == ".." or real.startswith("../") or real == ".":
                 raise Opaque(f"ссылка {path} → вне дерева")
-            self.add(real, (*chain, path))
+            return self.add(real, (*chain, path))
+        return [path]
 
-    def named(self, toks, base=""):
-        """Пути, которые называют токены: по хвосту (после cd путь не от корня); с «..» — от base (папка пакета или
-        корень), наружу дерева — не разобрать. Папка — её исполняемые, *.sh и ссылки."""
+    def named(self, toks, base="", depth=1):
+        """Пути, которые называют токены: по хвосту (после cd путь не от корня); с «..» — от base (папка файла или
+        корень), наружу дерева — не разобрать. Папка — все её файлы. Каждый дошедший файл разбирается так же
+        (scan): что он называет, тоже в ключ, — до MAX_DEPTH звеньев от deploy.sh, глубже — не разобрать."""
         want = set()
         for t in toks:
             if ".." in t.split("/"):
@@ -118,17 +119,33 @@ class Tree:
                 if t == ".." or t.startswith("../"):
                     raise Opaque(f"путь {t[:40]} вне дерева")
             want.add(t)
-        for p, ent in list(self.ents.items()):
+        leaves = []
+        for p in list(self.ents):
             parts = p.split("/")
-            if any(p == t or p.endswith("/" + t) for t in want):
-                self.add(p)
-                continue
-            if ent[0] in ("100755", "120000") or p.endswith(".sh"):
-                for i in range(1, len(parts)):
-                    d = "/".join(parts[:i])
-                    if any(d == t or d.endswith("/" + t) for t in want):
-                        self.add(p)
-                        break
+            if any(d == t or d.endswith("/" + t) for t in want for d in ("/".join(parts[:i]) for i in
+                                                                          range(1, len(parts) + 1))):
+                leaves += self.add(p)
+        todo = [q for q in dict.fromkeys(leaves) if q not in self.scanned]
+        if todo and depth > MAX_DEPTH:
+            raise Opaque(f"{todo[0]}: глубже {MAX_DEPTH} звеньев от deploy.sh")
+        for q in todo:
+            self.scan(q, depth)
+
+    def scan(self, path, depth):
+        """Файл, который исполняет выкладка: текст тем же _check, его пути — в ключ (named на звено глубже)."""
+        self.scanned.add(path)   # named() зовёт только ещё не разобранные
+        mode, _, obj = self.ents[path]
+        if mode not in ("100644", "100755"):
+            raise Opaque(f"{path}: не обычный файл ({mode})")
+        data = self.blob(obj)
+        try:
+            if b"\0" in data:
+                raise UnicodeDecodeError("utf-8", data, 0, 1, "NUL")
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            raise Opaque(f"{path}: не текст — не разобрать") from None
+        _check(text, path)
+        self.named(tokens(text), posixpath.dirname(path), depth + 1)
 
 
 def _check(text, where):
@@ -180,7 +197,7 @@ def _manifests(t):
                 if not isinstance(cmd, str):
                     raise Opaque(f"{p}: scripts.{hook} — не строка")
                 _check(cmd, f"{p} scripts.{hook}")
-                t.named(tokens(cmd), posixpath.dirname(p))
+                t.named(tokens(cmd), posixpath.dirname(p), 1)
 
 
 def digest(tree, script, blob):
@@ -193,4 +210,6 @@ def digest(tree, script, blob):
         t.named(tokens(text))
     except Opaque as e:
         return None, str(e)
+    except Exception as e:   # объект не прочитать и прочее — закрепления нет, выкладка с пальцем, не отказ
+        return None, f"разбор не удался: {str(e)[:80]}"
     return hashlib.sha256("".join(sorted(t.rows.values())).encode("utf-8", "surrogateescape")).hexdigest(), None
