@@ -351,7 +351,7 @@ def home_whitelist(check):
               ".cache/node/corepack", ".cache/pantheon/hookd", "Library/pnpm/store", "Library/Preferences",
               "Library/Caches/pantheon-sandbox/athena-shop", "Library/LaunchAgents"]
     secrets = [".ssh", ".config/gh", ".config/cdp-daemon", ".claude/daemon", "Library/Keychains", ".netrc", ".npmrc",
-               ".git-credentials", ".config/git/credentials", ".config/morphstream-dev", ".zsh_sessions", ".zsh_history",
+               ".git-credentials", ".config/git/credentials", ".config/someproj-dev", ".zsh_sessions", ".zsh_history",
                ".bash_history"]
     for rel in closed + opened + secrets:
         d = os.path.join(tmp, rel)
