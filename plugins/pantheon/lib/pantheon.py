@@ -116,6 +116,8 @@ hosts = "primary" идут только на главном Mac (primary_host).
                                         «[id] …» дословно или по Touch ID, если файл с заявки не изменился; хеши — в журнал
   pantheon policy set <раздел> <ключ> <значение>... --task ID [--why "зачем"] [--list]   один ключ policy.toml той же
                                         заявкой owner-edit (metis-1122): роль Edit/Write policy.toml не делает
+  pantheon gate core-review off --until ГГГГ-ММ-ДДTЧЧ:ММ --decision ID | on | status   отложить ревью ядра до 7 дней
+                                        (два «принять» argus у PR ядра) — заявкой owner-edit, журнал слияний (metis-1445)
   pantheon grant request [--write П]... [--allow П]... [--domain Д]... [--days N] --task ID --why "…"   право своему окну
                                         в grants.toml той же заявкой owner-edit (metis-0680): вопрос Зевсу, «да» — до срока
   pantheon config request|status|cancel|run   .mcp.json, .claude/settings*.json, .claude/hooks/* своей worktree
@@ -10148,6 +10150,7 @@ _attach("worktree")       # worktree окна направления мимо п
 _attach("gitout")         # git push|fetch окна мимо песочницы — без хуков и конфига папки (metis-0972)
 _attach("perm")           # запрос разрешения окна роли — Зевсу, ответ владельца — окну (metis-1250)
 _attach("layout")         # карта «что где» и папки вне раскладки (metis-0899)
+_attach("core_review")    # pantheon gate core-review off|on|status — заявкой owner-edit (metis-1445)
 
 
 def main(argv):
@@ -10323,6 +10326,8 @@ def main(argv):
         return owner_edit_mod().main(rest)
     if cmd == "policy":
         return owner_edit_mod().cmd_policy(rest)
+    if cmd == "gate":
+        return gate_cmd(rest)
     if cmd == "grant":
         return owner_edit_mod().cmd_grant(rest)
     if cmd == "config":

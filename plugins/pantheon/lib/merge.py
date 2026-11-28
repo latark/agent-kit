@@ -26,6 +26,11 @@ PR ядра защит (Д3) агенты не сливают: его слива
                                  слитые за сутки с причиной из logs/merge.jsonl (metis-0819)
   pantheon merge cancel <N> -R <owner/repo>    снять заявку (из пачки — вместе со всей пачкой)
 
+Ревью ядра отложено владельцем (metis-1445): пока [merge_core_review] policy.toml в силе (core_review_off — тот же
+разбор, что в шлюзе guard), gate не требует MIN_ACCEPTS «принять» у PR ядра или сборки окон (window_core) repo из CORE_REVIEW_REPOS; окно Touch ID
+называет «без ревью ядра», finger пишет STATE/logs/merge-unreviewed.jsonl до строки согласия (сбой — не слито), после
+слияния — тревога. Включает и выключает владелец: `pantheon gate core-review off|on` — заявка owner-edit.
+
 Вне ядра — без Touch ID (metis-1280, слово владельца 20.11): PR repo из LIGHT_REPOS (полное имя), у которого ни один
 файл (и previous_filename) не в ядре (light_paths по свежему pr_files на каждом проходе), и без --restart — окна нет.
 Проход ставит заявке отметку light и ждёт: сливает координатор metis-pantheon шлюзом guard или фраза владельца «слей
@@ -163,6 +168,7 @@ import subprocess
 import urllib.parse
 import sys
 import time
+import tomllib
 import unicodedata
 import types
 from datetime import datetime
@@ -461,15 +467,101 @@ def criteria_api():
                                  window_core=window_core, repo_dirs=repo_dirs)
 
 
-def allowed_repos():
-    p = os.path.join(P.HOME, ".claude", "pantheon", "policy.toml")
+def policy_doc():
+    """policy.toml целиком; не читается или не TOML — {} (тогда нет ни [merge_repos], ни переключателя metis-1445)."""
     try:
-        with open(p, "rb") as fh:
-            pol = P.tomllib.load(fh)
+        with open(os.path.join(P.HOME, ".claude", "pantheon", "policy.toml"), "rb") as fh:
+            return tomllib.load(fh)
     except (OSError, ValueError):
-        return set()
+        return {}
+
+
+def allowed_repos():
+    pol = policy_doc()
     repos = (pol.get("merge_repos") or {}).get(MERGE_DIRECTION) if isinstance(pol.get("merge_repos"), dict) else None
     return {r.strip().lower() for r in repos if isinstance(r, str)} if isinstance(repos, list) else set()
+
+
+# --- ревью ядра отложено владельцем (metis-1445, решение владельца 29.11) ----------------------------------------
+# Переключатель [merge_core_review] в policy.toml: off_until = "ГГГГ-ММ-ДДTЧЧ:ММ" (местное время), decision = "[id]".
+# Пока он в силе, gate не требует MIN_ACCEPTS «принять» argus на Opus у PR repo из CORE_REVIEW_REPOS, который задевает
+# файл ядра (is_core: CORE_FILES и CORE_DIR; одна сборка окон BUILD_FILES — нет, правило в силе). Остальное как было:
+# «вернуть» в силе, запись тестов или CI, version, конфликт, окно Touch ID (фраза PR ядра не сливает, PHRASE_CORE).
+# Текст gate тогда начинается с UNREVIEWED — его видит окно Touch ID; finger перед строкой согласия пишет журнал
+# STATE/logs/merge-unreviewed.jsonl (сбой — заявка снята, не слито), после слияния — тревога в alerts.md.
+# core_review_off и CORE_REVIEW_* дословно те же, что в шлюзе guard (merge_gate.py), — сверяет test_merge_core_review
+CORE_REVIEW_SECTION = "merge_core_review"
+CORE_REVIEW_MAX = 7 * 86400
+CORE_REVIEW_UNTIL = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}")
+CORE_REVIEW_DECISION = re.compile(r"\[[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\]|[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+CORE_REVIEW_REPOS = ("latark/agent-kit",)
+CORE_REVIEW_JOURNAL = "merge-unreviewed.jsonl"
+CORE_REVIEW_TASK = "metis-1445"
+UNREVIEWED = "без ревью ядра"   # начало текста gate, когда PR ядра идёт по переключателю
+CORE_REVIEW_HINT = ("; ревью ядра владелец может отложить до 7 дней: `pantheon gate core-review off --until "
+                    "ГГГГ-ММ-ДДTЧЧ:ММ --decision <id>` (заявка owner-edit, metis-1445)")
+
+
+def core_review_off(policy, now=None):
+    """Переключатель [merge_core_review] policy.toml → {"until", "decision", "end"} или None — не в силе (fail closed):
+    раздела нет, off_until не строка «ГГГГ-ММ-ДДTЧЧ:ММ» местного времени, decision не по образцу, срок прошёл или
+    дальше CORE_REVIEW_MAX от now."""
+    sec = policy.get(CORE_REVIEW_SECTION) if isinstance(policy, dict) else None
+    if not isinstance(sec, dict):
+        return None
+    until, decision = sec.get("off_until"), sec.get("decision")
+    if not isinstance(until, str) or not CORE_REVIEW_UNTIL.fullmatch(until) or not isinstance(decision, str) \
+            or not CORE_REVIEW_DECISION.fullmatch(decision):
+        return None
+    try:
+        end = datetime.strptime(until, "%Y-%m-%dT%H:%M").timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
+    t = time.time() if now is None else now
+    if not t < end <= t + CORE_REVIEW_MAX:
+        return None
+    return {"until": until, "decision": decision, "end": end}
+
+
+def core_review_now():
+    """Переключатель сейчас (часы прохода P.now) или None."""
+    return core_review_off(policy_doc(), P.now())
+
+
+def core_review_skip(repo, pr, view):
+    """Не требовать «принять» argus у этого PR (metis-1445)? None — правило «ядро — два Opus» в силе (переключатель
+    выключен, repo не из CORE_REVIEW_REPOS, PR не задевает ни ядро, ни сборку окон — window_core, вариант Б лида
+    29.11); ("wait", текст) — список файлов PR не получен; ("ok", переключатель)."""
+    if repo not in CORE_REVIEW_REPOS:
+        return None
+    off = core_review_now()
+    if off is None:
+        return None
+    paths = pr_files(repo, pr, view)
+    if paths is None:
+        return "wait", ("ревью ядра отложено владельцем, но список файлов PR не получен или неполон — задевает ли PR "
+                        "ядро, не проверить")
+    return ("ok", off) if any(window_core(x) for x in paths) else None
+
+
+def note_unreviewed(req):
+    """Строка журнала STATE/logs/merge-unreviewed.jsonl перед согласием на слияние ядра без ревью → переключатель.
+    Переключатель уже не в силе или журнал не записан — OSError: не сливать (fail closed)."""
+    off = core_review_now()
+    if off is None:
+        raise OSError("переключатель [merge_core_review] уже не в силе")
+    d = P.path("logs")
+    if os.path.islink(d):
+        raise OSError(f"{d} — симлинк")
+    os.makedirs(d, exist_ok=True)
+    rec = {"time": P.stamp(), "repo": req["repo"], "pr": req["pr"], "sha": req["sha"], "decision": off["decision"],
+           "until": off["until"], "how": "touchid"}
+    fd = os.open(os.path.join(d, CORE_REVIEW_JOURNAL), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        os.write(fd, (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+    return off
 
 
 # --- GitHub ---------------------------------------------------------------------------------------------------------
@@ -1491,7 +1583,11 @@ def gate(repo, pr, sha, view):
                                         "файлы могли быть другого коммита")
             need, light = (1, f" (лёгкий PR ядра: только добавленные тесты/документы, {what} — 1 argus Opus high)") \
                 if ok else (MIN_ACCEPTS, f"; PR ядра не лёгкий: {what}")
-    if len(counted) < need:
+    # metis-1445: ревью ядра отложено владельцем — «принять» не хватает, а PR ядра идёт без них; «вернуть» выше в силе
+    skip = core_review_skip(repo, pr, view) if len(counted) < need else None
+    if skip is not None and skip[0] != "ok":
+        return skip
+    if len(counted) < need and skip is None:
         cut = len(latest) - len(counted)
         gone = {r["sha"] for r in verdicts if r["kind"] == "accept"} - {sha} - same - {r["sha"] for r in counted}
         moved = len(gone)
@@ -1505,7 +1601,8 @@ def gate(repo, pr, sha, view):
                            "— сверяет шлюз guard при `pantheon merge request` из клона репозитория; после мелкой правки "
                            "вне ядра переносится дельта-кругом (`pantheon review delta`): на том head полный круг — "
                            f"{MIN_ACCEPTS} argus, на этом — «принять» argus, и каждый, кто вернул тот head, принял "
-                           "этот" if moved else ""))
+                           "этот" if moved else "")
+                        + (CORE_REVIEW_HINT if repo in CORE_REVIEW_REPOS else ""))
     latest = counted
     required = required_checks(repo, view.get("baseRefName"))
     runs = ci_runs_fetch(repo, pr, sha, ci_fork(view)) if required else None
@@ -1528,6 +1625,9 @@ def gate(repo, pr, sha, view):
         hit = ci_full_files_problem(repo, paths)
         if hit:
             return "fail", f"нет записи тестов шлюза на {sha[:12]} ({hit})"
+    if skip is not None:
+        return "ok", (f"{UNREVIEWED} до {skip[1]['until']} ({skip[1]['decision']}, {CORE_REVIEW_TASK}): argus "
+                      f"×{len(latest)} из {MIN_ACCEPTS}, {why}{warn}")
     return "ok", f"argus ×{len(latest)} ✓{light if need < MIN_ACCEPTS else ''}, {why}{warn}"
 
 
@@ -2581,6 +2681,14 @@ def finger(req, rc=0, phrase=None):
         state, why, _, paths = check_all(req, after=True)
         if state == "ok" and phrase is not None and phrase_core(paths):
             return False, "ждёт: фраза не сливает PR ядра (metis-1026) — нужен Touch ID"
+        unreviewed = None
+        if state == "ok" and why.startswith(UNREVIEWED):
+            # metis-1445: ядро без ревью — строка журнала до строки согласия; не записалась — не сливать
+            try:
+                unreviewed = note_unreviewed(req)
+            except (OSError, TypeError, ValueError) as e:
+                state, why = "fail", (f"ядро без ревью, а журнал logs/{CORE_REVIEW_JOURNAL} не записан ({e}) — без "
+                                      "записи не сливаем")
         if state != "ok":
             os.remove(req_file(req["repo"], req["pr"]))
             bad = f"{after} условия изменились — {why}"
@@ -2601,6 +2709,9 @@ def finger(req, rc=0, phrase=None):
     code, out = gh_merge(req)
     log(req, "merged" if code == 0 else "merge-failed", rc=code, how="phrase" if phrase else "touchid",
         why=None if code == 0 else f"{'фраза' if phrase else 'палец'} есть, gh pr merge упал ({code}): {out}")
+    if code == 0 and unreviewed is not None:
+        P.alert(f"ядро слито без ревью: {req['repo']}#{req['pr']} {req['sha'][:12]} — ревью после срока "
+                f"({unreviewed['until']}, {unreviewed['decision']}, {CORE_REVIEW_TASK})", "pantheon-merge")
     if code == 0:
         notify_merged(req, phrase)
         if req.get("restart"):
