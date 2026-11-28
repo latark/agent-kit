@@ -2904,6 +2904,7 @@ try:
 except ValueError:
     SANDBOX_SIZE_LIMIT = 48 * 1024
 GLOB_SAFE = re.compile(r"[A-Za-z0-9._-]+")
+GLOB_META = re.compile(r"[*?\[\]{}\\]")   # знаки шаблона пути: в денай их не записать как есть
 
 
 def _others_globs(names, own, keep=(), fold=False):
@@ -3248,7 +3249,6 @@ HOME_READ_OPEN = {
 HOME_READ_OPEN_PREFIX = (".claude.json", ".zcompdump")
 
 
-_HOME_SKIPPED = set()
 
 
 def _home_read_tree(extra=()):
@@ -3273,7 +3273,7 @@ def _home_read_tree(extra=()):
 def home_read_deny(extra=()):
     """→ denyRead домашней папки: шаблоны «~/<префикс>*» на всё, что есть в HOME и не в белом списке HOME_READ_OPEN
     (и глубже, в поддеревьях). extra — пути окна под HOME, открытые сверх списка. Число записей — десятки, а не по
-    записи на папку. Имя с символами шаблона в начале не закрывается (строка в stderr)."""
+    записи на папку. Имя, не закрываемое префиксом, — точным путём или префиксом до знака шаблона; иначе RuntimeError."""
     out, skipped = [], []
 
     def walk(base, tree, prefixes):
@@ -3290,16 +3290,24 @@ def home_read_deny(extra=()):
         globs, skip = _others_globs(names, tuple(tree), prefixes, fold=True)
         rel = "~" + base[len(HOME):]
         out.extend(f"{rel}/{g}" for g in globs)
-        skipped.extend(f"{rel}/{n}" for n in skip)
+        for n in skip:   # fail closed (проверка безопасности PR #576): имя не закрыто префиксом-шаблоном
+            if not GLOB_META.search(n):
+                out.append(f"{rel}/{n}")   # точный путь: в нём нет знаков шаблона
+                continue
+            head = GLOB_META.split(n, 1)[0]   # префикс до первого знака шаблона: «$» из «${x}» → «~/…/$*»
+            if head and not any(o.lower().startswith(head.lower()) for o in tree):
+                out.append(f"{rel}/{head}*")
+                continue
+            skipped.append(f"{rel}/{n}")
         for k, sub in tree.items():
             if isinstance(sub, dict):
                 walk(os.path.join(base, k), sub, ())
 
     walk(HOME, _home_read_tree(extra), HOME_READ_OPEN_PREFIX)
-    fresh = [x for x in skipped if x not in _HOME_SKIPPED]
-    if fresh:
-        _HOME_SKIPPED.update(fresh)
-        print(f"песочница: имена с символами шаблона в HOME не закрыты чтению: {fresh[:5]}", file=sys.stderr)
+    if skipped:   # закрыть нечем — окно не собирается (как с нечитаемой папкой)
+        alert_once("home-read-unclosable", skipped[0], f"песочница окон не собрана: имя в HOME не закрыть шаблоном — "
+                   f"{skipped[:5]}; переименовать или удалить и повторить `pantheon domains build`", "pantheon")
+        raise RuntimeError(f"home_read_deny: имена не закрыть шаблоном: {skipped[:5]}")
     return out
 
 

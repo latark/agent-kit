@@ -387,6 +387,23 @@ def home_whitelist(check):
     build(env)
     dr2 = json.load(open(os.path.join(state, "settings", "athena-shop.json")))["sandbox"]["filesystem"]["denyRead"]
     print("     новые:", sorted(set(dr2) - set(dr)))
+    # имена, которые префиксом-шаблоном не закрыть (пробел, «${…}», не-ASCII рядом с открытым), — точным путём или
+    # префиксом до знака шаблона (проверка безопасности PR #576); не закрыть ничем — сборка падает
+    odd = ["ai b", ".cache/${projectName}", "aï", ".cache/u v"]
+    for rel in odd:
+        os.makedirs(os.path.join(tmp, rel))
+    r4 = build(env)
+    dr4 = json.load(open(os.path.join(state, "settings", "athena-shop.json")))["sandbox"]["filesystem"]["denyRead"]
+    pats4 = [re.compile(glob_re(g, sandbox=True).pattern, re.I) for g in dr4]
+    shut4 = lambda rel: any(pt.fullmatch(os.path.join(base, rel)) for pt in pats4)  # noqa: E731
+    check(f"1346: имена с пробелом, «${{…}}», не-ASCII — закрыты, белый список открыт ({[x for x in odd if not shut4(x)]})",
+          r4.returncode == 0 and all(shut4(x) for x in odd) and not any(shut4(x) for x in opened))
+    os.makedirs(os.path.join(tmp, "*ai"))
+    r5 = build(env)
+    os.rmdir(os.path.join(tmp, "*ai"))
+    check("1346: имя «*ai» (знак шаблона в начале) не закрыть — сборка падает, а не оставляет открытым", r5.returncode != 0)
+    for rel in odd:
+        os.rmdir(os.path.join(tmp, rel))
     # fail closed: папку из белого списка не прочитать (права 000) — сборка не идёт молча без запретов на её детей
     os.makedirs(os.path.join(tmp, "Library", "Mail2"))
     os.chmod(os.path.join(tmp, "Library"), 0)
