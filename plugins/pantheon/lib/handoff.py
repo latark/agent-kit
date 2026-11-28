@@ -68,14 +68,18 @@
 Закрепление выкладки (metis-0861, слово владельца 05.11 «координаторы направления должны могли это делать»):
   deploy из окна направления, чьи папки реестра (domains.json) держат основную копию, показывает в окне Touch ID
   «Палец закрепит deploy.sh <sha12> за <окно>: дальше выкладки из main этим окном — без пальца, пока скрипт тот же».
-  После пальца проход пишет строку pin {окно, репозиторий, папка, sha256 deploy.sh} в owner-log/deploy-pins.jsonl —
+  После пальца проход пишет строку pin {окно, репозиторий, папка, sha256 deploy.sh, exec — sha256 файлов выкладки:
+  манифесты и lockfile в любой папке, файлы, которые deploy.sh называет, и исполняемые и *.sh в папках, которые он
+  называет (exec_digest)} в owner-log/deploy-pins.jsonl —
   туда не пишет ни одна сессия Claude (guard: owner-log; песочница: STATE). Следующая заявка того же окна с теми же
   четырьмя полями идёт без окна Touch ID и без проверки «владелец у Mac», но со всеми прочими шагами: коммит в main по
   живому ответу GitHub, байты deploy.sh коммита, своя копия, ключи STATE/outside/env; под замком прохода, на фактах после
   забора заявки закрепление проверяется ещё раз. Сменилось любое поле (правка deploy.sh, другое окно, папка,
   репозиторий), тот же коммит, что выложен последним, или больше PIN_RATE выкладок без пальца за час — снова окно
   Touch ID, не отказ. Окно не направления, ваша сессия, чужая папка — только разовый палец, без закрепления. Каждая
-  выкладка без пальца — строка в alerts.md с коммитом, итогом и откатом; журнал выкладок — STATE/handoff/deploys.jsonl.
+  выкладка без пальца — строка в alerts.md с коммитом, итогом и откатом; журнал выкладок — STATE/handoff/deploys.jsonl:
+  строка started — до запуска (PIN_RATE считает попытки), итог — после; итог роли, тревога и журнал пишутся каждый под
+  своей защитой, сбой одного не отменяет других.
   Снять: `pantheon handoff unpin OWNER/REPO` в вашем терминале.
 
 Журнал отказов — STATE/logs/handoff.jsonl: время, источник, вид, кому передано, итог (передано | ждёт Touch ID |
@@ -636,6 +640,40 @@ def in_main(repo, d, env, head, tip):
                               "шлюз: сначала PR и слияние")
 
 
+# что выкладка исполняет кроме deploy.sh (metis-0861, проверка безопасности): установка зависимостей своей копии
+# (манифесты и lockfile в любой папке — lifecycle-скрипты workspace) и файлы и папки, которые deploy.sh называет путём
+EXEC_NAMES = frozenset(("package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml",
+                        "pnpm-workspace.yaml", ".pnpmfile.cjs", "yarn.lock", ".yarnrc", ".yarnrc.yml", ".npmrc",
+                        "bun.lock", "bun.lockb", ".gitmodules", ".nvmrc", ".node-version", ".tool-versions"))
+TOKEN_RE = re.compile(r"[A-Za-z0-9_.@/+-]+")
+
+
+def exec_digest(tree, script):
+    """sha256 списка «путь, режим, blob» файлов выкладки в коммите: EXEC_NAMES в любой папке, файлы, которые deploy.sh
+    называет путём, и в папках, которые он называет, — исполняемые (100755) и *.sh. Сменился любой — закрепление не в
+    силе, снова палец. Исходники сайта сюда не входят: их проверяет шлюз слияния (в main только через него), а
+    закрепление держит то, как выкладка исполняется."""
+    toks = set()
+    for t in TOKEN_RE.findall(script.decode("utf-8", "replace")):
+        while t.startswith("./"):
+            t = t[2:]
+        t = t.rstrip("/")
+        if t and t not in (".", "..") and ".." not in t.split("/"):
+            toks.add(t)
+    rows = []
+    for ent in tree.split(b"\0"):
+        if b"\t" not in ent:
+            continue
+        meta, path = ent.split(b"\t", 1)
+        name = path.decode("utf-8", "surrogateescape")
+        parts = name.split("/")
+        runnable = meta.startswith(b"100755") or name.endswith(".sh")
+        if parts[-1] in EXEC_NAMES or name in toks or \
+                (runnable and any("/".join(parts[:i]) in toks for i in range(1, len(parts)))):
+            rows.append(f"{name}\0{meta.decode('ascii', 'replace')}\n")
+    return hashlib.sha256("".join(sorted(rows)).encode("utf-8", "surrogateescape")).hexdigest()
+
+
 def facts_deploy(target):
     """Выкладка: основная копия (не worktree, не .claude/ и не кэш окна) — откуда HEAD и remote origin, только как
     данные. Коммит HEAD должен быть в main по живому ответу GitHub (fetch в свою копию STATE и
@@ -664,6 +702,7 @@ def facts_deploy(target):
         raise Refuse("bad", "deploy.sh больше 1 МБ")
     digest = hashlib.sha256(data).hexdigest()
     return {"path": p, "repo": repo, "copy": d, "head": head, "script": digest, "bytes": data,
+            "exec": exec_digest(run_git(["ls-tree", "-r", "-z", "--full-tree", head], env, d, 120), data),
             "desc": f"выложить {tilde(p)} на коммите {head[:12]} из main {repo} (ответ GitHub): deploy.sh "
                     f"{digest[:12]}, в своей копии, не в папке роли"}
 
@@ -693,8 +732,8 @@ def describe(req):
     why = f" Зачем: {req['why']}." if req.get("why") else ""
     tail = "Палец разрешит только это действие, один раз."
     if kind == "deploy" and pin_window(req.get("window"), facts):
-        tail = (f"Палец закрепит deploy.sh {facts['script'][:12]} за {who}: дальше выкладки из main этим окном — без "
-                "пальца, пока скрипт тот же.")
+        tail = (f"Палец закрепит deploy.sh {facts['script'][:12]} и файлы выкладки {facts['exec'][:12]} за {who}: "
+                "дальше выкладки из main этим окном — без пальца, пока они те же.")
     text = (f"{facts['desc'][0].upper()}{facts['desc'][1:]}. Просит {who}{role}, задача {req.get('task')}.{why} "
             f"{tail}")
     if not showable(text):
@@ -710,7 +749,7 @@ def sha(text):
 
 PIN_FILE = "deploy-pins.jsonl"   # в owner-log: пишет только проход после пальца, сессии Claude туда не пишут (guard)
 PIN_RATE = 6                     # выкладок без пальца на репозиторий за час; сверх — снова окно Touch ID
-PIN_KEYS = ("window", "repo", "path", "script")
+PIN_KEYS = ("window", "repo", "path", "script", "exec")
 
 
 def pin_window(win, facts):
@@ -724,7 +763,8 @@ def pin_window(win, facts):
 
 
 def pin_key(win, facts):
-    return {"window": win, "repo": facts["repo"].lower(), "path": facts["path"], "script": facts["script"]}
+    return {"window": win, "repo": facts["repo"].lower(), "path": facts["path"], "script": facts["script"],
+            "exec": facts["exec"]}
 
 
 def _read_jsonl(path):
@@ -768,7 +808,7 @@ def standing_ok(win, facts):
     if prev and prev.get("head") == facts["head"]:
         return False
     hour = [e for e in _read_jsonl(deploys_log()) if e.get("repo") == facts["repo"].lower() and e.get("standing")
-            and now() - float(e.get("t") or 0) < 3600]
+            and e.get("state") == "started" and now() - float(e.get("t") or 0) < 3600]   # попытки, не только готовые
     return len(hour) < PIN_RATE
 
 
@@ -1227,31 +1267,38 @@ def process(d, win, name):
     deploy = req2["kind"] == "deploy"
     st, note = "failed", ""
     try:
-        if standing:
-            # под замком прохода, на свежих фактах: закрепление всё ещё в силе (тот же скрипт, окно, папка, репозиторий)
-            if not standing_ok(win, facts):
-                return finish(d, req2, "dropped", "закрепление выкладки не в силе — подай заявку заново: будет окно "
-                              "Touch ID", "dropped", win)
+        # под замком прохода, на свежих фактах: закрепление всё ещё в силе (те же скрипт, файлы, окно, папка, репозиторий)
+        if standing and not standing_ok(win, facts):
+            st, note = "dropped", "закрепление выкладки не в силе — подай заявку заново: будет окно Touch ID"
         else:
-            approve_line(req2, shown)
-            if deploy and pin_window(win, facts):
-                write_pin(req2, facts, shown)
-        note = EXEC[req2["kind"]](req2, facts)
-        st = "done"
-        finish(d, req2, "done", note, "done", win)
+            if not standing:
+                approve_line(req2, shown)
+                if deploy and pin_window(win, facts):
+                    write_pin(req2, facts, shown)
+            if deploy:   # намерение до запуска: PIN_RATE считает попытки, запуск не пропадёт из журнала при сбое ниже
+                note_deploy(req2, facts, "started", standing)
+            note = EXEC[req2["kind"]](req2, facts)
+            st = "done"
     except Refuse as e:
         note = str(e)
-        finish(d, req2, "failed", note, "failed", win)
     except Exception as e:  # noqa: BLE001 — сбой исполнителя — итог роли, проход идёт дальше
         note = f"{type(e).__name__}: {e}"[:300]
-        finish(d, req2, "failed", note, "failed", win)
     finally:
         with contextlib.suppress(OSError):
             os.unlink(taken)
-    if deploy and note:
-        if standing:
-            standing_alert(req2, facts, st, note)
-        note_deploy(req2, facts, st, standing)
+        # итог роли, тревога и журнал — каждый под своей защитой: сбой одного не отменяет остальные
+        try:
+            finish(d, req2, st, note, st, win)
+        except Exception as e:  # noqa: BLE001 — итог не записан; тревога и журнал ниже всё равно пишутся
+            with contextlib.suppress(Exception):
+                P.alert_once("handoff-finish", req2["id"], f"handoff: итог заявки {req2['id']} не записан — "
+                             f"{type(e).__name__}: {e}", "handoff")
+        if deploy and note and st != "dropped":
+            if standing:
+                with contextlib.suppress(Exception):
+                    standing_alert(req2, facts, st, note)
+            with contextlib.suppress(Exception):
+                note_deploy(req2, facts, st, standing)
     return None
 
 

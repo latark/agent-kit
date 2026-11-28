@@ -892,6 +892,15 @@ def deploy_from(win, code=0, idle=0.0):
     return rid, out
 
 
+def put(path, text, msg=None):
+    os.makedirs(os.path.dirname(os.path.join(MAIN, path)), exist_ok=True)
+    g(MAIN, "add", "-A")
+    commit_push(path, text, msg or f"put {path}")
+
+
+put("tool0861.sh", "true\n")
+put("ops0861/step.sh", "true\n")
+put("deploy.sh", 'echo deployed > "$PWD/.deployed-marker"\nsh ./tool0861.sh\nls ops0861/ >/dev/null\n')
 rid, out = deploy_from("dir-a")
 check("[0861] первая выкладка окна направления: окно Touch ID обещает закрепление, палец → сделано и строка pin",
       "Палец закрепит deploy.sh" in out and len(ASKED) == 1 and result(qdir("dir-a"), rid)["state"] == "done" and
@@ -944,6 +953,55 @@ H.PIN_RATE = _rate
 check("[0861] лимит выкладок без пальца за час исчерпан → окно Touch ID", len(ASKED) == 1, ASKED)
 rid, _ = deploy_from("dir-a")
 check("[0861] закрепление снова в силе → без окна", not ASKED and os.path.exists(marker), result(qdir("dir-a"), rid))
+# файлы, которые выкладка исполняет (проверка безопасности): сменился любой — снова палец
+put("tool0861.sh", "true # v2\n")
+rid, _ = deploy_from("dir-a", code=1)
+check("[0861] сменился файл, который deploy.sh называет путём → окно Touch ID", len(ASKED) == 1, ASKED)
+rid, _ = deploy_from("dir-a")
+check("[0861] палец на новых файлах выкладки → выложено, новое закрепление", len(ASKED) == 1 and
+      os.path.exists(marker), result(qdir("dir-a"), rid))
+put("ops0861/notes.md", "x\n")
+rid, _ = deploy_from("dir-a")
+check("[0861] в названной папке сменился не исполняемый файл → без окна", not ASKED and os.path.exists(marker), ASKED)
+put("ops0861/step.sh", "true # v2\n")
+rid, _ = deploy_from("dir-a", code=1)
+check("[0861] в названной папке сменился *.sh → окно Touch ID", len(ASKED) == 1, ASKED)
+rid, _ = deploy_from("dir-a")
+_real_finish = H.finish
+
+
+def finish_boom(d, req, st, *a):
+    if st == "done":
+        raise OSError("диск полон")
+    return _real_finish(d, req, st, *a)
+
+
+bump("e")
+H.finish = finish_boom
+rid, _ = deploy_from("dir-a")
+H.finish = _real_finish
+_rows = [json.loads(x) for x in open(DEPLOYS, encoding="utf-8")]
+check("[0861] итог роли не записался (OSError) → проход не упал, тревога выкладки и строки started и done в журнале",
+      not ASKED and os.path.exists(marker) and any("без пальца" in s for s in SENT) and
+      [r["state"] for r in _rows if r["id"] == rid] == ["started", "done"], (SENT, _rows[-3:]))
+with open(DEPLOYS, "w", encoding="utf-8") as fh:   # прошлая попытка без пальца оборвалась: started без итога
+    fh.write(json.dumps({"t": time.time(), "repo": "t/repo", "head": "0" * 40, "state": "started",
+                         "standing": True}) + "\n")
+bump("f")
+H.PIN_RATE = 1
+rid, _ = deploy_from("dir-a", code=1)
+H.PIN_RATE = _rate
+check("[0861] PIN_RATE считает попытки: started без итога тоже в счёт → окно Touch ID", len(ASKED) == 1, ASKED)
+put("apps/x/package.json", "{}\n")
+rid, _ = deploy_from("dir-a", code=1)
+check("[0861] сменился манифест зависимостей во вложенной папке → окно Touch ID", len(ASKED) == 1, ASKED)
+for name in ("package.json", "pnpm-lock.yaml", ".npmrc", "yarn.lock"):
+    check(f"[0861] exec_digest: {name} в корне — в счёт",
+          H.exec_digest(f"100644 blob {'1' * 40}\t{name}\0".encode(), b"echo") !=
+          H.exec_digest(f"100644 blob {'2' * 40}\t{name}\0".encode(), b"echo"))
+check("[0861] exec_digest: файл, не названный deploy.sh, и не манифест — не в счёт",
+      H.exec_digest(f"100644 blob {'1' * 40}\tsrc/a.ts\0".encode(), b"pnpm build") ==
+      H.exec_digest(f"100644 blob {'2' * 40}\tsrc/a.ts\0".encode(), b"pnpm build"))
 bump("c")
 rid, out = deploy_from("dir-z", code=1)
 check("[0861] окно не направления этой папки → разовый палец, без обещания закрепления, строки pin нет",
