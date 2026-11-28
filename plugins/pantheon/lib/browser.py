@@ -1037,6 +1037,11 @@ IMPORTANT_PATH = re.compile(r"/(?:login|logon|signin|sign-in|sign_in|auth|oauth|
 IMPORTANT_AUTO = ("current-password", "new-password", "one-time-code")
 IMPORTANT_FIELD = re.compile(r"passw|пароль|\botp\b|one.?time|sms.?code|код\s+из\s+смс|код\s+подтвержд|\b2fa\b|totp|"
                              r"verification.?code", re.I)
+# Д1 metis-0765: поле «код» вместе с кнопкой «Подтвердить»; поле почты или телефона вместе с кнопкой смены или привязки
+CODE_FIELD = re.compile(r"(?<![\wа-яё])(?:код|code|pin|пин)(?![\wа-яё])", re.I)
+CONFIRM_BUTTON = re.compile(r"подтверд|confirm|verify|провер", re.I)
+CONTACT_FIELD = re.compile(r"e-?mail|почт|phone|телефон|\btel\b|моб", re.I)
+CONTACT_BUTTON = re.compile(r"измен|смен|привяз|обнов|подтверд|change|update|confirm|verify|link\b|bind", re.I)
 IMPORTANT_WORDS = re.compile(r"""(?ix)
     \bвойти\b|\bвход\b|log\s?in\b|sign\s?in\b|авториз|регистрац|зарегистр|sign\s?up\b|парол|password
   | (?:смен|измен|привяз|отвяз|change\b|update\b)\w*\s+(?:\w+\s+)?(?:почт|e-?mail|телефон|номер|phone|парол|password)
@@ -1094,7 +1099,8 @@ const flab = n => String((n.labels && n.labels[0] && n.labels[0].innerText) || a
   || '').trim().slice(0, 80);
 const nodes = f ? [...f.elements, ...f.querySelectorAll('[contenteditable]')]
   : [...document.querySelectorAll('input,select,textarea,[contenteditable]')].filter(n => !n.closest('form') && !n.form)
-    .filter(n => n.getClientRects().length || String(n.value || n.innerText || '').trim());  // metis-1268: скрытый пустой виджет (КАД: отзыв с email) — не поле поиска
+    .filter(n => n.getClientRects().length || String(n.value || n.innerText || '').trim()
+      || at(n, 'type').toLowerCase() === 'password' || /^(cc-|new-password|current-password|one-time-code)/.test(at(n, 'autocomplete').toLowerCase()));  // metis-1268: скрытый пустой виджет (КАД: отзыв с email) — не поле поиска
 const fields = nodes.filter(n => /^(INPUT|SELECT|TEXTAREA)$/.test(n.tagName) || n.hasAttribute('contenteditable'))
   .filter(n => at(n, 'type').toLowerCase() !== 'hidden').slice(0, 300).map(n => {
   const tag = n.tagName.toLowerCase(), type = at(n, 'type').toLowerCase(); let value = '';
@@ -1264,6 +1270,14 @@ def classify(facts, op):
         name = f"{f.get('name') or ''} {f.get('label') or ''}"
         if f.get("type") == "password" or f.get("auto") in IMPORTANT_AUTO or IMPORTANT_FIELD.search(name):
             return "important", f"поле «{name.strip()[:60] or f.get('type')}» — пароль или код"
+    labels = " | ".join(str(x) for x in [btn.get("label")] + list(facts.get("buttons") or []))
+    for f in fields:                              # Д1 metis-0765: «Подтвердить» + код, «Изменить» + почта или телефон
+        name = f"{f.get('name') or ''} {f.get('label') or ''}"
+        if CODE_FIELD.search(name) and CONFIRM_BUTTON.search(labels):
+            return "important", f"поле «{name.strip()[:60]}» с кнопкой подтверждения — код"
+        if ((f.get("type") in ("email", "tel") or CONTACT_FIELD.search(name)) and form is not None
+                and CONTACT_BUTTON.search(labels)):
+            return "important", f"смена почты или телефона: поле «{name.strip()[:60]}»"
     # metis-1268: на реестре и площадке торгов чтение — поиск, раскрытие блока и ссылка-переход (registry_read);
     # слова важной формы ниже проверяются у поиска так же, как у любой формы: в надписи, заголовках и подписях полей
     reading = registry_read(facts, op)

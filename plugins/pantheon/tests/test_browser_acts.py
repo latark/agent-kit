@@ -540,6 +540,17 @@ for text, want in (("Опубликовать", "ordinary"), ("Сохранит�
 got = B.classify(facts(node("button", "submit", label="Удалить", attrs="btn item2"), fields=[TITLE], form=FORM),
                  "submit")[0]
 check("classify: цифра в имени класса (item2) — не пачка", got == "delete", got)
+for what, fs, label in (("«Подтвердить» + поле «Код»", [field("c", "", label="Код")], "Подтвердить"),
+                        ("«Изменить» + поле почты", [field("m", "", type_="email", label="Новая почта")], "Изменить"),
+                        ("«Привязать» + поле телефона", [field("t", "", type_="tel", label="Телефон")], "Привязать")):
+    got = B.classify(facts(node("button", "submit", label=label), fields=fs, form=FORM, buttons=[label]), "submit")[0]
+    check(f"[F2][metis-0765] classify: {what} — важная форма", got == "important", got)
+for what, fs, label in (("обратная связь: почта и «Отправить»", [field("m", "", type_="email", label="Почта")], "Отправить"),
+                        ("поиск: «Код ОКВЭД» и «Найти»", [field("o", "", label="Код ОКВЭД")], "Найти")):
+    got = B.classify(facts(node("button", "submit", label=label), fields=fs, form=FORM, buttons=[label]), "submit")[0]
+    check(f"[F2][metis-0765] classify: {what} — не важная", got == "ordinary", got)
+check("[F2][metis-1268] FACTS_JS: скрытые password и cc-* вне формы остаются в полях",
+      "=== 'password'" in B.facts_js("#a") and "cc-|new-password" in B.facts_js("#a"))
 
 # --- [C3] [T1]–[T3] обычная форма ----------------------------------------------------------------------------------
 NEW = SITE + "/items/new"
