@@ -133,7 +133,8 @@ MANAGED_RETRY (STATE/managed-update.json; попытка пишется до о�
 Журнал — STATE/logs/merge.jsonl (репозиторий, номер, SHA, событие). Помощник — только STATE/bin/pantheon-touchid с
 отметкой sha256 исходника lib/touchid.swift рядом (иначе его пересобирает /usr/bin/swiftc с чистым окружением).
 В событии window — поля помощника (metis-0921): device_biometry (тип датчика Mac, не способ подтверждения —
-metis-0932), la_code, shown_sec (JSON в его stdout). После слияния (gh pr merge rc 0) владельцу уходит одно
+metis-0932), la_code, shown_sec (JSON в его stdout) и method (metis-0988: watch | password | finger | unknown — проход снимает
+способ подтверждения из log show по времени окна, только при rc 0). Журнал при размере больше 5 МБ уходит в merge.jsonl.1. После слияния (gh pr merge rc 0) владельцу уходит одно
 уведомление «слит repo#N (sha7)». Снятие заявки пишет причину (поле why), провал gh pr merge — тоже; `pantheon merge
 status` показывает под очередью снятые и слитые за сутки (recent_done, metis-0819).
 
@@ -434,11 +435,47 @@ def drop(req, event, why=None, warn=False, how="по Touch ID"):
     return f"снята: {why or event}"
 
 
+LOG_ROTATE_BYTES = 5_000_000
+LOG_SHOW_PREDICATE = 'process == "pantheon-touchid" OR subsystem == "com.apple.LocalAuthentication"'
+
+
+def log_show(t0, t1):
+    """Текст системного журнала помощника окна и LocalAuthentication за [t0, t1] (метки времени) — вне окна роли, из
+    прохода. Не вышло (нет log, время вышло, код не 0) — пусто."""
+    fmt = "%Y-%m-%d %H:%M:%S"
+    try:
+        r = subprocess.run(["/usr/bin/log", "show", "--style", "compact", "--info", "--predicate", LOG_SHOW_PREDICATE,
+                            "--start", time.strftime(fmt, time.localtime(t0 - 1)),
+                            "--end", time.strftime(fmt, time.localtime(t1 + 2))],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else ""
+
+
+def window_method(t0, t1):
+    """Способ подтверждения окна (metis-0988): watch (часы), password (пароль), finger (палец) или unknown — по тексту
+    журнала LocalAuthentication за время окна. Порядок: часы и пароль раньше пальца — тип датчика Mac при них тоже
+    touchID. Журнал пуст или без признаков — unknown."""
+    text = log_show(t0, t1).lower()
+    if "watch" in text:
+        return "watch"
+    if "password" in text or "passcode" in text:
+        return "password"
+    if "touch id" in text or "touchid" in text or "fingerprint" in text or "biometr" in text:
+        return "finger"
+    return "unknown"
+
+
 def log(req, event, **extra):
     rec = {"time": P.stamp(), "repo": req.get("repo"), "pr": req.get("pr"), "sha": req.get("sha"), "event": event}
     rec.update({k: v for k, v in extra.items() if isinstance(v, (int, float, bool, str)) or v is None})
     os.makedirs(d := P.path("logs"), exist_ok=True)  # одно P.path на оба пути (храповик P., metis-1260)
-    with open(os.path.join(d, "merge.jsonl"), "a", encoding="utf-8") as fh:
+    f = os.path.join(d, "merge.jsonl")
+    with contextlib.suppress(OSError):  # metis-0988: журнал не растёт без предела — старая половина в merge.jsonl.1
+        if os.path.getsize(f) > LOG_ROTATE_BYTES:
+            os.replace(f, f + ".1")
+    with open(f, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
@@ -2672,11 +2709,14 @@ def process(req, click):
     if not click and P.idle_sec() > PRESENT_SEC:
         return "ждёт: вас нет у Mac"
     text = window_text(req, view, why, paths)
+    t_win = time.time()
     rc, info = ask_full(text)
     if rc is None:
         P.alert_once("merge-helper", "1", "слияние по Touch ID: помощник окна не собран (swiftc) — заявки ждут; "
                      "собрать: pantheon install", "pantheon-merge")
         return "ждёт: помощника окна нет"
+    if rc == 0:
+        info["method"] = window_method(t_win, time.time())  # metis-0988
     log(req, "window", rc=rc, click=click, **info)
     if rc == 0:
         return finger(req, rc)[1]
@@ -2756,11 +2796,14 @@ def process_batch(reqs, click):
     if not click and P.idle_sec() > PRESENT_SEC:
         return [(r, "ждёт: вас нет у Mac") for r in reqs]
     text = batch_window_text(reqs, views, whys, paths)
+    t_win = time.time()
     rc, info = ask_full(text)
     if rc is None:
         P.alert_once("merge-helper", "1", "слияние по Touch ID: помощник окна не собран (swiftc) — заявки ждут; "
                      "собрать: pantheon install", "pantheon-merge")
         return [(r, "ждёт: помощника окна нет") for r in reqs]
+    if rc == 0:
+        info["method"] = window_method(t_win, time.time())  # metis-0988
     for r in reqs:
         log(r, "window", rc=rc, click=click, batch=",".join(map(str, batch)), **info)
     if rc == 0:
