@@ -132,7 +132,7 @@ def journal():
 
 # --- [имя] --------------------------------------------------------------------------------------------------------
 fresh()
-BAD = [("install", "--HEAD"), ("install", "-f"), ("install", "../x"), ("install", "/usr/bin/x"),
+BAD = [("install", "evil.rb"), ("install", "x.JSON"), ("install", "--HEAD"), ("install", "-f"), ("install", "../x"), ("install", "/usr/bin/x"),
        ("install", "https://evil.example/x.rb"), ("install", "evil/tap/x"), ("install", "jq;ls"), ("install", "a b"),
        ("install", "$(id)"), ("install", "homebrew/core/../x"), ("install", ""), ("uninstall", "jq"),
        ("reinstall", "jq"), ("install", "jq", "extra"), ("install", "--build-from-source"), ("install",)]
@@ -204,6 +204,15 @@ req = reqs()[0]
 answer(B.question(req), "А — Да, выполнить", head="ответ в чате")
 run()
 check("«да» в чате (md) — cask upgrade", calls() == [f"{FAKE} upgrade --cask iterm2"], (calls(), result(req)))
+
+# plain-вариант с Markdown в пояснении (окно рисует иначе, чем видит владелец) — не исполняется (проверка
+# безопасности PR #574, как plain_ok у owner-edit)
+fresh()
+request("install", "jq", why="см. [ссылку](http://x) **жирно**")
+req = reqs()[0]
+answer(B.question(req, plain=True), "А — Да, выполнить")
+run()
+check("plain с Markdown в окне вопросов — не исполняется", calls() == [], (calls(), result(req)))
 
 # --- [повтор] и сбой -----------------------------------------------------------------------------------------------
 fresh()

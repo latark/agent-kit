@@ -18,6 +18,7 @@ import os
 import re
 import secrets
 import subprocess
+import tempfile
 import sys
 from datetime import datetime
 
@@ -53,8 +54,12 @@ def err(text, code=2):
     return code
 
 
+FILE_EXT = (".rb", ".json", ".tar", ".gz", ".tgz", ".zip", ".bottle")   # brew читает такое имя как путь к файлу
+
+
 def name_ok(name):
-    return bool(NAME_RE.fullmatch(name)) and ".." not in name
+    """Имя формулы, а не путь: brew принимает `x.rb`/`x.json` как локальный файл (проверка безопасности PR #574)."""
+    return bool(NAME_RE.fullmatch(name)) and ".." not in name and not name.lower().endswith(FILE_EXT)
 
 
 def valid(req, fname):
@@ -198,11 +203,14 @@ def cmd_request(args):
         E().write_atomic(os.path.join(own_dir(), f"{req['id']}.req.json"), req)
     except OSError as e:
         return err(f"{prog}: заявку не записать ({e})", 3)
+    plain = question(req, plain=True)
     print(f"заявка {req['id']}: {command(req)}\n"
-          f"Вопрос Зевсу окном вопросов (AskUserQuestion, варианты «А — Да, выполнить» и «Б — Нет»), строка целиком:\n"
-          f"  {question(req, plain=True)}\n"
-          f"Если окно вопросов открыть нельзя — сообщением в чате, строка целиком:\n  {question(req)}\n"
-          f"Выполнит плановый проход после «да» владельца. Итог — pantheon brew status {req['id']}")
+          + (f"Вопрос Зевсу окном вопросов (AskUserQuestion, варианты «А — Да, выполнить» и «Б — Нет»), строка целиком:\n"
+             f"  {plain}\nЕсли окно вопросов открыть нельзя — сообщением в чате, строка целиком:\n  {question(req)}\n"
+             if P.owner_edit_mod().plain_ok_text(plain) else
+             f"Пояснение со знаками Markdown: окну вопросов не годится — только сообщением в чате, строка целиком:\n"
+             f"  {question(req)}\n")
+          + f"Выполнит плановый проход после «да» владельца. Итог — pantheon brew status {req['id']}")
     return 0
 
 
@@ -260,7 +268,8 @@ def consent_decision(req):
     one = E().one_line
     q = one(body.split("\nответ:")[0].removeprefix("вопрос:"))
     window = head.removesuffix(" у Зевса").endswith("· " + P.answers_mod().WINDOW_NOTE)
-    if q != one(question(req)) and not (window and q == one(question(req, plain=True))):
+    if q != one(question(req)) and not (window and P.owner_edit_mod().plain_ok_text(question(req, plain=True))
+                                        and q == one(question(req, plain=True))):
         return "wrong", head
     return "yes", head
 
@@ -275,10 +284,10 @@ def execute(req):
     os.makedirs(d, mode=0o700, exist_ok=True)
     log = os.path.join(d, f"{req['id']}.log")
     fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "wb") as fh:
-        try:
+    with os.fdopen(fd, "wb") as fh, tempfile.TemporaryDirectory(dir=d) as cwd:   # пустая своя папка: имя не
+        try:                                                                      # найдёт файл роли
             r = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT, env=env,
-                               shell=False, timeout=RUN_TIMEOUT)
+                               shell=False, timeout=RUN_TIMEOUT, cwd=cwd)
             return r.returncode, log
         except subprocess.TimeoutExpired:
             return None, log
