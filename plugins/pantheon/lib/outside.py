@@ -138,7 +138,8 @@
 у окон направлений и мастерской, у hq, hestia и job-* — XDG_CACHE_HOME=<кэш>/xdg, metis-0848) —
 в папку outside/ кэша: туда окно пишет само, а итог проход кладёт туда же, окно его читает. Вне окна — в
 STATE/outside/queue. Имя окна проход берёт из места папки, а не из текста заявки: окну направления можно только его
-папки из реестра (domains.json ← ~/ai/pantheon/directions.toml), очереди STATE — любые папки реестра; кэш окна не
+папки из реестра (domains.json ← ~/ai/pantheon/directions.toml), очереди STATE — любые папки реестра; окну штаба (hq)
+у test и serve — тоже любые папки реестра (metis-1135, «штабу — да»), у claude-sync — отказ; кэш окна не
 направления (мастерская, задачи) — отказ. Папка заявки — корень репозитория git внутри этих папок, с remote.
 
 Три прохода, все запускает тик, когда у них есть дело; у каждого свой замок — сервер не ждёт тестов (metis-0614):
@@ -3409,10 +3410,15 @@ def check_request(req, rid):
     return None
 
 
-def resolve_dir(req_dir, window):
+HQ_WINDOW = "hq"                # окно Зевса (штаб)
+HQ_KINDS = ("test", "serve")    # штабу — проверки и сервер в папке любого направления; claude-sync пишет в копию — нет
+
+
+def resolve_dir(req_dir, window, kind="test"):
     """Папка заявки → (Repo — корень репозитория с проверенными клоном, common и gitdir, папки реестра окна) или
-    (None, причина). Клон проверяется здесь один раз; run_test и run_serve берут его из Repo, а не из .git папки."""
-    roots = registry(window)
+    (None, причина). Клон проверяется здесь один раз; run_test и run_serve берут его из Repo, а не из .git папки.
+    Окно штаба (hq) у test и serve — папки всех направлений (metis-1135 п. 7, [auto-1135-secrets] «штабу — да»)."""
+    roots = registry(None) if window == HQ_WINDOW and kind in HQ_KINDS else registry(window)
     if not roots:
         return None, (f"окно «{window}» — не направление из реестра: проверки вне окна только для папок направлений"
                       if window else "в реестре (domains.json) нет папок")
@@ -3434,7 +3440,7 @@ def resolve_dir(req_dir, window):
 
 
 def handle(qdir, window, rid, req, defer=None):
-    d, roots = resolve_dir(req["dir"], window)
+    d, roots = resolve_dir(req["dir"], window, req["kind"])
     if d is None:
         log_event(id=rid, kind="refused", window=window, why=roots)
         return save_result(qdir, rid, {"state": "failed", "kind": req["kind"], "why": roots})
