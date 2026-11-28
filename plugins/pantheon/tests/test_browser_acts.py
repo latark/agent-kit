@@ -1490,6 +1490,10 @@ for lab in (LONG, "Определение\n" + LONG):
 for lab, want in (("Подать заявление", "important"), ("Оплатить заказ", "pay")):
     got = B.classify(dict(facts(node("button", "", label=lab)), url=K), "click")[0]
     check(f"[F3][metis-1447] элемент «{lab}» — {want}", got == want, got)
+for nd, what in ((node("button", "", label="Подробнее о деле " + LONG), "button: длинная надпись целиком"),
+                 (node("div", "", role="button", label="Показать " + LONG), "div role=button: надпись целиком")):
+    got = B.classify(dict(facts(nd), url=K), "click")[0]
+    check(f"[F3][metis-1447] {what} — оплата видна", got == "pay", got)
 got = B.classify(dict(facts(node("div", "", label=LONG, attrs="Подать заявление")), url=K), "click")[0]
 check("[F3][metis-1447] подпись в aria-label (attrs) при длинном тексте — важная", got == "important", got)
 got = B.classify(dict(facts(node("div", "", label=LONG), fields=[field("pwd", type_="password")],

@@ -1256,11 +1256,14 @@ def _path_query(u):
 OWN_TEXT_MAX = 80
 
 
-def own_label(label):
+def own_label(btn):
     """Собственная подпись элемента для ключевых слов важной формы и оплаты (metis-1447): короткий текст, до 80 знаков.
-    Длинный — это содержимое блока (решение суда внутри заголовка записи), слов в нём не ищем; aria-label, title и
-    value идут отдельно, в attrs."""
-    t = " ".join(str(label or "").split())
+    У нажимаемого элемента (a, button, input, select, onclick, роль виджета) — надпись целиком. У простого блока длинный
+    текст — его содержимое (решение суда внутри заголовка записи), слов в нём не ищем; aria-label, title и value идут
+    отдельно, в attrs; важную форму по полям, адресу и надписям формы classify видит и так."""
+    t = " ".join(str(btn.get("label") or "").split())
+    if btn.get("tag") in ("a", "button", "input", "select") or btn.get("onclick") or btn.get("role") in WIDGET_ROLES:
+        return t          # у нажимаемого элемента надпись — его собственная, целиком (проверка безопасности)
     return t if len(t) <= OWN_TEXT_MAX else ""
 
 
@@ -1273,7 +1276,7 @@ def classify(facts, op):
     fields = [f for f in facts.get("fields") or [] if isinstance(f, dict)]
     form = facts.get("form") if isinstance(facts.get("form"), dict) else None
     _, btn = target_of(facts)
-    own = " ".join([own_label(btn.get("label")), str(btn.get("attrs") or "")])
+    own = " ".join([own_label(btn), str(btn.get("attrs") or "")])
     texts = [own]
     if form:
         texts += [str(x) for x in (facts.get("buttons") or []) + (facts.get("heads") or [])] + [str(form.get("label") or "")]
@@ -1296,7 +1299,7 @@ def classify(facts, op):
         name = f"{f.get('name') or ''} {f.get('label') or ''}"
         if f.get("type") == "password" or f.get("auto") in IMPORTANT_AUTO or IMPORTANT_FIELD.search(name):
             return "important", f"поле «{name.strip()[:60] or f.get('type')}» — пароль или код"
-    labels = " | ".join(str(x) for x in [own_label(btn.get("label"))] + list(facts.get("buttons") or []))
+    labels = " | ".join(str(x) for x in [own_label(btn)] + list(facts.get("buttons") or []))
     for f in fields:                              # Д1 metis-0765: «Подтвердить» + код, «Изменить» + почта или телефон
         name = f"{f.get('name') or ''} {f.get('label') or ''}"
         if CODE_FIELD.search(name) and CONFIRM_BUTTON.search(labels):
