@@ -254,4 +254,5 @@ check("pending: пусто → False, заявка → True", B.pending() is Fal
 
 print(f"\n{'FAIL: ' + ', '.join(FAILS) if FAILS else 'всё прошло'}")
 print(f"{TOTAL[0] - len(FAILS)}/{TOTAL[0]} прошли")
+sys.stdout.flush()
 os._exit(1 if FAILS else 0)
