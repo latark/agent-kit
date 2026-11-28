@@ -19,6 +19,7 @@
 """
 import atexit
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -859,6 +860,330 @@ run()
 check("[T6] main переписан force-push'ем после пальца (коммит не предок) → отказ, deploy.sh не исполнен",
       ASKED and not os.path.exists(marker) and result(qdir(), rid)["state"] != "done", result(qdir(), rid))
 g(MAIN, "push", "-q", "-f", "origin", "main")
+
+# [0861] закрепление выкладки за окном направления: первый раз палец, дальше без окна, пока deploy.sh тот же
+PINS = os.path.join(STATE, "owner-log", "deploy-pins.jsonl")
+DEPLOYS = os.path.join(STATE, "handoff", "deploys.jsonl")
+for p in (PINS, DEPLOYS):
+    os.unlink(p) if os.path.exists(p) else None
+with open(os.path.join(STATE, "domains.json"), "w", encoding="utf-8") as fh:
+    json.dump({"domains": {"dir-a": [MAIN]}}, fh)
+SENT = []
+_real_alert = P.alert
+P.alert = lambda text, who="pantheon": SENT.append(text)
+n_pin = [0]
+
+
+def bump(msg):
+    n_pin[0] += 1
+    commit_push(f"pin{n_pin[0]}.txt", msg, msg)
+
+
+def pin_lines():
+    return [json.loads(x) for x in open(PINS, encoding="utf-8")] if os.path.exists(PINS) else []
+
+
+def deploy_from(win, code=0, idle=0.0):
+    reset(code=code)
+    IDLE[0] = idle
+    SENT.clear()
+    os.unlink(marker) if os.path.exists(marker) else None
+    rc, rid, out = touch("deploy", "~/projects/repo", "--task", "metis-0861", win=win)
+    run()
+    return rid, out
+
+
+def put(path, text, msg=None):
+    os.makedirs(os.path.dirname(os.path.join(MAIN, path)), exist_ok=True)
+    g(MAIN, "add", "-A")
+    commit_push(path, text, msg or f"put {path}")
+
+
+put("tool0861.sh", "true\n")
+put("ops0861/step.sh", "true\n")
+put("deploy.sh", 'echo deployed > .deployed-marker\nsh ./tool0861.sh\nls ops0861/ >/dev/null\n')
+rid, out = deploy_from("dir-a")
+check("[0861] первая выкладка окна направления: окно Touch ID обещает закрепление, палец → сделано и строка pin",
+      "Палец закрепит deploy.sh" in out and len(ASKED) == 1 and result(qdir("dir-a"), rid)["state"] == "done" and
+      [(e["op"], e["window"], e["repo"]) for e in pin_lines()] == [("pin", "dir-a", "t/repo")], (out, pin_lines()))
+FIRST = head_main()
+bump("a")
+rid, out = deploy_from("dir-a", idle=H.PRESENT_SEC + 60)
+check("[0861] следующий коммит main тем же окном, deploy.sh тот же → без окна Touch ID и без «владелец у Mac», "
+      "выложено, строка в alerts с откатом на прошлый коммит", not ASKED and os.path.exists(marker) and
+      result(qdir("dir-a"), rid)["state"] == "done" and SENT and "без пальца" in SENT[0] and
+      f"откат: основная копия на {FIRST[:12]}" in SENT[0],
+      (ASKED, result(qdir("dir-a"), rid), SENT))
+rid, _ = deploy_from("dir-a", code=1)
+check("[0861] тот же коммит, что выложен последним → снова окно Touch ID", len(ASKED) == 1 and not os.path.exists(marker),
+      ASKED)
+bump("b")
+_real_load = H.load_req
+_calls = [0]
+
+
+def load_then_unpin(path):
+    _calls[0] += 1
+    if _calls[0] == 2:   # второе чтение заявки — уже после решения «без пальца»: закрепление сняли
+        with open(PINS, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"op": "unpin", "repo": "t/repo"}) + "\n")
+    return _real_load(path)
+
+
+H.load_req = load_then_unpin
+rid, _ = deploy_from("dir-a")
+H.load_req = _real_load
+check("[0861] закрепление сняли между решением и запуском → перепроверка под замком, снято, deploy.sh не исполнен",
+      not ASKED and not os.path.exists(marker) and result(qdir("dir-a"), rid)["state"] == "dropped",
+      result(qdir("dir-a"), rid))
+rid, _ = deploy_from("dir-a", code=1)
+check("[0861] после unpin → снова окно Touch ID", len(ASKED) == 1 and not os.path.exists(marker), ASKED)
+good = pin_lines()[0]
+with open(PINS, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({k: v for k, v in good.items() if k != "script"}) + "\n")
+    fh.write(json.dumps(dict(good, window="dir-b")) + "\n")
+    fh.write(json.dumps(dict(good, op="note")) + "\n")
+rid, _ = deploy_from("dir-a", code=1)
+check("[0861] строка pin без поля, на другое окно или не pin → не закрепление, окно Touch ID", len(ASKED) == 1, ASKED)
+with open(PINS, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(good) + "\n")
+_rate = H.PIN_RATE
+H.PIN_RATE = 1
+rid, _ = deploy_from("dir-a", code=1)
+H.PIN_RATE = _rate
+check("[0861] лимит выкладок без пальца за час исчерпан → окно Touch ID", len(ASKED) == 1, ASKED)
+rid, _ = deploy_from("dir-a")
+check("[0861] закрепление снова в силе → без окна", not ASKED and os.path.exists(marker), result(qdir("dir-a"), rid))
+# файлы, которые выкладка исполняет (проверка безопасности): сменился любой — снова палец
+put("tool0861.sh", "true # v2\n")
+rid, _ = deploy_from("dir-a", code=1)
+check("[0861] сменился файл, который deploy.sh называет путём → окно Touch ID", len(ASKED) == 1, ASKED)
+rid, _ = deploy_from("dir-a")
+check("[0861] палец на новых файлах выкладки → выложено, новое закрепление", len(ASKED) == 1 and
+      os.path.exists(marker), result(qdir("dir-a"), rid))
+put("ops0861/notes.md", "x\n")
+rid, _ = deploy_from("dir-a")
+check("[0861] в названной папке сменился любой файл → окно Touch ID", len(ASKED) == 1 and os.path.exists(marker),
+      ASKED)
+put("ops0861/step.sh", "true # v2\n")
+rid, _ = deploy_from("dir-a", code=1)
+check("[0861] в названной папке сменился *.sh → окно Touch ID", len(ASKED) == 1, ASKED)
+rid, _ = deploy_from("dir-a")
+_real_finish = H.finish
+
+
+def finish_boom(d, req, st, *a):
+    if st == "done":
+        raise OSError("диск полон")
+    return _real_finish(d, req, st, *a)
+
+
+bump("e")
+H.finish = finish_boom
+rid, _ = deploy_from("dir-a")
+H.finish = _real_finish
+_rows = [json.loads(x) for x in open(DEPLOYS, encoding="utf-8")]
+check("[0861] итог роли не записался (OSError) → проход не упал, тревога выкладки и строки started и done в журнале",
+      not ASKED and os.path.exists(marker) and any("без пальца" in s for s in SENT) and
+      [r["state"] for r in _rows if r["id"] == rid] == ["started", "done"], (SENT, _rows[-3:]))
+with open(DEPLOYS, "w", encoding="utf-8") as fh:   # прошлая попытка без пальца оборвалась: started без итога
+    fh.write(json.dumps({"t": time.time(), "repo": "t/repo", "head": "0" * 40, "state": "started",
+                         "standing": True}) + "\n")
+bump("f")
+H.PIN_RATE = 1
+rid, _ = deploy_from("dir-a", code=1)
+H.PIN_RATE = _rate
+check("[0861] PIN_RATE считает попытки: started без итога тоже в счёт → окно Touch ID", len(ASKED) == 1, ASKED)
+put("apps/x/package.json", "{}\n")
+rid, _ = deploy_from("dir-a", code=1)
+check("[0861] сменился манифест зависимостей во вложенной папке → окно Touch ID", len(ASKED) == 1, ASKED)
+bump("c")
+rid, out = deploy_from("dir-z", code=1)
+check("[0861] окно не направления этой папки → разовый палец, без обещания закрепления, строки pin нет",
+      len(ASKED) == 1 and "один раз" in out and "закрепит" not in out and
+      all(e.get("window") != "dir-z" for e in pin_lines()), out)
+rid, out = deploy_from(None, code=1)
+check("[0861] ваша сессия (вне окна) → разовый палец, без закрепления", len(ASKED) == 1 and "один раз" in out, out)
+commit_push("deploy.sh", 'echo deployed > .deployed-marker\necho v2\n', "deploy v2")
+n_lines = len(pin_lines())
+rid, out = deploy_from("dir-a", code=1)
+check("[0861] deploy.sh сменился → окно Touch ID с новым закреплением; отказ в окне — строки pin нет (не при заявке)",
+      len(ASKED) == 1 and "закрепит" in out and len(pin_lines()) == n_lines, (out, pin_lines()[n_lines:]))
+commit_push("deploy.sh", 'echo deployed > .deployed-marker\nsh "$PWD/tool0861.sh"\n', "deploy v3")
+n_lines = len(pin_lines())
+rid, out = deploy_from("dir-a")
+check("[0861] deploy.sh с $ в пути → разовый палец с причиной, без обещания и без строки pin",
+      len(ASKED) == 1 and "Закрепления нет: deploy.sh: $ в пути" in out and "закрепит" not in out and
+      os.path.exists(marker) and len(pin_lines()) == n_lines, (out, pin_lines()[n_lines:]))
+bump("g")
+rid, _ = deploy_from("dir-a", code=1)
+check("[0861] без закрепления каждая выкладка — с пальцем", len(ASKED) == 1, ASKED)
+with env(CLAUDECODE="1"):
+    rc, _, er = quiet(H.main, ["unpin", "t/repo"])
+check("[0861] unpin из окна Claude Code → код 2, owner-log не тронут", rc == 2 and er.strip() and
+      pin_lines()[-1]["op"] == "pin", er)
+for bad in ([], ["t"], ["t/repo", "x"], ["../x"]):
+    with env(CLAUDECODE=None, CLAUDE_CODE_ENTRYPOINT=None):
+        rc, _, er = quiet(H.main, ["unpin", *bad])
+    check(f"[0861] unpin {bad} → код 2", rc == 2 and er.strip(), (rc, er))
+with env(CLAUDECODE=None, CLAUDE_CODE_ENTRYPOINT=None):
+    rc, out, _ = quiet(H.main, ["unpin", "T/Repo"])
+check("[0861] unpin в терминале владельца → код 0, строка unpin", rc == 0 and pin_lines()[-1] == {
+    "op": "unpin", "repo": "t/repo", "time": pin_lines()[-1].get("time")}, pin_lines()[-1])
+os.unlink(os.path.join(STATE, "domains.json"))
+P.alert = _real_alert
+reset()
+
+# [0861] deploy_exec: что исполняет выкладка (проверка безопасности) — каждая ветка разбора
+DX = H.exec_mod()
+
+
+def dx(files, script="echo ok\n"):
+    """files: путь → текст (обычный файл), ("x", текст) — исполняемый, ("l", цель) — ссылка. → (sha | None, причина)."""
+    store, rows = {}, []
+    for path, v in files.items():
+        kind, body = v if isinstance(v, tuple) else ("f", v)
+        mode = {"f": "100644", "x": "100755", "l": "120000"}[kind]
+        obj = hashlib.sha1(f"{mode}{body}".encode()).hexdigest()
+        store[obj] = body.encode()
+        rows.append(f"{mode} blob {obj}\t{path}\0")
+    return DX.digest("".join(rows).encode(), script.encode(), lambda o: store[o])
+
+
+def counts(base, path, v2, script="echo ok\n"):
+    """Смена path меняет хеш (файл в ключе), и оба хеша есть (закрепление даётся)."""
+    a, b = dx(base, script), dx(dict(base, **{path: v2}), script)
+    return bool(a[0] and b[0] and a[0] != b[0])
+
+
+SRC = {"src/a.ts": "x", "deploy.sh": "echo"}
+check("[0861] deploy_exec: исходник сайта не в ключе — граница, его держит шлюз слияния",
+      dx(SRC, "pnpm build\n")[0] and dx(SRC, "pnpm build\n")[0] == dx(dict(SRC, **{"src/a.ts": "y"}), "pnpm build\n")[0])
+for nm in ("Makefile", "justfile", "Taskfile.yml", "build.sh", "Dockerfile", "vite.config.ts", "next.config.mjs",
+           "astro.config.mjs", "pnpm-lock.yaml", ".npmrc", "yarn.lock"):
+    for where in (nm, f"apps/web/{nm}"):
+        check(f"[0861] deploy_exec: {where} в ключе", counts(dict(SRC, **{where: "v1"}), where, "v2"))
+for where in ("package.json", "apps/web/package.json"):
+    check(f"[0861] deploy_exec: {where} в ключе", counts(dict(SRC, **{where: "{}"}), where, '{"a": 1}'))
+for bad, why in (('rsync -a "$OUT/dist" host:\n', "$ в пути"), ("source ./env.sh\n", "source"),
+                 (". ./env.sh\n", "source"), ("make && . ./env.sh\n", "source"), ("eval make\n", "source"),
+                 ("x=$(cat f)\n", "подстановка"), ("x=`cat f`\n", "подстановка"), ('sh -c "make"\n', "sh -c"),
+                 ("bash -ec make\n", "sh -c"), ("node -e 'require(1)'\n", "-e"), ("python3 -c pass\n", "-e"),
+                 ("$RUN build\n", "$ в начале"), ('cd x; "$TOOL"\n', "$ в начале"), ("${A}/run\n", "$")):
+    r = dx(SRC, bad)
+    check(f"[0861] deploy_exec: deploy.sh {bad.strip()!r} → без закрепления ({why})",
+          r[0] is None and r[1].startswith("deploy.sh") and why in r[1], r)
+check("[0861] deploy_exec: -r и -c на другой строке, чем node и sh, — закрепление даётся",
+      dx(SRC, "node build.js\nrsync -r x host:\nsh ./a.sh\nssh -c aes host true\n")[0])
+check("[0861] deploy_exec: sh и -c на разных строках — закрепление даётся", dx(SRC, "bash -x\n-c\n")[0])
+OPS = dict(SRC, **{"ops/notes.md": "v1", "ops/run.sh": "v1", "ops/tool": ("x", "v1")})
+check("[0861] deploy_exec: в названной папке любой файл в ключе", counts(OPS, "ops/notes.md", "v2", "ls ops/\n"))
+T = dict(SRC, **{"a.sh": "node lib/b.js\n", "lib/b.js": "require('./c.js')\n", "lib/c.js": "x\n"})
+check("[0861] deploy_exec: файл, который зовёт названный, — в ключе (транзитивно)",
+      counts(T, "lib/b.js", "v2", "sh a.sh\n") and counts(T, "lib/c.js", "y\n", "sh a.sh\n"))
+check("[0861] deploy_exec: три звена от deploy.sh — закрепление даётся", dx(T, "sh a.sh\n")[0])
+r = dx(dict(T, **{"lib/c.js": "require('./d.js')\n", "lib/d.js": "x\n"}), "sh a.sh\n")
+check("[0861] deploy_exec: четвёртое звено → без закрепления (предел глубины)", r[0] is None and "глубже 3" in r[1], r)
+check("[0861] deploy_exec: файлы зовут друг друга — посещённый не разбирается снова, закрепление даётся",
+      dx(dict(SRC, **{"a.sh": "sh b.sh\n", "b.sh": "sh a.sh\n"}), "sh a.sh\n")[0])
+for body, why in (("source ./env\n", "source"), ("x=$(id)\n", "подстановка"), ("sh ../../x.sh\n", "вне дерева")):
+    r = dx(dict(SRC, **{"a/a.sh": body}), "sh a/a.sh\n")
+    check(f"[0861] deploy_exec: названный файл {body.strip()!r} → без закрепления", r[0] is None and why in r[1], r)
+r = dx(dict(SRC, **{"a/a.sh": "sh ../tools/y.sh\n", "tools/y.sh": "v1"}), "sh a/a.sh\n")
+check("[0861] deploy_exec: путь с «..» в названном файле — от его папки",
+      counts(dict(SRC, **{"a/a.sh": "sh ../tools/y.sh\n", "tools/y.sh": "v1"}), "tools/y.sh", "v2", "sh a/a.sh\n"), r)
+for body in ("\x00\x01bin", "\udcff"):
+    try:
+        files = dict(SRC, **{"bin/tool": ("x", body)})
+        r = dx(files, "bin/tool\n")
+    except UnicodeEncodeError:   # \udcff не закодировать в тесте — байты не UTF-8 даёт blob ниже
+        r = DX.digest(b"100755 blob " + b"f" * 40 + b"\tbin/tool\0", b"bin/tool\n", lambda o: b"\xff\xfe")
+    check(f"[0861] deploy_exec: названный файл не текст ({body!r}) → без закрепления",
+          r[0] is None and "не текст" in r[1], r)
+r = DX.digest(b"160000 commit " + b"e" * 40 + b"\tvendor/sub\0", b"ls vendor/\n", lambda o: b"")
+check("[0861] deploy_exec: названный подмодуль → без закрепления", r[0] is None and "не обычный" in r[1], r)
+check("[0861] deploy_exec: цель ссылки разбирается — что она зовёт, в ключе",
+      counts(dict(SRC, **{"run": ("l", "real.sh"), "real.sh": "sh x.sh\n", "x.sh": "v1"}), "x.sh", "v2", "./run\n"))
+check("[0861] deploy_exec: файл скрипта установки разбирается транзитивно",
+      counts(dict(SRC, **{"package.json": json.dumps({"scripts": {"postinstall": "node s.js"}}),
+                          "s.js": "require('./t.js')\n", "t.js": "v1"}), "t.js", "v2"))
+r = dx(dict(SRC, **{"package.json": json.dumps({"scripts": {"postinstall": "node s.js"}}), "s.js": "eval x\n"}))
+check("[0861] deploy_exec: файл скрипта установки непрозрачен → без закрепления", r[0] is None and "s.js" in r[1], r)
+r = DX.digest(b"100644 blob " + b"a" * 40 + b"\ta.sh\0", b"sh a.sh\n", lambda o: (_ for _ in ()).throw(OSError("git")))
+check("[0861] deploy_exec: объект не прочитать → без закрепления, не исключение", r[0] is None and "git" in r[1], r)
+check("[0861] deploy_exec: в названной папке *.sh и исполняемый — в ключе",
+      counts(OPS, "ops/run.sh", "v2", "ls ops/\n") and counts(OPS, "ops/tool", ("x", "v2"), "ls ops/\n"))
+check("[0861] deploy_exec: «cd ../..» — не путь, закрепление даётся", dx(SRC, "cd apps/x && cd ../..\n")[0])
+check("[0861] deploy_exec: путь с «..» от папки пакета → файл в ключе",
+      counts(dict(SRC, **{"apps/x/package.json": json.dumps({"scripts": {"postinstall": "node ../../tools/p.js"}}),
+                          "tools/p.js": "v1"}), "tools/p.js", "v2"))
+for where, files, script in (("deploy.sh", SRC, "sh ../other/x.sh\n"),
+                             ("package.json", dict(SRC, **{"apps/package.json": json.dumps(
+                                 {"scripts": {"prepare": "node ../../x.js"}})}), "echo\n")):
+    r = dx(files, script)
+    check(f"[0861] deploy_exec: {where} называет путь наружу дерева → без закрепления",
+          r[0] is None and "вне дерева" in r[1], r)
+check("[0861] deploy_exec: «.» и source как аргумент, $ без пути — закрепление даётся",
+      dx(SRC, "rsync -a . host:x\necho source\necho $HOME\n")[0], dx(SRC, "rsync -a . host:x\necho source\n"))
+L = dict(SRC, **{"bin/run": ("l", "../tools/real.sh"), "tools/real.sh": "v1"})
+check("[0861] deploy_exec: ссылка внутри дерева → цель в ключе", counts(L, "tools/real.sh", "v2", "bin/run\n"))
+check("[0861] deploy_exec: ссылка в названной папке → цель в ключе", counts(L, "tools/real.sh", "v2", "ls bin/\n"))
+check("[0861] deploy_exec: ссылка на папку → её файлы в ключе",
+      counts(dict(SRC, **{"ops": ("l", "real"), "real/x.txt": "v1"}), "real/x.txt", "v2", "cat ops\n"))
+for target, why in (("../../etc/passwd", "вне дерева"), ("/etc/passwd", "абсолютный"), ("nothere.sh", "нет в коммите"),
+                    (".", "петля")):
+    r = dx(dict(SRC, **{"bin/run": ("l", target)}), "bin/run\n")
+    check(f"[0861] deploy_exec: ссылка → {target} — без закрепления ({why})", r[0] is None and why in r[1], r)
+r = dx(dict(SRC, **{"a": ("l", "b"), "b": ("l", "a")}), "a\n")
+check("[0861] deploy_exec: петля ссылок → без закрепления", r[0] is None and "петля" in r[1], r)
+r = dx(dict(SRC, **{"Makefile": ("l", "../x")}))
+check("[0861] deploy_exec: манифест ссылкой наружу → без закрепления, даже если deploy.sh его не называет",
+      r[0] is None, r)
+for name in ("package.json", ".yarnrc.yml", ".yarnrc"):
+    r = dx(dict(SRC, **{name: ("l", "other.json"), "other.json": "{}"}))
+    check(f"[0861] deploy_exec: {name} ссылкой → без закрепления (не разобрать)",
+          r[0] is None and "не обычный" in r[1], r)
+for path in (".yarn/releases/yarn-4.cjs", ".yarn/plugins/@yarn/plugin-x.cjs", "apps/a/.yarn/plugins/p.cjs"):
+    check(f"[0861] deploy_exec: {path} в ключе", counts(dict(SRC, **{path: "v1"}), path, "v2"))
+check("[0861] deploy_exec: .yarn/cache — не в ключе (не исполняется при установке)",
+      dx(dict(SRC, **{".yarn/cache/a.zip": "v1"}))[0] == dx(dict(SRC, **{".yarn/cache/a.zip": "v2"}))[0])
+Y = dict(SRC, **{".yarnrc.yml": "yarnPath: tools/yarn.cjs\nplugins:\n  - path: tools/plug.cjs\n    spec: x\n",
+                 "tools/yarn.cjs": "v1", "tools/plug.cjs": "v1"})
+check("[0861] deploy_exec: цель yarnPath из .yarnrc.yml в ключе", counts(Y, "tools/yarn.cjs", "v2"))
+check("[0861] deploy_exec: цель plugins[].path в ключе", counts(Y, "tools/plug.cjs", "v2"))
+check("[0861] deploy_exec: цель yarnPath вложенного .yarnrc.yml — от его папки",
+      counts(dict(SRC, **{"w/.yarnrc.yml": "yarnPath: y.cjs\n", "w/y.cjs": "v1", "y.cjs": "v1"}), "w/y.cjs", "v2"))
+check("[0861] deploy_exec: цель yarn-path из .yarnrc в ключе",
+      counts(dict(SRC, **{".yarnrc": "yarn-path \"tools/y.js\"\n", "tools/y.js": "v1"}), "tools/y.js", "v2"))
+for val, why in (("$HOME/yarn.cjs", "не внутри"), ("/opt/yarn.cjs", "не внутри"), ("~/yarn.cjs", "не внутри"),
+                 ("../yarn.cjs", "вне дерева"), ("tools/none.cjs", "нет в коммите")):
+    r = dx(dict(SRC, **{".yarnrc.yml": f"yarnPath: '{val}'\n"}))
+    check(f"[0861] deploy_exec: yarnPath {val} → без закрепления ({why})", r[0] is None and why in r[1], r)
+    r = dx(dict(SRC, **{".yarnrc.yml": f"plugins:\n  - path: {val}\n"}))
+    check(f"[0861] deploy_exec: plugins path {val} → без закрепления ({why})", r[0] is None and why in r[1], r)
+    r = dx(dict(SRC, **{".yarnrc": f"yarn-path {val}\n"}))
+    check(f"[0861] deploy_exec: yarn-path {val} → без закрепления ({why})", r[0] is None and why in r[1], r)
+PK = dict(SRC, **{"package.json": json.dumps({"scripts": {"postinstall": "node scripts/setup.js",
+                                                          "prepare": "sh ./hooks/prep.sh"}}),
+                  "scripts/setup.js": "v1", "hooks/prep.sh": "v1",
+                  "apps/x/package.json": json.dumps({"scripts": {"install": "node lib/i.js"}}),
+                  "apps/x/lib/i.js": "v1", "lib/i.js": "v1"})
+for hook_file in ("scripts/setup.js", "hooks/prep.sh", "apps/x/lib/i.js"):
+    check(f"[0861] deploy_exec: файл скрипта установки {hook_file} в ключе", counts(PK, hook_file, "v2"))
+for hook in ("preinstall", "install", "postinstall", "prepare"):
+    check(f"[0861] deploy_exec: scripts.{hook} называет файл → он в ключе",
+          counts(dict(SRC, **{"package.json": json.dumps({"scripts": {hook: "node t/h.js"}}), "t/h.js": "v1"}),
+                 "t/h.js", "v2"))
+    for cmd, why in (("node -e 'x'", "-e"), ("sh -c make", "sh -c"), ("$(npm bin)/x", "подстановка"),
+                     ("node $DIR/x.js", "$ в пути"), (". ./env", "source"), ("eval x", "source")):
+        r = dx(dict(SRC, **{"p/package.json": json.dumps({"scripts": {hook: cmd}})}))
+        check(f"[0861] deploy_exec: scripts.{hook} {cmd!r} → без закрепления",
+              r[0] is None and f"scripts.{hook}" in r[1] and why in r[1], r)
+for body, why in (("{nope", "не JSON"), (json.dumps({"scripts": {"postinstall": ["x"]}}), "не строка")):
+    r = dx(dict(SRC, **{"package.json": body}))
+    check(f"[0861] deploy_exec: package.json {why} → без закрепления", r[0] is None and why in r[1], r)
+check("[0861] deploy_exec: build со $ — не скрипт установки, закрепление даётся",
+      dx(dict(SRC, **{"package.json": json.dumps({"scripts": {"build": "node $X/y.js"}})}))[0])
 
 # [T5] node_modules/.bin и файл со skip-worktree в основной копии на выкладку не влияют; ключи — из STATE/outside/env
 NM_EVIL, SKIP_EVIL = os.path.join(_ROOT, "nm-ran"), os.path.join(_ROOT, "skip-ran")
