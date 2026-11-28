@@ -341,7 +341,8 @@ res = act("submit", "#send", SITE + "/items/new")
 check("[M3] поручение только на click — submit отказ, нажатия нет", res["state"] == "refused" and "поручения" in res["why"]
       and not D.cmds(), res)
 res = act("type", "#title", SITE + "/items/new", text="x")
-check("[M3] поручение только на click — type отказ", res["state"] == "refused" and not D.cmds(), res)
+check("[M3][metis-1447] поручение только на click — ввод в обычное поле всё равно без поручения (поручения на ввод нет)",
+      res["state"] == "done" and "без поручения" in res["text"], res)
 reset_mandates()
 give(site="example.com")
 D.page("https://example.com/f", {"#send": dict(ORD, form={"action": "https://example.com/f", "label": ""})})
@@ -969,8 +970,8 @@ for sel, what in (("#apply", "POST «Apply» с полями ФИО и address")
     check(f"[S3][charon-relax] {what} — не поиск: отказ без поручения, нажатия и окна нет",
           res["state"] == "refused" and "поручения" in res["why"] and not D.clicked() and not touches(), res)
 res = act("click", "#news", SRCH)
-check("[S3][charon-relax] флажок «Получать рассылку» вне формы — по поручению: отказ, нажатия нет",
-      res["state"] == "refused" and "поручения" in res["why"] and not D.clicked(), res)
+check("[S3][metis-1447] флажок «Получать рассылку» вне формы — нажат без поручения (обратимое нажатие)",
+      res["state"] == "done" and "без поручения" in res["text"] and len(D.clicked()) == 1, res)
 res = act("submit", "#sfind", SRCH)
 check("[S3] POST с полем type=search и кнопкой «Найти» — поиск без поручения",
       res["state"] == "done" and "поле поиска" in res["text"] and not touches(), res)
@@ -981,10 +982,23 @@ res = act("click", "#pg2", SRCH)
 check("[S4] листание ссылкой «2» — без поручения", res["state"] == "done" and "листание" in res["text"], res)
 res = act("click", "#card", SRCH)
 check("[S4] ссылка того же сайта — без поручения", res["state"] == "done" and "ссылка" in res["text"], res)
-for sel, what in (("#lsend", "ссылка «Отправить» в POST-форме с textarea"), ("#lnext", "ссылка «Далее» в POST-форме"),
+res = act("click", "#lnext", SRCH)
+check("[S4][metis-1447] ссылка «Далее» в POST-форме — листание без поручения (ссылка уводит на другую страницу)",
+      res["state"] == "done" and "листание" in res["text"] and len(D.clicked()) == 1, res)
+for sel, what in (("#lsend", "ссылка «Отправить» в POST-форме с textarea"),
                   ("#lresp", "ссылка «Откликнуться»"), ("#lout", "ссылка «Выйти»"), ("#lrep", "ссылка «Пожаловаться»")):
     res = act("click", sel, SRCH)
     check(f"[S4][argus-439-2] {what} без поручения — отказ, без нажатия",
+          res["state"] == "refused" and "поручения" in res["why"] and not D.clicked(), (sel, res))
+# metis-1447: надпись действия держит поручение на любом нажатии, не только на ссылке (кнопка вне формы с обработчиком)
+D.page(SITE + "/msg", {"#bsend": dict(facts(node("button", label="Отправить сообщение", onclick=True)), x=63.5),
+                       "#bresp": dict(facts(node("div", role="button", label="Откликнуться", onclick=True)), x=64.5),
+                       "#bsub": dict(facts(node("span", label="Подробнее", attrs="data-action=send", onclick=True)),
+                                     x=65.5)})
+for sel, what in (("#bsend", "кнопка «Отправить сообщение» вне формы"), ("#bresp", "div role=button «Откликнуться»"),
+                  ("#bsub", "элемент с действием send в атрибутах")):
+    res = act("click", sel, SITE + "/msg")
+    check(f"[S6][metis-1447] {what} — по поручению, без нажатия",
           res["state"] == "refused" and "поручения" in res["why"] and not D.clicked(), (sel, res))
 # argus-438-3: белый список ссылок (nav_link) — без поручения только переход на другую страницу того же сайта
 SPA = SITE + "/spa"
@@ -1057,7 +1071,7 @@ check("[Q2][metis-1120] после «да» на карточку отправк
       res["state"] == "done" and "«да» владельца" in res["text"] and len(D.clicked()) == 1 and not touches()
 , res)
 reset_mandates()
-res = act("click", "#news", SRCH, why="подписаться на рассылку")
+res = act("click", "#lpub", SPA, why="подписаться на рассылку")
 got = re.search(r"отправлен вопрос \[([^\]]+)\]", res.get("why", ""))
 want = B.mandate_question(TASK, "avito.ru", ["click"], "подписаться на рассылку")
 check("[Q2][metis-1120] click без поручения — отказ и карточка владельцу с [id] на вопрос поручения",
@@ -1065,7 +1079,7 @@ check("[Q2][metis-1120] click без поручения — отказ и кар
       .get("question") == want and not D.clicked(), res)
 answer(P.now() + 1, want)
 at(P.now() + 2)
-res = act("click", "#news", SRCH, why="подписаться на рассылку")
+res = act("click", "#lpub", SPA, why="подписаться на рассылку")
 check("[Q2][metis-1120] после «да» на карточку — та же команда нажала, без ручного allow (поручение по «да»)",
       res["state"] == "done" and len(D.clicked()) == 1 and any("avito.ru__click" in m for m in mandates()), res)
 clear_touch()
@@ -1188,8 +1202,48 @@ D.page(KCARD, {
                                                 node("body")]), elabel="тут", x=81.5)})
 res = act("type", "#num", KAD, text="А28-9941/2024")
 check("[S6][metis-1120] КАД: ввод номера дела в поле вне формы — без поручения и allow",
-      res["state"] == "done" and "поле вне формы" in res["text"] and any(
+      res["state"] == "done" and "без поручения" in res["text"] and any(
           c["method"] == "Input.insertText" for c in D.cmds()) and not mandates(), res)
+# metis-1447: общее правило — ввод в любое поле вне формы на читаемом сайте без списков сайтов; секретные поля — как раньше
+KADFREE = "https://example-reads.ru/cases"
+LOGINF = {"action": KADFREE + "/Account/Login", "label": "", "method": "post"}
+D.page(KADFREE, {
+    "#sug-cases": dict(facts(node("textarea", "", attrs="sug-cases"), fields=[field("", "", type_="", tag="textarea")]),
+                       x=60.5),
+    "#q": dict(facts(node("input", "search", attrs="q"), fields=[field("q", "", type_="search")]), x=61.5),
+    "#flt": dict(facts(node("input", "text", attrs="flt-name"), fields=[field("flt-name", "")]), x=62.5),
+    "#pw": dict(facts(node("input", "password", attrs="pw"), fields=[field("pw", "", type_="password")]), x=63.5),
+    "#card": dict(facts(node("input", "text", attrs="cardnumber"), fields=[field("cardnumber", "")]), x=64.5),
+    "#mail": dict(facts(node("input", "text", attrs="subscribe-mail email"), fields=[field("email", "")]), x=65.5),
+    "#mail-t": dict(facts(node("input", "email", attrs="x"), fields=[field("x", "", type_="email")]), x=66.5),
+    "#tel": dict(facts(node("input", "text", attrs="phone"), fields=[field("phone", "")]), x=67.5),
+    "#code": dict(facts(node("input", "text", attrs="cnf", label="Код"), fields=[field("cnf", "")]), x=68.5),
+    "#tel-ru": dict(facts(node("input", "text", attrs="f1", label="Телефон"), fields=[field("f1", "")]), x=71.5),
+    "#mail-s": dict(dict(facts(node("input", "email", attrs="x"), fields=[field("x", "", type_="email")]), x=70.5),
+                    srch=True),
+    "#imp": dict(facts(node("input", "text", attrs="login"),
+                       fields=[field("login", ""), field("pass", "", type_="password", label="Пароль")],
+                       form=LOGINF, buttons=["Войти"]), x=69.5)})
+for sel in ("#sug-cases", "#q", "#flt"):
+    D.calls.clear()
+    reset_mandates()
+    res = act("type", sel, KADFREE, text="А28-9941/2024")
+    check(f"[S6][metis-1447] ввод в {sel} вне формы на сайте чтения — без вопроса, поручения и allow",
+          res["state"] == "done" and "без поручения" in res["text"] and any(
+              c["method"] == "Input.insertText" for c in D.cmds()) and not mandates() and not touches(), res)
+for sel, what in (("#pw", "пароль"), ("#card", "карта"), ("#mail", "почта"), ("#mail-t", "type=email"),
+                  ("#tel", "телефон"), ("#code", "код"), ("#mail-s", "email в role=search"),
+                  ("#tel-ru", "подпись «Телефон»")):
+    D.calls.clear()
+    reset_mandates()
+    res = act("type", sel, KADFREE, text="x")
+    check(f"[S6][metis-1447] ввод в поле «{what}» — по-прежнему без ввода: отказ или вопрос поручения",
+          res["state"] in ("refused", "blocked", "asked") and not any(c["method"] == "Input.insertText" for c in D.cmds())
+          and "без поручения" not in str(res), res)
+res = act("type", "#imp", KADFREE, text="me")
+check("[S6][F2][metis-1447] ввод в поле важной формы (вход) — отказ «важная форма», ввода нет",
+      res["state"] == "refused" and "важная форма" in res["why"]
+      and not any(c["method"] == "Input.insertText" for c in D.cmds()), res)
 res = act("submit", "#find", KAD)
 check("[S6][metis-1120] КАД: «Найти» вне формы (пустая textarea участника) — поиск без поручения, allow и Touch ID",
       res["state"] == "done" and "кнопка поиска" in res["text"] and len(D.clicked()) == 1 and not touches()

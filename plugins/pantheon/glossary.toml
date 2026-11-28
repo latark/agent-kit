@@ -120,27 +120,7 @@ file = "README.md"
 text = "кнопка отказа «Отказать»"
 reason = "надпись кнопки отказа в системном окне Touch ID (lib/touchid.swift)"
 
-[[allow]]
-file = "roles/charon.tmpl"
-text = "(кнопка отправки формы)"
-reason = "элемент веб-формы, на который действует submit Харона"
-
-[[allow]]
-file = "roles/charon.tmpl"
-text = "(кнопка удаления)"
-reason = "элемент веб-страницы, на который действует delete Харона"
-
 # metis-1268: Харон различает элементы веб-страницы — кнопку поиска, кнопку формы, раскрытие блока
-[[allow]]
-file = "roles/charon.tmpl"
-text = "Кнопка с надписью «Найти»"
-reason = "элемент веб-страницы: поиск кнопкой сайта без поручения (metis-1268)"
-
-[[allow]]
-file = "roles/charon.tmpl"
-text = "кнопка с формой-владельцем"
-reason = "элемент веб-формы, который click не раскрывает (metis-1268)"
-
 [[allow]]
 file = "roles/charon.tmpl"
 text = "`div`, кнопка, вкладка"
