@@ -588,7 +588,21 @@ check("[E10] eval не true/false — сбой, а не догадка", got and
 os.remove(READS)
 
 res = run(req("read", url=AVITO, t=P.now() - 400))
-check("заявка старше 5 мин — сбой", res["state"] == "failed" and "старше" in res["why"], res)
+check("[metis-1447] чтение старше 5 мин, но моложе 15 — выполнено (тик под нагрузкой не успел)",
+      res["state"] == "done", res)
+res = run(req("read", url=AVITO, t=P.now() - 1000))
+check("заявка на чтение старше 15 мин — сбой", res["state"] == "failed" and "старше 15" in res["why"], res)
+res = run(req("click", selector="#x", task="metis-0999", t=P.now() - 400))
+check("[metis-1447] нажатие старше 5 мин — сбой «старше 5 мин»: действие, опоздавшее к роли, не выполняется",
+      res["state"] == "failed" and "старше 5 мин" in res["why"], res)
+import inspect  # noqa: E402
+_tick_src = inspect.getsource(P.tick)
+check("[metis-1447] тик зовёт проход браузера первым делом, до задач и слияний (не в конце тика)",
+      "browser_kick_safe()" in _tick_src and "browser_mod()" not in _tick_src
+      and _tick_src.index("browser_kick_safe()") < _tick_src.index("load_schedule()")
+      and _tick_src.index("browser_kick_safe()") < _tick_src.index("merge_kick()"), _tick_src[:300])
+check("[metis-1447] проход живёт 10 мин без заявок (IDLE) и ждёт итога по умолчанию 240 с",
+      B.IDLE == 600 and B.WAIT_DEFAULT == 240, (B.IDLE, B.WAIT_DEFAULT))
 
 # --- запуск демона; O1: его вывод рядом с паролем ---------------------------------------------------------------------
 spawned = []
