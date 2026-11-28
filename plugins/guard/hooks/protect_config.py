@@ -759,7 +759,8 @@ def check_protect_config(event, tool, tool_input):
 # STATE/guard-agents/<session_id>: ctime ставит ядро, ни touch, ни cp -p, ни git его назад не вернут. Метки нет —
 # первая проверка сессии, окно AFTER_FIRST с. Пути защит (protected: ~/.claude/agents — собранные роли) не судятся:
 # их держит проверка до хода. Находка — решение block с причиной агенту (команда уже выполнена) и строка в
-# logs/guard-agents.log. Это защита от ошибки, а не от намеренного обхода (README guard).
+# logs/guard-agents.log. Файл, байт в байт равный тому же пути в слитой ветке origin (_as_merged, metis-1444), —
+# не правка: так приходят роли из git в новую worktree. Это защита от ошибки, а не от намеренного обхода (README guard).
 AFTER_FIRST = 600  # с: окно первой проверки сессии, когда метки ещё нет
 AFTER_LIMIT = 2000  # файлов за одну проверку; дальше не судятся
 AFTER_SID = re.compile(r"[0-9A-Za-z][0-9A-Za-z_-]{7,127}")
@@ -805,6 +806,44 @@ def _changed_agents(folders, since):
                     yield p
 
 
+MERGED_REFS = ("refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master")
+
+
+def _as_merged(p):
+    """metis-1444: файл роли — обычный файл в git, и его байты равны тому же пути в слитой ветке origin (первая
+    из MERGED_REFS, что есть). Так файл, который git checkout только что выписал в новую worktree, — не правка.
+    Сверка — не с HEAD: коммит в той же команде и checkout ветки с непроверенной ролью дают совпадение с HEAD.
+    Байты сравниваются здесь (git cat-file blob), а не hash-object: тот запускает фильтры .gitattributes. Любой
+    сбой git, ссылка, нет origin — False (файл судится как прежде)."""
+    import subprocess
+    if os.path.islink(p) or not os.path.isfile(p):
+        return False
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    d = os.path.dirname(os.path.realpath(p))
+
+    def git(*args):
+        return subprocess.run(["git", "-C", d, "-c", "core.fsmonitor=false", *args], capture_output=True,
+                              env=env, timeout=5, stdin=subprocess.DEVNULL)
+    try:
+        top = git("rev-parse", "--show-toplevel")
+        if top.returncode:
+            return False
+        rel = os.path.relpath(os.path.realpath(p), os.path.realpath(top.stdout.decode().strip()))
+        if rel.startswith(".."):
+            return False
+        for ref in MERGED_REFS:
+            if git("rev-parse", "--verify", "-q", ref).returncode == 0:
+                blob = git("cat-file", "blob", f"{ref}:{rel}")
+                if blob.returncode:
+                    return False
+                with open(p, "rb") as fh:
+                    return fh.read() == blob.stdout
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        return False
+    return False
+
+
 def agents_after(event):
     """PostToolUse Bash: (путь, причина) первого изменённого файла роли проекта, текст которого _text_risk не
     пропускает; иначе None. Без находки метка сессии сдвигается на начало этой проверки, с находкой — нет."""
@@ -827,7 +866,7 @@ def agents_after(event):
     for p in _changed_agents(own, since):
         text = _read_text(p)
         why = "текст не прочесть" if text is None else _text_risk(text, {"agents"}, p)
-        if why:
+        if why and not _as_merged(p):
             found = (p, why)
             break
     # находка метку не двигает: пока файл не исправлен, каждая следующая команда Bash снова получает отказ
