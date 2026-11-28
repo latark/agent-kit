@@ -80,6 +80,11 @@ allowLocalBinding не открываем (отказ 15.10). Поэтому о�
   submit, delete; фокус — только с --focus, выключается после действия); /events, /console и /close — нет. --focus у
   open и чтения по адресу — поле focus в /open. net — performance.getEntriesByType('resource') своей вкладки: адрес,
   код, размер; cookie и заголовков там нет, значения секретных параметров адреса (token, key, sig, session…) — ***.
+- Нажатие и ввод без поручения (metis-1447, решение владельца 29.11 [charon-simplify] «сам решает, кроме необратимого»):
+  click — флажок, переключатель, label, ссылка на другую страницу того же сайта (nav_link, и в форме), раскрытие
+  блока; type — любое текстовое поле (input, textarea, в форме и вне её). По поручению остаются поле пароля, почты,
+  телефона, адреса, кода (type_secret), ссылка с действием в надписи (LINK_ACT_WORDS), ссылка на «#» или ту же
+  страницу, отправка и удаление (с согласием); оплата и важная форма — отказ (classify). Общее правило, без списков сайтов.
 - Поиск, фильтр и листание (metis-1120) — без поручения и согласия на читаемом сайте (free_reason): форма с полями
   только однострочными (без email и tel), флажками, датами и списками и GET, или role=search, или поле type=search с
   кнопкой «найти/поиск/find/search», или кнопка поиска (SEARCH_BUTTON: надпись целиком «Найти», «Поиск лотов») — с
@@ -1678,6 +1683,16 @@ def nav_link(link, here):
                 and _path_query(href) != _path_query(here))
 
 
+def type_secret(el, facts):
+    """Поле, куда ввод не поиск (metis-1447): пароль, почта, телефон, код подтверждения. Смотрим тип и слова в имени,
+    подписи, id и классе поля. Карту, пароль-по-имени и важную форму classify отсёк раньше (поля страницы или формы)."""
+    name = f"{el.get('attrs') or ''} {el.get('label') or ''} {facts.get('elabel') or ''}"
+    if (el.get("type") in ("password", "email", "tel", "file") or PERSONAL_NAME.search(name)
+            or CONTACT_FIELD.search(name) or CODE_FIELD.search(name)):
+        return True
+    return False
+
+
 def free_reason(facts, op, cls):
     """Действие без поручения на читаемом сайте (metis-1120, [charon-relax]) → причина или None: нажатие ссылки, которая
     уводит на другую страницу того же сайта (nav_link — белый список; надпись листания — «листание»; отклик, отправка,
@@ -1689,25 +1704,28 @@ def free_reason(facts, op, cls):
         return None
     form = facts.get("form") if isinstance(facts.get("form"), dict) else None
     _, btn = target_of(facts)
-    if op == "click" and btn.get("tag") == "a":
-        label = " ".join(str(btn.get("label") or "").split())
-        if LINK_ACT_WORDS.search(label) or not nav_link(btn, facts.get("url")):
-            return None
-        if form is None:
+    if op == "click":
+        # metis-1447 [charon-simplify]: нажатие, не ведущее к необратимому, — без поручения. Необратимое — другие виды
+        # (classify: оплата, вход, удаление) и надписи действия (LINK_ACT_WORDS: отклик, отправка, выход, жалоба);
+        # кнопки отправки и обработчики click_kind отсекает дальше («это submit»)
+        if btn.get("tag") == "a":
+            label = " ".join(str(btn.get("label") or "").split())
+            if LINK_ACT_WORDS.search(label) or not nav_link(btn, facts.get("url")):
+                return None       # якорь и своя страница — обработчик мог быть повешен снаружи: по поручению
             return "листание" if PAGE_WORDS.fullmatch(label) else "ссылка"
-        return "листание" if PAGE_WORDS.fullmatch(label) and free_form(facts) else None
-    if op == "click" and form is None and expand_click(facts):
-        return "раскрытие блока"
-    if op == "type" and form is None:
+        if form is None and expand_click(facts):
+            return "раскрытие блока"
+        return "нажатие"
+    if op == "type":
+        # metis-1447: ввод текста в любое поле на любом сайте — поиск, фильтр, заметка: ввод ничего не отправляет,
+        # отправка — submit с согласием. Не свободно (type_secret): пароль, почта, телефон, код; оплату и важную форму
+        # classify отсёк раньше.
         el = facts.get("el") or {}
+        if type_secret(el, facts):
+            return None
         if el.get("type") == "search" or facts.get("srch") is True:
             return "поле поиска"
-        # metis-1268: однострочное поле вне формы (номер дела на КАД) — ввод ничего не отправляет; отправка — своя
-        # проверка; textarea и поле адреса, почты, телефона — по поручению
-        if (el.get("tag") == "input" and (el.get("type") or "") in ("", "text", "number")
-                and not PERSONAL_NAME.search(str(el.get("attrs") or ""))):
-            return "поле вне формы"
-        return None
+        return "ввод"
     return free_form(facts, op)
 
 
