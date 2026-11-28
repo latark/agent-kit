@@ -1122,9 +1122,9 @@ def cmd_policy(rest):
 # --- pantheon grant request: право окну заявкой, а не пересказом владельцу (metis-0680) ----------------------------
 
 GRANTS_REL = ".claude/pantheon/grants.toml"
-GRANT_USAGE = ("pantheon grant request [--write <путь>]... [--allow <правило>]... [--domain <домен>]... [--days N] "
+GRANT_USAGE = ("pantheon grant request [--read <путь>]... [--write <путь>]... [--allow <правило>]... [--domain <домен>]... [--days N] "
                "--task ID --why \"зачем\"")
-GRANT_FLAGS = {"--write": "write", "--allow": "allow", "--domain": "domains"}
+GRANT_FLAGS = {"--read": "read", "--write": "write", "--allow": "allow", "--domain": "domains"}
 GRANT_DAYS_MAX = 30
 
 
@@ -1158,7 +1158,7 @@ def cmd_grant(rest):
         if not win:
             raise Refuse("только из окна роли: право выдаётся окну, где идёт заявка")
         if not TASK_RE.fullmatch(kv.get("--task", "")) or not why or not why_ok(why) or not any(lists.values()):
-            raise Refuse(f"нужны --task, --why (до {WHY_MAX} знаков) и хоть одно из --write, --allow, --domain")
+            raise Refuse(f"нужны --task, --why (до {WHY_MAX} знаков) и хоть одно из --read, --write, --allow, --domain")
         if any(hidden_at(x, "") for v in lists.values() for x in v):
             raise Refuse("невидимый или управляющий знак в значении")
         days = int(kv.get("--days", "7")) if kv.get("--days", "7").isdigit() else 0

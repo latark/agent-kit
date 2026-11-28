@@ -120,6 +120,8 @@ def secret_class(check, env, load, names, sb):
         npmrc = e.get("npm_config_userconfig") or ""
         if not npmrc or npmrc.startswith(h + os.sep + ".npmrc"):
             miss.append("npm_config_userconfig")
+        if e.get("COREPACK_DEFAULT_TO_LATEST") != "0":  # metis-1352: corepack не спрашивает pnpm/latest через прокси
+            miss.append("COREPACK_DEFAULT_TO_LATEST")
         if miss:
             bad[n] = miss
     check("каждое окно: ~/.ssh, gh, codex, configstore, rclone, gnupg, .zsh_sessions — папкой; .netrc, .git-credentials, "

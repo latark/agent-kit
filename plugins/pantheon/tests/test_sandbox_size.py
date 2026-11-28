@@ -254,8 +254,12 @@ def main():
     # ~/.config/*-dev и [window_secrets] в HOME теста нет — они не считаются. Порог 43 прежний: запас 7 путей на
     # ключи проектов установки; десятки и сотни записей — это уже раздувание
     dr = sa["sandbox"]["filesystem"]["denyRead"]
-    check("окно направления: allowRead нет, запретов чтения — единицы (координаторы не раздуваются)",
-          "allowRead" not in sa["sandbox"]["filesystem"] and len(dr) < 43)
+    # metis-1346: к ним добавился белый список HOME — шаблоны «~/<префикс>*» на каждое не открытое имя (в настоящем HOME
+    # ~150 шаблонов × 2 вида); без него в HOME теста запретов < 43, как раньше. Дальше растёт не число папок, а число
+    # разных первых букв: проверяет home_whitelist
+    dr_other = [x for x in dr if not x.endswith("*") or "/ai/knowledge" in x]
+    check("окно направления: allowRead нет, запретов чтения вне белого списка HOME — единицы (координаторы не раздуваются)",
+          "allowRead" not in sa["sandbox"]["filesystem"] and len(dr_other) < 43 and len(dr) < 120)
     check("окно направления: в denyRead нет дублей, личные me/Self/Areas/People закрыты («~/…» и настоящий путь)",
           len(dr) == len(set(dr)) and all(f"~/ai/knowledge/{x}" in dr and os.path.realpath(os.path.join(tmp, "ai/knowledge", x)) in dr
                                           for x in ("me", "Self", "Areas", "People")))
@@ -320,8 +324,120 @@ def main():
     check("предохранитель: в пределе окно пересобрано; новый выход за предел — новая тревога",
           "~/private/one" in sa["sandbox"]["filesystem"]["denyRead"] and alerts.count("песочница окна athena-shop") == 2)
 
+    home_whitelist(check)
     print(f"{sum(results)} из {len(results)} прошли")
     return 0 if all(results) else 1
+
+
+HOME_FILES = (".gitconfig", ".zshrc", ".zprofile", ".zshenv", ".netrc", ".npmrc", ".git-credentials", ".zsh_history",
+              ".bash_history", ".claude.json", ".claude.json.backup", ".zcompdump-host", ".config/git/credentials")
+
+
+def home_whitelist(check):
+    """metis-1346: окно читает домашнюю папку по белому списку (HOME_READ_OPEN). В HOME теста есть и то, что окну
+    открыто (папки окна, инструменты), и то, что закрыто (Documents, Desktop, Downloads, Library/Mail, чужие точки),
+    и секреты. Каждый путь проверяется шаблонами denyRead окна так же, как их применяет песочница (glob_re)."""
+    tmp = os.path.join(ROOT, "w")
+    os.makedirs(tmp)
+    home, state, tasks, env = setup(tmp)
+    closed = ["Documents", "Desktop", "Downloads", "Library/Mail", "Library/Messages", "Library/Application Support",
+              "Library/Caches/com.apple.Safari", "Movies", "Pictures", "Public", "other-folder", ".bankcode", ".3T",
+              ".anydesk", ".docker", ".supabase", ".mcp-auth", ".config/qmd", ".config/sessync", ".local/state/sessync",
+              ".local/share/mailkeeper", ".cache/huggingface", ".claude-sync-backup", ".Trash"]
+    opened = ["ai/pantheon", "ai/knowledge", "projects/br", ".claude/settings.json", ".claude/plugins", ".claude.json",
+              ".claude.json.backup", ".nvm/versions/node", ".gitconfig", ".zshrc", ".zprofile", ".zshenv",
+              ".zcompdump-host", ".config/git/config", ".config/uv", ".local/bin", ".local/share/uv/python",
+              ".local/share/pantheon/current", ".local/share/claude", ".local/state/pantheon", ".cache/uv",
+              ".cache/node/corepack", ".cache/pantheon/hookd", "Library/pnpm/store", "Library/Preferences",
+              "Library/Caches/pantheon-sandbox/athena-shop", "Library/LaunchAgents"]
+    secrets = [".ssh", ".config/gh", ".config/cdp-daemon", ".claude/daemon", "Library/Keychains", ".netrc", ".npmrc",
+               ".git-credentials", ".config/git/credentials", ".config/someproj-dev", ".zsh_sessions", ".zsh_history",
+               ".bash_history"]
+    for rel in closed + opened + secrets:
+        d = os.path.join(tmp, rel)
+        os.makedirs(os.path.dirname(d), exist_ok=True)
+        if rel in HOME_FILES:
+            open(d, "w").close()
+        else:
+            os.makedirs(d, exist_ok=True)
+    r = build(env)
+    check("1346: сборка с настоящим набором папок HOME прошла", r.returncode == 0)
+    win = json.load(open(os.path.join(state, "settings", "athena-shop.json")))
+    fs = win["sandbox"]["filesystem"]
+    dr = fs["denyRead"]
+    pats = [re.compile(glob_re(g, sandbox=True).pattern, re.I) for g in dr]  # Seatbelt не различает регистр
+    base = os.path.realpath(tmp)
+    shut = lambda rel: any(pt.fullmatch(os.path.join(base, rel)) for pt in pats)  # noqa: E731
+    bad_closed = [x for x in closed + secrets if not shut(x)]
+    check(f"1346: закрыты Documents, Desktop, Downloads, Library/Mail, чужие точки и папки HOME, секреты (не закрыто: {bad_closed})",
+          not bad_closed)
+    bad_open = [x for x in opened if shut(x)]
+    check(f"1346: белый список открыт — папки окна, git, uv, node, pnpm, оболочка, ~/.claude (закрыто зря: {bad_open})",
+          not bad_open)
+    check("1346: секреты — прямыми путями в denyRead и правилом Read, allowRead окну не добавлен (не открыл секреты)",
+          all(os.path.join(base, x) in dr for x in secrets) and "allowRead" not in fs
+          and "Read(~/.ssh/**)" in win["permissions"]["deny"] and "Read(~/.npmrc)" in win["permissions"]["deny"])
+    size = len(json.dumps(dr))
+    check(f"1346: размер разумный — denyRead {len(dr)} путей, {size} байт (профиль Seatbelt < 64 КБ)",
+          len(dr) < 120 and size < 12000)
+    # шаблоны не растут с числом папок: ещё 300 чужих папок на тех же буквах — тот же список
+    for i in range(300):
+        os.makedirs(os.path.join(tmp, f"Docs-{i:03d}"))
+        os.makedirs(os.path.join(tmp, "Library", f"Cache-{i:03d}"))
+    build(env)
+    dr2 = json.load(open(os.path.join(state, "settings", "athena-shop.json")))["sandbox"]["filesystem"]["denyRead"]
+    print("     новые:", sorted(set(dr2) - set(dr)))
+    # read из grants.toml (заявка pantheon grant request --read, «да» или Touch ID владельца): Desktop окну открыт,
+    # Documents и Downloads рядом — нет, секреты закрыты как были
+    gfile = os.path.join(tmp, ".claude", "pantheon", "grants.toml")
+    os.makedirs(os.path.dirname(gfile), exist_ok=True)
+    os.makedirs(os.path.join(tmp, "Desktop", ".ssh"), exist_ok=True)
+    with open(gfile, "w") as fh:
+        fh.write('[[grant]]\nwindow = "athena-shop"\nuntil = "2099-01-01"\nwhy = "файл на столе"\nread = ["~/Desktop", "~/.ssh"]\n')
+    build(env)
+    w6 = json.load(open(os.path.join(state, "settings", "athena-shop.json")))["sandbox"]["filesystem"]["denyRead"]
+    p6 = [re.compile(glob_re(g, sandbox=True).pattern, re.I) for g in w6]
+    shut6 = lambda rel: any(pt.fullmatch(os.path.join(base, rel)) for pt in p6)  # noqa: E731
+    check("1346: grant read ~/Desktop — Desktop открыт, Documents и Downloads закрыты, .ssh (секрет) закрыт и через grant",
+          not shut6("Desktop") and not shut6("Desktop/a.txt") and shut6("Documents") and shut6("Downloads")
+          and shut6(".ssh") and not any(shut6(x) for x in opened))
+    with open(gfile, "w") as fh:
+        fh.write('[[grant]]\nwindow = "athena-shop"\nuntil = "2099-01-01"\nwhy = "x"\nread = ["~/D*"]\n')
+    build(env)
+    w7 = json.load(open(os.path.join(state, "settings", "athena-shop.json")))["sandbox"]["filesystem"]["denyRead"]
+    check("1346: grant read шаблоном (~/D*) — не применён, Desktop снова закрыт",
+          any(re.compile(glob_re(g, sandbox=True).pattern, re.I).fullmatch(os.path.join(base, "Desktop")) for g in w7))
+    os.remove(gfile)
+    # имена, которые префиксом-шаблоном не закрыть (пробел, «${…}», не-ASCII рядом с открытым), — точным путём или
+    # префиксом до знака шаблона (проверка безопасности PR #576); не закрыть ничем — сборка падает
+    odd = ["ai b", ".cache/${projectName}", "aï", ".cache/u v"]
+    for rel in odd:
+        os.makedirs(os.path.join(tmp, rel))
+    r4 = build(env)
+    dr4 = json.load(open(os.path.join(state, "settings", "athena-shop.json")))["sandbox"]["filesystem"]["denyRead"]
+    pats4 = [re.compile(glob_re(g, sandbox=True).pattern, re.I) for g in dr4]
+    shut4 = lambda rel: any(pt.fullmatch(os.path.join(base, rel)) for pt in pats4)  # noqa: E731
+    check(f"1346: имена с пробелом, «${{…}}», не-ASCII — закрыты, белый список открыт ({[x for x in odd if not shut4(x)]})",
+          r4.returncode == 0 and all(shut4(x) for x in odd) and not any(shut4(x) for x in opened))
+    os.makedirs(os.path.join(tmp, "*ai"))
+    r5 = build(env)
+    os.rmdir(os.path.join(tmp, "*ai"))
+    check("1346: имя «*ai» (знак шаблона в начале) не закрыть — сборка падает, а не оставляет открытым", r5.returncode != 0)
+    for rel in odd:
+        os.rmdir(os.path.join(tmp, rel))
+    # fail closed: папку из белого списка не прочитать (права 000) — сборка не идёт молча без запретов на её детей
+    os.makedirs(os.path.join(tmp, "Library", "Mail2"))
+    os.chmod(os.path.join(tmp, "Library"), 0)
+    try:
+        probe = ("import sys; sys.path.insert(0, sys.argv[1]); import pantheon as p\n"
+                 "try:\n    p.home_read_deny([])\nexcept RuntimeError as e:\n    print('RAISED', e)\n")
+        got = subprocess.run([PY311, "-I", "-c", probe, os.path.dirname(LIB)], env=env, capture_output=True, text=True)
+        r3 = build(env)
+    finally:
+        os.chmod(os.path.join(tmp, "Library"), 0o755)
+    check("1346: HOME/Library не читается (OSError) — home_read_deny прерывается, сборка окон падает, а не открывает детей",
+          "RAISED" in got.stdout and r3.returncode != 0)
+    check(f"1346: 300 новых папок в HOME и Library на тех же буквах — не больше четырёх новых шаблонов, не O(n) ({len(dr)} → {len(dr2)})", len(dr2) <= len(dr) + 4)
 
 
 if __name__ == "__main__":
