@@ -1274,7 +1274,7 @@ def classify(facts, op):
     for f in fields:                              # Д1 metis-0765: «Подтвердить» + код, «Изменить» + почта или телефон
         name = f"{f.get('name') or ''} {f.get('label') or ''}"
         if CODE_FIELD.search(name) and CONFIRM_BUTTON.search(labels):
-            return "important", f"поле «{name.strip()[:60]}» с кнопкой подтверждения — код"
+            return "important", f"поле «{name.strip()[:60]}» и «Подтвердить» — код"
         if ((f.get("type") in ("email", "tel") or CONTACT_FIELD.search(name)) and form is not None
                 and CONTACT_BUTTON.search(labels)):
             return "important", f"смена почты или телефона: поле «{name.strip()[:60]}»"
