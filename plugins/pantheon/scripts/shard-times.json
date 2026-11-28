@@ -195,7 +195,8 @@
   "pantheon/test_window_tools.py": 1.2,
   "pantheon/test_workshop_sockets.py": 2.0,
   "pantheon/test_wt_cleanup.py": 14.2,
-  "project-tools/test_project_tools.py": 8.0
+  "project-tools/test_project_tools.py": 8.0,
+  "pantheon/test_brew_req.py": 1.0
  },
  "estimated": [
   "guard/test_guard_acl.py",
@@ -219,6 +220,7 @@
   "guard/test_shell_diff.py",
   "pantheon/test_outside_narrow.py",
   "pantheon/test_outside_rerun.py",
-  "pantheon/test_outside_tree.py"
+  "pantheon/test_outside_tree.py",
+  "pantheon/test_brew_req.py"
  ]
 }

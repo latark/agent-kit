@@ -49,7 +49,11 @@ P.alert_once = lambda key, value, text, *a, **kw: ALERTS.append((key, value, tex
 FAILS = []
 
 
+TOTAL = [0]
+
+
 def check(name, cond, extra=""):
+    TOTAL[0] += 1
     print(("ok   " if cond else "FAIL ") + name + ("" if cond else f"  [{str(extra)[-800:]}]"))
     if not cond:
         FAILS.append(name)
@@ -249,4 +253,5 @@ fresh()
 check("pending: пусто → False, заявка → True", B.pending() is False and (request("install", "jq") and B.pending() is True))
 
 print(f"\n{'FAIL: ' + ', '.join(FAILS) if FAILS else 'всё прошло'}")
+print(f"{TOTAL[0] - len(FAILS)}/{TOTAL[0]} прошли")
 os._exit(1 if FAILS else 0)
