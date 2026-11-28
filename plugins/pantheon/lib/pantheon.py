@@ -3339,6 +3339,13 @@ def role_settings(folders, own_dir, extra_write, cache, ssh, deny_read, compact=
             "npm_config_cache": os.path.join(cache, "npm"),
             "npm_config_devdir": os.path.join(cache, "node-gyp"),
             "COREPACK_HOME": os.path.join(cache, "corepack"),
+            # metis-1352: проект без поля packageManager — corepack сначала спрашивает registry.npmjs.org/pnpm/latest
+            # (кэш corepack окна чистится через 7 дней, и спрос повторяется), и этот запрос через прокси песочницы падал
+            # (UND_ERR_INVALID_ARG, undici corepack и fetch Node 22.22; вне окна с простым прокси ошибку воспроизвести не вышло).
+            # С 0 corepack берёт версию, зашитую в нём самом
+            # (config.json), и «latest» не спрашивает; закреплённый packageManager работает как прежде. Проба вне окна
+            # (прокси на локальном порту, пустой COREPACK_HOME): без поля — pnpm 10.28.1 без запроса latest; с полем — как было
+            "COREPACK_DEFAULT_TO_LATEST": "0",
             "UV_CACHE_DIR": os.path.join(cache, "uv"),
             "PIP_CACHE_DIR": os.path.join(cache, "pip"),
             # uv tool (uvx) кладёт .tmp рядом с инструментами — общий ~/.local/share/uv/tools песочница закрывает
