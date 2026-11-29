@@ -190,7 +190,9 @@ STATE/outside/queue. Имя окна проход берёт из места п�
      суток (RESULT_TTL, по mtime) удаляются; файлы живого сервера — нет. Журналы в STATE/outside/runs не трогаются.
 Запуск: тесты — heavy sandbox-exec -f STATE/outside/profile.sb <команда> в папке репозитория, сервер — то же без heavy
 (лимит серверов держит проход) в папке копии; окружение с нуля (HOME, PATH с node из nvm, TMPDIR — своя временная
-папка, у тестов CI=1, у сервера PORT и dev-ключи проекта). Тесты — не дольше TEST_TIMEOUT (ожидание места heavy не в счёт, не больше HEAVY_WAIT_MAX; полный набор при load выше
+папка, у тестов CI=1, у сервера PORT и dev-ключи проекта). Данные проекта серверу — копией (metis-1443): файл
+STATE/outside/env/<owner>__<repo>.data.toml владельца, [[copy]] env = "ИМЯ", sqlite = "~/путь.db" — проход снимает
+VACUUM INTO из соединения только на чтение в TMPDIR сервера и ставит ИМЯ на папку копии; копия гаснет с сервером. Тесты — не дольше TEST_TIMEOUT (ожидание места heavy не в счёт, не больше HEAVY_WAIT_MAX; полный набор при load выше
 LOAD_PER_CORE на ядро ждёт спада в итоге queued; красный только из-за таймаутов файлов под нагрузкой — один повтор сам, затем итог
 «таймаут под нагрузкой», код 75: metis-0901; та же заявка на том же коммите с теми же файлами ещё раз — красный, metis-0927).
 Ждёт только полный набор (решение владельца 12.11, metis-1057): пока он ждёт, другие заявки test его дорожки идут вперёд — заявка
@@ -411,7 +413,7 @@ _SUBS, _SUB_FILES = {}, {"claude-sync": "claude_sync.py"}   # не outside_<им
 def sub_mod(name):
     """lib/outside_<name>.py: login — вход тестовой учётной записью без показа пароля роли (metis-1134), auth — ссылка
     входа MCP из окна роли в браузер владельца (metis-1127), secret — ключ проекта направления скрытым вводом владельца
-    (`pantheon secret put`, metis-1135). Грузит только pantheon.outside_mod (не в sys.modules)."""
+    (`pantheon secret put`, metis-1135), data — копии данных проекта серверу (metis-1443). Грузит только pantheon.outside_mod (не в sys.modules)."""
     if name not in _SUBS:
         import importlib.util
         spec = importlib.util.spec_from_file_location(
@@ -2975,6 +2977,7 @@ def run_serve(rid, d, req, window, qdir):
     save_result(qdir, rid, {"state": "preparing", **base})
     log, fd = new_log(rid)
     tmp, proc, port, cancelled, busy, why, keys, used, skipped = None, None, None, False, False, None, {}, [], []
+    data = {}
 
     def tick():
         """Сторож других серверов и «стоп» этой заявки, пока копия, зависимости и порт."""
@@ -3008,13 +3011,20 @@ def run_serve(rid, d, req, window, qdir):
         if not port:
             raise RuntimeError(f"нет свободного порта {SERVER_PORTS.start}–{SERVER_PORTS.stop - 1}")
         keys, used, skipped = dev_keys(origin_id(common), app)
+        items, why = sub_mod("data").conf(origin_id(common))
+        if why:
+            raise RuntimeError(why)
         tmp = tempfile.mkdtemp(prefix="outside-")
+        data = sub_mod("data").copies(items, tmp)
+        if data:
+            base["data"] = sorted(data)
         with contextlib.suppress(OSError):
-            os.write(fd, f"$ PORT={port} {line}  (папка {cwd}; ключи: {', '.join(sorted(keys)) or 'нет'})\n".encode())
+            os.write(fd, f"$ PORT={port} {line}  (папка {cwd}; ключи: {', '.join(sorted(keys)) or 'нет'}"
+                         f"{'; копии данных: ' + ', '.join(sorted(data)) if data else ''})\n".encode())
         save_result(qdir, rid, {"state": "starting", **base, "port": port})
         try:
             proc = subprocess.Popen(wrap(argv, write_profile(registry(None)), heavy=False), cwd=cwd,
-                                    env={**sandbox_env(tmp, "serve", port, keys), **envp}, stdin=subprocess.DEVNULL, stdout=fd,
+                                    env={**sandbox_env(tmp, "serve", port, keys), **envp, **data}, stdin=subprocess.DEVNULL, stdout=fd,
                                     stderr=fd, start_new_session=True)
         except OSError as e:
             raise RuntimeError(f"сервер не запустился: {e}") from e
