@@ -566,19 +566,15 @@ def core_review_now():
 
 
 def core_review_skip(repo, pr, view):
-    """Не требовать «принять» argus у этого PR (metis-1445)? None — правило «ядро — два Opus» в силе (переключатель
-    выключен, repo не из CORE_REVIEW_REPOS, PR не задевает ни ядро, ни сборку окон — window_core, вариант Б лида
-    29.11); ("wait", текст) — список файлов PR не получен; ("ok", переключатель)."""
+    """Не требовать «принять» argus у этого PR (metis-1445)? None — правило ревью в силе (переключатель выключен, repo
+    не из CORE_REVIEW_REPOS); ("ok", переключатель) — любой PR репозитория, в ядре он или нет (metis-1461)."""
     if repo not in CORE_REVIEW_REPOS:
         return None
     off = core_review_now()
     if off is None:
         return None
-    paths = pr_files(repo, pr, view)
-    if paths is None:
-        return "wait", ("ревью ядра отложено владельцем, но список файлов PR не получен или неполон — задевает ли PR "
-                        "ядро, не проверить")
-    return ("ok", off) if any(window_core(x) for x in paths) else None
+    # metis-1461 (владелец 29.11 18:48 [merge-586-gate]): отсрочка — и для PR вне ядра, как в шлюзе guard
+    return "ok", off
 
 
 def note_unreviewed(req):
