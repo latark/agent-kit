@@ -399,6 +399,21 @@ def with_session(name, fn):
             os.environ["PANTHEON_SESSION"] = old
 
 
+def test_red_zone_names_broken_allow_1454():
+    """metis-1454: запись [limits.allow] есть, но не разобрана (decision с target не [limit-…], 29.11) — отказ красной
+    зоны называет её причину; истёкшее разрешение в отказ не пишется; [limit-…] — запуск открыт."""
+    bad = ('[limits.allow]\npct = 75\nuntil = "2030-01-01"\ndecision = "metis-1452-go"\ntarget = ["dir-alpha"]\n')
+    env(64.0, 36.0, sec=bad)
+    ok, why = N.gate("autostart", T, heavy=0, target="dir-alpha")
+    check(not ok and "красная зона" in why and "[limits.allow] не действует" in why and "limit-" in why,
+          f"1454: причина не названа: {why!r}")
+    env(64.0, 36.0, sec=bad.replace("2030-01-01", "2020-01-01"))
+    ok, why = N.gate("autostart", T, heavy=0, target="dir-alpha")
+    check(not ok and "не действует" not in why, f"1454: истёкшее разрешение в отказе: {why!r}")
+    env(64.0, 36.0, sec=bad.replace("metis-1452-go", "limit-1452-2911"))
+    check(N.gate("autostart", T, heavy=0, target="dir-alpha")[0], "1454: [limit-…] с target не открыл запуск")
+
+
 def test_allow_target_1128():
     """metis-1128 (hermes-0069): разрешение с target и decision открывает именно названный запуск — выше потолка владельца
     и при красной зоне; остальным запускам (другое направление, без имени) не действует; без decision, с кривым target,
