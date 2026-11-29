@@ -479,6 +479,74 @@ def test_proxy_inproc():
         log.close()
 
 
+def test_proxy_persistent():
+    """metis-1452: idle 0 — qmd поднят сразу, по простою не гаснет, после сбоя поднимается сам, без запроса."""
+    sys.path.insert(0, LIB)
+    import ondemand
+    with tempfile.TemporaryDirectory() as tmp:
+        pidfile = os.path.join(tmp, "pids")
+        sleeper = os.path.join(tmp, "sleeper")
+        with open(sleeper, "w") as fh:
+            fh.write(f"#!{sys.executable} -I\n{SLEEPER}")
+        os.chmod(sleeper, 0o755)
+        env = dict(os.environ, FAKE_PIDS=pidfile)
+        ports = iter(range(41001, 41100))
+        log = open(os.path.join(tmp, "qmd.log"), "w")
+
+        def start(port):
+            return subprocess.Popen([sleeper, "--port", str(port)], env=env, stdin=subprocess.DEVNULL, stdout=log,
+                                    stderr=log)
+
+        def connect(port):
+            live = [int(p) for p, q in (ln.split() for ln in open(pidfile) if ln.strip())
+                    if int(q) == port and alive(int(p))] if os.path.exists(pidfile) else []
+            if not live:
+                raise ConnectionRefusedError("qmd не слушает")
+            a, b = socket.socketpair()
+            threading.Thread(target=answer, args=(b, live[-1]), daemon=True).start()
+            return a
+
+        def live_pids():
+            return [p for p in pids(pidfile) if alive(p)]
+
+        def wait_for(cond, t=10):
+            end = time.monotonic() + t
+            while time.monotonic() < end:
+                if cond():
+                    return True
+                time.sleep(0.05)
+            return cond()
+
+        lst = FakeListener()
+        res = {}
+        p = ondemand.Proxy([lst], start, 0, connect=connect, new_port=lambda: next(ports), restart_gap=0.5)
+
+        def go():
+            res["rc"] = p.run()
+        t = threading.Thread(target=go, daemon=True)
+        t.start()
+        check("постоянный: qmd поднят сразу, без запроса", wait_for(lambda: len(live_pids()) == 1),
+              str(pids(pidfile)))
+        first = live_pids()
+        time.sleep(IDLE * 2)
+        check("постоянный: после простоя дольше IDLE прокси и тот же qmd живы",
+              t.is_alive() and live_pids() == first and len(pids(pidfile)) == 1, f"{pids(pidfile)} {res}")
+        code, body = raw_post(lst)
+        check("постоянный: запрос обслуживает тёплый qmd", code == 200 and isinstance(body, dict)
+              and [body.get("pid")] == first, f"{code} {body} {first}")
+        os.kill(first[0], signal.SIGKILL)  # сбой qmd (#947: SIGSEGV после простоя)
+        check("постоянный: qmd вышел сам — прокси поднимает новый без запроса",
+              wait_for(lambda: len(pids(pidfile)) == 2 and len(live_pids()) == 1), str(pids(pidfile)))
+        code, body = raw_post(lst)
+        check("постоянный: после сбоя запрос обслуживает новый qmd", code == 200 and isinstance(body, dict)
+              and body.get("pid") == pids(pidfile)[-1], f"{code} {body}")
+        p.stop.set()
+        t.join(15)
+        check("постоянный: остановка гасит и прокси, и qmd", not t.is_alive() and res.get("rc") == 0
+              and wait_dead(pids(pidfile)[-1]), f"{res} {pids(pidfile)}")
+        log.close()
+
+
 # --- весь путь службы: pantheon qmd serve (Python 3.11+) ------------------------------------------------------------
 def env_for(tmp, extra=None):
     home = os.path.join(tmp, "home")
@@ -549,6 +617,10 @@ command = "pantheon qmd serve"
 name = "badsock"
 command = "pantheon qmd serve"
 socket = 80
+[[service]]
+name = "warm"
+command = "pantheon qmd serve"
+socket = 8183
 """
 
 
@@ -576,11 +648,15 @@ def test_tick():
         keep = open(os.path.join(agents, "pantheon.svc.keep.plist")).read()
         check("обычная служба — по-прежнему KeepAlive, без сокета",
               "<key>KeepAlive</key><true/>" in keep and "Sockets" not in keep, keep)
+        warm = open(os.path.join(agents, "pantheon.svc.warm.plist")).read()
+        check("metis-1452: сокет без idle_min — постоянная: Sockets, KeepAlive и RunAtLoad",
+              "<key>SockServiceName</key><string>8183</string>" in warm and "<key>KeepAlive</key><true/>" in warm
+              and "<key>RunAtLoad</key><true/>" in warm, warm)
         check("socket = 80 — служба не ставится", "svc-bootstrap badsock" not in dry(state)
               and not os.path.exists(os.path.join(agents, "pantheon.svc.badsock.plist")), str(dry(state)))
         # launchd: обе загружены, процессов нет (у службы по требованию — ждёт запроса)
         with open(os.path.join(state, "svc-dry.json"), "w") as fh:
-            json.dump({"qmd": 0, "keep": 0}, fh)
+            json.dump({"qmd": 0, "keep": 0, "warm": 0}, fh)
         run(env, "tick")
         log = dry(state)
         alerts_p = os.path.join(pan, "alerts.md")
@@ -589,6 +665,8 @@ def test_tick():
               "svc-kickstart qmd" not in log and "служба qmd не работает" not in alerts, f"{log} {alerts}")
         check("загружена без процесса: обычная служба — kickstart и тревога, как раньше",
               "svc-kickstart keep" in log and "служба keep не работает" in alerts, f"{log} {alerts}")
+        check("metis-1452: постоянная с сокетом без процесса — kickstart и тревога, а не «ждёт запроса»",
+              "svc-kickstart warm" in log and "служба warm не работает" in alerts, f"{log} {alerts}")
         # ревью #57, п. 2: по требованию, процесса нет, последний запуск упал (нет qmd → код 3) — тревога
 
         def tick_exit(code):
@@ -619,13 +697,57 @@ def test_tick():
         out = run(env, "jobs").stdout
         check("pantheon jobs: идёт по запросу — pid и простой", "идёт по запросу, pid 777" in out and "20 мин" in out,
               out)
+        with open(os.path.join(state, "svc-dry.json"), "w") as fh:
+            json.dump({"qmd": -1, "keep": 4242, "warm": 555}, fh)
+        out = run(env, "jobs").stdout
+        check("metis-1452: pantheon jobs — постоянная служба «идёт постоянно», без «выйдет после простоя»",
+              "идёт постоянно, pid 555" in out and out.count("выйдет после простоя") == 0, out)
+        check("metis-1452: launchctl не ответил — «состояние не узнать», а не «не загружена»",
+              "состояние не узнать" in out and "не загружена" not in out, out)
+        st = run(env, "status").stdout
+        check("metis-1452: pantheon status — launchctl не ответил, не «НЕ ЗАГРУЖЕНА»",
+              "служба qmd: НЕ ЗАГРУЖЕНА" not in st and "служба qmd: состояние не узнать" in st, st)
+        before = list(dry(state))
+        run(env, "tick")
+        check("metis-1452: тик при неизвестном состоянии службу не трогает",
+              not [x for x in dry(state)[len(before):] if x.endswith(" qmd")], str(dry(state)[len(before):]))
         r = run(env, "jobs", "pause", "qmd")
         check("пауза снимает службу по требованию сразу", r.returncode == 0 and dry(state)[-1] == "svc-bootout qmd"
               and not os.path.exists(os.path.join(agents, "pantheon.svc.qmd.plist")), f"{dry(state)} {r.stderr}")
 
 
+FAKE_LAUNCHCTL = """#!/bin/sh
+echo "$LAUNCHCTL_OUT" >&2
+exit "$LAUNCHCTL_RC"
+"""
+
+
+def test_launchctl_unknown():
+    """metis-1452: svc_running по настоящему пути — «не найдена» (113) → не загружена, иной отказ → не знаем."""
+    with tempfile.TemporaryDirectory() as tmp:
+        fake = os.path.join(tmp, "bin")
+        os.makedirs(fake)
+        lc = os.path.join(fake, "launchctl")
+        with open(lc, "w") as fh:
+            fh.write(FAKE_LAUNCHCTL)
+        os.chmod(lc, 0o755)
+        home, pan, state, env = env_for(tmp)
+        env.pop("PANTHEON_DRYRUN")
+        env["PATH"] = fake + os.pathsep + env["PATH"]
+        open(os.path.join(pan, "schedule.toml"), "w").write('[[service]]\nname = "qmd"\ncommand = "pantheon qmd '
+                                                              'serve"\nsocket = 8181\nidle_min = 20\n')
+        out = run(dict(env, LAUNCHCTL_RC="113", LAUNCHCTL_OUT="Could not find service"), "jobs").stdout
+        check("launchctl 113 «Could not find service» — не загружена", "не загружена" in out
+              and "состояние не узнать" not in out, out)
+        out = run(dict(env, LAUNCHCTL_RC="5", LAUNCHCTL_OUT="Operation not permitted"), "jobs").stdout
+        check("launchctl отказал иначе (песочница) — «состояние не узнать», не «не загружена»",
+              "состояние не узнать" in out and "не загружена" not in out, out)
+
+
 if __name__ == "__main__":
     test_proxy_inproc()
+    test_proxy_persistent()
+    test_launchctl_unknown()
     listen = can_listen()
     if listen:
         test_proxy()
