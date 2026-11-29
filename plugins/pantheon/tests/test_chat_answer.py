@@ -863,5 +863,124 @@ dec = B.decisions(os.path.join(LOG, "zeus.md"), os.path.join(LOG, "board.jsonl")
 check("автоблок доски: ответ в чате — строка с id, вариантом и источником «ответ в чате»",
       [(d[1], d[2], d[3]) for d in dec] == [("read-ab12", "да", "ответ в чате")], dec)
 
+# metis-1455: цитата варианта с маркером списка и жирным; ответ на несколько вопросов — по [id] каждого
+Q1455 = "[x-1] Вопрос?\n- А. Да, только для Метиды.\n- Б. Да, для всех окон.\n- В. Нет."
+for r in ('"А. Да, только для Метиды." - да', '"- А. Да, только для Метиды." - да',
+          '"- **А.** Да, только для Метиды." - да', '* А. Да, только для Метиды.', '"• `А.` Да, только" да',
+          '1. А. Да, только для Метиды.'):
+    rec = A.chat_record(Q1455, r)
+    check(f"[metis-1455] цитата с маркером/разметкой {r!r} → А", rec and rec[0][0] == A.CHAT_NOTE
+          and "вариант: А" in rec[0][1], rec)
+for r in ('"- А. Да, только для Метиды." - но позже', '"- **А.** Да, только для Метиды." нет',
+          '- А. Да, только для Метиды, если успеем', '"- А. Да, только для Метиды." или Б'):
+    rec = A.chat_record(Q1455, r)
+    check(f"[metis-1455] после цитаты с маркером — условие или отрицание {r!r}: не выбор",
+          rec and rec[0][0] == A.CHAT_NONE_NOTE, rec)
+check("[metis-1455] номер «1.» перед текстом при номерах вариантов — по-прежнему метка",
+      A.pick("1. Пушить", "x-1", [("1", "Пушить"), ("2", "Не пушить")]) == 0)
+check("[metis-1455] ответ — весь текст варианта слово в слово → он; «не мой» — не выбор",
+      A.pick("мой", "x-1", [("А", "мой"), ("Б", "тестовый")]) == 0
+      and A.pick("не мой", "x-1", [("А", "мой"), ("Б", "тестовый")]) is None)
+M1455 = ("[a-1] Чей вход?\nА — мой\nБ — тестовый\n\n[b-2] Брать долги?\nА — взять\nБ — ждать\n\n"
+         "[c-3] Когда?\nА — сейчас\nБ — после 04.12")
+
+
+def notes(reply):
+    return [(r[0] == A.CHAT_NOTE, r[1].split("\n")[1]) for r in A.chat_record(M1455, reply)]
+
+
+check("[metis-1455] три вопроса, ответ строками с [id] — засчитан каждый",
+      notes("[a-1] мой\n[b-2] взять\n[c-3] сейчас") == [(True, "ответ: А — мой"), (True, "ответ: А — взять"),
+                                                         (True, "ответ: А — сейчас")], notes("[a-1] мой\n[b-2] взять\n[c-3] сейчас"))
+check("[metis-1455] ответ на часть вопросов — остальные «не распознан»",
+      [x[0] for x in notes("[a-1] Б; [c-3] а")] == [True, False, True], notes("[a-1] Б; [c-3] а"))
+check("[metis-1455] условие у одного id — только он не засчитан",
+      [x[0] for x in notes("[a-1] А, [b-2] нет, но, [c-3] Б")] == [True, False, True])
+for r, what in (("да", "без [id]"), ("ок [a-1] А", "текст до первого [id]"), ("[a-1] А [a-1] Б", "id дважды"),
+                ("[a-1] А [z-9] Б", "чужой id")):
+    check(f"[metis-1455] несколько вопросов, ответ {what} — «не распознан» по каждому",
+          notes(r) and not any(x[0] for x in notes(r)), notes(r))
+
+# metis-1455, слово владельца 29.11: «предусмотреть … разнообразные и разнопланово проверить» — матрица форм
+import itertools  # noqa: E402 — только для матрицы ниже
+
+TEXTS = ["Да, только для Метиды.", "Да, для всех окон.", "Нет, оставить как есть."]
+QFMT = {  # как Зевс пишет варианты
+ "А. ": lambda l, t: f"{l}. {t}", "А — ": lambda l, t: f"{l} — {t}", "- А. ": lambda l, t: f"- {l}. {t}",
+ "- **А.** ": lambda l, t: f"- **{l}.** {t}", "**А** — ": lambda l, t: f"**{l}** — {t}", "(а) ": lambda l, t: f"({l.lower()}) {t}",
+ "а) ": lambda l, t: f"{l.lower()}) {t}", "* А: ": lambda l, t: f"* {l}: {t}",
+}
+L = ["А", "Б", "В"]
+def q(fmt, head="[x-1] Как сделать?"):
+    return head + "\n" + "\n".join(QFMT[fmt](l, t) for l, t in zip(L, TEXTS))
+# формы ответа для варианта k: (ответ, ожидаемый индекс или None)
+def yes_forms(k, fmt):
+    l, t = L[k], TEXTS[k]
+    line = QFMT[fmt](l, t)
+    return [l, l.lower(), f"{l}.", f"[x-1] {l}", f"вариант {l}", line, f'"{line}"', f"«{line}»", f'"{line}" - да',
+            f'"{line}" да', f"{line} — да", f"> {line}", f'"{line}" — этот вариант', f"{line} ок", f"  {line}  ",
+            f'"{line}" да, спасибо', f"`{line}`", f"{l} — {t}", f'"{l} — {t[:12]}…" да']
+NEG = ["нет", "но позже", "если успеем", "или Б", "только после ревью", "кроме Метиды", "частично", "давай завтра",
+       "не сейчас", "да, но не сейчас", "наверное", "хз", "подумаю"]
+def no_forms(k, fmt):
+    l, t = L[k], TEXTS[k]
+    line = QFMT[fmt](l, t)
+    out = [f'"{line}" - {n}' for n in NEG] + [f"{line} {n}" for n in NEG] + [f"{l}, {n}" for n in NEG]
+    out += [f"{L[k]} или {L[(k+1)%3]}", f"{L[k]} и {L[(k+1)%3]}", f"не {l}", f"{line}?", f"{line}\nи ещё", "да", "ок",
+            f"[y-2] {l}"]
+    return out
+bad = 0; n = 0
+for fmt in QFMT:
+    for k in range(3):
+        for r in yes_forms(k, fmt):
+            n += 1; rec = A.chat_record(q(fmt), r)
+            ok = rec and rec[0][0] == A.CHAT_NOTE and f"вариант: {L[k] if not fmt.startswith(('(а)','а)')) else L[k].lower()}" in rec[0][1].replace(L[k].lower(), L[k].lower())
+            got = rec and rec[0][0] == A.CHAT_NOTE and rec[0][1].split("\n")[2]
+            want = "вариант: " + (L[k].lower() if fmt.startswith(("(а)", "а)")) else L[k])
+            if got != want:
+                bad += 1; print("  НЕ ВЫБРАН", repr(fmt), repr(r), "→", got)
+        for r in no_forms(k, fmt):
+            n += 1; rec = A.chat_record(q(fmt), r)
+            if rec and rec[0][0] == A.CHAT_NOTE and not (r in ("да", "ок") and False):
+                bad += 1; print("  ЛОЖНЫЙ ВЫБОР", repr(fmt), repr(r), "→", rec[0][1].split("\n")[1])
+check(f"[metis-1455] матрица: {len(QFMT)} форм вариантов × выбор, цитаты, разметка, отрицания и условия — "
+      f"{n - bad}/{n} без ошибки (ни одного ложного выбора)", bad == 0, bad)
+# несколько вопросов в одном сообщении
+IDS = ["a-1", "b-2", "c-3"]
+def mq(fmt, sep="\n\n"):
+    return sep.join(q(fmt, f"[{i}] Вопрос {i}?") for i in IDS)
+def res(fmt, r, sep="\n\n"):
+    return [(x[0] == A.CHAT_NOTE, x[1].split("\n")[2] if x[0] == A.CHAT_NOTE else "") for x in A.chat_record(mq(fmt, sep), r)]
+m_bad = 0; m_n = 0
+for fmt in QFMT:
+    lab = (lambda k: L[k].lower()) if fmt.startswith(("(а)", "а)")) else (lambda k: L[k])
+    for sep in ("\n\n", "\n"):
+        for joiner in ("\n", "; ", ", ", " "):
+            for picks in itertools.product(range(3), repeat=3):
+                r = joiner.join(f"[{i}] {L[k]}" for i, k in zip(IDS, picks))
+                m_n += 1
+                want = [(True, "вариант: " + lab(k)) for k in picks]
+                if res(fmt, r, sep) != want:
+                    m_bad += 1; print("  МНОГО НЕ ВЫБРАН", repr(fmt), repr(sep), repr(r), res(fmt, r, sep))
+        lines = [QFMT[fmt](L[k], TEXTS[k]) for k in (0, 1, 2)]
+        r = "\n".join(f'[{i}] "{ln}" да' for i, ln in zip(IDS, lines))
+        m_n += 1
+        if res(fmt, r, sep) != [(True, "вариант: " + lab(k)) for k in (0, 1, 2)]:
+            m_bad += 1; print("  МНОГО ЦИТАТЫ", repr(fmt), repr(r), res(fmt, r, sep))
+        for r in ("да", "А", "ок, [a-1] А", "[a-1] А [a-1] Б", "[a-1] А [z-9] Б", "[a-1] А или Б", "[a-1] А?",
+                  "[a-1] А, но позже", "[a-1] не А", "все А", "[a-1][b-2] А", "[a-1] нет", "[a-1] А\nи ещё"):
+            m_n += 1
+            got = res(fmt, r, sep)
+            if r.startswith("[a-1] А [z-9]") or r.startswith("[a-1] А [a-1]") or r.startswith("ок"):
+                exp_none = True
+            else:
+                exp_none = False
+            if (exp_none and any(g[0] for g in got)) or (not exp_none and got and got[0][0] and r not in ("[a-1] А\nи ещё",)):
+                if not (r == "[a-1] нет" and got[0] == (True, "вариант: " + lab(2))):
+                    m_bad += 1; print("  МНОГО ЛОЖНЫЙ", repr(fmt), repr(r), got)
+            if any(g[0] for g in got[1:]):
+                m_bad += 1; print("  МНОГО ЛОЖНЫЙ ДРУГОЙ id", repr(fmt), repr(r), got)
+check(f"[metis-1455] матрица нескольких вопросов в сообщении: {m_n - m_bad}/{m_n} без ошибки", m_bad == 0, m_bad)
+
 print("\n%d/%d" % (sum(results), len(results)))
 sys.exit(0 if all(results) else 1)
