@@ -566,6 +566,14 @@ def _attach_id(sid):
     return sid
 
 
+# metis-1462 (вопрос владельца 29.11 «не будет ли у нас из-за этого проблем с автономностью?»): маршрут Гестии сразу —
+# только службы launchd и приложения (launchctl, osascript), и как команда, а не слово в тексте. kill, pkill, killall,
+# tmux (свой зависший тест, `tmux ls`) и слова «окно», «процесс» — вопрос владельцу: его «да» за минуту дешевле
+# подъёма Гестии
+HESTIA_CMD = re.compile(r"(?:^|[;&|(\n]|\$\(|\b(?:sudo|env|command|exec|xargs|time|nohup)\s)\s*"
+                        r"(?:/\S*/)?(?:launchctl|osascript)(?![\w.-])")
+
+
 def _routed(ev):
     """Подсказка отказа, если у действия свой исполнитель (handoff.route по имени инструмента и команде/пути), иначе ""."""
     ti = ev.get("tool_input") if isinstance(ev.get("tool_input"), dict) else {}
@@ -579,6 +587,8 @@ def _routed(ev):
         key = h.route(f"{ev['tool_name']} {cmd}")[0]
         if key == h.ASK[0]:
             return ""
+        if key == "hestia" and not (ev.get("tool_name") == "Bash" and HESTIA_CMD.search(cmd)):
+            return ""   # metis-1462: kill, tmux, «окно», «процесс» — вопрос владельцу, как раньше
         with contextlib.suppress(Exception):
             h.log("perm", key, "handed", local=True)
         return ("Это действие владелец через окно разрешений не решает: у него свой исполнитель. " + h.hint(raw, "perm"))

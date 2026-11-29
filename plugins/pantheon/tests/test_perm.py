@@ -225,6 +225,10 @@ for cmd, who in (("pnpm dev --port 3000", "outside"),
           rc_r == 0 and isinstance(dec_r, dict) and dec_r.get("behavior") == "deny" and who in dec_r.get("message", "")
           and sec_r < 10 and not glob.glob(os.path.join(env_r["PANTHEON_STATE"], "perm", "perm-*.json"))
           and not glob.glob(os.path.join(env_r["PANTHEON_STATE"], "push", "*.txt")), (dec_r, sec_r))
+for cmd in ("kill 123", "killall node", "tmux ls", "grep -n launchctl lib/x.py",
+            "cat окно.md"):
+    r_k = scenario(None, ev=dict(EV, tool_input={"command": cmd}))
+    check(f"[metis-1462] «{cmd}» — не команда Гестии: заявка и вопрос владельцу, как раньше", bool(r_k[3]), r_k[:4])
 r_dev = scenario(None, ev=dict(EV, tool_input={"command": "ls -la build"}))
 check("[metis-1460] команда без исполнителя — по-прежнему заявка и вопрос владельцу",
       r_dev[3] and "Совет: разрешить, если" in r_dev[3]["question"], r_dev[3])
