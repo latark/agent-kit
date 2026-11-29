@@ -3951,6 +3951,23 @@ def nested_projects(folder):
     return out
 
 
+def folder_trusted(folder):
+    """Доверие Claude Code к папке (metis-1456): ищется по корню git — у репозитория только своё «Да»
+    (hasTrustDialogAccepted в ~/.claude.json), папка без git наследует его от родителя (проверено 15.10)."""
+    try:
+        with open(os.path.join(HOME, ".claude.json"), encoding="utf-8") as fh:
+            proj = json.load(fh).get("projects") or {}
+    except (OSError, ValueError, AttributeError):
+        return False
+    d = os.path.realpath(folder)
+    while True:
+        if isinstance(proj.get(d), dict) and proj[d].get("hasTrustDialogAccepted"):
+            return True
+        if os.path.isdir(os.path.join(d, ".git")) or d in (HOME, os.sep) or os.path.dirname(d) == d:
+            return False
+        d = os.path.dirname(d)
+
+
 def window_dirs(folders):
     """→ (папка запуска, [папки для --add-dir]): остальные папки окна и вложенные проекты всех папок, без повторов и
     без ~/.claude (уровень user окно и так читает; его --add-dir задвоил бы навыки и CLAUDE.md).
@@ -4628,6 +4645,18 @@ def window_flags(window, name=None):
     if not isinstance(folders, list) or not folders:
         return []
     launch, dirs = window_dirs(folders)
+    # metis-1456: claude --bg с --add-dir на папку без доверия падает кодом 1 («Added folder not trusted») — окно
+    # направления не поднималось целиком из-за одной новой папки реестра. Такую папку не даём (окно видит меньше, не
+    # больше), а владельцу — тревога, как дать доверие; доверие ставит только он сам.
+    untrusted = [d for d in dirs if not folder_trusted(d)]
+    if untrusted:
+        dirs = [d for d in dirs if d not in untrusted]
+        alert_once(f"untrusted-dir-{window}", repr(sorted(untrusted)),
+                   f"окно {window}: папки без доверия Claude Code не подключены ({', '.join(tilde(d) for d in untrusted)}). "
+                   "Чтобы окно их видело — запустите `claude` в каждой один раз и ответьте «Да» на вопрос о доверии",
+                   "pantheon")
+    else:
+        clear_once(f"untrusted-dir-{window}")
     args = [x for d in dirs for x in ("--add-dir", d)]
     parts = [f"# Правила проекта {tilde(os.path.dirname(a))} (AGENTS.md)\n\n{text}"
              for a, text in window_agents_md(launch, dirs)]

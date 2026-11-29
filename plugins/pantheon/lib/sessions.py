@@ -1271,7 +1271,9 @@ def _start_session(name, role, folder, window, default_task, rest, origin, dry, 
         print(why, file=sys.stderr)
         return 1
     r = subprocess.run(argv, cwd=folder, env=P.claude_env(), capture_output=True, text=True, timeout=180)
-    P.start_log(f"{name}\t{origin}\t{folder}\t{r.returncode}")
+    # metis-1456: код не 0 — и причина (последняя строка вывода claude), иначе в журнале голое «1» без причины
+    said = next((ln.strip() for ln in reversed((r.stderr or r.stdout or "").splitlines()) if ln.strip()), "")
+    P.start_log(f"{name}\t{origin}\t{folder}\t{r.returncode}" + (f"\t{said[:300]}" if r.returncode and said else ""))
     sys.stdout.write(r.stdout)
     sys.stderr.write(r.stderr)
     if r.returncode != 0:

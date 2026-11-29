@@ -63,6 +63,9 @@ with open(os.environ["FAKE_LOG"], "a") as fh:
 args = sys.argv[1:]
 if args[:1] == ["respawn"] and os.environ.get("FAKE_RESPAWN_RC"):
     sys.exit(int(os.environ["FAKE_RESPAWN_RC"]))
+if "--bg" in args and os.environ.get("FAKE_BG_FAIL"):
+    print("Added folder not trusted: /x/side. Leave out its --add-dir", file=sys.stderr)
+    sys.exit(1)
 if args[:1] == ["--resume"] and os.environ.get("FAKE_RESUME_RC"):
     sys.exit(int(os.environ["FAKE_RESUME_RC"]))
 if not pending():  # без сценария: stop делает сессию stopped, --bg --name добавляет новую (имя — FAKE_BG_NAME или своё)
@@ -425,6 +428,10 @@ def main():
     open(agents_file, "w").write(json.dumps([
         {"id": "a1", "name": "athena-shop", "state": "done", "pid": 5, "sessionId": "s1", "cwd": "/x", "startedAt": 1},
         {"id": "a2", "name": "athena-shop", "state": "done", "sessionId": "s2", "cwd": "/x", "startedAt": 2}]))
+    r = run("start", "athena-shop", "новый эпик", extra={"FAKE_BG_FAIL": "1"})
+    slog = open(os.path.join(state, "logs", "start.log")).read()
+    check("[metis-1456] claude --bg упал — в start.log код и причина (последняя строка вывода), не голое «1»",
+          r.returncode == 1 and "\t1\tAdded folder not trusted: /x/side" in slog)
     r = run("start", "athena-shop", "новый эпик", extra={"FAKE_BG_SKIP": "1", "PANTHEON_NAME_WAIT": "0.3"})
     c = [x["argv"] for x in calls()]
     check("start: новая не поднялась — прежние не удаляются (rm только после успешного старта)",
