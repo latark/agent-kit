@@ -1701,10 +1701,10 @@ def registry_read(facts, op):
 def nav_link(link, here):
     """Белый список ссылки без поручения (metis-1120, argus-438-3): уводит на другую страницу того же сайта — http(s),
     путь или запрос не те, что у текущей страницы, не javascript:, не пустой href и не голый якорь «#» в конце, без
-    onclick, target и download. Ссылка-якорь в SPA («Опубликовать» с href="#") делает действие скриптом — по поручению."""
+    onclick и download (target — можно: act открывает её адрес в рабочей вкладке). Ссылка-якорь в SPA («Опубликовать» с href="#") делает действие скриптом — по поручению."""
     href, here = str(link.get("href") or ""), str(here or "")
-    if href.endswith("#") or link.get("onclick") or link.get("target") or link.get("download"):
-        return False
+    if href.endswith("#") or link.get("onclick") or link.get("download"):
+        return False              # target (_blank у КАД) не мешает: такую ссылку act открывает в своей вкладке (metis-1447)
     a, h = _url_origin(href), _url_origin(here)
     return bool(a and h and a[0] in ("http", "https") and site_word(a[1]) == site_word(h[1])
                 and _path_query(href) != _path_query(here))
@@ -1844,10 +1844,12 @@ def need_mandate(req, win, task, host, site, op, sel):
                "window": win, "why": goal}
         _save("mandates", re.sub(r"[^a-z0-9.-]", "_", f"{task}__{site}__{op}") + ".json", rec)
         return rec
-    raise Blocked(f"{op}: поручения на {site} с действием «{ACT_WORDS[op]}» по задаче {task} нет, и это не поиск, фильтр "
-                  f"или листание — сначала pantheon browser allow {site} {op} --task {task} --why «{goal}» (одно "
-                  "разрешение на поручение)",
-                  {"task": task, "question": q, "why": f"{op} {sel} на {site} — не поиск и не листание"})
+    text = (f"{op}: поручения на {site} с действием «{ACT_WORDS[op]}» по задаче {task} нет, и это не поиск, фильтр "
+            f"или листание — сначала pantheon browser allow {site} {op} --task {task} --why «{goal}» (одно "
+            "разрешение на поручение)")
+    if op == "click":             # metis-1447: нажатие обратимо — вопрос владельцу сам не заводим, решает тот, кто звал
+        raise Refuse(text)
+    raise Blocked(text, {"task": task, "question": q, "why": f"{op} {sel} на {site} — не поиск и не листание"})
 
 
 def act(req, win, domains):
@@ -1884,6 +1886,13 @@ def act(req, win, domains):
             raise Refuse(f"поле {sel} не принимает фокус — ввод не сделан")
         cmd(b, "Input.insertText", {"text": req["text"]}, win)
         return "done", f"введено в {sel} на {site}{by}: {len(req['text'])} знаков", ""
+    if (op == "click" and free in ("ссылка", "листание") and tgt.get("tag") == "a"
+            and (tgt.get("target") or "") not in ("", "_self")):
+        # metis-1447: ссылка того же сайта в новое окно (target=_blank у КАД) — нажатие открыло бы вкладку мимо прохода;
+        # её адрес открываем в рабочей вкладке, с той же проверкой сайта, что у open
+        navigate(b, tgt["href"], domains, task, win, focus=_FOCUS.get("want") is True)
+        return "done", f"открыта ссылка {sel} {chosen} ({free}, без поручения) на {site} в этой вкладке; теперь " \
+                       f"{here_url(b, win)}", ""
     if facts.get("hit") is not True:
         raise Refuse(f"{op} {sel}: точку нажатия закрыл другой элемент — нажатия нет")
     sub_click = False

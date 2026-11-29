@@ -427,11 +427,14 @@ for sel, label, word in (
         ("#span-in-btn", "K1", "submit"), ("#btn-role-cb", "K2", "роль его не расширяет"),
         ("#cb-role-button", "K2", "submit"), ("#cb-in-a", "K3", "вложен"), ("#cb-in-onclick", "K3", "вложен"),
         ("#cb-in-role", "K3", "вложен"), ("#div", "K6", "нет флажка"),
-        ("#ext", "K5", "не на avito.ru"), ("#js", "K5", "не на"), ("#blank", "K5", "submit"), ("#dl", "K5", "submit"),
+        ("#ext", "K5", "не на avito.ru"), ("#js", "K5", "не на"), ("#dl", "K5", "submit"),
         ("#a-onclick", "K2", "submit"), ("#a-role-btn", "K2", "submit"), ("#cover", "K4", "закрыл")):
     res = act("click", sel, K)
     check(f"[{label}] click {sel} — отказ ({word}), нажатия нет",
           res["state"] == "refused" and word in res["why"] and not D.clicked(), res)
+res = act("click", "#blank", K)
+check("[K5][metis-1447] click #blank (target=_blank того же сайта) — адрес открыт в рабочей вкладке, нажатия нет",
+      res["state"] == "done" and "в этой вкладке" in res["text"] and not D.clicked(), res)
 for sel, what in (("#div-tab", "role=tab «Сообщения»"), ("#div-ax", "aria-expanded «Фильтры»"),
                   ("#summary", "summary «Условия продажи»"), ("#btn-ax", "button без type вне формы, aria-expanded")):
     res = act("click", sel, K)
@@ -1021,6 +1024,7 @@ D.page(SPA, {"#lpub": dict(facts(node("a", href=SPA + "#", label="Опублик
              "#ltgt": dict(facts(node("a", href=SITE + "/page3", label="Каталог", target="_self")), x=54.5),
              "#lftp": dict(facts(node("a", href="ftp://www.avito.ru/page4", label="Архив")), x=55.5),
              "#lempty": dict(facts(node("a", href="", label="Ещё")), x=56.5),
+             "#lblank": dict(facts(node("a", href=SITE + "/Card/abc", label="А40-1/2026", target="_blank")), x=63.5),
              "#lclick": dict(facts(node("a", href=SITE + "/page5", label="Каталог", onclick=True)), x=60.5),
              "#ldl": dict(facts(node("a", href=SITE + "/page6", label="Каталог", download=True)), x=61.5),
              "#lext": dict(facts(node("a", href="https://example.com/page7", label="Каталог")), x=62.5),
@@ -1029,7 +1033,7 @@ D.page(SPA, {"#lpub": dict(facts(node("a", href=SPA + "#", label="Опублик
              "#lq": dict(facts(node("a", href=SPA + "?p=2#list", label="2")), x=59.5)})
 for sel, what in (("#lpub", "ссылка-якорь «Опубликовать» рядом с textarea без формы"),
                   ("#lsave", "ссылка-якорь «Сохранить» без формы"), ("#lself", "ссылка на ту же страницу"),
-                  ("#lfrag", "ссылка на якорь той же страницы"), ("#ltgt", "ссылка с target"),
+                  ("#lfrag", "ссылка на якорь той же страницы"),
                   ("#lftp", "ссылка не http(s)"), ("#lempty", "ссылка с пустым href"),
                   ("#lother", "ссылка на другой путь с голым якорем «#»"), ("#lclick", "ссылка с onclick"),
                   ("#ldl", "ссылка с download"), ("#lext", "ссылка на чужой сайт")):
@@ -1039,6 +1043,18 @@ for sel, what in (("#lpub", "ссылка-якорь «Опубликовать�
 res = act("click", "#lpage2", SPA)
 check("[S4][argus-438-3] ссылка на /page2 того же сайта — без поручения",
       res["state"] == "done" and "ссылка" in res["text"] and not mandates(), res)
+res = act("click", "#ltgt", SPA)
+check("[S4][metis-1447] ссылка того же сайта с target=_self — без поручения",
+      res["state"] == "done" and "ссылка" in res["text"] and not mandates(), res)
+n0 = len([1 for p, _ in D.calls if p == "/open"])
+res = act("click", "#lblank", SPA)
+opened = [b for p, b in D.calls if p == "/open"][n0:]
+check("[S4][metis-1447] ссылка того же сайта с target=_blank — открыта в рабочей вкладке, без нажатия и поручения",
+      res["state"] == "done" and not D.clicked() and not mandates()
+      and [b.get("url") for b in opened] == [SITE + "/Card/abc"], (res, opened))
+res = act("click", "#lfrag", SPA)
+check("[S4][metis-1447] отказ click по поручению — вопрос владельцу не заводится",
+      res["state"] == "refused" and "отправлен вопрос" not in res["why"], res)
 res = act("click", "#lq", SPA)
 check("[S4][argus-438-3] ссылка «2» на тот же путь с другим запросом — листание без поручения",
       res["state"] == "done" and "листание" in res["text"] and not mandates(), res)
@@ -1085,13 +1101,12 @@ reset_mandates()
 res = act("click", "#lpub", SPA, why="подписаться на рассылку")
 got = re.search(r"отправлен вопрос \[([^\]]+)\]", res.get("why", ""))
 want = B.mandate_question(TASK, "avito.ru", ["click"], "подписаться на рассылку")
-check("[Q2][metis-1120] click без поручения — отказ и карточка владельцу с [id] на вопрос поручения",
-      res["state"] == "refused" and got and P.tasks_mod().load_tasks(P.PANTHEON).get(got.group(1), (None, {}))[1]
-      .get("question") == want and not D.clicked(), res)
+check("[Q2][metis-1447] click без поручения — отказ без карточки владельцу (нажатие обратимо, решает зовущий)",
+      res["state"] == "refused" and not got and "allow avito.ru click" in res["why"] and not D.clicked(), res)
 answer(P.now() + 1, want)
 at(P.now() + 2)
 res = act("click", "#lpub", SPA, why="подписаться на рассылку")
-check("[Q2][metis-1120] после «да» на карточку — та же команда нажала, без ручного allow (поручение по «да»)",
+check("[Q2][metis-1120] после «да» на вопрос поручения (Зевс задал сам) — та же команда нажала, без ручного allow (поручение по «да»)",
       res["state"] == "done" and len(D.clicked()) == 1 and any("avito.ru__click" in m for m in mandates()), res)
 clear_touch()
 
