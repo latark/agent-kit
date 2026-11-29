@@ -220,7 +220,13 @@ def _quote_pick(r, labels, opts):
     другой смысл («давай завтра», «ок, после ревью», «да, частично», «пушить ветку exp» на «Да, пушить ветку fix, ветку
     exp не трогать») и не выбор; отрицание и условия («нет», «но», «только», «кроме», «если», «или»…) — тоже.
     → (True, индекс) — выбор; (True, None) — цитата варианта, но не выбор; (False, None) — это не цитата варианта."""
-    m = re.match(r"^\(?([а-яa-z]|\d{1,2})\)?\s*[—–\-.:)]\s*(\S.*)$", r.lstrip(QUOTES))
+    # metis-1455: строку варианта копируют из терминала с маркером списка и жирным («- **А.** Да, …»): маркер
+    # (-, *, •, «1.» перед буквенной меткой) и разметку (**, __, `) снимаем до разбора; номер «1.» перед текстом —
+    # сам метка варианта, его не трогаем
+    r = re.sub(r"\*\*|__|`", "", r.lstrip(QUOTES))
+    r = re.sub(r"^(?:>\s*)+", "", r).lstrip(QUOTES)        # цитата почтой и в markdown: «> А. …»
+    r = re.sub(r"^(?:[-*•]\s+|\d{1,2}[.)]\s+(?=\(?[а-яa-z]\)?\s*[—–\-.:)]\s))", "", r).lstrip(QUOTES)
+    m = re.match(r"^\(?([а-яa-z]|\d{1,2})\)?\s*[—–\-.:)]\s*(\S.*)$", r)
     if not m or _norm_label(m.group(1)) not in labels:
         return False, None
     k = labels.index(_norm_label(m.group(1)))
@@ -228,6 +234,9 @@ def _quote_pick(r, labels, opts):
     cut = re.search(r"…|\.\.\.", m.group(2))
     if cut:
         said, tail = _words(m.group(2)[:cut.start()]), _words(m.group(2)[cut.end():])
+        if said and not m.group(2)[cut.start() - 1:cut.start()].isspace() and len(have) >= len(said) \
+                and have[len(said) - 1].startswith(said[-1]) and have[:len(said) - 1] == said[:-1]:
+            said = have[:len(said)]   # «…» посреди слова («оставит…»): последнее слово — начало слова варианта
         if have[:len(said)] != said:
             return True, None  # до «…» — не начало текста этого варианта
         ends = [j for j in range(len(tail), -1, -1)  # после «…» — конец текста варианта, не задевая начало до «…»
@@ -289,6 +298,10 @@ def _pick(reply, qid, opts):
     if ws == STANDING_WORDS:  # metis-1135: «да и впредь» — только единственный вариант, который так начинается
         hit = [k for k, s in enumerate(standing) if s]
         return hit[0] if len(hit) == 1 else None
+    # metis-1455: ответ — весь текст одного варианта слово в слово («мой», «взять», «сейчас»): выбор этого варианта
+    full = [k for k, o in enumerate(opts) if ws and _words(o[1].lower().replace("ё", "е")) == ws]
+    if len(full) == 1 and not standing[full[0]]:
+        return full[0]
     if len(ws) != 1:
         return None  # два варианта, отрицание, условие, «не знаю» — не выбор одного
     w = _norm_label(ws[0])
@@ -307,6 +320,49 @@ def _pick(reply, qid, opts):
     return None
 
 
+def _many_records(assistant_text, reply, said):
+    """Несколько вопросов с [id] в одном сообщении (metis-1455) → записи по каждому или [] (как раньше — «не распознан»
+    по всем). Каждый вопрос разбирается своим куском сообщения — от его строки с [id] до следующей, с теми же правилами
+    scan_question. Ответ засчитывается, только если каждая его строка или часть начинается с [id] одного из этих вопросов
+    (без текста до первого [id]), каждый id — не больше одного раза; выбор — pick по куску ответа этого id. Вопрос без
+    своего куска ответа или с невнятным — «не распознан», остальные засчитываются."""
+    lines = (assistant_text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    starts = [i for i, ln in enumerate(lines) if QUESTION_RE.match(ln)]
+    blocks = {}
+    for a, b in zip(starts, starts[1:] + [len(lines)]):
+        q = scan_question("\n".join(lines[a:b]))
+        if q is None:
+            continue
+        if q[0] != "ok":
+            return []            # кусок сам по себе неоднозначен — всё как раньше
+        blocks[q[1]] = q
+    text = (reply or "").strip().strip(QUOTES)
+    ids = [m for m in re.finditer(r"\[(" + QID + r")\]", text, re.I)]
+    if not blocks or not ids or ids[0].start() != 0:
+        return []
+    got = [m.group(1).lower() for m in ids]
+    if len(set(got)) != len(got) or not set(got) <= set(blocks):
+        return []
+    parts = {}
+    for m, nxt in zip(ids, ids[1:] + [None]):
+        parts[m.group(1).lower()] = text[m.start():nxt.start() if nxt else len(text)].strip().rstrip(";,").strip()
+        if not text[m.end():nxt.start() if nxt else len(text)].strip(" \t\n;,"):
+            return []            # «[a-1][b-2] А» — к какому id выбор, не понять: «не распознан» по всем
+    out = []
+    for qid, (_, _, question, opts) in blocks.items():
+        part = parts.get(qid)
+        k = pick(part, qid, opts) if part else None
+        if k is None:
+            out.append((CHAT_NONE_NOTE, "вопрос: %s\nпричина: %s\nдословно: %s"
+                        % (question, WHY_REPLY if part else "в ответе нет [%s]" % qid, said)))
+            continue
+        label, otext = opts[k]
+        answer = otext if label.isdigit() else "%s — %s" % (label, otext)
+        out.append((CHAT_NOTE, "вопрос: %s\nответ: %s\nвариант: %s\nдословно: %s"
+                    % (question, _one_line(answer), label, re.sub(r"\s+", " ", part))))
+    return out
+
+
 def chat_record(assistant_text, reply):
     """Последнее сообщение ассистента и ваш ответ → [(пометка, тело записи)] — по записи на запись журнала; пусто —
     сообщение не вопрос с [id] и вариантами (тогда ваш текст — обычная строка журнала, без записи об ответе)."""
@@ -314,6 +370,10 @@ def chat_record(assistant_text, reply):
     if q is None:
         return []
     said = re.sub(r"\s+", " ", reply or "").strip()
+    if q[0] == "unclear" and q[2] == WHY_MANY:
+        many = _many_records(assistant_text, reply, said)
+        if many:
+            return many
     if q[0] == "unclear":
         return [(CHAT_NONE_NOTE, "вопрос: %s\nпричина: %s\nдословно: %s" % (question, q[2], said))
                 for _, question in q[1]]
