@@ -2433,11 +2433,12 @@ def unreviewed_file():
 
 
 def core_review_skip(policy, repo, protect, view, core_why):
-    """Переключатель для этого PR (metis-1445): его данные или None — правило «ядро — два Opus» в силе. Только защиты
-    (protect), репозиторий из CORE_REVIEW_REPOS и PR задевает ядро: core_why — отказ Д3 «PR задевает …», то есть
-    CORE_FILES/CORE_DIR или сборку окон BUILD_ROOTS (вариант Б лида 29.11, как window_core прохода владельца). «Ядро
-    не проверить» (список файлов не получен, другой head) — не задевает: правило в силе."""
-    if not protect or repo not in CORE_REVIEW_REPOS or not (core_why or "").startswith(MERGE_CORE_HIT):
+    """Переключатель для этого PR (metis-1445): его данные или None — правило ревью argus в силе. Только защиты
+    (protect) и репозиторий из CORE_REVIEW_REPOS; задевает ли PR ядро — неважно (metis-1461): отсрочка снимает
+    «принять» argus со всех PR этого репозитория до off_until, остальной шлюз в силе."""
+    # metis-1461 (владелец 29.11 18:48 [merge-586-gate], «давай» на Б): пока отсрочка в силе, она и для PR вне ядра —
+    # иначе PR ядра шли без ревью, а PR вне ядра ждали двух argus. core_why больше не сужает
+    if not protect or repo not in CORE_REVIEW_REPOS:
         return None
     off = core_review_off(policy)
     return off if off is not None and isinstance(view, dict) else None

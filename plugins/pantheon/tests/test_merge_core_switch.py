@@ -120,11 +120,14 @@ def test_switch_expires_before_finger():
 
 
 def test_switch_noncore():
-    """Вне ядра переключатель не действует: PR без «принять» — отказ."""
+    """metis-1461: вне ядра без переключателя — отказ «принять» argus; с ним — заявка стоит (сливает координатор)."""
     b = box(files=tm.NONCORE)
+    r = b.request()
+    tm.check("вне ядра без переключателя: отказ", r.returncode != 0 and b.req() is None and "из" in r.stderr, r.stderr)
     on(b)
     r = b.request()
-    tm.check("вне ядра: отказ «0 из 2»", r.returncode != 0 and b.req() is None and "0 из 2" in r.stderr, r.stderr)
+    tm.check("вне ядра с переключателем: заявка стоит, без Touch ID — сливает координатор шлюзом guard (metis-1461)",
+             r.returncode == 0 and b.req() is not None and "0 из 2" not in r.stderr, (r.stdout, r.stderr))
 
 
 def test_switch_build():
@@ -292,11 +295,8 @@ MUTANTS = (
      "                unreviewed = {\"until\": \"\", \"decision\": \"\"}\n", "merge"),
     ("сбой журнала не держит", "                state, why = \"fail\", (f\"ядро без ревью",
      "                _ = \"fail\", (f\"ядро без ревью", "fail"),
-    ("ядро не сверяется", "    return (\"ok\", off) if any(window_core(x) for x in paths) else None\n",
-     "    return (\"ok\", off)\n", "noncore"),
-    ("только файлы ядра, без сборки окон (вариант А)",
-     "    return (\"ok\", off) if any(window_core(x) for x in paths) else None\n",
-     "    return (\"ok\", off) if any(is_core(x) for x in paths) else None\n", "build"),
+    ("вне ядра не снимается (до metis-1461)", "    return \"ok\", off\n",
+     "    return (\"ok\", off) if any(window_core(x) for x in pr_files(repo, pr, view) or ()) else None\n", "noncore"),
     ("нет подсказки", "                        + (CORE_REVIEW_HINT if repo in CORE_REVIEW_REPOS else \"\"))\n",
      "                        )\n", "hint"),
 )
@@ -315,7 +315,7 @@ def _scene(kind):
         b = box(files=tm.NONCORE)
         on(b)
         r = b.request()
-        return r.returncode != 0 and b.req() is None
+        return r.returncode == 0 and b.req() is not None
     if kind == "hint":
         b = box()
         r = b.request()

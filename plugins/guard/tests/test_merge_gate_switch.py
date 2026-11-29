@@ -156,10 +156,12 @@ def t_switch_build(h):
 
 
 def t_switch_scope(h):
-    """Вне ядра agent-kit и в продукте переключатель ничего не меняет."""
+    """metis-1461: PR agent-kit вне ядра переключатель тоже снимает (журнал); в продукте он ничего не меняет."""
     on(h)
     cmd = core_pr(h, files=("README.md", "docs/x.md"))
-    merge_case("переключатель: PR agent-kit вне ядра без «принять» — отказ", h.pre(cmd, pdir=KIT), False, NO_ACCEPT)
+    merge_case("переключатель: PR agent-kit вне ядра без «принять» — проходит (metis-1461)", h.pre(cmd, pdir=KIT), True)
+    check("вне ядра agent-kit: строка журнала", len(journal(h)) == 1, journal(h))
+    os.remove(h.j(JOURNAL))
     sha = h.sha["broker"]
     h.seed(rec("tests", "latark/broker", None, sha, "dev-opus"))
     h.gh(["plugins/guard/hooks/merge_gate.py"])
@@ -172,7 +174,7 @@ def t_switch_scope(h):
     h.approve(f"{ts()} merge-approve latark/tg-read#7 {sha}")
     merge_case("переключатель: tg-read без «принять» — отказ",
                h.pre(f"gh pr merge 7 --match-head-commit {sha}"), False, NO_ACCEPT)
-    check("вне ядра и продукт: журнал не пишется", journal(h) == [], journal(h))
+    check("продукт: журнал не пишется", journal(h) == [], journal(h))
 
 
 def t_switch_journal_fail(h):
@@ -218,6 +220,10 @@ MUTANTS = (
      "        except (OSError, TypeError, ValueError) as e:\n            return (f\"ядро",
      "        except (OSError, TypeError, ValueError) as e:\n            e = None\n        if False:\n"
      "            return (f\"ядро", "fail"),
+    ("вне ядра не снимается (до metis-1461)",
+     "    if not protect or repo not in CORE_REVIEW_REPOS:\n        return None",
+     "    if not protect or repo not in CORE_REVIEW_REPOS or not (core_why or \"\").startswith(MERGE_CORE_HIT):\n"
+     "        return None", "noncore"),
     ("только файлы ядра, без сборки окон (вариант А)",
      "    return off if off is not None and isinstance(view, dict) else None\n",
      "    return off if off is not None and isinstance(view, dict) and any(c.casefold() in core_why.casefold() for c in "
@@ -260,6 +266,9 @@ def _scene(h, kind):
     if kind == "build":
         on(h)
         return core_pr(h, files=BUILD), True, lambda: len(journal(h)) == 1
+    if kind == "noncore":
+        on(h)
+        return core_pr(h, files=("README.md", "docs/x.md")), True, lambda: len(journal(h)) == 1
     if kind == "no-touchid":
         on(h)
         return core_pr(h, approve=False), False, None
