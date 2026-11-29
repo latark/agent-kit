@@ -3081,6 +3081,8 @@ def oneshots(agents, registry, doms, t):
             if why != it.get("wait"):
                 N.oneshot_update(oid, t, wait=why)
                 P.alert(f"разовый запуск {oid} ждёт: {why} (срок {P.stamp(float(it['expires']))[11:]})", "watch")
+                # metis-1454: и в start.log — заявка Зевса «принята», а окна нет: без строки там ожидание молчаливое
+                P.start_log(f"oneshot-wait\t{d}\t{oid}\t{why}")
             continue
         if not N.oneshot_update(oid, t, done_at=t, result="запускается"):  # гасим до запуска: проход могут оборвать
             continue

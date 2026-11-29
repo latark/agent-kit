@@ -61,6 +61,9 @@ def test_oneshot_week_gate_0284():
     check(not _bgs(e), f"запуск при закрытом запоре: {e.calls()}")
     rec = _oneshot_rec(e, oid)
     check(not rec["done_at"] and "недельный лимит" in (rec["wait"] or ""), f"запись не ждёт запора: {rec}")
+    # metis-1454: ожидание — строкой в start.log (заявка Зевса «принята», окна нет), одна на смену причины
+    sl = open(e.st("logs", "start.log")).read() if os.path.exists(e.st("logs", "start.log")) else ""
+    check(sl.count(f"oneshot-wait\tathena-a\t{oid}\t") == 1, f"1454: строки ожидания в start.log нет или две: {sl!r}")
     e.week_pct = 10.0
     e.run("watch", t=T0 + 780)
     check(len(_bgs(e, "athena-a")) == 1, f"запор открылся, запуска нет: {e.calls()}")

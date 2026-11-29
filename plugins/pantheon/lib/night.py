@@ -743,7 +743,12 @@ def gate(kind, t, agents=None, registry=None, heavy=None, target=None):
             return True, ""
         return False, m["why"]
     if m["zone"] == "red":
-        return False, f"красная зона — неделя {num(m['used'])} % при линии {num(m['line'])} %"
+        # metis-1454: запись [limits.allow] есть, но не действует — причина в отказе, иначе Зевс не видит, почему
+        # его разрешение по слову владельца не подняло окно (29.11: decision с target не [limit-…])
+        note = allow_read(t)[1]
+        note = note if note.startswith(("запись", "запуски по")) else ""   # истёкшее — не новость, не шум
+        return False, (f"красная зона — неделя {num(m['used'])} % при линии {num(m['line'])} %"
+                       + (f"; [limits.allow] не действует: {note}" if note else ""))
     if kind == "respawn":
         if d is None:
             return True, ""
