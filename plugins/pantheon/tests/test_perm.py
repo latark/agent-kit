@@ -250,16 +250,15 @@ check("metis-1458: launchctl — отказ сразу с подсказкой �
       rc == 0 and isinstance(dec, dict) and dec.get("behavior") == "deny" and "Гестия" in dec.get("message", "")
       and "Владелец отказал" not in dec.get("message", "")
       and not glob.glob(os.path.join(env["PANTHEON_STATE"], "perm", "perm-*.json")), (rc, dec, err))
-for cmd in ("cd /x && kill 123", "echo ok; tmux ls", "sudo /bin/launchctl list", "x=$(osascript -e 1)",
-            "pkill -f node", "killall Dock"):
+for cmd in ("cd /x && launchctl list", "echo ok; osascript -e 1", "sudo /bin/launchctl list", "x=$(osascript -e 1)"):
     env = place()
     rc, dec, sec, err = finish(start(env, _b(cmd)))
     check(f"metis-1458: {cmd!r} — Гестии, без вопроса", isinstance(dec, dict) and dec.get("behavior") == "deny"
           and "Гестия" in dec.get("message", ""), (rc, dec, err))
-for cmd in ("grep -n launchctl lib/x.py", "rg 'kill' .", "cat tmux.conf", "echo killall-test", "make kill-switch",
-            "grep -n port lib/x.py"):
+for cmd in ("grep -n launchctl lib/x.py", "cat osascript.txt", "grep -n port lib/x.py",
+            "kill 123", "pkill -f pytest", "killall node", "tmux ls"):
     r = scenario(None, ev=_b(cmd))
-    check(f"metis-1458: {cmd!r} — слово в тексте, не команда: вопрос как раньше", bool(r[3]) and r[1] is None, r[:4])
+    check(f"metis-1458: {cmd!r} — не команда Гестии: вопрос как раньше", bool(r[3]) and r[1] is None, r[:4])
 r = scenario(None, ev=dict(EV, tool_name="Write", tool_input={"file_path": "/x/launchctl.md", "content": "kill"}))
 check("metis-1458: не Bash — вопрос как раньше", bool(r[3]), r[:4])
 

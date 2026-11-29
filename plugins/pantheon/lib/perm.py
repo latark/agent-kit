@@ -199,10 +199,12 @@ def question(rid, name, ev):
     return norm(q), ok, sha
 
 
-# metis-1458: команда, которую делает Гестия (службы launchd, окна, процессы), — по слову-команде, а не по словам в тексте
-# (признак маршрута handoff «окно|процесс|port» задел бы и `grep port file.py`)
+# metis-1458: команда Гестии — службы launchd и приложения (launchctl, osascript), по слову-команде, а не по словам в
+# тексте (признак маршрута handoff «окно|процесс|port» задел бы и `grep port file.py`). kill, pkill, killall и tmux —
+# нет: свой зависший тест или `tmux ls` окно решает «да» владельца за минуту, через Гестию было бы дольше и дороже
+# (вопрос владельца 29.11 «не будет ли у нас из-за этого проблем с автономностью?»)
 HESTIA_CMD = re.compile(r"(?:^|[;&|(\n]|\$\(|\b(?:sudo|env|command|exec|xargs|time|nohup)\s)\s*"
-                        r"(?:/\S*/)?(?:launchctl|osascript|p?kill|killall|tmux)(?![\w.-])")
+                        r"(?:/\S*/)?(?:launchctl|osascript)(?![\w.-])")
 
 
 def handed_off(ev):
@@ -215,7 +217,7 @@ def handed_off(ev):
         tip = P.handoff_mod().hint("launchctl", "role")
     except Exception:  # noqa: BLE001 — нет подсказки: спросить владельца, как раньше
         return None
-    return "hestia", (tip + " Владельца об этом не спрашивали: службы, окна и процессы делает Гестия, «да» здесь не "
+    return "hestia", (tip + " Владельца об этом не спрашивали: службы launchd и приложения — работа Гестии, «да» здесь не "
                       "нужно. Передай ей и продолжай свою часть; не повторяй команду в другом виде.")
 
 
