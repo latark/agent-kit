@@ -265,7 +265,7 @@ def jobs_show():
             elif ok and P.svc_persistent(svc):
                 where = f"127.0.0.1:{P.svc_socket(svc)}"
                 state = (f"идёт постоянно, pid {pid}; сокет {where}" if pid
-                         else "загружена, процесса нет — launchd перезапускает, плановый проход толкнёт" if pid == 0
+                         else "загружена, процесса нет — launchd перезапускает, плановый проход сделает kickstart" if pid == 0
                          else "не загружена — плановый проход поднимет")
             elif ok and P.svc_on_demand(svc):
                 where = f"127.0.0.1:{P.svc_socket(svc)}"

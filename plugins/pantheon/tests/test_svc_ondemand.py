@@ -628,6 +628,26 @@ def run(env, *args):
     return subprocess.run([PY311, "-I", RUN_PY, *args], env=env, capture_output=True, text=True, timeout=60)
 
 
+def fake_claude(tmp):
+    """`claude agents --json --all` → пустой список: pantheon status зовёт его после раздела «Плановый проход», и без
+    claude в PATH (CI, окно роли) status падал FileNotFoundError с пустым stdout (metis-1452)."""
+    d = os.path.join(tmp, "claude-bin")
+    os.makedirs(d, exist_ok=True)
+    p = os.path.join(d, "claude")
+    with open(p, "w") as fh:
+        fh.write("#!/bin/sh\necho '[]'\n")
+    os.chmod(p, 0o755)
+    return d
+
+
+def status(env):
+    """pantheon status: stdout (код 0 — чисто, 1 — есть предупреждения); упал с Traceback — причина в выводе check,
+    а не тихо пройденная проверка «нет НЕ ИДЁТ» на пустом stdout."""
+    r = run(env, "status")
+    ok = r.returncode in (0, 1) and "Traceback" not in r.stderr
+    return r.stdout if ok else f"КОД {r.returncode}: {r.stderr[-400:]}"
+
+
 def dry(state):
     p = os.path.join(state, "dryrun.log")
     lines = [ln.split(None, 1)[1].strip() for ln in open(p)] if os.path.exists(p) else []
@@ -637,6 +657,7 @@ def dry(state):
 def test_tick():
     with tempfile.TemporaryDirectory() as tmp:
         home, pan, state, env = env_for(tmp)
+        env["PATH"] = fake_claude(tmp) + os.pathsep + env["PATH"]
         open(os.path.join(pan, "schedule.toml"), "w").write(SCHED)
         r = run(env, "tick")
         agents = os.path.join(home, "Library", "LaunchAgents")
@@ -689,9 +710,9 @@ def test_tick():
         check("pantheon jobs: «по требованию: ждёт запроса на 127.0.0.1:8181»",
               "по требованию: ждёт запроса на 127.0.0.1:8181" in out, out)
         check("pantheon jobs: плохой socket — причина видна", "socket: нужен порт" in out, out)
-        st = run(env, "status").stdout
+        st = status(env)
         check("pantheon status: служба по требованию без процесса — не «НЕ ИДЁТ»",
-              "служба qmd: НЕ ИДЁТ" not in st and "служба qmd: НЕ ЗАГРУЖЕНА" not in st, st)
+              "Плановый проход" in st and "служба qmd: НЕ ИДЁТ" not in st and "служба qmd: НЕ ЗАГРУЖЕНА" not in st, st)
         with open(os.path.join(state, "svc-dry.json"), "w") as fh:
             json.dump({"qmd": 777, "keep": 4242}, fh)
         out = run(env, "jobs").stdout
@@ -704,7 +725,7 @@ def test_tick():
               "идёт постоянно, pid 555" in out and out.count("выйдет после простоя") == 0, out)
         check("metis-1452: launchctl не ответил — «состояние не узнать», а не «не загружена»",
               "состояние не узнать" in out and "не загружена" not in out, out)
-        st = run(env, "status").stdout
+        st = status(env)
         check("metis-1452: pantheon status — launchctl не ответил, не «НЕ ЗАГРУЖЕНА»",
               "служба qmd: НЕ ЗАГРУЖЕНА" not in st and "служба qmd: состояние не узнать" in st, st)
         before = list(dry(state))
