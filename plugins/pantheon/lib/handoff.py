@@ -135,9 +135,9 @@ SHA_RE = re.compile(r"[0-9a-f]{40}")
 SAFE_PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
 FINAL = ("done", "failed", "declined", "refused", "dropped")
 
-SOURCES = ("sandbox", "classifier", "nocmd", "guard", "role")
+SOURCES = ("sandbox", "classifier", "nocmd", "guard", "role", "perm")
 SOURCE_RU = {"sandbox": "песочница", "classifier": "классификатор", "nocmd": "нет команды", "guard": "guard",
-             "role": "роль"}
+             "role": "роль", "perm": "окно разрешений"}
 OUTCOME_RU = {"handed": "передано", "waiting": "ждёт Touch ID", "done": "сделано", "failed": "не вышло",
               "declined": "отклонено", "owner": "только владелец", "yes": "только «да»", "merge": "только шлюз",
               "refused": "отказ", "dropped": "снято"}

@@ -448,7 +448,7 @@ HANDOFF_OUT = {"handed": "передано", "waiting": "ждёт Touch ID", "do
                "declined": "отклонено", "owner": "только владелец", "yes": "только «да»", "merge": "только шлюз",
                "refused": "отказ", "dropped": "снято"}
 HANDOFF_SRC = {"sandbox": "песочница", "classifier": "классификатор", "nocmd": "нет команды", "guard": "guard",
-               "role": "роль"}
+               "role": "роль", "perm": "окно разрешений"}
 HANDOFF_TAIL = 256 * 1024
 MAX_HANDOFF = 4
 
