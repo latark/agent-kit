@@ -222,6 +222,47 @@ check("«Отказать» → deny с причиной для модели", r
 r = scenario(win("Открыть окно"))
 check("«Открыть окно» → решения нет, хук выходит сразу (окно покажет обычный запрос)",
       silent(r, full=False) and 0 <= waited(r) < float(WAIT) - 0.5 and r[6].get("status") == "open", r[:4])
+# metis-1458: цитата варианта «Отказать» с текстом совета и «этот вариант» (ответ владельца на perm-08dc0e2f 29.11)
+OWNER_1458 = ('"Отказать Совет системы: проверку служб launchd делает Гестия, Метида передаст ей." - этот вариант также '
+              'нужно найти что у нас за баг в системе и почему метида стала просить разрешение')
+r = scenario(win(OWNER_1458))
+check("metis-1458: цитата «Отказать …» - этот вариант → deny (не «Открыть окно»)",
+      isinstance(r[1], dict) and r[1].get("behavior") == "deny", r[:4])
+for text in ("«Отказать» — этот вариант", "Отказать - вот этот", '"Отказать" этот вариант'):
+    r = scenario(win(text))
+    check(f"metis-1458: {text!r} → deny", isinstance(r[1], dict) and r[1].get("behavior") == "deny", r[:4])
+for text in ('"Разрешить Совет системы: …" - этот вариант', '"Разрешить" - этот вариант, но только сегодня',
+             "не отказать - этот вариант", '"Отказать" или разрешить?', "Отказать, а лучше разрешить"):
+    r = scenario(win(text))
+    check(f"metis-1458: {text!r} — не allow и не deny (окно)",
+          r[0] == 0 and r[1] is None, r[:4])
+
+# metis-1458: команда Гестии (службы, окна, процессы) — отказ с подсказкой сразу, без заявки и вопроса владельцу
+def _b(cmd):
+    return dict(EV, tool_input={"command": cmd, "description": "Проверка"})
+
+
+HESTIA_EV = _b('launchctl print gui/$(id -u)/com.pantheon.svc.qmd 2>&1 | head -5; launchctl list | grep pantheon')
+env = place()
+pt = start(env, HESTIA_EV)
+rc, dec, sec, err = finish(pt)
+check("metis-1458: launchctl — отказ сразу с подсказкой «Гестия», без заявки",
+      rc == 0 and isinstance(dec, dict) and dec.get("behavior") == "deny" and "Гестия" in dec.get("message", "")
+      and "Владелец отказал" not in dec.get("message", "")
+      and not glob.glob(os.path.join(env["PANTHEON_STATE"], "perm", "perm-*.json")), (rc, dec, err))
+for cmd in ("cd /x && kill 123", "echo ok; tmux ls", "sudo /bin/launchctl list", "x=$(osascript -e 1)",
+            "pkill -f node", "killall Dock"):
+    env = place()
+    rc, dec, sec, err = finish(start(env, _b(cmd)))
+    check(f"metis-1458: {cmd!r} — Гестии, без вопроса", isinstance(dec, dict) and dec.get("behavior") == "deny"
+          and "Гестия" in dec.get("message", ""), (rc, dec, err))
+for cmd in ("grep -n launchctl lib/x.py", "rg 'kill' .", "cat tmux.conf", "echo killall-test", "make kill-switch",
+            "grep -n port lib/x.py"):
+    r = scenario(None, ev=_b(cmd))
+    check(f"metis-1458: {cmd!r} — слово в тексте, не команда: вопрос как раньше", bool(r[3]) and r[1] is None, r[:4])
+r = scenario(None, ev=dict(EV, tool_name="Write", tool_input={"file_path": "/x/launchctl.md", "content": "kill"}))
+check("metis-1458: не Bash — вопрос как раньше", bool(r[3]), r[:4])
+
 r = scenario(lambda env, req: log(env, " · ответ в чате", f"вопрос: {req['question']}\nответ: А — Разрешить\n"
                                   "вариант: А\nдословно: а"))
 check("ответ в чате Зевса «А — Разрешить» (метка варианта снята) → allow", allowed(r), r[:4])
@@ -703,6 +744,11 @@ MUTANTS = (
      "ответ с заметкой", lambda m: scenario(win(extra="\nзаметка: x"), run_py=m)[1] is None),
     ('verdict in ("allow", "deny")', 'verdict in ("allow",)',
      "«Отказать» → deny", lambda m: (scenario(win("Отказать"), run_py=m)[1] or {}).get("behavior") == "deny"),
+    ("if ans not in VERDICT and DENY_QUOTE.match(ans):", "if False:",
+     "metis-1458: цитата «Отказать»", lambda m: (scenario(win(OWNER_1458), run_py=m)[1] or {}).get("behavior") == "deny"),
+    ("    if handed:\n", "    if False:\n",
+     "metis-1458: launchctl — Гестии", lambda m: (finish(start(place(), HESTIA_EV, run_py=m))[1] or {}).get(
+         "behavior") == "deny"),
     ('if not role or role == "hq" or', "if not role or",
      "окно Зевса молчит", hq_silent),
     ('or not (os.environ.get("PANTHEON_SESSION") or "").strip()', "",

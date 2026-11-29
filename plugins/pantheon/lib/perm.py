@@ -84,6 +84,11 @@ CMD_MAX, WHY_MAX, KEEP = 300, 160, 86400
 TAIL = 4_000_000   # байт хвоста журнала сессии при заявке: вызов, ради которого спрашивают, — в самом конце
 WINDOW = "уже решено в окне"
 LABEL = re.compile(r"^(?:\((?:[а-яёa-z]|\d{1,2})\)\s*[—–.:-]?|(?:[а-яёa-z]|\d{1,2})\s*[—–.):-])\s*", re.I)
+# metis-1458: ответ — цитата варианта «Отказать» (с текстом совета, как его показало окно вопросов) в кавычках и
+# подтверждение сразу после неё («этот вариант», «вот этот», «да»); дальше может быть что угодно — отказ безопасен.
+# «Разрешить» так не засчитывается: только словом варианта (иначе «"Разрешить …" - этот вариант, но не …» дал бы allow)
+# norm() уже заменил ёлочки пробелами — кавычки необязательны
+DENY_QUOTE = re.compile(r'^["“„\']?\s*отказать\b[^"“”„]*?["”\']?\s*[-—–:,]?\s*(?:этот\s+вариант|вот\s+этот)\b', re.I)
 USAGE = "pantheon perm ask | show <номер> | answer <номер> [allow|deny] | list"
 
 
@@ -194,6 +199,26 @@ def question(rid, name, ev):
     return norm(q), ok, sha
 
 
+# metis-1458: команда, которую делает Гестия (службы launchd, окна, процессы), — по слову-команде, а не по словам в тексте
+# (признак маршрута handoff «окно|процесс|port» задел бы и `grep port file.py`)
+HESTIA_CMD = re.compile(r"(?:^|[;&|(\n]|\$\(|\b(?:sudo|env|command|exec|xargs|time|nohup)\s)\s*"
+                        r"(?:/\S*/)?(?:launchctl|osascript|p?kill|killall|tmux)(?![\w.-])")
+
+
+def handed_off(ev):
+    """(маршрут, текст отказа роли) — Bash-команда Гестии; None — спросить владельца, как раньше."""
+    ti = ev.get("tool_input") if isinstance(ev.get("tool_input"), dict) else {}
+    cmd = ti.get("command")
+    if ev.get("tool_name") != "Bash" or not isinstance(cmd, str) or not HESTIA_CMD.search(cmd):
+        return None
+    try:
+        tip = P.handoff_mod().hint("launchctl", "role")
+    except Exception:  # noqa: BLE001 — нет подсказки: спросить владельца, как раньше
+        return None
+    return "hestia", (tip + " Владельца об этом не спрашивали: службы, окна и процессы делает Гестия, «да» здесь не "
+                      "нужно. Передай ей и продолжай свою часть; не повторяй команду в другом виде.")
+
+
 def advice(tool, raw):
     """Совет владельцу в вопросе (metis-0874 п. 1): у действия свой исполнитель (маршруты handoff.route) — отказать и
     передать ему; иначе — разрешить, если действие в пределах worktree роли. Текст совета — наш, не текст роли; сбой
@@ -226,6 +251,8 @@ def owner_verdict(rid, expected, since):
         ans = norm(ans)
         lab = LABEL.match(ans)
         ans = (ans[lab.end():] if lab else ans).strip(" .!").casefold()
+        if ans not in VERDICT and DENY_QUOTE.match(ans):
+            return "deny", head   # metis-1458: «"Отказать Совет системы: …" - этот вариант …» — цитата варианта
         return VERDICT.get(ans, "open"), head
     return None, ""
 
@@ -562,6 +589,17 @@ def ask(raw):
     sid0 = str(ev.get("session_id") or "")
     if sid0 and os.path.lexists(os.path.join(os.environ.get("HOME") or "", ".local", "state", "tg-taint", sid0)):
         return 0, None
+    # metis-1458 (владелец 29.11 17:57: «по логике системы она сразу должна была просто передать Гестии»): у действия
+    # свой исполнитель (маршрут handoff.route: Гестия, outside, Харон, read, Touch ID, шлюз, владелец руками) — отказ
+    # сразу, с подсказкой как передать; владельца не спрашиваем: «да» тут ничего не открыло бы, совет и так «отказать».
+    # Удаление пачки — исключение: его разрешает именно «да» владельца
+    handed = handed_off(ev)
+    if handed:
+        with contextlib.suppress(Exception):
+            P.start_log(f"perm\tпередача\t{' '.join((os.environ.get('PANTHEON_SESSION') or role).split())[:60]}"
+                        f"\t{handed[0]}")
+        return 0, {"hookSpecificOutput": {"hookEventName": "PermissionRequest",
+                                          "decision": {"behavior": "deny", "message": handed[1]}}}
     rid = "perm-" + os.urandom(4).hex()
     while os.path.exists(req_path(rid)):
         rid = "perm-" + os.urandom(4).hex()
