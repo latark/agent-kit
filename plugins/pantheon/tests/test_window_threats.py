@@ -1935,6 +1935,8 @@ def class3(tmp, env):
     os.makedirs(os.path.join(ms, "fifo/.claude"))
     os.mkfifo(os.path.join(ms, "fifo/.claude/settings.json"))
     os.mkfifo(os.path.join(ms, "fifo/AGENTS.md"))
+    # metis-1456: --add-dir — только папки с доверием Claude Code; доверие на корне ms3 наследуют подпапки без git
+    put(os.path.join(tmp, ".claude.json"), json.dumps({"projects": {os.path.realpath(ms): {"hasTrustDialogAccepted": True}}}))
     put(os.path.join(env["PANTHEON_HOME"], "directions.toml"),
         '[[direction]]\nname = "proteus-three"\nfolders = ["~/projects/ms3"]\n')
     r = run(env, "domains", "build", timeout=60)

@@ -2948,21 +2948,8 @@ def owner_marked(since):
 
 
 def trusted(folder):
-    """Доверие Claude Code ищется по корню git: репозиторий — только своё «Да», папка без git наследует от
-    родителя (проверено 15.10). Без доверия `claude --bg` в папке не стартует."""
-    try:
-        cj = json.load(open(os.path.join(P.HOME, ".claude.json"), encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    proj = cj.get("projects") or {}
-    ok = lambda d: bool((proj.get(d) or {}).get("hasTrustDialogAccepted"))  # noqa: E731
-    d = os.path.realpath(folder)
-    while True:
-        if ok(d):
-            return True
-        if os.path.isdir(os.path.join(d, ".git")) or d in (P.HOME, os.sep):
-            return False
-        d = os.path.dirname(d)
+    """Без доверия `claude --bg` в папке не стартует; проверка — одна на систему, P.folder_trusted (metis-1456)."""
+    return P.folder_trusted(folder)
 
 
 def as_state(v):

@@ -122,6 +122,10 @@ def main():
           and json.load(open(os.path.join(pack, "window.json"))).get("strange") == 1, os.listdir(packs))
     real = lambda p: os.path.realpath(os.path.join(tmp, p))  # noqa: E731
 
+    # metis-1456: --add-dir только на папки с доверием Claude Code (иначе claude --bg падает кодом 1)
+    trust = lambda *ps: put(os.path.join(tmp, ".claude.json"),  # noqa: E731
+                            {"projects": {real(p): {"hasTrustDialogAccepted": True} for p in ps}})
+    trust("projects/ms", "projects/ms/app", "projects/ms/worker", "projects/side")
     # --- запуск окна (pantheon start --dry-run печатает argv) ---
     # ревью argus #425 Д3: окно запущено раньше сборки (отметки переноса нет) — перенос делает сам запуск
     os.remove(os.path.join(packs, ".migrated.json"))
@@ -145,6 +149,17 @@ def main():
     check("AGENTS.md папки запуска с @AGENTS.md в CLAUDE.md не дублируется", "LAUNCH-RULES" not in text, text)
     check("файл AGENTS.md окна — в settings/run, не в репозитории",
           files and files[0] == os.path.join(state, "settings", "run", "proteus-ms.agents.md"), files)
+    trust("projects/ms", "projects/ms/app", "projects/ms/worker")
+    r2 = run("start", "proteus-ms", "x", "--from", "zeus", "--dry-run")
+    line2 = next((x for x in r2.stdout.splitlines() if " --settings " in x), "")
+    dirs2 = after(shlex.split(line2.rsplit(" (папка ", 1)[0]) if line2 else [], "--add-dir")
+    alerts = open(os.path.join(home, "alerts.md"), encoding="utf-8").read() \
+        if os.path.isfile(os.path.join(home, "alerts.md")) else ""
+    check("[metis-1456] папка без доверия — без --add-dir (окно поднимается без неё), остальные на месте",
+          dirs2 == [real("projects/ms/app"), real("projects/ms/worker")], (dirs2, r2.stderr))
+    check("[metis-1456] папка без доверия — тревога владельцу, как дать доверие",
+          "без доверия" in alerts + r2.stderr and "side" in alerts + r2.stderr, (alerts[-600:], r2.stderr[-600:]))
+    trust("projects/ms", "projects/ms/app", "projects/ms/worker", "projects/side")
     snaps = os.path.join(state, "settings", "run", "packs")
     plug = after(argv, "--plugin-dir")
     snap = os.path.dirname(plug[0]) if len(plug) == 1 else ""
