@@ -1,0 +1,191 @@
+"""Разрешение на расход сверх линии недели по «да» владельца — без ручной правки schedule.toml (metis-1459).
+
+  pantheon limit request --pct N --until "ГГГГ-ММ-ДД[ ЧЧ:ММ]" --target <направление>[,…] [--runs N] --why "зачем"
+  pantheon limit status
+
+Слово владельца 29.11 18:04 «нужно чтобы автоматически было»: Зевс записал [limits.allow] по словам владельца в чате,
+а decision с target открывает запуск только по ответу на вопрос «[limit-…]» (metis-1285), и окно не поднялось. Теперь
+Зевс подаёт заявку одной командой: она сама даёт номер limit-…, строку вопроса и варианты. Владелец отвечает «да» в
+окне вопросов (или выбором варианта в чате) — разрешение действует сразу, без правки файла: night.allow_read берёт его,
+когда в schedule.toml нет действующей записи [limits.allow]. Согласие — только запись хука в owner-log/zeus.md на этот
+вопрос дословно (P.consent_found, как у brew и owner-edit); текст заявки согласием не считается. Заявка без «да»
+старше суток и разрешение после until не действуют.
+"""
+import contextlib
+import json
+import os
+import re
+import secrets
+import sys
+from datetime import datetime
+
+P = None  # модуль pantheon — ставит night._limit_req()
+
+
+def set_core(mod):
+    global P
+    P = mod
+
+
+ID_RE = re.compile(r"limit-\d{8}-\d{4}-[0-9a-f]{4}")
+TARGET_RE = re.compile(r"[a-z][a-z0-9]{0,30}(?:-[a-z0-9]{1,30}){0,3}")
+REQ_TTL = 24 * 3600
+USAGE = ('pantheon limit request --pct N --until "ГГГГ-ММ-ДД[ ЧЧ:ММ]" --target <направление>[,…] [--runs N] '
+         '--why "зачем" | status')
+FLAGS = ("--pct", "--until", "--target", "--runs", "--why")
+
+
+def E():  # noqa: N802 — owner_edit.py: why_ok, one_line, plain_ok_text
+    return P.owner_edit_mod()
+
+
+def err(text, code=2):
+    print(text, file=sys.stderr)
+    return code
+
+
+def qdir():
+    return P.path("limit-req")
+
+
+def question(req):
+    """Строка вопроса окну вопросов — одна, без знаков Markdown («%» — словом); «[id]» в начале — по нему ищется ответ."""
+    runs = f", не больше {req['runs']} запусков" if req.get("runs") else ""
+    return (f"[{req['id']}] Разрешить расход до {num(req['pct'])} процентов недели до {req['until']} только для "
+            f"{', '.join(req['targets'])}{runs} (сверх линии темпа и потолка)? Зачем: {req['why']}")
+
+
+def num(x):
+    return str(int(x)) if float(x).is_integer() else str(x)
+
+
+def valid(req, night):
+    """Заявка из файла — по тем же правилам, что запись [limits.allow]; кривая — None."""
+    try:
+        ok = (isinstance(req, dict) and ID_RE.fullmatch(str(req.get("id"))) is not None
+              and isinstance(req.get("pct"), (int, float)) and not isinstance(req["pct"], bool) and 0 < req["pct"] <= 100
+              and isinstance(req.get("until"), str) and isinstance(req.get("targets"), list) and req["targets"]
+              and all(isinstance(x, str) and TARGET_RE.fullmatch(x) for x in req["targets"])
+              and (req.get("runs") is None or (isinstance(req["runs"], int) and not isinstance(req["runs"], bool)
+                                               and req["runs"] >= 1))
+              and isinstance(req.get("why"), str) and E().why_ok(req["why"])
+              and isinstance(req.get("created"), (int, float)))
+        if ok:
+            night._cap_moment(req["until"])
+        return req if ok else None
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
+
+
+def load_all(night):
+    out = []
+    with contextlib.suppress(OSError):
+        for n in sorted(os.listdir(qdir())):
+            if not n.endswith(".json"):
+                continue
+            with contextlib.suppress(OSError, ValueError):
+                with open(os.path.join(qdir(), n), encoding="utf-8") as fh:
+                    req = valid(json.load(fh), night)
+                if req and n == req["id"] + ".json":
+                    out.append(req)
+    return out
+
+
+def said(req):
+    """«yes» — «да» владельца у Зевса на вопрос дословно, не раньше заявки; «no» — другой ответ; None — ответа нет.
+    Журнал не читается — ConsentLogError наружу."""
+    days = min(30.0, max(0.1, (P.now() - req["created"]) / 86400 + 0.01))
+    found = [(t, h, b) for t, h, b in P.consent_found(req["id"], days)[0]
+             if h.endswith(" у Зевса") and t >= int(req["created"])]
+    if not found:
+        return None
+    body = found[-1][2]
+    q = E().one_line(body.split("\nответ:")[0].removeprefix("вопрос:"))
+    return "yes" if P.consent_is_yes(body) and q == E().one_line(question(req)) else "no"
+
+
+def granted(t, night):
+    """Действующее разрешение по заявке с «да» владельца → {"pct", "until", "targets", "decision", "runs"} или None.
+    Из нескольких — последнее по времени заявки."""
+    best = None
+    for req in load_all(night):
+        end = night._cap_moment(req["until"])[1]
+        if t >= end:
+            continue
+        try:
+            if said(req) != "yes":
+                continue
+        except P.ConsentLogError:
+            return None
+        if req.get("runs") and night._runs_spent(req["id"]) >= req["runs"]:
+            continue
+        if best is None or req["created"] > best[0]:
+            best = (req["created"], {"pct": float(req["pct"]), "until": end, "targets": tuple(req["targets"]),
+                                     "decision": req["id"], "runs": req.get("runs")})
+    return best[1] if best else None
+
+
+def cmd_request(args, night):
+    prog = "pantheon limit request"
+    role = os.environ.get("PANTHEON_ROLE") or ""
+    if role not in ("", "hq"):
+        return err(f"{prog}: отказ — окно роли ({role}); разрешение на расход просит Зевс у владельца")
+    kv, i = {}, 0
+    while i < len(args):
+        a = args[i]
+        if a not in FLAGS or a in kv or i + 1 >= len(args):
+            return err(f"{prog}: отказ — {a!r}: флаги {', '.join(FLAGS)}, у каждого одно значение\n{USAGE}")
+        kv[a] = args[i + 1]
+        i += 2
+    try:
+        pct = float(kv.get("--pct", ""))
+        runs = int(kv["--runs"]) if "--runs" in kv else None
+    except ValueError:
+        return err(f"{prog}: отказ — --pct и --runs числа")
+    until = " ".join(kv.get("--until", "").split())
+    targets = [x.strip() for x in kv.get("--target", "").split(",") if x.strip()]
+    why = " ".join(kv.get("--why", "").split())
+    req = {"id": "limit-" + datetime.fromtimestamp(P.now()).strftime("%Y%m%d-%H%M") + "-" + secrets.token_hex(2),
+           "pct": int(pct) if pct.is_integer() else pct, "until": until, "targets": targets, "runs": runs,
+           "why": why, "created": P.now()}
+    if not why or not targets or not until or valid(req, night) is None:
+        return err(f"{prog}: отказ — нужны --pct от 0 до 100, --until датой, --target именами направлений, --why до "
+                   f"{E().WHY_MAX} знаков без невидимых; --runs — целое от 1\n{USAGE}")
+    if P.now() >= night._cap_moment(until)[1]:
+        return err(f"{prog}: отказ — until уже прошёл")
+    q = question(req)
+    if not E().plain_ok_text(q):
+        return err(f"{prog}: отказ — в --why знаки Markdown, окну вопросов вопрос не годится; перепиши словами")
+    try:
+        os.makedirs(qdir(), mode=0o700, exist_ok=True)
+        P.write_json(os.path.join(qdir(), req["id"] + ".json"), req)
+    except OSError as e:
+        return err(f"{prog}: заявку не записать ({e})", 3)
+    print(f"заявка {req['id']}. Спроси владельца окном вопросов (AskUserQuestion), вопрос строкой целиком:\n  {q}\n"
+          f"Варианты: «А — Да, разрешить» и «Б — Нет». После «да» разрешение действует само, schedule.toml не правь;\n"
+          f"проверка — pantheon night status (строка «Разрешение до даты»), pantheon limit status.")
+    return 0
+
+
+def cmd_status(night):
+    rows = []
+    for req in load_all(night):
+        try:
+            s = said(req)
+        except P.ConsentLogError as e:
+            s = f"журнал не читается ({e})"
+        state = {"yes": "действует" if P.now() < night._cap_moment(req["until"])[1] else "истекло",
+                 "no": "владелец не дал «да»", None: "ждёт «да»"}.get(s, s)
+        if s is None and P.now() - req["created"] > REQ_TTL:
+            state = "без ответа больше суток — не действует"
+        rows.append(f"{req['id']}  {state}  до {num(req['pct'])} % до {req['until']}  {', '.join(req['targets'])}")
+    print("\n".join(rows) if rows else "заявок на разрешение расхода нет")
+    return 0
+
+
+def main(rest, night):
+    if rest[:1] == ["request"]:
+        return cmd_request(rest[1:], night)
+    if rest == ["status"]:
+        return cmd_status(night)
+    return err(USAGE)

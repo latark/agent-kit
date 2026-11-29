@@ -414,6 +414,54 @@ def test_red_zone_names_broken_allow_1454():
     check(N.gate("autostart", T, heavy=0, target="dir-alpha")[0], "1454: [limit-…] с target не открыл запуск")
 
 
+def _say(e, q, a):
+    os.makedirs(os.path.join(P.STATE, "owner-log"), exist_ok=True)
+    with open(os.path.join(P.STATE, "owner-log", "zeus.md"), "a", encoding="utf-8") as fh:
+        fh.write(f"\n## {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} · окно вопросов\nвопрос: {q}\nответ: {a}\n")
+
+
+def _request(*args, role="hq"):
+    import contextlib
+    import io
+    out, errs = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(errs):
+        rc = with_role(role, lambda: N.limit_main(["request", *args]))
+    text = out.getvalue()
+    q = next((ln.strip() for ln in text.splitlines() if ln.strip().startswith("[limit-")), "")
+    return rc, q, text + errs.getvalue()
+
+
+def test_limit_request_1459():
+    """metis-1459 (слово владельца 29.11 «нужно чтобы автоматически было»): `pantheon limit request` даёт [limit-…] и
+    вопрос; без ответа и с «нет» — запуск закрыт; «да» на вопрос дословно — открыт только названному, без правки
+    schedule.toml; «да» на другой текст — не в счёт; окно роли заявку не подаёт."""
+    e = env(64.0, 36.0, sec="")
+    rc, q, out = _request("--pct", "75", "--until", "2030-01-01 23:00", "--target", "dir-alpha", "--why",
+                          "поднять окно Метиды на metis-1452")
+    check(rc == 0 and q.startswith("[limit-") and "75 процентов" in q and "dir-alpha" in q, f"1459: заявка: {out!r}")
+    ok, why = N.gate("autostart", T, heavy=0, target="dir-alpha")
+    check(not ok and "красная зона" in why, f"1459: без ответа открыт: {why!r}")
+    _say(e, q.replace("75 процентов", "95 процентов"), "А — Да, разрешить")
+    check(not N.gate("autostart", T, heavy=0, target="dir-alpha")[0], "1459: «да» на другой текст открыл запуск")
+    _say(e, q, "А — Да, разрешить")
+    ok, why = N.gate("autostart", T, heavy=0, target="dir-alpha")
+    check(ok, f"1459: «да» на вопрос не открыл запуск: {why!r}")
+    check(not N.gate("autostart", T, heavy=0, target="dir-beta")[0], "1459: открыто не названному направлению")
+    check(N.allow_read(T)[0]["decision"] == q[1:q.index("]")], f"1459: decision не id заявки: {N.allow_read(T)}")
+    _say(e, q, "Б — Нет")
+    check(not N.gate("autostart", T, heavy=0, target="dir-alpha")[0], "1459: последнее «нет» не закрыло")
+    env(64.0, 36.0, sec="")
+    rc, q2, out = _request("--pct", "75", "--until", "2030-01-01", "--target", "dir-alpha", "--why", "x",
+                           role="domain-coordinator")
+    check(rc == 2 and not q2, f"1459: окно роли подало заявку: {out!r}")
+    for bad in (("--pct", "0"), ("--pct", "101"), ("--until", "2020-01-01"), ("--target", "Dir Alpha"),
+                ("--why", "**жирно**"), ("--runs", "0")):
+        args = dict(zip(("--pct", "--until", "--target", "--why"), ("75", "2030-01-01", "dir-alpha", "зачем")))
+        args.update([bad])
+        rc, q2, out = _request(*[x for kv in args.items() for x in kv])
+        check(rc != 0 and not q2, f"1459: кривая заявка {bad} принята: {out!r}")
+
+
 def test_allow_target_1128():
     """metis-1128 (hermes-0069): разрешение с target и decision открывает именно названный запуск — выше потолка владельца
     и при красной зоне; остальным запускам (другое направление, без имени) не действует; без decision, с кривым target,

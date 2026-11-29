@@ -298,7 +298,7 @@ def allow_read(t):
         return None, f"schedule.toml не прочитать ({type(e).__name__})"
     c = lim.get("allow") if isinstance(lim, dict) else None
     if c is None:
-        return None, ""
+        return _by_request(t, "")
     if not isinstance(c, dict):
         return None, "запись [limits.allow] не разобрана: не таблица"
     pct = c.get("pct")
@@ -326,8 +326,39 @@ def allow_read(t):
     if runs is not None and (isinstance(runs, bool) or not isinstance(runs, int) or runs < 1 or not targets):
         return None, "запись [limits.allow] не разобрана: runs — целое от 1 и только с target"
     if runs is not None and _runs_spent(decision) >= runs:
-        return None, f"запуски по {decision} кончились ({runs} из {runs})"
+        return _by_request(t, f"запуски по {decision} кончились ({runs} из {runs})")
     return {"pct": float(pct), "until": end, "targets": targets, "decision": decision, "runs": runs}, ""
+
+
+def _by_request(t, note):
+    """metis-1459: нет действующей записи [limits.allow] — разрешение по заявке `pantheon limit request` с «да» владельца
+    (lib/limit_req.py); нет и его — (None, note)."""
+    try:
+        g = _limit_req().granted(t, _NightRules)
+    except Exception:  # noqa: BLE001 — сбой чтения заявок: как без разрешения
+        g = None
+    return (g, "") if g else (None, note)
+
+
+_LR = []
+
+
+class _NightRules:
+    """Что lib/limit_req.py берёт из night: разбор until и счёт запусков (модуль загружен без sys.modules)."""
+    _cap_moment = staticmethod(lambda u: _cap_moment(u))
+    _runs_spent = staticmethod(lambda d: _runs_spent(d))
+
+
+def _limit_req():
+    if not _LR:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("pantheon_limit_req", os.path.join(os.path.dirname(
+            os.path.abspath(__file__)), "limit_req.py"))
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        m.set_core(P)
+        _LR.append(m)
+    return _LR[0]
 
 
 def _runs_spent(decision):
@@ -1558,8 +1589,10 @@ def limit_main(rest):
     at (сейчас), resets_at самого свежего замера, pre (максимум окна до отметки, metis-1075), без max: snapshot() не
     учитывает замеры этого окна раньше at и замеры, равные pre (старый pct простаивающего окна), а максимум после
     отметки копит заново."""
+    if rest[:1] in (["request"], ["status"]):   # metis-1459: разрешение на расход по «да» владельца
+        return _limit_req().main(rest, _NightRules)
     if rest != ["reset-mark"]:
-        print("pantheon limit reset-mark", file=P.sys.stderr)
+        print("pantheon limit reset-mark | request … | status", file=P.sys.stderr)
         return 2
     role = os.environ.get("PANTHEON_ROLE") or ""
     if role:
