@@ -272,8 +272,10 @@ def serve():
     """Служба launchd: сервер MCP qmd на переднем плане (без --daemon — за перезапуск отвечает launchd).
 
     Служба по требованию (ключ socket в [[service]], metis-0151): порт слушает launchd, а здесь — прокси
-    lib/ondemand.py. Он поднимает qmd на свободном внутреннем порту петли по первому соединению и гасит его после
-    простоя (PANTHEON_SVC_IDLE секунд). Проверка Host у qmd смотрит только имя (127.0.0.1), а не порт, поэтому
+    lib/ondemand.py. Он поднимает qmd на свободном внутреннем порту петли. С PANTHEON_SVC_IDLE > 0 — по первому
+    соединению и гасит после стольких секунд простоя; 0 или нет переменной — постоянно (metis-1452, решение
+    владельца 29.11: qmd подключён постоянно): qmd поднимается сразу и снова после сбоя, по простою не гаснет, потому
+    что холодный старт под нагрузкой дольше таймаута MCP 30 с. Проверка Host у qmd смотрит только имя (127.0.0.1), а не порт, поэтому
     запросы клиентов на 127.0.0.1:8181 qmd на внутреннем порту принимает."""
     binary, cfg = _prepare()
     if not binary:
@@ -297,9 +299,9 @@ def serve():
                   f"смотрит на {url(cfg)}", file=sys.stderr)
         env = qmd_env(binary)
         try:
-            idle = float(os.environ.get("PANTHEON_SVC_IDLE") or 1800)
+            idle = float(os.environ.get("PANTHEON_SVC_IDLE") or 0)
         except ValueError:
-            idle = 1800.0
+            idle = 0.0
         return od.Proxy(listeners, lambda port: subprocess.Popen(argv(port), env=env, stdin=subprocess.DEVNULL),
                         idle).run()
     os.execve(binary, argv(cfg["port"]), qmd_env(binary))

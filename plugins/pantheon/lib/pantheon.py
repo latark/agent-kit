@@ -1696,8 +1696,10 @@ def tick_heavy(sched, heavy, t):
 # перечитывает schedule.toml и проверяет команду (только `pantheon …` или скрипт плагина). Тик сверяет launchd с
 # расписанием: нужна и не запущена — поднять, пауза, выключена, убрана из расписания или чужой Mac — снять.
 # Служба по требованию (ключ `socket = <порт>`, metis-0151) — без KeepAlive: порт 127.0.0.1:<порт> слушает launchd
-# (ключ Sockets), первое соединение запускает службу, после простоя (`idle_min`, по умолчанию 30 мин) она выходит
-# сама. «Загружена, процесса нет» для неё — обычное ожидание запроса, а не сбой: тик её не толкает и не тревожит.
+# (ключ Sockets), первое соединение запускает службу, после простоя (`idle_min` минут) она выходит сама. «Загружена,
+# процесса нет» для неё — обычное ожидание запроса, а не сбой: тик её не толкает и не тревожит.
+# Без `idle_min` (или `idle_min = 0`) служба с сокетом постоянная (metis-1452, qmd): Sockets и KeepAlive с RunAtLoad,
+# поднимается при загрузке, по простою не выходит; «загружена, процесса нет» у неё — сбой, как у обычной службы.
 
 SVC_PREFIX = "pantheon.svc."
 # Прежние метки (com.<кто-то>.pantheon-tick и com.<кто-то>.pantheon-svc.<имя>) узнаём по маске файлов, без имён в коде:
@@ -1732,7 +1734,8 @@ SVC_SOCKET = """  <key>Sockets</key>
     <key>SockType</key><string>stream</string>
     <key>SockFamily</key><string>IPv4</string>
   </dict></dict>"""
-SVC_IDLE_MIN = 30
+SVC_IDLE_MIN = 0  # без idle_min служба с сокетом постоянная (metis-1452); до 1452 было 30
+SVC_UNKNOWN = -1  # svc_running: launchctl print не ответил (не «не найдена») — состояние не знаем
 # Служба демона хуков guard (metis-0845): [[service]] с name = "hookd" — без command. Её plist, pantheon-hookd и
 # закрепление дерева (pantheon-hookd.hooks) ставит не SVC_TMPL, а установщик guard scripts/hookd-install.sh из
 # проверенного дерева (installed_dir) — _hookd_sync. Сокет Unix держит launchd, демон выходит сам после простоя:
@@ -1754,18 +1757,26 @@ def svc_socket(svc):
 
 
 def svc_idle(svc):
-    """Простой службы по требованию до выхода, в секундах (ключ idle_min, минуты)."""
+    """Простой службы по требованию до выхода, в секундах (ключ idle_min, минуты); 0 — постоянная, не выходит."""
     v = svc.get("idle_min", SVC_IDLE_MIN)
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v <= 24 * 60:
-        raise ValueError(f"idle_min: нужно число минут больше 0 и не больше суток, а не {v!r}")
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 24 * 60:
+        raise ValueError(f"idle_min: нужно число минут от 0 (постоянная) до суток, а не {v!r}")
     return float(v) * 60
 
 
+def svc_persistent(svc):
+    """Служба с сокетом, которая по простою не выходит (idle_min нет или 0): launchd держит её KeepAlive."""
+    with contextlib.suppress(ValueError):
+        return svc.get("name") != HOOKD_SVC and svc_socket(svc) is not None and svc_idle(svc) == 0
+    return False
+
+
 def svc_on_demand(svc):
+    """Процесса нет — это ожидание запроса, а не сбой: hookd и служба с сокетом и простоем (не svc_persistent)."""
     if svc.get("name") == HOOKD_SVC:
         return True
     with contextlib.suppress(ValueError):
-        return svc_socket(svc) is not None
+        return svc_socket(svc) is not None and svc_idle(svc) > 0
     return False
 
 
@@ -1803,13 +1814,19 @@ def _svc_plist(name):
 
 
 def svc_running(name):
-    """pid службы по launchctl print, 0 — загружена, но не идёт, None — не загружена."""
+    """pid службы по launchctl print, 0 — загружена, но не идёт, None — не загружена (launchctl: «не найдена», код
+    113). SVC_UNKNOWN — launchctl не ответил иначе: в окне роли песочница не пускает к launchd, и прежде такая служба
+    показывалась «не загружена» при живом процессе (metis-1452)."""
     if os.environ.get("PANTHEON_DRYRUN") == "1":
         return read_json(path("svc-dry.json")).get(name)
-    r = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{SVC_PREFIX}{name}"], capture_output=True,
-                       text=True, timeout=15)
+    try:
+        r = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{SVC_PREFIX}{name}"], capture_output=True,
+                           text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return SVC_UNKNOWN
     if r.returncode != 0:
-        return None
+        missing = r.returncode == 113 or "could not find service" in (r.stdout + r.stderr).lower()
+        return None if missing else SVC_UNKNOWN
     m = re.search(r"^\s*pid = (\d+)", r.stdout, re.M)
     return int(m.group(1)) if m else 0
 
@@ -2065,6 +2082,8 @@ def _services_sync(sched, only):
             continue
         port = svc_socket(want[name])
         launch = SVC_KEEPALIVE if port is None else SVC_SOCKET.format(port=port)
+        if svc_persistent(want[name]):
+            launch += "\n" + SVC_KEEPALIVE  # сокет у launchd и процесс всегда: поднят при загрузке, сбой — заново
         text = SVC_TMPL.format(label=SVC_PREFIX + name, bin=os.path.join(CURRENT, "bin", "pantheon"), name=name,
                                path=env_path, log=path("logs", f"svc-{name}.log"), launch=launch)
         try:
@@ -2072,6 +2091,9 @@ def _services_sync(sched, only):
         except OSError:
             same = False
         state = svc_running(name)
+        if state == SVC_UNKNOWN:
+            print(f"pantheon: служба {name}: launchctl print не ответил — сверка пропущена", file=sys.stderr)
+            continue
         if not same:
             os.makedirs(agents, exist_ok=True)
             os.makedirs(path("logs"), exist_ok=True)
@@ -2087,7 +2109,7 @@ def _services_sync(sched, only):
                            note=f"Служба {name} не запустилась")
                 continue
             clear_once("svc-" + name)
-        elif state == 0 and port is not None:
+        elif state == 0 and port is not None and svc_on_demand(want[name]):
             # служба по требованию ждёт соединения на сокете launchd — так и должно быть, если последний запуск
             # кончился чисто (прокси выходит по простою с кодом 0); ненулевой код — служба падает при запуске
             code = svc_last_exit(name)
@@ -2185,12 +2207,16 @@ def status():
         sched_s = load_schedule()
         for svc in sched_s.get("service") or []:
             ok, why = service_wanted(svc, sched_s)
-            if ok and svc_on_demand(svc):
-                if svc_running(svc["name"]) is None:
+            pid_s = svc_running(svc["name"]) if ok else None
+            if ok and pid_s == SVC_UNKNOWN:
+                lines.append(f"служба {svc['name']}: состояние не узнать — launchctl print не ответил (в окне роли "
+                             f"его закрывает песочница)")
+            elif ok and svc_on_demand(svc):
+                if pid_s is None:
                     lines.append(f"служба {svc['name']}: НЕ ЗАГРУЖЕНА (по требованию) — журнал "
                                  f"~/.local/state/pantheon/logs/svc-{svc['name']}.log")
                     warn.append(f"служба {svc['name']}")
-            elif ok and not svc_running(svc["name"]):
+            elif ok and not pid_s:
                 lines.append(f"служба {svc['name']}: НЕ ИДЁТ — журнал ~/.local/state/pantheon/logs/svc-{svc['name']}.log")
                 warn.append(f"служба {svc['name']}")
             elif not ok and (why in ("пауза", "команда не разрешена") or why.startswith(("socket:", "idle_min:"))):

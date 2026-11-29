@@ -11,6 +11,11 @@
 subscriptions/listen, и счёт по соединениям не отпустил бы сервер никогда. qmd 2.8 по HTTP работает без сессий
 (протокол MCP 2026-07-28: нет Mcp-Session-Id), поэтому перезапуск сервера не даёт клиентам 404 «session not found».
 
+Постоянный режим (idle <= 0, metis-1452): прокси по простою не выходит. Сервер поднимается сразу при запуске прокси
+(холодный старт qmd под нагрузкой дольше таймаута MCP 30 с — его платит не запрос клиента), а вышел сам (сбой, qmd
+#947: SIGSEGV после простоя) — поднимается снова, не чаще раза в `restart_gap` секунд от прошлого запуска. Медленный,
+но живой сервер не трогаем: перезапуск только по выходу процесса.
+
 Только стандартная библиотека.
 Запасной путь для тестов: PANTHEON_LISTEN_FDS="3[,4…]" — готовые слушающие сокеты вместо launchd.
 """
@@ -28,6 +33,7 @@ LOOPBACK = "127.0.0.1"
 LAUNCHD_NAME = "Listeners"  # имя записи в словаре Sockets plist службы
 READY_TIMEOUT = 60  # сколько ждать, пока сервер начнёт принимать соединения
 STOP_TIMEOUT = 10  # сколько ждать выхода сервера после SIGTERM, потом SIGKILL
+RESTART_GAP = 30  # постоянный режим: не чаще одного запуска сервера за столько секунд (как ThrottleInterval launchd)
 
 
 def log(msg):
@@ -77,16 +83,19 @@ def connect_loopback(port):
 
 
 class Proxy:
-    """start(port) → Popen сервера, слушающего LOOPBACK:port; idle — секунды тишины до выхода.
+    """start(port) → Popen сервера, слушающего LOOPBACK:port; idle — секунды тишины до выхода, 0 — постоянный режим.
     connect и new_port — замены для теста в песочнице, где слушать порт нельзя (соединения через socketpair)."""
 
     def __init__(self, listeners, start, idle, ready_timeout=READY_TIMEOUT, connect=connect_loopback,
-                 new_port=free_port):
+                 new_port=free_port, restart_gap=RESTART_GAP):
         self.listeners = listeners
         self.start = start
         self.connect = connect
         self.new_port = new_port
         self.idle = float(idle)
+        self.persistent = self.idle <= 0
+        self.restart_gap = float(restart_gap)
+        self.next_warm = 0.0  # постоянный режим: раньше этого времени (monotonic) сервер не поднимать
         self.ready_timeout = ready_timeout
         self.proc = None
         self.port = None
@@ -109,6 +118,7 @@ class Proxy:
                 log(f"сервер вышел сам (код {self.proc.returncode}) — поднимаю заново")
             self.port = self.new_port()
             t0 = time.monotonic()
+            self.next_warm = t0 + self.restart_gap
             self.proc = self.start(self.port)
             while time.monotonic() - t0 < self.ready_timeout and not self.stop.is_set():
                 if self.proc.poll() is not None:
@@ -124,6 +134,17 @@ class Proxy:
             log(f"сервер не принял соединение за {self.ready_timeout} с — гашу")
             self.stop_backend()
             return None
+
+    def warm(self):
+        """Постоянный режим: сервера нет или он вышел — поднять в фоне (не держа приём соединений), не чаще
+        restart_gap от прошлого запуска. Запуск уже идёт (start_lock) — ничего: его ждут и клиенты."""
+        if self.start_lock.locked() or time.monotonic() < self.next_warm:
+            return
+        p = self.proc
+        if p is not None and p.poll() is None:
+            return
+        self.next_warm = time.monotonic() + self.restart_gap  # до старта потока: следующий тик второй не запустит
+        threading.Thread(target=self.backend, daemon=True).start()
 
     def stop_backend(self):
         p, self.proc = self.proc, None
@@ -185,9 +206,11 @@ class Proxy:
         for s in self.listeners:
             s.setblocking(False)
             sel.register(s, selectors.EVENT_READ)
-        tick = max(0.05, min(1.0, self.idle / 4))
+        tick = max(0.05, min(1.0, self.idle / 4)) if not self.persistent else min(1.0, max(0.05, self.restart_gap / 4))
         why = "SIGTERM"
         while not self.stop.is_set():
+            if self.persistent:
+                self.warm()
             for key, _ in sel.select(timeout=tick):
                 try:
                     conn, _ = key.fileobj.accept()
@@ -200,11 +223,13 @@ class Proxy:
                 threading.Thread(target=self.handle, args=(conn,), daemon=True).start()
             with self.lock:
                 quiet = time.monotonic() - self.last
-            if quiet >= self.idle and not self.start_lock.locked():
+            if not self.persistent and quiet >= self.idle and not self.start_lock.locked():
                 why = f"простой {int(quiet)} с"
                 break
-        # сервер гасим до закрытия соединений: иначе молчащий поток клиента успел бы отправить запрос в полумёртвый
-        self.stop_backend()
+        # сервер гасим до закрытия соединений: иначе молчащий поток клиента успел бы отправить запрос в полумёртвый.
+        # Идущий запуск (warm в фоне) сперва дождаться: stop он видит за 0,05 с, а без этого его сервер пережил бы нас
+        with self.start_lock:
+            self.stop_backend()
         with self.lock:
             conns, self.conns = list(self.conns), set()
         for c in conns:

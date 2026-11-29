@@ -252,10 +252,21 @@ def jobs_show():
         for svc in sched["service"]:
             ok, why = P.service_wanted(svc, sched)
             pid = P.svc_running(svc["name"])
-            if ok and svc["name"] == P.HOOKD_SVC:  # сокет и простой — у демона guard, не в schedule.toml
+            if pid == P.SVC_UNKNOWN:
+                # metis-1452: launchctl print не ответил (в окне роли — песочница), а не «не найдена» — не врать
+                state = "состояние не узнать: launchctl print не ответил (в окне роли — песочница; смотрите вне окна)"
+                if not ok:
+                    state = f"{why}; {state}"
+                pid = None
+            elif ok and svc["name"] == P.HOOKD_SVC:  # сокет и простой — у демона guard, не в schedule.toml
                 where = os.path.join(P.HOOKD_DIR, "hookd.sock").replace(P.HOME, "~")
                 state = (f"идёт по запросу, pid {pid}" if pid else f"по требованию: ждёт запроса на {where}"
                          if pid == 0 else "не загружена — плановый проход поставит установщиком guard")
+            elif ok and P.svc_persistent(svc):
+                where = f"127.0.0.1:{P.svc_socket(svc)}"
+                state = (f"идёт постоянно, pid {pid}; сокет {where}" if pid
+                         else "загружена, процесса нет — launchd перезапускает, плановый проход сделает kickstart" if pid == 0
+                         else "не загружена — плановый проход поднимет")
             elif ok and P.svc_on_demand(svc):
                 where = f"127.0.0.1:{P.svc_socket(svc)}"
                 state = (f"идёт по запросу, pid {pid}; выйдет после простоя {int(P.svc_idle(svc) // 60)} мин" if pid
