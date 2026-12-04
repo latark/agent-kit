@@ -168,7 +168,7 @@ def O():
 
 
 BROWSERS = {"comet": 9333, "chrome": 9334}   # порты демона по умолчанию (шапка cdp-daemon.mjs)
-FALLBACK_BROWSER = "chrome"                 # решение владельца 04.12.2026 (metis-1472): Comet выведен из работы
+FALLBACK_BROWSER = "chrome"                 # metis-1472: Comet выведен из работы
 DEFAULT_DOMAINS = (
     "avito.ru", "disk.yandex.ru", "app.krisp.ai", "consultant.ru", "api.duma.gov.ru", "nalog.gov.ru", "minfin.gov.ru",
     "wordstat.yandex.ru", "tbankrot.ru", "nspd.gov.ru", "cian.ru", "domclick.ru", "old.bankrot.fedresurs.ru",
