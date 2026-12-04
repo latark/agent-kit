@@ -900,6 +900,16 @@ row = B.net_row({"name": f"https://cdn.site.ru/dl/{TOK}/file-name-of-report.pdf?
 check("[N2] net: t= (короткое имя, длинное значение), токен-значение, токен в пути скрыты; slug, q и p видны",
       "abcdef0123456789xyz" not in row and "a1b2c3d4e5f6" not in row and TOK not in row
       and "/dl/***/file-name-of-report.pdf" in row and "q=%D0" in row and "p=2" in row, row)
+DEF = os.path.join(HOME, ".config", "cdp-daemon", "default.json")
+check("[metis-1472] без файла выбора браузер по умолчанию — chrome", not os.path.exists(DEF)
+      and B.parse(["net", OPEN])[0]["browser"] == "chrome", B.parse(["net", OPEN])[0])
+os.makedirs(os.path.dirname(DEF), exist_ok=True)
+for body, want in (('{"browser": "comet", "port": 9333}', "comet"), ('{"browser": "edge"}', "chrome"), ("{не json", "chrome")):
+    open(DEF, "w").write(body)
+    check(f"[metis-1472] default.json {body!r} → {want}; --browser сильнее файла",
+          B.parse(["net", OPEN])[0]["browser"] == want
+          and B.parse(["net", OPEN, "--browser", "chrome"])[0]["browser"] == "chrome", B.parse(["net", OPEN])[0])
+os.remove(DEF)
 check("[N3] net в CLI: net URL и net --here", B.parse(["net", OPEN])[0]["url"] == OPEN
       and B.parse(["net", "--here"])[0]["here"] is True)
 

@@ -9,7 +9,7 @@ allowLocalBinding не открываем (отказ 15.10). Поэтому о�
 окно, а не роль — Зевс и любой его субагент, charon лишь назначен для этого; сужение до charon — metis-0762; ваши сессии
 вне окна — всегда). Модель угроз по классам — drafts/0760-threat-model.md направления metis-pantheon:
 
-  pantheon browser health [--browser comet|chrome]       жив ли демон и подключён ли браузер (без пароля)
+  pantheon browser health [--browser chrome|comet]       жив ли демон и подключён ли браузер (без пароля)
   pantheon browser open URL [--task ID]                  открыть адрес в рабочей вкладке демона
   pantheon browser read (URL|--here) [--task ID]         текст страницы и ссылки (до 200 КБ)
   pantheon browser eval (URL|--here) EXPR [--task ID]    выражение JS в изолированном мире, без побочных действий
@@ -23,7 +23,7 @@ allowLocalBinding не открываем (отказ 15.10). Поэтому о�
   pantheon browser status [ID]                           итог заявки или последние итоги
   pantheon browser run                                   проход вне окна: только тик, не окно Claude Code
 
-  Общие ключи: --browser comet (по умолчанию) или chrome; --wait С — ждать итога до С секунд (по умолчанию 240, у
+  Общие ключи: --browser chrome или comet (по умолчанию — browser из ~/.config/cdp-daemon/default.json, иначе chrome); --wait С — ждать итога до С секунд (по умолчанию 240, у
   allow, submit и delete — 300: окно Touch ID ждёт пальца до 120 с; до 590; 0 — не ждать). Код выхода: 0 — сделано,
   1 — отказ или сбой (причина в последней строке), 2 — неверный вызов, 75 — итога за --wait нет (pantheon browser
   status ID).
@@ -168,6 +168,7 @@ def O():
 
 
 BROWSERS = {"comet": 9333, "chrome": 9334}   # порты демона по умолчанию (шапка cdp-daemon.mjs)
+FALLBACK_BROWSER = "chrome"                 # решение владельца 04.12.2026 (metis-1472): Comet выведен из работы
 DEFAULT_DOMAINS = (
     "avito.ru", "disk.yandex.ru", "app.krisp.ai", "consultant.ru", "api.duma.gov.ru", "nalog.gov.ru", "minfin.gov.ru",
     "wordstat.yandex.ru", "tbankrot.ru", "nspd.gov.ru", "cian.ru", "domclick.ru", "old.bankrot.fedresurs.ru",
@@ -1975,7 +1976,7 @@ def check_req(req):
     if not isinstance(req, dict) or req.get("v") != 1 or req.get("op") not in OPS:
         raise Refuse("заявка не того вида")
     if req.get("browser") not in BROWSERS:
-        raise Refuse("браузер — comet или chrome")
+        raise Refuse("браузер — chrome или comet")
     for k, lim in LIMITS.items():
         v = req.get(k)
         if v is not None and (not isinstance(v, str) or len(v) > lim):
@@ -2610,7 +2611,18 @@ def kick():
 
 # --- заявка из окна ------------------------------------------------------------------------------------------------
 
-USAGE = """pantheon browser health|open|read|eval|net|status [--browser comet|chrome] [--wait С] [--task ID] [--focus]
+def default_browser():
+    """Браузер по умолчанию — общий файл ~/.config/cdp-daemon/default.json (его же читают демон, «Мост» и скрипты
+    проектов), иначе chrome. Окну роли папка демона закрыта на чтение — там остаётся chrome (metis-1472)."""
+    try:
+        with open(os.path.join(P.HOME, ".config", "cdp-daemon", "default.json"), encoding="utf-8") as f:
+            b = json.load(f).get("browser")
+    except Exception:
+        return FALLBACK_BROWSER
+    return b if b in BROWSERS else FALLBACK_BROWSER
+
+
+USAGE = """pantheon browser health|open|read|eval|net|status [--browser chrome|comet] [--wait С] [--task ID] [--focus]
   health                         демон жив, браузер подключён
   open URL                       открыть адрес: любой сайт, кроме закрытых (почта, банки, госкабинеты, соцсети,
                                  мессенджеры, closed в reads.toml); владельцу — уведомление «Харон читает <сайт>»
@@ -2640,7 +2652,7 @@ USAGE = """pantheon browser health|open|read|eval|net|status [--browser comet|ch
 
 def parse(args):
     """argv → заявка (dict) и wait; ValueError — неверный вызов."""
-    opts, pos, i = {"browser": "comet", "wait": None, "task": None, "here": False, "why": None}, [], 0
+    opts, pos, i = {"browser": default_browser(), "wait": None, "task": None, "here": False, "why": None}, [], 0
     while i < len(args):
         a = args[i]
         if a in ("--browser", "--wait", "--task", "--why", "--to"):
