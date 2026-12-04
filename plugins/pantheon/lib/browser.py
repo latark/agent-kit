@@ -168,7 +168,7 @@ def O():
 
 
 BROWSERS = {"comet": 9333, "chrome": 9334}   # порты демона по умолчанию (шапка cdp-daemon.mjs)
-FALLBACK_BROWSER = "chrome"                 # metis-1472: Comet выведен из работы
+FALLBACK_BROWSER = "chrome"                 # metis-1472
 DEFAULT_DOMAINS = (
     "avito.ru", "disk.yandex.ru", "app.krisp.ai", "consultant.ru", "api.duma.gov.ru", "nalog.gov.ru", "minfin.gov.ru",
     "wordstat.yandex.ru", "tbankrot.ru", "nspd.gov.ru", "cian.ru", "domclick.ru", "old.bankrot.fedresurs.ru",
@@ -2616,10 +2616,11 @@ def default_browser():
     проектов), иначе chrome. Окну роли папка демона закрыта на чтение — там остаётся chrome (metis-1472)."""
     try:
         with open(os.path.join(P.HOME, ".config", "cdp-daemon", "default.json"), encoding="utf-8") as f:
-            b = json.load(f).get("browser")
+            data = json.load(f)
+        b = data.get("browser") if isinstance(data, dict) else None
     except Exception:
         return FALLBACK_BROWSER
-    return b if b in BROWSERS else FALLBACK_BROWSER
+    return b if isinstance(b, str) and b in BROWSERS else FALLBACK_BROWSER
 
 
 USAGE = """pantheon browser health|open|read|eval|net|status [--browser chrome|comet] [--wait С] [--task ID] [--focus]

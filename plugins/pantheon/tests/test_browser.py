@@ -904,7 +904,8 @@ DEF = os.path.join(HOME, ".config", "cdp-daemon", "default.json")
 check("[metis-1472] без файла выбора браузер по умолчанию — chrome", not os.path.exists(DEF)
       and B.parse(["net", OPEN])[0]["browser"] == "chrome", B.parse(["net", OPEN])[0])
 os.makedirs(os.path.dirname(DEF), exist_ok=True)
-for body, want in (('{"browser": "comet", "port": 9333}', "comet"), ('{"browser": "edge"}', "chrome"), ("{не json", "chrome")):
+for body, want in (('{"browser": "comet", "port": 9333}', "comet"), ('{"browser": "edge"}', "chrome"), ("{не json", "chrome"),
+                   ('{"browser": []}', "chrome"), ("[1]", "chrome")):
     open(DEF, "w").write(body)
     check(f"[metis-1472] default.json {body!r} → {want}; --browser сильнее файла",
           B.parse(["net", OPEN])[0]["browser"] == want
