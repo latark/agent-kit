@@ -904,8 +904,74 @@ def test_idle_window_high_pct_after_reset_1498():
     e.snap(hm("00:50"), 1.6, e.resets)
     e.watch(hm("00:50"))
     st, m = e.state_of(), N.measure(hm("00:50"))
-    check(rc == 0 and m["used"] == 1.6 and not N.stale_jump(st, m) and st["spent"] > 1.3 and st["last_used"] == 1.6,
-          f"новая отметка не сняла блок: {rc} {err!r} {m} {st}")
+    # metis-1501 п. 2: повторная отметка того же сброса — не новый сброс: spent = 1,6 − start_pct (−0,5) = 2,1, а не
+    # 0,8 + 0,5 + 1,6 = 2,9 (last_used 0,8 сочтён бы второй раз)
+    check(rc == 0 and m["used"] == 1.6 and not N.stale_jump(st, m) and abs(st["spent"] - 2.1) < 1e-6
+          and st["last_used"] == 1.6 and st["reset_mark_at"] == hm("00:45"),
+          f"новая отметка не сняла блок или посчитала last_used дважды: {rc} {err!r} {m} {st}")
+
+
+def test_drop_reset_then_second_reset_by_mark_1501():
+    """metis-1501 п. 1: после сброса по падению (reset_drop_at) отметка — тот же сброс только без падения used. Второй
+    настоящий сброс той же ночью (15 → 2, ниже порога RESET_DROP_PP) с отметкой — новый сброс: spent 21 + 2 (на откате —
+    отметка поглощена, used_mono держит 15, spent стоит на 21)."""
+    e = Env()
+    open_night(e, hm("23:05"))
+    t0 = hm("23:06")
+    u0 = e.at_line(t0, 0)
+    e.watch(t0)
+    e.snap(hm("23:30"), u0 + 6.0, e.resets)
+    e.watch(hm("23:30"))
+    e.snap(hm("23:40"), 6.0, e.resets)  # сброс по падению
+    e.watch(hm("23:40"))
+    check(abs(e.state_of()["spent"] - 12.0) < 1e-6 and e.state_of().get("reset_drop_at") == hm("23:40"),
+          f"сброс по падению: {e.state_of()}")
+    e.snap(hm("23:50"), 15.0, e.resets)
+    e.watch(hm("23:50"))
+    check(abs(e.state_of()["spent"] - 21.0) < 1e-6, f"после сброса до 15: {e.state_of()}")
+    rc, _, err = reset_mark(hm("23:55"))  # второй досрочный сброс 15 → 2
+    check(rc == 0, f"отметка не записана: {rc} {err!r}")
+    for x, used, want in (("00:15", 2.0, 23.0), ("00:45", 3.0, 24.0)):
+        e.snap(hm(x), used, e.resets)
+        e.watch(hm(x))
+        st = e.state_of()
+        check(abs(st["spent"] - want) < 1e-6 and st["last_used"] == used and st["reset_mark_at"] == hm("23:55")
+              and st.get("reset_drop_at") is None, f"{x} второй сброс 15 → 2 после сброса по падению: spent "
+              f"{st['spent']}, ждали {want}: {st}")
+
+
+def test_same_reset_marked_twice_1501():
+    """metis-1501 п. 2: повторная отметка уже учтённого сброса (used после неё не упал) не переносит базу второй раз и
+    не считает last_used дважды: spent 7, а не 10 (на откате — 3 + 3 + 4). Граница MARK_DROP_PP: шум до 1 п. п. — не
+    сброс; нет замера или last_used — сброс, как до metis-1501."""
+    e = Env()
+    open_night(e, hm("23:05"))
+    e.snap(hm("23:06"), 12.0, e.resets)
+    e.watch(hm("23:06"))
+    e.snap(hm("23:30"), 15.0, e.resets)
+    e.watch(hm("23:30"))
+    rc, _, err = reset_mark(hm("23:35"))
+    e.snap(hm("23:45"), 2.0, e.resets)
+    e.watch(hm("23:45"))
+    e.snap(hm("00:15"), 3.0, e.resets)
+    e.watch(hm("00:15"))
+    st = e.state_of()
+    check(rc == 0 and abs(st["spent"] - 6.0) < 1e-6 and st["start_pct"] == -3.0, f"сброс по отметке: {rc} {err!r} {st}")
+    rc, _, err = reset_mark(hm("00:20"))  # тот же сброс отмечен ещё раз
+    e.snap(hm("00:30"), 4.0, e.resets)
+    e.watch(hm("00:30"))
+    st = e.state_of()
+    check(rc == 0 and abs(st["spent"] - 7.0) < 1e-6 and st["start_pct"] == -3.0 and st["last_used"] == 4.0
+          and st["reset_mark_at"] == hm("00:20"), f"повторная отметка того же сброса: {rc} {err!r} {st}")
+    e.snap(hm("00:45"), 5.0, e.resets)
+    e.watch(hm("00:45"))
+    check(abs(e.state_of()["spent"] - 8.0) < 1e-6, f"после повторной отметки: {e.state_of()}")
+    base = {"resets_at": e.resets, "last_used": 7.0, "opened_at": hm("23:00")}
+    m = {"resets": e.resets, "used": 6.5, "mark_at": hm("23:10")}
+    check(not N.mark_new(base, m), "шум 0,5 п. п. с отметкой сочтён сбросом")
+    check(N.mark_new(base, dict(m, used=5.9)), "падение 1,1 п. п. с отметкой не сочтено сбросом")
+    check(N.mark_new(base, dict(m, used=None)), "отметка без замера не сочтена сбросом")
+    check(N.mark_new(dict(base, last_used=None), m), "отметка без last_used не сочтена сбросом")
 
 
 def test_early_reset_idle_window_0246():
