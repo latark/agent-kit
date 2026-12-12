@@ -1562,7 +1562,16 @@ def main():
                                     "# Правила\nАгентам pnpm запрещён: тесты — node_modules/.bin/vitest run.\n", True),
                                    ("проверка — check, в AGENTS.md про pnpm без запрета", "pnpm run check\n",
                                     "Менеджер пакетов — pnpm.\n", False),
-                                   ("проверка — тесты, пометки нет", "vitest run\n", "", True)):
+                                   ("проверка — тесты, пометки нет", "vitest run\n", "", True),
+                                   # metis-1494: вторая ветка direct_allowed (TESTS_ONLY): строка `pnpm test` не входит в
+                                   # команду `node_modules/.bin/vitest run`, засчитывает именно сужение до тестов
+                                   ("проверка — `pnpm test`, пометки нет", "pnpm test\n", "", True),
+                                   ("проверка — check, в AGENTS.md «pnpm разрешён, а npm запрещён»", "pnpm run check\n",
+                                    "Менеджер — pnpm разрешён, а npm запрещён.\n", False),
+                                   ("проверка — check, в AGENTS.md «Запрещено: pnpm install без lock»", "pnpm run check\n",
+                                    "Запрещено: pnpm install без lock.\n", False),
+                                   ("проверка — check, в AGENTS.md «Запрещено использовать pnpm»", "pnpm run check\n",
+                                    "Запрещено использовать pnpm.\n", True)):
         r2 = os.path.join(tmp, "projects", "br", "r2-" + str(abs(hash(tag))))
         os.makedirs(r2)
         g2 = lambda *a, cwd=r2: subprocess.run(["git", "-C", cwd, "-c", "user.email=t@t", "-c", "user.name=t", *a],
