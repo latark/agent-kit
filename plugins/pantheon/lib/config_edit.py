@@ -341,9 +341,18 @@ def ff_main(req, main):
         for f in req["files"]:
             data = f["new"].encode("utf-8")
             blob = _s(ff_git(root, "hash-object", "-w", "--no-filters", "--stdin", data=data))
-            ex = os.stat(os.path.join(root, f["rel"]), follow_symlinks=False).st_mode & 0o111
-            ff_git(root, "update-index", "--add", "--cacheinfo", f"{'100755' if ex else '100644'},{blob},{f['rel']}",
-                   index=idx)
+            # права существующего файла — из base (main), а не с диска worktree: chmod +x роли не должен попасть в main
+            # без одобрения (metis-1483). Новый файл — по диску (хук — исполняемый). Гонка: main могла уйти вперёд между
+            # чтением base и слиянием — это ловит проверка HEAD ниже (Д2, не чиним).
+            ent = ff_git(root, "ls-tree", "-z", base, "--", f["rel"]).split(b"\t", 1)[0].split()
+            if ent:
+                mode = ent[0].decode()
+                if mode not in ("100644", "100755"):
+                    raise NoMerge(f"{f['rel']} в {base[:12]}: режим {mode}, не обычный файл")
+            else:
+                ex = os.stat(os.path.join(root, f["rel"]), follow_symlinks=False).st_mode & 0o111
+                mode = "100755" if ex else "100644"
+            ff_git(root, "update-index", "--add", "--cacheinfo", f"{mode},{blob},{f['rel']}", index=idx)
         tree = _s(ff_git(root, "write-tree", index=idx))
     finally:
         with contextlib.suppress(OSError):
