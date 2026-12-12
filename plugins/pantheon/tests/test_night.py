@@ -231,6 +231,14 @@ def test_week_monotonic_0243():
     check(N.spent(st, m) == 11.0, f"spent упал на скачке: {N.spent(st, m)}")
     m2 = {"known": True, "used": 2.0, "resets": resets + 7 * 86400}
     check(N.spent(st, m2) == 13.0, f"спент при сбросе недели: {N.spent(st, m2)}")
+    # досрочный сброс в том же resets_at (metis-1071): last_used 99 → used 6 — расход растёт по новому used
+    st3 = {"start_pct": 90.0, "last_used": 99.0, "resets_at": resets, "spent": 9.0}
+    m3 = {"known": True, "used": 6.0, "resets": resets}
+    check(N.spent(st3, m3) == 15.0, f"spent не растёт после досрочного сброса: {N.spent(st3, m3)}")
+    check(N.used_mono(st3, m3) == 6.0, f"used_mono держит старый уровень после сброса: {N.used_mono(st3, m3)}")
+    # падение меньше порога — шум, max его сглаживает
+    m4 = {"known": True, "used": 99.0 - N.RESET_DROP_PP + 1, "resets": resets}
+    check(N.spent(st3, m4) == 9.0 and N.used_mono(st3, m4) == 99.0, f"малое падение принято за сброс: {N.spent(st3, m4)}")
 
 
 def reset_mark(t, role=""):
@@ -734,6 +742,28 @@ def test_reset_mid_night_two_passes_0243():
         e.watch(hm(x))
         got = e.state_of()["spent"]
         check(abs(got - want) < 1e-6, f"{x} после сброса: spent {got}, ждали {want}: {e.state_of()}")
+
+
+def test_early_reset_same_resets_at_passes_1071():
+    """metis-1071 (argus Б1): досрочный сброс с тем же resets_at (отметка reset-mark, used упал на 50+ п. п.) посреди
+    ночи: start_pct переносится на первом проходе после сброса, и spent верен на каждом следующем (мутант: перенос
+    только при сдвиге resets_at > 1 ч — на проходе 2 spent = used − старый start_pct, ночь не считается)."""
+    e = Env()
+    open_night(e, hm("23:05"))
+    t0 = hm("23:06")
+    u0 = e.at_line(t0, 0)
+    e.watch(t0)
+    e.snap(hm("23:30"), u0 + 6.0, e.resets)
+    e.watch(hm("23:30"))
+    check(e.state_of()["spent"] == 6.0, f"до сброса: {e.state_of()}")
+    rc, _, err = reset_mark(hm("23:35"))
+    check(rc == 0, f"отметка не записана: {rc} {err!r}")
+    for x, used, want in (("23:45", 6.0, 12.0), ("00:15", 7.0, 13.0), ("00:45", 8.0, 14.0)):
+        e.snap(hm(x), used, e.resets)  # тот же resets_at: сброс виден только по падению used
+        e.watch(hm(x))
+        st = e.state_of()
+        check(abs(st["spent"] - want) < 1e-6 and st["resets_at"] == e.resets,
+              f"{x} после досрочного сброса: spent {st['spent']}, ждали {want}: {st}")
 
 
 def test_early_reset_idle_window_0246():
