@@ -188,7 +188,7 @@ hin = proj("hin")
 os.makedirs(os.path.join(hin, ".githooks"))
 git(hin, "config", "core.hooksPath", ".githooks")
 both("4 core.hooksPath=.githooks (внутри репозитория) — fetch не отказ", accepted(hin, "fetch"), ECHO,
-     mlib(ECHO, [(" and not hooks_inside(wt, v)}", "}")]))
+     mlib(ECHO, [(" and not _hooks_ok(wt, common, v)}", "}")]))
 hcopy = os.path.join(hin, ".claude", "worktrees", "hc")
 git(hin, "worktree", "add", "-q", "-b", "hc", hcopy)
 check("4 core.hooksPath=.githooks — fetch из копии репозитория не отказ", accepted(hcopy, "fetch")(ECHO))
@@ -206,6 +206,30 @@ for _n, _v, _mut in (("habs", HOOKS_OUT, OUT_MUT), ("hup", "../x", OUT_MUT), ("h
         os.symlink(HOOKS_OUT, os.path.join(_p, "lnk"))  # ссылка внутри дерева на папку снаружи
     git(_p, "config", "core.hooksPath", _v)
     both(f"4 core.hooksPath={_v} — отказ", refused(_p, "fetch"), ECHO, _mut)
+
+# metis-1497: копия в .claude/worktrees, конфиг общий, core.hooksPath — абсолютный путь в .githooks основной копии —
+# не отказ; абсолютный путь в чужой репозиторий, наружу, в .git/hooks основной или на сам её корень — отказ
+hmain = proj("hmain")
+os.makedirs(os.path.join(hmain, ".githooks"))
+hmcopy = os.path.join(hmain, ".claude", "worktrees", "c")
+git(hmain, "worktree", "add", "-q", "-b", "c", hmcopy)
+hother = proj("hother")
+os.makedirs(os.path.join(hother, ".githooks"))
+MAIN_LINE = "    return os.path.isabs(value) and hooks_inside(os.path.dirname(common), value)"
+MAIN_MUT = mlib(ECHO, [(MAIN_LINE, "    return False")])        # откат правки: основная копия не принята
+ANYABS_MUT = mlib(ECHO, [(MAIN_LINE, "    return os.path.isabs(value)")])  # любой абсолютный путь
+git(hmain, "config", "core.hooksPath", os.path.join(hmain, ".githooks"))
+both("4 core.hooksPath=<основная>/.githooks абсолютным — fetch из копии не отказ", accepted(hmcopy, "fetch"), ECHO,
+     MAIN_MUT)
+check("4 core.hooksPath=<основная>/.githooks абсолютным — push из копии не отказ",
+      accepted(hmcopy, "push", "origin", "HEAD:heads/c")(ECHO))
+check("4 core.hooksPath=<основная>/.githooks абсолютным — fetch из основной не отказ", accepted(hmain, "fetch")(ECHO))
+for _lbl, _v, _mut in (("чужой репозиторий", os.path.join(hother, ".githooks"), ANYABS_MUT),
+                       ("наружу", HOOKS_OUT, ANYABS_MUT),
+                       (".git/hooks основной", os.path.join(hmain, ".git", "hooks"), GIT_MUT),
+                       ("корень основной", hmain, OUT_MUT)):
+    git(hmain, "config", "core.hooksPath", _v)
+    both(f"4 core.hooksPath абсолютным в {_lbl} — из копии отказ", refused(hmcopy, "fetch"), ECHO, _mut)
 conf_case("pager", [("core.pager", f"touch {MARK}")], "|pager|gitproxy", "5 core.pager в конфиге — отказ")
 flag_case("core.pager=cat", [('"-c", "core.pager=cat", ', "")])
 conf_case("incif", [("includeIf.gitdir:/.path", os.path.join(ROOT, "evil.cfg"))], "(?:include|includeif)\\..*|",
