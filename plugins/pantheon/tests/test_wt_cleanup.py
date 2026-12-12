@@ -760,6 +760,30 @@ def test_roots_linked_and_nested_1468():
     check(os.path.isdir(dev), "уборка тронула саму папку направления — linked worktree вне .claude/worktrees")
 
 
+def test_registry_worktree_not_stray_1468():
+    """metis-1468, возврат argus: папка реестра — git worktree основной копии (<проект>-dev → <проект>). wt_roots берёт
+    основную копию, и _copies(основная) перечисляет эту папку; старая (дольше WORKTREE_DAYS без сессии) — ни тревоги
+    «копия вне штатной папки … слить или убрать», ни уборки. Контроль: такая же копия вне .claude/worktrees, но не из
+    реестра, тревогу получает. Откат (worktrees() без _reg_dirs в _copies, или _reg_dirs без realpath) краснит первую
+    проверку."""
+    e, folder, g = repo()
+    projects = os.path.dirname(folder)
+    dev = os.path.join(projects, "g-dev")
+    stray = os.path.join(projects, "g-stray")
+    g("worktree", "add", "-q", "-b", "dev", dev)
+    g("worktree", "add", "-q", "-b", "stray", stray)
+    _domains(e, [folder, dev])
+    for wt in (dev, stray):
+        age(wt, 5 * DAY)
+    r = e.run("watch", t=T0)
+    check(r.returncode == 0, f"watch упал: {r.stderr[-300:]}")
+    lines = [ln for ln in e.alerts().splitlines() if "вне штатной папки" in ln]
+    check(not any("g-dev" in ln for ln in lines), f"папка реестра — тревога «вне штатной папки»: {lines}")
+    check(any("g-stray" in ln for ln in lines), f"копия вне реестра и .claude/worktrees — нет тревоги: {lines}")
+    check(os.path.isdir(dev) and os.path.isfile(os.path.join(dev, "base.txt")), "уборка тронула папку реестра")
+    check("dev" == g("rev-parse", "--abbrev-ref", "HEAD", cwd=dev).stdout.strip(), "ветка папки реестра сменилась")
+
+
 def test_hookspath_abs_main_1468():
     """metis-1468: core.hooksPath — абсолютный путь в основную копию (<основная>/.githooks, как у части проектов
     владельца: конфиг общий, у копии он ведёт не внутрь неё) — копию убирают; абсолютный путь в .git основной копии и
