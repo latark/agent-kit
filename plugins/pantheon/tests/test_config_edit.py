@@ -552,6 +552,14 @@ check("без remote: проиндексированное ролью (tests/t.p
 check("без remote: в итоге роли — «влито»", "влито" in result({"id": j[-1]["id"]}, "loc").get("note", ""), j)
 
 
+repo, wt, base, j, al = ff_case("chmodx", before=lambda r, w: os.chmod(os.path.join(w, ".claude", "settings.json"), 0o755))
+new = head(repo)
+check("без remote, chmod +x существующего файла в worktree: в main режим 100644 из main (metis-1483), хук нового файла 100755",
+      j[-1]["state"] == "done" and j[-1].get("merged") is True and new != base
+      and git("ls-tree", new, ".claude/settings.json", cwd=repo).stdout.startswith("100644 ")
+      and git("ls-tree", new, ".claude/hooks/check.sh", cwd=repo).stdout.startswith("100755 "), (j, al))
+
+
 def refused_ff(label, j, al, base, repo, why):
     check(f"без remote, {label}: файлы записаны, в main не влито, merged false, тревога с причиной",
           j[-1]["state"] == "done" and j[-1].get("merged") is False and head(repo, "main") == base
