@@ -172,7 +172,7 @@ def conf_case(name, entries, bad_part, label):
     both(label, refused(p, "push", "origin", "HEAD:feat"), ECHO, mlib(ECHO, [(bad_part, "")]))
 
 
-conf_case("fsm", [("core.fsmonitor", f"touch {MARK}")], "|fsmonitor|sshcommand", "2 core.fsmonitor в конфиге — отказ")
+conf_case("fsm", [("core.fsmonitor", f"touch {MARK}")], "(?:fsmonitor|", "2 core.fsmonitor в конфиге — отказ")
 flag_case("core.fsmonitor=false", [('"-c", "core.fsmonitor=false", ', "")])
 conf_case("sshc", [("core.sshCommand", f"touch {MARK}")], "sshcommand|", "3 core.sshCommand в конфиге — отказ")
 flag_case("core.sshCommand=ssh", [('"-c", "core.sshCommand=ssh", ', "")])
