@@ -76,7 +76,7 @@ BLOCK = [
 ]
 PASS = [
     ("git commit про tg-read && проверка ключа другой службы",
-     f'git commit -m "fix {TG} docs" && security {FGP} -s expert-corpus-krisp >/dev/null 2>&1'),
+     f'git commit -m "fix {TG} docs" && security {FGP} -s krisp >/dev/null 2>&1'),
     ("pantheon task new с текстом, описывающим правило",
      f"pantheon task new metis-pantheon \"guard tg-secret: сузить\" --why 'блок на security {FGP} -s {TG} -w "
      f"где угодно в команде' --option \"А — сегменты: security {FGP} -s {TG} блок\""),
