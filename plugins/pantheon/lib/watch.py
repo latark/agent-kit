@@ -1224,10 +1224,10 @@ def wt_env(root, wt):
 
 def _hooks_inside(wt, env, root=None):
     """Все core.hooksPath конфигурации репозитория (не system, global и не -c команды — там GIT_SAFE с /dev/null) —
-    папки внутри рабочего дерева wt (P.hooks_inside, metis-1473: .githooks english-coach) или, абсолютным путём, внутри
-    основной копии root: у english-coach и finances значение абсолютное — <основная копия>/.githooks, а конфиг у копий
-    общий (metis-1468: из-за этого 83 копии english-coach стояли с «core.hookspath»). Относительный путь git берёт от
-    рабочего дерева копии — его сверяем только с wt. Не прочиталось — нет."""
+    папки внутри рабочего дерева wt (P.hooks_inside, metis-1473: .githooks english-coach). Не прочиталось — нет."""
+    # metis-1468: или, абсолютным путём, внутри основной копии root — у части проектов значение абсолютное
+    # (<основная копия>/.githooks), а конфиг у копий общий: из-за этого 83 копии одного проекта стояли с
+    # «core.hookspath». Относительный путь git берёт от рабочего дерева копии — его сверяем только с wt.
     r = _git("-C", wt, "config", "--show-scope", "--includes", "-z", "--get-all", "core.hooksPath", env=env)
     if r.returncode != 0:
         return False
@@ -1298,7 +1298,9 @@ def _own_target(target, repo):
     """Цель ссылки — не данные снаружи (metis-1468): внутри основной копии repo, кроме её .git и .claude (зависимости
     из основной копии: node_modules копий BA ведёт на app/node_modules), или интерпретатор uv (.venv/bin/python →
     ~/.local/share/uv/python). Удаление копии их не задевает: git worktree remove ссылку отвязывает, а не обходит."""
-    uv = os.path.realpath(os.path.join(P.HOME, ".local", "share", "uv", "python"))
+    # Без загрузчика (P is None: watch грузят напрямую, как test_watch_sandbox) — HOME из окружения.
+    home = P.HOME if P is not None else os.environ.get("HOME") or os.path.expanduser("~")
+    uv = os.path.realpath(os.path.join(home, ".local", "share", "uv", "python"))
     if target.startswith(uv + os.sep):
         return True
     if not repo:
