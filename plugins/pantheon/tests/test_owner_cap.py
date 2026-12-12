@@ -462,6 +462,51 @@ def test_limit_request_1459():
         check(rc != 0 and not q2, f"1459: кривая заявка {bad} принята: {out!r}")
 
 
+def test_limit_request_hq_rw_1481():
+    """metis-1481: заявка лежит в STATE/hq-rw/limit-req (окно Зевса пишет только туда), читается status и allow_read;
+    старая STATE/limit-req читается; ссылка и чужой/жёсткий файл вместо заявки — отказ записи и чтения; «да» нужен."""
+    e = env(64.0, 36.0, sec="")
+    rc, q, out = _request("--pct", "75", "--until", "2030-01-01 23:00", "--target", "dir-alpha", "--why", "запуск")
+    rid = q[1:q.index("]")]
+    new_p = os.path.join(P.STATE, "hq-rw", "limit-req", rid + ".json")
+    check(rc == 0 and os.path.isfile(new_p) and not os.path.exists(os.path.join(P.STATE, "limit-req")),
+          f"1481: заявка не в hq-rw/limit-req: {out!r}")
+    check(not N.gate("autostart", T, heavy=0, target="dir-alpha")[0], "1481: заявка без «да» открыла запуск")
+    _say(e, q, "А — Да, разрешить")
+    check(N.gate("autostart", T, heavy=0, target="dir-alpha")[0], "1481: «да» не открыл запуск по новой папке")
+    # старая папка: заявка читается
+    old_d = os.path.join(P.STATE, "limit-req")
+    os.makedirs(old_d)
+    os.replace(new_p, os.path.join(old_d, rid + ".json"))
+    check(N.gate("autostart", T, heavy=0, target="dir-alpha")[0], "1481: заявка из старой папки не читается")
+    os.replace(os.path.join(old_d, rid + ".json"), new_p)
+    # ссылка вместо файла: запись отказана, чтение — нет заявки
+    real = os.path.join(P.STATE, "elsewhere.json")
+    os.replace(new_p, real)
+    os.symlink(real, new_p)
+    check(not N.gate("autostart", T, heavy=0, target="dir-alpha")[0], "1481: ссылка на заявку прочитана")
+    os.unlink(new_p)
+    os.link(real, new_p)  # жёсткая ссылка: две ссылки на файл
+    check(not N.gate("autostart", T, heavy=0, target="dir-alpha")[0], "1481: жёсткая ссылка прочитана")
+    os.unlink(new_p)
+    os.unlink(real)
+    d = os.path.join(P.STATE, "hq-rw", "limit-req")
+    victim = os.path.join(P.STATE, "victim.txt")
+    with open(victim, "w", encoding="utf-8") as fh:
+        fh.write("keep")
+    # подложенная ссылка на имя будущей заявки: запись отказана, файл по ссылке цел
+    LR = N._limit_req()
+    LR.secrets = type("S", (), {"token_hex": staticmethod(lambda n: "abcd")})
+    try:
+        rid2 = "limit-" + datetime.fromtimestamp(P.now()).strftime("%Y%m%d-%H%M") + "-abcd"
+        os.symlink(victim, os.path.join(d, rid2 + ".json"))
+        rc, q2, out = _request("--pct", "75", "--until", "2030-01-01", "--target", "dir-alpha", "--why", "запуск")
+        check(rc == 3 and open(victim, encoding="utf-8").read() == "keep", f"1481: запись по ссылке: {rc} {out!r}")
+    finally:
+        import secrets
+        LR.secrets = secrets
+
+
 def test_allow_target_1128():
     """metis-1128 (hermes-0069): разрешение с target и decision открывает именно названный запуск — выше потолка владельца
     и при красной зоне; остальным запускам (другое направление, без имени) не действует; без decision, с кривым target,

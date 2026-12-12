@@ -16,6 +16,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import sys
 from datetime import datetime
 
@@ -44,8 +45,17 @@ def err(text, code=2):
     return code
 
 
+SUB = "limit-req"
+
+
 def qdir():
-    return P.path("limit-req")
+    """Папка заявок — STATE/hq-rw/limit-req: окно Зевса пишет только туда (metis-1481, как start-req)."""
+    return P.path(P.HQ_RW, SUB)
+
+
+def old_qdir():
+    """Прежняя папка STATE/limit-req (до metis-1481): заявки в ней читаются, пока не истекли; новые не пишутся."""
+    return P.path(SUB)
 
 
 def question(req):
@@ -78,17 +88,33 @@ def valid(req, night):
 
 
 def load_all(night):
-    out = []
-    with contextlib.suppress(OSError):
-        for n in sorted(os.listdir(qdir())):
-            if not n.endswith(".json"):
-                continue
-            with contextlib.suppress(OSError, ValueError):
-                with open(os.path.join(qdir(), n), encoding="utf-8") as fh:
-                    req = valid(json.load(fh), night)
-                if req and n == req["id"] + ".json":
-                    out.append(req)
+    out, seen = [], set()
+    for d in (qdir(), old_qdir()):  # новая папка первой: заявка с тем же id из старой не дублируется
+        with contextlib.suppress(OSError):
+            for n in sorted(os.listdir(d)):
+                if not n.endswith(".json"):
+                    continue
+                with contextlib.suppress(OSError, ValueError):
+                    req = valid(_read(d, n), night)
+                    if req and n == req["id"] + ".json" and req["id"] not in seen:
+                        seen.add(req["id"])
+                        out.append(req)
     return out
+
+
+def _read(d, n):
+    """JSON из файла папки заявок: ссылка, не обычный файл, чужой или с жёсткой ссылкой — ValueError (не читается)."""
+    try:
+        fd = os.open(os.path.join(d, n), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as e:
+        if e.errno in P.HQ_BAD_ERRNO:
+            raise ValueError(f"{n}: ссылка или не файл") from None
+        raise
+    with os.fdopen(fd, encoding="utf-8") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.getuid():
+            raise ValueError(f"{n}: не обычный файл или чужой")
+        return json.load(fh)
 
 
 def said(req):
@@ -157,9 +183,8 @@ def cmd_request(args, night):
     if not E().plain_ok_text(q):
         return err(f"{prog}: отказ — в --why знаки Markdown, окну вопросов вопрос не годится; перепиши словами")
     try:
-        os.makedirs(qdir(), mode=0o700, exist_ok=True)
-        P.write_json(os.path.join(qdir(), req["id"] + ".json"), req)
-    except OSError as e:
+        P.hq_put(SUB, req["id"] + ".json", json.dumps(req, ensure_ascii=False, indent=1))
+    except OSError as e:  # UnsafeFile — тоже OSError
         return err(f"{prog}: заявку не записать ({e})", 3)
     print(f"заявка {req['id']}. Спроси владельца окном вопросов (AskUserQuestion), вопрос строкой целиком:\n  {q}\n"
           f"Варианты: «А — Да, разрешить» и «Б — Нет». После «да» разрешение действует само, schedule.toml не правь;\n"

@@ -464,8 +464,8 @@ HQ_RW = "hq-rw"
 BOARD_LOCK = "board-git"
 HEAVY_QUEUE = "heavy-queue"  # папка билетов очереди heavy в STATE/locks (metis-0659)
 # start-req — заявки Зевса на запуск (metis-0771); saved — метка `pantheon saved --by zeus*`, когда в STATE/maintenance и
-# STATE/plugins окно писать не может (metis-0577)
-HQ_RW_DIRS = ("locks", "autostart-reset", "start-req", "saved")
+# STATE/plugins окно писать не может (metis-0577); limit-req — заявки `pantheon limit request` (metis-1481)
+HQ_RW_DIRS = ("locks", "autostart-reset", "start-req", "saved", "limit-req")
 HQ_LOCK_WAIT = float(os.environ.get("PANTHEON_HQ_LOCK_WAIT") or 60)  # с; переменная — для тестов
 # errno, которые даёт подложенная запись (ссылка, FIFO без читателя, папка, не папка на месте папки) — это UnsafeFile
 HQ_BAD_ERRNO = {errno.ELOOP, errno.ENXIO, errno.EISDIR, errno.ENOTDIR, errno.EMLINK, errno.EOPNOTSUPP}
