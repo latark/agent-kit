@@ -560,6 +560,47 @@ check("без remote, chmod +x существующего файла в worktree
       and git("ls-tree", new, ".claude/hooks/check.sh", cwd=repo).stdout.startswith("100755 "), (j, al))
 
 
+def ff_direct(name, files, before=None):
+    """ff_main напрямую (без заявки и окна): репозиторий без remote, worktree b, req с файлами [(rel, текст)]
+    → (main, wt, base, итог или None, текст NoMerge или '')."""
+    fresh()
+    repo, wt = local(name)
+    if before:
+        before(repo, wt)
+    base = head(repo)  # после before: before может коммитить в main (settings_link), сравниваем с его итогом
+    req = {"root": wt, "id": "t-1", "sha": "0" * 64, "task": "metis-1486",
+           "files": [{"rel": rel, "new": text, "before": CE.ABSENT, "after": OE.sha(text)} for rel, text in files]}
+    try:
+        return repo, wt, base, CE.ff_main(req, repo), ""
+    except CE.NoMerge as e:
+        return repo, wt, base, None, str(e)
+
+
+# metis-1486: режим нового файла — по пути, а не с диска worktree
+repo, wt, base, out, why = ff_direct("newmode", [("x.cfg", "a\n"), (".claude/hooks/h.sh", HOOK)],
+                                     before=lambda r, w: (write(os.path.join(w, "x.cfg"), "a\n", 0o755),
+                                                          os.chmod(os.path.join(w, "x.cfg"), 0o755),
+                                                          write(os.path.join(w, ".claude", "hooks", "h.sh"), HOOK, 0o644)))
+new = head(repo)
+check("ff_main: новый файл вне hooks/ с +x на диске — в main 100644; хук без +x на диске — 100755 (metis-1486)",
+      out and "влито" in out and new != base
+      and git("ls-tree", new, "x.cfg", cwd=repo).stdout.startswith("100644 ")
+      and git("ls-tree", new, ".claude/hooks/h.sh", cwd=repo).stdout.startswith("100755 "), (out, why))
+
+
+def settings_link(r, w):
+    os.remove(os.path.join(r, ".claude", "settings.json"))
+    os.symlink("../README.md", os.path.join(r, ".claude", "settings.json"))
+    git("commit", "-qam", "link", cwd=r)
+    git("reset", "-q", "--hard", "main", cwd=w)
+
+
+repo, wt, base, out, why = ff_direct("link", [(".claude/settings.json", SETTINGS)], before=settings_link)
+check("ff_main: в main .claude/settings.json — ссылка (120000) → NoMerge «не обычный файл», в main не влито (metis-1486)",
+      out is None and "120000" in why and "не обычный файл" in why and head(repo) == base
+      and not git("status", "--porcelain", "--untracked-files=no", cwd=repo).stdout.strip(), (out, why))
+
+
 def refused_ff(label, j, al, base, repo, why):
     check(f"без remote, {label}: файлы записаны, в main не влито, merged false, тревога с причиной",
           j[-1]["state"] == "done" and j[-1].get("merged") is False and head(repo, "main") == base
