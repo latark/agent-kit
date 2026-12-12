@@ -119,7 +119,7 @@ def _skip_event(rid, holder):
     except OSError:
         pass
     O.log_event(id=rid, kind="watchdog-skip",
-                why="проверка заявок: running устарел, но итог уже записан или замок держит новый заход — не трогаю")
+                why="проверка заявок: running устарел, но итог уже записан или блокировку держит новый заход — не трогаю")
     try:
         with open(fp, "w", encoding="utf-8") as fh:
             fh.write(key)
