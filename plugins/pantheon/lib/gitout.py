@@ -14,7 +14,8 @@
   — отказ: include, includeIf, url.*.insteadOf, remote.*.uploadpack|receivepack|pushurl|proxy|vcs|mirror,
   credential.*, core.fsmonitor|sshCommand|pager|gitProxy|askPass|alternateRefsCommand|editor|worktree,
   protocol.*, http.* (любой), extensions.worktreeConfig; core.hooksPath — только папка внутри рабочего дерева
-  (hooks_inside, metis-1473: свой .githooks проекта): путь наружу, ~, ссылка наружу, .git/hooks — отказ. Хуков git
+  (hooks_inside, metis-1473: свой .githooks проекта), а из копии — и абсолютный путь внутри рабочего дерева основной
+  копии того же репозитория (_hooks_ok, metis-1497): путь наружу, ~, ссылка наружу, .git/hooks — отказ. Хуков git
   Пантеона всё равно не исполняет (-c core.hooksPath=/dev/null);
 - remote — имя из конфига (не `.`, не путь и не адрес), его url — только github.com по https или ssh, звенья пути
   без ведущей точки (`/./`, `..`) — локальный путь и чужой хост не пройдут;
@@ -135,6 +136,16 @@ def _dst_ok(refspec):
     return not dst or dst.startswith(("refs/remotes/", "refs/tags/"))
 
 
+def _hooks_ok(wt, common, value):
+    """core.hooksPath годится: папка внутри рабочего дерева wt (hooks_inside) или — абсолютным путём — внутри рабочего
+    дерева основной копии этого же репозитория (metis-1497: конфиг общий, и копия в .claude/worktrees видит путь в
+    .githooks основной). Основная — по common dir (_where: common = <основная>/.git); правила те же: после realpath
+    строго внутри, не сам корень, без звена .git. Чужой репозиторий, наружу, .git/hooks основной — False."""
+    if hooks_inside(wt, value):
+        return True
+    return os.path.isabs(value) and hooks_inside(os.path.dirname(common), value)
+
+
 def _check_repo(common, gitdir, remote, fetch, wt):
     for rel in FOREIGN_OBJECTS:
         if os.path.lexists(os.path.join(common, rel)):
@@ -143,7 +154,7 @@ def _check_repo(common, gitdir, remote, fetch, wt):
         raise Refuse("config.worktree в папке git: его git читает мимо проверки — убери его сам")
     conf = _config(common)
     bad = {k for k, _ in conf if BAD_KEY.fullmatch(k)}
-    bad |= {k for k, v in conf if k == "core.hookspath" and not hooks_inside(wt, v)}
+    bad |= {k for k, v in conf if k == "core.hookspath" and not _hooks_ok(wt, common, v)}
     if bad:
         raise Refuse(f"в {P.tilde(common)}/config — {', '.join(sorted(bad))}: этими ключами git исполнил бы код или "
                      "увёл данные мимо песочницы (core.hooksPath — только папка внутри репозитория) — убери их сам "
