@@ -84,15 +84,15 @@ def cases(P, out):
     # недельные строки (вариант Б argus): «без вашего слова» (обзор недели Зевса, roles/hq.tmpl) и «что ушло … откат»
     # товарного PR (guard merge_gate._alert_ok) 5 дней назад при переполнении предела остаются, обычные того же дня — уходят
     body = [line(5 * DAY + 7200, "запуск hestia без вашего слова в его окне за 15 мин"),
-            line(5 * DAY + 7100, "что ушло: latark/alexbroker#42 — новая форма заявки, откат — git revert abc123")]
+            line(5 * DAY + 7100, "что ушло: acme/shop#42 — новая форма заявки, откат — git revert abc123")]
     body.append(line(5 * DAY + 7000, "откат сессии без ссылки на PR — обычная"))
     body += [line(5 * DAY + k, f"д5-{k} ", 390) for k in range(100)]
     body += [line(d * DAY + k, f"д{d}-{k} ", 390) for d in (4, 3, 2) for k in range(100)]
     body += [line(3600 + k, f"свежая-{k} ", 390) for k in range(50)]
     al, moved = rotate(P, body)
     out("недельные: «без вашего слова» и «что ушло … откат» 5 дней назад остались сверх предела",
-        "без вашего слова" in al and "latark/alexbroker#42" in al and "без вашего слова" not in moved
-        and "alexbroker#42" not in moved, moved[:300])
+        "без вашего слова" in al and "acme/shop#42" in al and "без вашего слова" not in moved
+        and "shop#42" not in moved, moved[:300])
     out("недельные: обычные строки того же дня при переполнении ушли",
         "д5-0 " not in al and "д5-0 " in moved and "откат сессии без ссылки" in moved and len(al.encode("utf-8")) <= 150_000, len(al.encode("utf-8")))
     al, moved = rotate(P, [line(9 * DAY, "старый запуск без вашего слова"),
