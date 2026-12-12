@@ -821,10 +821,49 @@ def test_early_reset_small_level_by_mark_1498():
           "отметка после открытия ночи без reset_mark_at не сочтена сбросом")
 
 
+def test_drop_reset_then_mark_1499():
+    """metis-1499 Д1: досрочный сброс с тем же resets_at пойман по падению (metis-1071), а владелец отметил его позже
+    (reset-mark). Отметка — тот же сброс: база второй раз не переносится, расход после сброса не считается дважды (на
+    откате spent 21 вместо 14). Следующая отметка — снова сброс (15 → 2, ниже порога падения)."""
+    e = Env()
+    open_night(e, hm("23:05"))
+    t0 = hm("23:06")
+    u0 = e.at_line(t0, 0)
+    e.watch(t0)
+    e.snap(hm("23:30"), u0 + 6.0, e.resets)
+    e.watch(hm("23:30"))
+    check(e.state_of()["spent"] == 6.0 and u0 + 6.0 - 6.0 >= N.RESET_DROP_PP, f"до сброса: {u0} {e.state_of()}")
+    e.snap(hm("23:40"), 6.0, e.resets)  # падение на u0 п. п. без отметки — сброс по падению
+    e.watch(hm("23:40"))
+    st = e.state_of()
+    check(abs(st["spent"] - 12.0) < 1e-6 and st.get("reset_drop_at") == hm("23:40"), f"сброс по падению: {st}")
+    e.snap(hm("23:50"), 7.0, e.resets)
+    e.watch(hm("23:50"))
+    check(abs(e.state_of()["spent"] - 13.0) < 1e-6, f"после сброса: {e.state_of()}")
+    rc, _, err = reset_mark(hm("23:55"))  # pre = 7 (seven-day)
+    check(rc == 0, f"отметка не записана: {rc} {err!r}")
+    for x, used, want in (("00:15", 8.0, 14.0), ("00:45", 9.0, 15.0)):
+        e.snap(hm(x), used, e.resets)
+        e.watch(hm(x))
+        st = e.state_of()
+        check(abs(st["spent"] - want) < 1e-6 and st["last_used"] == used and st["reset_mark_at"] == hm("23:55")
+              and st.get("reset_drop_at") is None, f"{x} отметка после сброса по падению: spent {st['spent']}, "
+              f"ждали {want}: {st}")
+    # следующая отметка той же ночи — новый сброс 9 → 2: spent 15 + 2; перенос по отметке reset_drop_at не ставит
+    rc, _, err = reset_mark(hm("01:00"))  # pre = 9
+    e.snap(hm("01:15"), 2.0, e.resets)
+    e.watch(hm("01:15"))
+    st = e.state_of()
+    check(rc == 0 and abs(st["spent"] - 17.0) < 1e-6 and st["reset_mark_at"] == hm("01:00")
+          and st.get("reset_drop_at") is None, f"вторая отметка не сочтена сбросом: {rc} {err!r} {st}")
+
+
 def test_idle_window_high_pct_after_reset_1498():
     """metis-1498 Д2: после досрочного сброса этой ночью простаивающее окно пишет старый высокий pct с тем же resets_at
     (не равный pre — отметка его не отсекла, а max отметки его держит). spent не завышается (на откате — около 56 и ночь
-    закрыта на 100 %), новое не запускается, пока скачок держится; рост меньше порога — снова обычный расход."""
+    закрыта на 100 %), новое не запускается, пока скачок держится. Держится он до конца ночи или до новой отметки
+    (metis-1499 Д2): свежий низкий замер блок не снимает — max отметки всё ещё старый pct; новая отметка начинает max
+    заново, и расход снова растёт. Проверено по настоящему snapshot, а не подменой замера."""
     e = Env()
     open_night(e, hm("23:05"))
     t0 = hm("23:06")
@@ -848,13 +887,25 @@ def test_idle_window_high_pct_after_reset_1498():
           and 100 not in st["alerts"], f"старый pct простаивающего окна завысил spent: {st}")
     ok, why = N.night_open(st, m, N.config())
     check(not ok and "простаивающего окна" in why and N.spent(st, m) == 1.3, f"скачок не отсечён явно: {ok} {why!r}")
-    # рост меньше порога выше last_used — обычный расход
-    m2 = dict(m, used=0.8 + N.RESET_DROP_PP - 1)
-    check(not N.stale_jump(st, m2) and abs(N.spent(st, m2) - (m2["used"] - st["start_pct"])) < 1e-9,
-          f"рост меньше порога отсечён: {N.spent(st, m2)}")
     # без сброса этой ночью (reset_pre нет) скачок вверх — расход, как раньше
     st3 = {k: v for k, v in st.items() if k != "reset_pre"}
     check(not N.stale_jump(st3, m), f"скачок без сброса ночью отсечён: {st3}")
+    # metis-1499 Д2, по настоящему snapshot: блок держится, пока max отметки держит старый pct, — свежий низкий замер
+    # его не снимает (неделя — максимум после отметки), spent стоит, новое закрыто
+    e.snap(hm("00:40"), 1.0, e.resets)
+    e.watch(hm("00:40"))
+    st, m = e.state_of(), N.measure(hm("00:40"))
+    ok, why = N.night_open(st, m, N.config())
+    check(m["used"] == u0 - 2.0 and N.stale_jump(st, m) and not ok and "простаивающего окна" in why
+          and abs(st["spent"] - 1.3) < 1e-6 and st["last_used"] == 0.8,
+          f"блок снят свежим замером без новой отметки: {m} {st} {why!r}")
+    # новая отметка владельца начинает max заново: snapshot отдаёт свежий замер, скачка нет, расход снова растёт
+    rc, _, err = reset_mark(hm("00:45"))  # pre = 1,0 (seven-day), замер 1,6 — вне допуска pre
+    e.snap(hm("00:50"), 1.6, e.resets)
+    e.watch(hm("00:50"))
+    st, m = e.state_of(), N.measure(hm("00:50"))
+    check(rc == 0 and m["used"] == 1.6 and not N.stale_jump(st, m) and st["spent"] > 1.3 and st["last_used"] == 1.6,
+          f"новая отметка не сняла блок: {rc} {err!r} {m} {st}")
 
 
 def test_early_reset_idle_window_0246():
