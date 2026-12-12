@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Сторож заявок outside: долги argus #284 (metis-0736; lib/outside.py: watchdog, _run_holder, _holder_owns, _born,
-_holder_tree, cmd_run).
+"""Сторож заявок outside: долги argus #284 (metis-0736; lib/outside.py: _run_holder, _born, cmd_run; lib/outside_watchdog.py:
+watchdog, holder_owns, _holder_tree, metis-1504).
 
 Запуск: python3 -I plugins/pantheon/tests/test_outside_watchdog.py  (код выхода 0 — все прошли)
 Проверяет: Д1 — lsof назвал два процесса у замка → держатель не определить (None), сторож только тревожит, процесс
@@ -103,6 +103,9 @@ finally:
 check("Д2: держатель запущен позже записи (замок взял новый заход) — не тронут, итог running, без тревоги",
       n2 == 0 and still_alive(h.pid, grace=0.3) and O.load_result(qa, R2).get("state") == "running" and len(ALERTS) == 1,
       (n2, ALERTS))
+_ev2 = open(EV).read() if os.path.exists(EV) else ""
+check("metis-1504: owns False — в журнале событий watchdog-skip с id заявки, тревоги владельцу нет",
+      '"watchdog-skip"' in _ev2 and R2 in _ev2 and len(ALERTS) == 1, (_ev2[-300:], ALERTS))
 check("Д2: _holder_owns — держатель новее записи → False", O._holder_owns(h.pid, R2, time.time()) is False)
 O._born = lambda pid: mt - 10
 check("Д2: _holder_owns — держатель старше записи → True", O._holder_owns(h.pid, R2, time.time()) is True)

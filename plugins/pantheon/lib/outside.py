@@ -404,7 +404,7 @@ def sub_mod(name):
     """lib/outside_<name>.py: login — вход тестовой учётной записью без показа пароля роли (metis-1134), auth — ссылка
     входа MCP из окна роли в браузер владельца (metis-1127), secret — ключ проекта направления скрытым вводом владельца
     (`pantheon secret put`, metis-1135), data — копии данных проекта серверу (metis-1443), env — разбор и проверка пар
-    ИМЯ=значение `outside serve --env` (metis-1489); claude-sync — lib/claude_sync.py (metis-1327). Грузит только pantheon.outside_mod (не в sys.modules)."""
+    ИМЯ=значение `outside serve --env` (metis-1489), watchdog — сторож заявок test (metis-1504); claude-sync — lib/claude_sync.py (metis-1327). Грузит только pantheon.outside_mod (не в sys.modules)."""
     if name not in _SUBS:
         import importlib.util
         spec = importlib.util.spec_from_file_location(
@@ -4056,142 +4056,16 @@ def _born(pid):
 
 
 def _holder_owns(holder, rid, t):
-    """Держатель замка holder — заход устаревшей running-записи rid (metis-0736, argus #284 Д2)? Перед SIGKILL запись
-    читается заново: она всё ещё test в running и старше WATCH_RUNNING, а держатель запущен не позже её последней записи
-    (заход пишет running под замком, уже после старта). → True; итог уже записан или держатель новее записи (прежний
-    заход кончился, замок взял следующий) → False — не трогать; время старта не узнать → None."""
-    fp = root("runs", rid + ".json")
-    res = P.read_json(fp, {})
-    try:
-        mt = os.lstat(fp).st_mtime
-    except OSError:
-        return False
-    if not (isinstance(res, dict) and res.get("kind") == "test" and res.get("state") == "running") \
-            or t - mt <= WATCH_RUNNING:
-        return False
-    born = _born(holder)
-    if born is None:
-        return None
-    return born <= mt + 1           # +1 с: время старта — с точностью до секунды
-
-
-def _holder_tree(holder, table):
-    """[(pid, pgid)] всех потомков держателя по ppid, в любых группах (metis-0736 С1: heavy → тест в группе тика иначе
-    переживали SIGKILL держателя до recover_results). Собирать до сигнала: после него сироты уходят к launchd."""
-    kids = {}
-    for p, (pp, _g, _r) in table.items():
-        kids.setdefault(pp, []).append(p)
-    seen, todo = set(), list(kids.get(holder, ()))
-    while todo:
-        p = todo.pop()
-        if p in seen or p == holder:
-            continue
-        seen.add(p)
-        todo.extend(kids.get(p, ()))
-    return [(p, table[p][1]) for p in sorted(seen)]
-
-
-def _mark(rid):
-    """Метка runs/<ID>.alerted: тревога о заявке уже была. → True, если метку поставили сейчас (первая тревога)."""
-    os.makedirs(root("runs"), mode=0o700, exist_ok=True)
-    try:
-        os.close(os.open(root("runs", rid + ".alerted"), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
-    except OSError:
-        return False
-    return True
+    return sub_mod("watchdog").holder_owns(holder, rid, t)   # сверка держателя замка — lib/outside_watchdog.py (metis-1504)
 
 
 def _watch_due(t=None):
-    """[(вид, папка заявок, id)] того, что сторож должен разобрать: running теста в runs/ старше WATCH_RUNNING (по mtime
-    записи захода) и queued с лежащей .req.json старше WATCH_QUEUED, о котором ещё не было тревоги."""
-    t = P.now() if t is None else t
-    out = []
-    runs = root("runs")
-    for name in _listdir_safe(runs):
-        rid = name[:-len(".json")]
-        if not name.endswith(".json") or not ID_RE.fullmatch(rid):
-            continue
-        res = P.read_json(os.path.join(runs, name), {})
-        try:
-            old = t - os.lstat(os.path.join(runs, name)).st_mtime > WATCH_RUNNING
-        except OSError:
-            continue
-        if (old and isinstance(res, dict) and res.get("kind") == "test" and res.get("state") == "running"
-                and not os.path.lexists(root("runs", rid + ".alerted"))):
-            out.append(("running", res.get("qdir"), rid))
-    for qdir, _ in queue_dirs():
-        dfd = _open_dir(qdir)
-        if dfd is None:
-            continue
-        try:
-            names = _listdir_safe(dfd)
-            for name in names:
-                rid = name[:-len(".result.json")]
-                if not name.endswith(".result.json") or not ID_RE.fullmatch(rid) or rid + ".req.json" not in names:
-                    continue
-                if os.path.lexists(root("runs", rid + ".alerted")):
-                    continue
-                res = _parse(_read_in(dfd, name, 1024 * 1024))
-                try:
-                    old = t - os.lstat(name, dir_fd=dfd).st_mtime > WATCH_QUEUED
-                except OSError:
-                    continue
-                if old and isinstance(res, dict) and res.get("kind") == "test" and res.get("state") == "queued":
-                    out.append(("queued", qdir, rid))
-        finally:
-            os.close(dfd)
-    return out
+    return sub_mod("watchdog")._watch_due(t)
 
 
 def watchdog(t=None):
-    """Сторож заявок test (metis-0723); зовётся до замка, чтобы видеть и живой заход. running дольше WATCH_RUNNING при
-    живом заходе: заход (SIGKILL — итога за собой он не запишет) и все его потомки (свои группы — kill_group, в группе
-    тика — по одному) гаснут, итог failed «сторож: дольше N». Перед SIGKILL запись и держатель сверяются заново
-    (_holder_owns, metis-0736): итог уже есть или держатель новее записи — не трогать; замок держит не определить или
-    его время старта не узнать — только тревога. queued с лежащей заявкой дольше WATCH_QUEUED: одна тревога
-    на заявку (метка runs/<ID>.alerted), без снятия. Захода нет — running чинит recover_results. → число."""
-    t = P.now() if t is None else t
-    n = 0
-    for kind, qdir, rid in _watch_due(t):
-        if kind == "queued":
-            why = f"проверка заявок: заявка в очереди дольше {WATCH_QUEUED // 3600} ч, очередь стоит"
-            if _mark(rid):
-                P.alert(f"outside {rid}: {why} (pantheon outside status {rid})", who="outside")
-                log_event(id=rid, kind="watchdog", why=why)
-                n += 1
-            continue
-        lock = LANES[run_lane(rid) or "full"]   # metis-1081: заход дорожки этого прогона
-        if not P.locked(lock):
-            continue                # захода нет — recover_results
-        holder = _run_holder(lock)
-        owns = None if holder is None else _holder_owns(holder, rid, t)
-        if owns is False:
-            continue                # итог уже есть или замок держит более новый заход — его не трогать (metis-0736)
-        if owns is None:
-            if _mark(rid):
-                P.alert(f"outside {rid}: running дольше {WATCH_RUNNING // 60} мин, заход не определить — снять "
-                        f"вручную", who="outside")
-            continue
-        why = f"проверка заявок: дольше {WATCH_RUNNING // 60} мин — снято"
-        desc = _holder_tree(holder, ps_table())
-        own = {p for p, _ in desc}
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.kill(holder, signal.SIGKILL)
-        for p, g in desc:
-            if g == p:
-                kill_group(p)       # своя группа потомка (heavy, тест) с её ушедшими потомками
-            elif g not in own:      # в группе держателя — её делит тик: только сам процесс
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.kill(p, signal.SIGKILL)
-        drop_raw(rid)   # заход убит до flush_raw: сырой журнал с ключами тестов не остаётся (argus #410-2 Б1)
-        qdirs = {q for q, _ in queue_dirs()}
-        targets = [qdir] if _str_in(qdir, qdirs) else [q for q in sorted(qdirs) if _result_running(q, rid)]
-        for q in targets or [None]:
-            save_result(q, rid, {"kind": "test", "state": "failed", "why": why})
-        log_event(id=rid, kind="watchdog", why=why)
-        P.alert(f"outside {rid}: {why}", who="outside")
-        n += 1
-    return n
+    """Сторож заявок test (metis-0723, metis-0736); тело — lib/outside_watchdog.py (metis-1504). → число."""
+    return sub_mod("watchdog").watchdog(t)
 
 
 def cmd_run(lane="full"):
