@@ -705,10 +705,13 @@ def mark_unseen(st, m):
 
 def reset_seen(st):
     """Этой ночью уже учтён досрочный сброс того же окна (metis-1502): пойман по падению и ещё не отмечен
-    (st["reset_drop_at"]) или учтена отметка, поставленная после открытия ночи (st["reset_mark_at"] > opened_at).
-    Отметка до открытия уже в start_pct и сбросом этой ночи не считается."""
+    (st["reset_drop_at"]), учтена отметка, поставленная после открытия ночи (st["reset_mark_at"] > opened_at), или
+    база уже переносилась этой ночью (st["reset_pre"]: его ставит только rebase при week_reset, в том числе по сдвигу
+    resets_at вперёд, где reset_drop_at не ставится). Отметка до открытия уже в start_pct и сбросом этой ночи не
+    считается."""
     ma = st.get("reset_mark_at")
-    return st.get("reset_drop_at") is not None or (ma is not None and float(ma) > float(st.get("opened_at") or 0))
+    return (st.get("reset_drop_at") is not None or st.get("reset_pre") is not None
+            or (ma is not None and float(ma) > float(st.get("opened_at") or 0)))
 
 
 def mark_new(st, m):

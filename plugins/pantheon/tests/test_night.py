@@ -1015,6 +1015,39 @@ def test_late_mark_uncaught_reset_1502():
     check(not N.mark_new(dict(base, reset_drop_at=hm("23:05")), m), "отметка после сброса по падению — новый сброс")
 
 
+def test_forward_reset_then_late_mark_1502():
+    """metis-1502 (argus Б1): сброс недели этой ночью с новым resets_at (сдвиг вперёд больше часа) переносит базу и
+    ставит reset_pre, но не reset_drop_at. Поздняя отметка того же сброса без падения used — уже учтённый сброс: база
+    второй раз не переносится, spent 6,5 и 7, а не 10,5 и 11 (на откате — reset_seen без reset_pre, last_used 4
+    сочтён дважды)."""
+    e = Env()
+    open_night(e, hm("23:05"))
+    t0 = hm("23:06")
+    u0 = e.at_line(t0, 0)
+    e.watch(t0)
+    e.snap(hm("23:30"), u0 + 2.0, e.resets)
+    e.watch(hm("23:30"))
+    check(e.state_of()["spent"] == 2.0, f"до сброса: {e.state_of()}")
+    new = e.resets + 7 * 86400
+    for x, used, want in (("23:45", 3.0, 5.0), ("00:15", 4.0, 6.0)):  # сброс с новым resets_at
+        e.snap(hm(x), used, new)
+        e.watch(hm(x))
+        st = e.state_of()
+        check(abs(st["spent"] - want) < 1e-6 and st["resets_at"] == new, f"{x} после сброса вперёд: {st}")
+    check(st.get("reset_pre") is not None and st.get("reset_drop_at") is None and N.reset_seen(st),
+          f"сброс вперёд не учтён как сброс этой ночи: {st}")
+    start = st["start_pct"]
+    rc, _, err = reset_mark(hm("00:20"))  # поздняя отметка того же сброса
+    check(rc == 0, f"отметка не записана: {rc} {err!r}")
+    for x, used, want in (("00:30", 4.5, 6.5), ("00:45", 5.0, 7.0)):
+        e.snap(hm(x), used, new)
+        e.watch(hm(x))
+        st = e.state_of()
+        check(abs(st["spent"] - want) < 1e-6 and st["start_pct"] == start and st["last_used"] == used
+              and st["reset_mark_at"] == hm("00:20"),
+              f"{x} поздняя отметка сброса вперёд: spent {st['spent']}, ждали {want}: {st}")
+
+
 def test_idle_window_first_after_mark_1502():
     """metis-1502 Д2: первый замер после отметки — старый pct простаивающего окна (не равен pre, выше last_used на
     RESET_DROP_PP+), а сброса этой ночью ещё не было (reset_pre нет): ночь открыта после отметки сброса, владелец
