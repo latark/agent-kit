@@ -474,8 +474,127 @@ def runs_tg_read(cmd):
     return bool(PY_CMD.search(text) and (loads_tg_read(text) or TG_SOURCE.search(text)))
 
 
+# metis-1480: Связка и tg-read — в одном сегменте команды (; & | и перевод строки вне кавычек), а не где угодно:
+# иначе ложный блок (git commit про tg-read && проверка ключа другой службы) учит агентов обходить правило. Сегмент
+# с $ или ` (служба через переменную или подстановку) и xargs/parallel — прежний широкий блок: tg-read где угодно.
+# Текст сообщений (-m, --why …) в одинарных кавычках или в двойных без $ и ` — не код, его не смотрим.
+TG_TEXT_FLAGS = {"-m", "--message", "--body", "--title", "--why", "--note", "--question", "--option", "--recommend",
+                 "--if-no-answer", "--result"}
+TG_FANOUT = re.compile(r"\b(?:xargs|parallel)\b")
+TG_HEREDOC = re.compile(r"(?<!<)<<(?!<)-?(.*)$", re.S)
+TG_NEAR_LINES = 3  # файлы: код Связки и tg-read не дальше 3 строк друг от друга
+
+
+def _sh_word(cmd, i):
+    """Слово с позиции i: (конец, текст, есть ли $ или ` вне одинарных кавычек); None — кавычка не закрыта."""
+    n, j, exp, quote = len(cmd), i, False, None
+    while j < n:
+        c = cmd[j]
+        if quote == "'":
+            quote = None if c == "'" else quote
+        elif c == "\\":
+            j += 1  # экранированный знак (и \ с переводом строки) слово не рвёт
+        elif c in "$`":
+            exp = True
+        elif quote:
+            quote = None if c == '"' else quote
+        elif c in "'\"":
+            quote = c
+        elif c in " \t\n;|&" and not (c in "&|" and cmd[j - 1:j] in ("<", ">")) \
+                and not (c == "&" and cmd[j + 1:j + 2] == ">"):  # 2>&1, >|, &> — перенаправление, не разделитель
+            break
+        j += 1
+    return None if quote else (min(j, n), cmd[i:j], exp)
+
+
+def _heredoc_bodies(cmd, i, pend, segs):
+    """Тела heredoc после перевода строки на i — в сегмент, где стоял <<; вернёт позицию после тел."""
+    for tag, quoted, idx in pend:
+        lines = []
+        while i < len(cmd):
+            j = cmd.find("\n", i)
+            j = len(cmd) if j < 0 else j
+            line, i = cmd[i:j], j + 1
+            if line.strip() == tag:
+                break
+            lines.append(line)
+        body = "\n".join(lines)
+        segs[idx][0] += "\n" + body
+        segs[idx][1] = segs[idx][1] or (not quoted and any(c in body for c in "$`"))
+    pend.clear()
+    return i
+
+
+def _tg_word(cmd, i, words):
+    """Слово или комментарий с позиции i: (конец, текст, есть ли $ или `); текст None — сообщение после -m, --why …"""
+    if cmd[i] == "#":  # комментарий до конца строки — в сегмент, кавычки в нём не разбираем
+        j = cmd.find("\n", i)
+        j = len(cmd) if j < 0 else j
+        return j, cmd[i:j], False
+    word = _sh_word(cmd, i)
+    if word is None or word[0] <= i:  # кавычка не закрыта или слово пустое (разбор не продвинулся) — не разобрать
+        return None
+    j, raw, e = word
+    flag, _, value = raw.partition("=")
+    if not e and raw[:1] in "'\"" and words and words[-1] in TG_TEXT_FLAGS \
+            or not e and flag in TG_TEXT_FLAGS and value[:1] in ("'", '"'):
+        return j, None, False
+    return word
+
+
+def tg_segments(cmd):
+    """Сегменты команды: [[текст, есть ли $ или `]]; None — не разобрать (кавычка не закрыта)."""
+    segs, words, exp, pend, want_tag, i, n = [], [], False, [], False, 0, len(cmd)
+    while i < n:
+        c = cmd[i]
+        if c in " \t":
+            i += 1
+            continue
+        if c in ";&|\n" and cmd[i:i + 2] != "&>":  # &>файл — перенаправление
+            if words:
+                segs.append([" ".join(words), exp])
+            words, exp, i = [], False, i + 1
+            if c == "\n" and pend:
+                i = _heredoc_bodies(cmd, i, pend, segs)
+            continue
+        word = _tg_word(cmd, i, words)
+        if word is None:
+            return None
+        i, raw, e = word
+        if raw is None:
+            continue  # текст сообщения, не код
+        tag = TG_HEREDOC.search(raw) if not want_tag else None
+        if want_tag or tag:
+            name = raw if want_tag else tag.group(1)
+            want_tag = not name
+            if name:
+                pend.append((name.strip("'\""), name[:1] in "'\"", len(segs)))
+        words.append(raw)
+        exp = exp or e
+    if words:
+        segs.append([" ".join(words), exp])
+    if pend:
+        _heredoc_bodies(cmd, n, pend, segs)
+    return segs
+
+
+def tg_secret_in_segment(cmd):
+    segs = tg_segments(cmd)
+    if segs is None:
+        return True  # не разобрать — прежний широкий блок
+    return any(KEYCHAIN_CMD.search(text) and (exp or TG_SERVICE.search(text) or TG_FANOUT.search(text))
+               for text, exp in segs)
+
+
+def tg_secret_near(text):
+    lines = text.splitlines()
+    keys = [k for k, line in enumerate(lines) if KEYCHAIN_CODE.search(line)]
+    return any(TG_SERVICE.search(line) and any(abs(k - t) <= TG_NEAR_LINES for k in keys)
+               for t, line in enumerate(lines))
+
+
 def check_tg_secret_bash(cmd):
-    if KEYCHAIN_CMD.search(cmd) and TG_SERVICE.search(cmd):
+    if KEYCHAIN_CMD.search(cmd) and TG_SERVICE.search(cmd) and tg_secret_in_segment(cmd):
         return TG_SECRET_REASON
     if runs_tg_read(cmd):  # python -c, heredoc, runpy, importlib, exec с импортом tg_read — или запись такого кода
         return TG_IMPORT_REASON
@@ -602,7 +721,7 @@ def check_tg_secret_file(tool_input):
     path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
     if not path.endswith(TG_CODE_EXT) or os.path.realpath(path) == os.path.realpath(TG_SCRIPT):
         return None
-    if any(TG_SERVICE.search(p) and KEYCHAIN_CODE.search(p) for p in tg_texts(tool_input)):
+    if any(tg_secret_near(p) for p in tg_texts(tool_input)):  # рядом, ±TG_NEAR_LINES строк (metis-1480)
         return TG_SECRET_REASON
     real = os.path.realpath(path)
     # Тесты tg-read импортируют его по делу; этот файл описывает правило, его правку подтверждает пользователь

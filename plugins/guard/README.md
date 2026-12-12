@@ -202,7 +202,8 @@ NotebookEdit, Read, Grep, Glob, WebFetch, Agent, Task, Skill, EnterWorktree) и 
 
 guard ловит **ошибки агента**: запись чужой памяти ролей и Edit/Write в `~/.*` и `~/Library` мимо protect-config (domain), правку чужого файла Пританея, файла задачи
 мимо `pantheon task` и доски или журнала ваших слов любой сессией Claude (pantheon-acl), пульт (кроме запуска окон), `pantheon approve` и `pantheon merge run` ролью, правку защит не той ролью (protect-config), чтение ключей
-(tg-secret; ролям из демона tg-readd — только `status` и `kickstart`; реестр демона Claude Code `roster.json` целиком — daemon-roster, поля без ключей — `pantheon roster`), пометки об авторстве Claude; с шага 1.2 — по ролям Пантеона: личное (private: `me/`,
+(tg-secret: команда Связки со службой tg-read в том же сегменте Bash, служба через переменную — tg-read где угодно в
+команде, в коде — в пределах 3 строк, metis-1480; ролям из демона tg-readd — только `status` и `kickstart`; реестр демона Claude Code `roster.json` целиком — daemon-roster, поля без ключей — `pantheon roster`), пометки об авторстве Claude; с шага 1.2 — по ролям Пантеона: личное (private: `me/`,
 `Self/`, `Areas/`, `People/` в `~/ai/knowledge` — по умолчанию, и без строки в policy.toml (metis-0894),
 ключи git-crypt, журнал Пританея — только hq, chiron в окне Пританея и mnemo-brain; ключи — никому из ролей; обход папки выше
 (metis-0823): поиск — `grep -r`, `rg`, `ag`, `ack`, Grep, `find -exec` — отказ, только если внутри личная папка или журнал и
@@ -1845,7 +1846,9 @@ config роли на выкладку не влияют. В коммите `.git
     python3 -I tests/test_canaries.py     # канарейки ролей: скачать-и-выполнить, base64 в шелл, eval — deny; правила Read(.env*)
     python3 -I tests/test_hooks_json.py   # onFailure=block на PreToolUse guard и pantheon
     python3 -I tests/test_misc.py         # PY_LOADER (`re.compile(` не загрузка модуля), умолчания [private]
-    python3 -I tests/test_tg_self.py      # tg-secret не трогает файлы самого плагина guard в любой копии, но не шире
+    python3 -I tests/test_tg_self.py      # tg-secret не трогает файлы самого плагина guard в любой копии, но не шире;
+                                          # Связка и tg-read — в одном сегменте Bash (; & | перевод строки вне кавычек,
+                                          # $ ` xargs — широкий блок) или ±3 строки файла (metis-1480)
     python3 -I tests/test_taint.py        # tg-taint: флаг, ask по классам, снятие, сессии, deny важнее ask
     python3 -I tests/test_mcp_gate.py     # список разрешённых MCP окна: сервер, шаблон, плохой вход, записи карты
     python3 -I tests/test_shell_diff.py   # живая сверка разбора Bash с настоящими zsh и bash; guard внутри процесса (metis-1148)
