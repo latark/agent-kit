@@ -4,7 +4,7 @@
 Модель — ~/ai/pantheon/directions/metis-pantheon/reviews/threat-model-0972-git-outside.md. На каждый путь — случай и
 встроенный мутант: копия lib с откатом защиты, на которой тот же случай проходит (тест краснеет на откате).
 - хуки (.git/hooks/pre-push, reference-transaction) — не исполняются: настоящий push в локальный голый remote;
-- core.fsmonitor, core.sshCommand, core.hooksPath, core.pager, include и includeIf, credential.*, url.*.insteadOf,
+- core.fsmonitor, core.sshCommand, core.hooksPath (кроме папки внутри рабочего дерева, metis-1473), core.pager, include и includeIf, credential.*, url.*.insteadOf,
   remote.*.receivepack в конфиге репозитория — отказ 2 до git; флаги -c core.* в команде git;
 - gitfile и --separate-git-dir, подменённый .git копии, .git-ссылка — отказ 2; настоящая копия — gitdir копии;
 - refs/replace — --no-replace-objects и GIT_NO_REPLACE_OBJECTS=1; alternates — отказ;
@@ -172,11 +172,40 @@ def conf_case(name, entries, bad_part, label):
     both(label, refused(p, "push", "origin", "HEAD:feat"), ECHO, mlib(ECHO, [(bad_part, "")]))
 
 
-conf_case("fsm", [("core.fsmonitor", f"touch {MARK}")], "|fsmonitor|sshcommand", "2 core.fsmonitor в конфиге — отказ")
+conf_case("fsm", [("core.fsmonitor", f"touch {MARK}")], "(?:fsmonitor|", "2 core.fsmonitor в конфиге — отказ")
 flag_case("core.fsmonitor=false", [('"-c", "core.fsmonitor=false", ', "")])
 conf_case("sshc", [("core.sshCommand", f"touch {MARK}")], "sshcommand|", "3 core.sshCommand в конфиге — отказ")
 flag_case("core.sshCommand=ssh", [('"-c", "core.sshCommand=ssh", ', "")])
-conf_case("hpath", [("core.hooksPath", ".husky")], "hookspath|", "4 core.hooksPath в конфиге — отказ")
+
+
+# --- 4. core.hooksPath (metis-1473, 1478): папка внутри рабочего дерева (.githooks english-coach) — не отказ, хуков git
+# всё равно не исполняет (-c core.hooksPath=/dev/null, случай 1); наружу, ссылкой наружу, «~», «.», .git — отказ
+def accepted(cwd, *a):
+    return lambda lib: (lambda r: r.returncode == 0 and bool(echoed(r).get("cmd")))(cli(cwd, *a, lib=lib))
+
+
+hin = proj("hin")
+os.makedirs(os.path.join(hin, ".githooks"))
+git(hin, "config", "core.hooksPath", ".githooks")
+both("4 core.hooksPath=.githooks (внутри репозитория) — fetch не отказ", accepted(hin, "fetch"), ECHO,
+     mlib(ECHO, [(" and not hooks_inside(wt, v)}", "}")]))
+hcopy = os.path.join(hin, ".claude", "worktrees", "hc")
+git(hin, "worktree", "add", "-q", "-b", "hc", hcopy)
+check("4 core.hooksPath=.githooks — fetch из копии репозитория не отказ", accepted(hcopy, "fetch")(ECHO))
+HOOKS_OUT = os.path.join(ROOT, "hooks-out")
+os.makedirs(HOOKS_OUT)
+OUT_MUT = mlib(ECHO, [("    if not real.startswith(root + os.sep):\n        return False\n", "")])
+GIT_MUT = mlib(ECHO, [('    return all(part.lower() != ".git" for part in os.path.relpath(real, root).split(os.sep))',
+                       "    return True")])
+TILDE_MUT = mlib(ECHO, [('    if value.startswith("~"):\n        return False\n', "")])
+for _n, _v, _mut in (("habs", HOOKS_OUT, OUT_MUT), ("hup", "../x", OUT_MUT), ("hlink", "lnk", OUT_MUT),
+                     ("hdot", ".", OUT_MUT), ("hgit", ".git/hooks", GIT_MUT), ("hgitcase", ".GIT/hooks", GIT_MUT),
+                     ("hnested", "vendor/.git/hooks", GIT_MUT), ("htilde", "~/x", TILDE_MUT)):
+    _p = proj(_n)
+    if _n == "hlink":
+        os.symlink(HOOKS_OUT, os.path.join(_p, "lnk"))  # ссылка внутри дерева на папку снаружи
+    git(_p, "config", "core.hooksPath", _v)
+    both(f"4 core.hooksPath={_v} — отказ", refused(_p, "fetch"), ECHO, _mut)
 conf_case("pager", [("core.pager", f"touch {MARK}")], "|pager|gitproxy", "5 core.pager в конфиге — отказ")
 flag_case("core.pager=cat", [('"-c", "core.pager=cat", ', "")])
 conf_case("incif", [("includeIf.gitdir:/.path", os.path.join(ROOT, "evil.cfg"))], "(?:include|includeif)\\..*|",
