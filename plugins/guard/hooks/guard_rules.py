@@ -478,7 +478,9 @@ def runs_tg_read(cmd):
 # иначе ложный блок (git commit про tg-read && проверка ключа другой службы) учит агентов обходить правило. Прежний
 # широкий блок (tg-read где угодно в команде): сегмент Связки с $ или ` — и в одинарных кавычках, их раскроют sh -c,
 # eval, watch, ssh; dump-keychain без флага службы; команда, где хоть один сегмент берёт строку из другого места —
-# xargs/parallel, оболочка, awk, eval/source, интерпретатор (python, perl …), find -exec, путь stdin (TG_WIDE).
+# xargs/parallel, оболочка, awk, eval/source, интерпретатор (python, perl …), find -exec, путь stdin (TG_WIDE);
+# << где угодно в тексте (heredoc, here-string, в кавычках и комментарии): тела heredoc не разбираем, ложный блок
+# grep '<<' f принят (argus круг 3).
 # Текст сообщений (-m, --why …) в одинарных кавычках или в двойных без $ и ` — не код, его не смотрим.
 TG_TEXT_FLAGS = {"-m", "--message", "--body", "--title", "--why", "--note", "--question", "--option", "--recommend",
                  "--if-no-answer", "--result"}
@@ -488,7 +490,6 @@ TG_WIDE = re.compile(
     r"|(?<![\w-])-(?:exec|execdir|ok|okdir)(?![\w-])|/dev/(?:stdin|fd/)"
 )
 TG_DUMP = re.compile(r"\b(?:dump|export)-keychain\b")  # выгрузка всей Связки: флага службы нет
-TG_HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)(.*)$", re.S)
 TG_NEAR_LINES = 3  # файлы: код Связки и tg-read не дальше 3 строк друг от друга
 
 
@@ -515,24 +516,6 @@ def _sh_word(cmd, i):
     return None if quote else (min(j, n), cmd[i:j], exp, soft)
 
 
-def _heredoc_bodies(cmd, i, pend, segs):
-    """Тела heredoc после перевода строки на i — в сегмент, где стоял <<; вернёт позицию после тел."""
-    for tag, quoted, idx, dash in pend:
-        lines = []
-        while i < len(cmd):
-            j = cmd.find("\n", i)
-            j = len(cmd) if j < 0 else j
-            line, i = cmd[i:j], j + 1
-            if (line.lstrip("\t") if dash else line) == tag:  # как в sh: ровно тег, у <<- — без табуляций слева
-                break
-            lines.append(line)
-        body = "\n".join(lines)
-        segs[idx][0] += "\n" + body
-        segs[idx][1] = segs[idx][1] or (not quoted and any(c in body for c in "$`"))
-    pend.clear()
-    return i
-
-
 def _tg_word(cmd, i, words):
     """Слово или комментарий с позиции i: (конец, текст, есть ли $ или `); текст None — сообщение после -m, --why …"""
     if cmd[i] == "#":  # комментарий до конца строки — в сегмент, кавычки в нём не разбираем
@@ -557,7 +540,7 @@ def _tg_seg(words, exp):
 
 def tg_segments(cmd):
     """Сегменты команды: [[текст, есть ли $ или `, TG_WIDE]]; None — не разобрать (кавычка не закрыта)."""
-    segs, words, exp, pend, want_tag, dash, i, n = [], [], False, [], False, "", 0, len(cmd)
+    segs, words, exp, i, n = [], [], False, 0, len(cmd)
     while i < n:
         c = cmd[i]
         if c in " \t":
@@ -567,8 +550,6 @@ def tg_segments(cmd):
             if words:
                 segs.append(_tg_seg(words, exp))
             words, exp, i = [], False, i + 1
-            if c == "\n" and pend:
-                i = _heredoc_bodies(cmd, i, pend, segs)
             continue
         word = _tg_word(cmd, i, words)
         if word is None:
@@ -576,22 +557,16 @@ def tg_segments(cmd):
         i, raw, e = word
         if raw is None:
             continue  # текст сообщения, не код
-        tag = TG_HEREDOC.search(raw) if not want_tag else None
-        if want_tag or tag:
-            name, dash = (raw, dash) if want_tag else (tag.group(2), tag.group(1))
-            want_tag = not name
-            if name:
-                pend.append((name.strip("'\""), name[:1] in "'\"", len(segs), dash))
         words.append(raw)
         exp = exp or e
     if words:
         segs.append(_tg_seg(words, exp))
-    if pend:
-        _heredoc_bodies(cmd, n, pend, segs)
     return segs
 
 
 def tg_secret_in_segment(cmd):
+    if "<<" in cmd:  # heredoc, here-string или << в кавычках и комментарии — по сегментам не разбираем, широкий блок
+        return True
     segs = tg_segments(cmd)
     if segs is None:
         return True  # не разобрать — прежний широкий блок

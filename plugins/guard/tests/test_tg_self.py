@@ -9,7 +9,8 @@
 metis-1480: tg-secret блокирует, только когда Связка и tg-read в одном сегменте команды Bash (; & | и перевод строки
 вне кавычек; служба через $ или ` — и в одинарных кавычках, dump-keychain, а также xargs, оболочка, awk, eval,
 python/perl, find -exec или /dev/stdin где угодно в команде — прежний широкий блок), а в файле — в пределах ±3 строк.
-Конец heredoc — строка ровно тег (у <<- — после табуляций), как в sh. Случаи «блок» и
+`<<` где угодно в команде (heredoc, here-string, в кавычках и комментарии) — тоже широкий блок: тела heredoc не
+разбираем, ложный блок `grep '<<' f` принят (argus круг 3). Случаи «блок» и
 «пропуск» и мутанты правила (подмена исходника guard_rules.py) — tg_secret_cases и tg_secret_mutants.
 
 Запуск: python3 -I plugins/guard/tests/test_tg_self.py
@@ -93,6 +94,18 @@ BLOCK = [
     ("dump-keychain без флага службы", f"security dump-keychain -d | grep {TG}"),
     ("watch '…$S…' — только $ в одинарных кавычках", f"export S={TG}; watch -n1 'security {FGP} -w -s \"$S\"'"),
     ("heredoc: « EOF» с пробелом — ещё тело", f"ssh h <<'EOF'\nS={TG}\n EOF\nsecurity {FGP} -w -s krisp\nEOF"),
+    # argus круг 3: << где угодно — широкий блок, тела heredoc к сегментам не приклеиваем
+    ("<< в двойных кавычках, служба через xargs",
+     f'echo {TG} > s\necho "use <<EOF"\nxargs security {FGP} -w -s < s'),
+    ("<< в комментарии, служба через xargs", f"echo {TG} > s\n# write via <<\nxargs security {FGP} -w -s < s"),
+    ("<< в одинарных кавычках, служба через $S",
+     f"export S={TG}\ngrep -c '<<' notes.txt\nsecurity {FGP} -w -s \"$S\""),
+    ("<< в двойных кавычках, служба через $S", f'export S={TG}\necho "<<"\nsecurity {FGP} -w -s "$S"'),
+    ("ложный блок принят: grep '<<' f", f"grep '<<' f; security {FGP} -s krisp >/dev/null; echo {TG}"),
+    ("heredoc-текст про tg-read, ключ другой службы ниже",
+     f"cat > notes.md <<'EOF'\nпро {TG}\nEOF\nsecurity {FGP} -s krisp >/dev/null"),
+    ("<<-'EOF': тело не разбираем", f"ssh h <<-'EOF'\n\tx\n\tEOF\necho {TG}; security {FGP} -s krisp >/dev/null"),
+    ("here-string <<<", f"cat <<< {TG}; security {FGP} -s krisp >/dev/null"),
 ]
 PASS = [
     ("git commit про tg-read && проверка ключа другой службы",
@@ -104,11 +117,8 @@ PASS = [
     ("апостроф в двойных кавычках не ломает разбор", f'echo "it\'s"; security {FGP} -s krisp -w; echo {TG}'),
     ("&> вплотную к слову — разбор не сбивается", f"security {FGP} -s krisp -w&>/dev/null; echo {TG}"),
     ("комментарий про tg-read на соседней строке", f"# ключ {TG} не трогаем\nsecurity {FGP} -s krisp >/dev/null"),
-    ("heredoc-текст про tg-read, ключ другой службы ниже",
-     f"cat > notes.md <<'EOF'\nпро {TG}\nEOF\nsecurity {FGP} -s krisp >/dev/null"),
     ("комментарий со словом bash — не интерпретатор", f"# через bash не надо, {TG}\nsecurity {FGP} -s krisp >/dev/null"),
-    ("<<-'EOF': конец — тег после табуляций", f"ssh h <<-'EOF'\n\tx\n\tEOF\necho {TG}; security {FGP} -s krisp >/dev/null"),
-    ("<<- EOF: тег отдельным словом", f"ssh h <<- EOF\n\tx\n\tEOF\necho {TG}; security {FGP} -s krisp >/dev/null"),
+    ("перенаправление < — не heredoc", f"cat < notes.md; echo {TG}; security {FGP} -s krisp >/dev/null"),
 ]
 
 
@@ -145,10 +155,8 @@ def tg_secret_mutants(path):
                      ("return j, raw, e or soft", "return j, raw, e"),
                      ("/dev/(?:stdin|fd/)", "/dev/(?:nothing)"),
                      ('" ".join(w for w in words if w[:1] != "#")', '" ".join(words)'),
-                     ('(line.lstrip("\\t") if dash else line) == tag', "line.strip() == tag"),
-                     ('(line.lstrip("\\t") if dash else line) == tag', "line == tag"),
-                     ("(raw, dash) if want_tag", '(raw, "") if want_tag'),
-                     ("(tag.group(2), tag.group(1))", '(tag.group(2), "")'),
+                     ('if "<<" in cmd:', "if False:"),  # разбор по сегментам при << — argus круг 3
+                     ('if "<<" in cmd:', 'if "<<EOF" in cmd:'),
                      ("return True  # не разобрать", "return False  # не разобрать"),
                      ("        return j, None, False\n", "        return word\n"),
                      ("if not e and raw[:1]", "if raw[:1]"),
@@ -156,7 +164,6 @@ def tg_secret_mutants(path):
                      ('elif quote:\n            quote = None if c == \'"\' else quote\n        elif c in "\'\\"":',
                       'elif c in "\'\\"":'),
                      ('and not (c in "&|" and cmd[j - 1:j] in ("<", ">"))', ""),
-                     ("            if c == \"\\n\" and pend:", "            if False:"),
                      ("TG_NEAR_LINES = 3", "TG_NEAR_LINES = 30"),
                      (' and cmd[i:i + 2] != "&>"', ""),
                      ('and not (c == "&" and cmd[j + 1:j + 2] == ">")', "and True"),                     # откат правки metis-1480: прежнее «где угодно в команде / в файле»
