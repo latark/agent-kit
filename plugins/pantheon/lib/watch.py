@@ -1222,9 +1222,12 @@ def wt_env(root, wt):
     return None
 
 
-def _hooks_inside(wt, env):
+def _hooks_inside(wt, env, root=None):
     """Все core.hooksPath конфигурации репозитория (не system, global и не -c команды — там GIT_SAFE с /dev/null) —
     папки внутри рабочего дерева wt (P.hooks_inside, metis-1473: .githooks english-coach). Не прочиталось — нет."""
+    # metis-1468: или, абсолютным путём, внутри основной копии root — у части проектов значение абсолютное
+    # (<основная копия>/.githooks), а конфиг у копий общий: из-за этого 83 копии одного проекта стояли с
+    # «core.hookspath». Относительный путь git берёт от рабочего дерева копии — его сверяем только с wt.
     r = _git("-C", wt, "config", "--show-scope", "--includes", "-z", "--get-all", "core.hooksPath", env=env)
     if r.returncode != 0:
         return False
@@ -1234,10 +1237,11 @@ def _hooks_inside(wt, env):
     if len(parts) % 2:
         return False
     vals = [v for sc, v in zip(parts[::2], parts[1::2]) if sc not in ("system", "global", "command")]
-    return bool(vals) and all(P.hooks_inside(wt, v) for v in vals)
+    return bool(vals) and all(P.hooks_inside(wt, v) or (bool(root) and os.path.isabs(v) and P.hooks_inside(root, v))
+                              for v in vals)
 
 
-def unsafe_config(wt, env=None):
+def unsafe_config(wt, env=None, root=None):
     """Ключи конфигурации самого репозитория (не вашей глобальной) вне списка GIT_LOCAL_OK — в той конфигурации, которую
     git прочтёт в этой копии (по указателю .git копии, с include). Вывод -z: пары «область\\0ключ\\0» — имя подраздела
     с переводом строки разбор не собьёт. Не прочиталась — тоже нельзя. core.hooksPath — можно, если это папка внутри
@@ -1254,7 +1258,7 @@ def unsafe_config(wt, env=None):
         return "конфигурация git не разобрана"
     bad = sorted({k for sc, k in zip(parts[::2], parts[1::2])
                   if sc not in ("system", "global", "command") and not GIT_LOCAL_OK.fullmatch(k.lower())})
-    if "core.hookspath" in bad and _hooks_inside(wt, env):
+    if "core.hookspath" in bad and _hooks_inside(wt, env, root):
         bad.remove("core.hookspath")
     if os.path.exists(os.path.join(wt, ".gitmodules")):
         bad.append("подмодули")
@@ -1290,9 +1294,27 @@ def _over(deadline):
         raise _OutOfTime()
 
 
-def outward_links(wt, deadline=None):
+def _own_target(target, repo):
+    """Цель ссылки — не данные снаружи (metis-1468): внутри основной копии repo, кроме её .git и .claude (зависимости
+    из основной копии: node_modules копий BA ведёт на app/node_modules), или интерпретатор uv (.venv/bin/python →
+    ~/.local/share/uv/python). Удаление копии их не задевает: git worktree remove ссылку отвязывает, а не обходит."""
+    # Без загрузчика (P is None: watch грузят напрямую, как test_watch_sandbox) — HOME из окружения.
+    home = P.HOME if P is not None else os.environ.get("HOME") or os.path.expanduser("~")
+    uv = os.path.realpath(os.path.join(home, ".local", "share", "uv", "python"))
+    if target.startswith(uv + os.sep):
+        return True
+    if not repo:
+        return False
+    top = os.path.realpath(repo)
+    if not target.startswith(top + os.sep):
+        return False
+    first = os.path.relpath(target, top).split(os.sep)[0]
+    return first.lower() not in (".git", ".claude")
+
+
+def outward_links(wt, deadline=None, repo=None):
     """Символические ссылки копии, чья цель (realpath) лежит вне неё. Обход без перехода по ссылкам, папку .git
-    копии пропускаем. Записи внутри LINK_SKIP (node_modules, .next, .venv и т. п.; у слитой копии BA ~45 тыс. файлов) считаются отдельно, под
+    копии пропускаем; цель в основной копии repo или у интерпретатора uv (_own_target, metis-1468) — не наружу. Записи внутри LINK_SKIP (node_modules, .next, .venv и т. п.; у слитой копии BA ~45 тыс. файлов) считаются отдельно, под
     DEPS_LIMIT, остальные — под WALK_LIMIT. Превышение любого лимита — копия считается небезопасной (None, «не знаю»)
     и не удаляется. Возвращает (число, первая как (путь относительно копии, цель)) или None. deadline вышел посреди
     обхода — _OutOfTime (metis-1236: обход node_modules под нагрузкой диска не держит проход до таймаута)."""
@@ -1316,7 +1338,7 @@ def outward_links(wt, deadline=None):
             if not os.path.islink(p):
                 continue
             target = os.path.realpath(p)
-            if target != root and not target.startswith(root + os.sep):
+            if target != root and not target.startswith(root + os.sep) and not _own_target(target, repo):
                 n += 1
                 first = first or (os.path.relpath(p, root), target)
     return (n, first) if n else (0, None)
@@ -1764,7 +1786,7 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
         return late, "нет HEAD"
     head, branch = hm.group(1), (bm.group(1) if bm else None)
     env = wt_env(root, wt)
-    bad = unsafe_config(wt, env)
+    bad = unsafe_config(wt, env, root)
     if bad:
         return late, f"конфигурация git: {bad}"
     st = _git("-C", wt, "status", "--porcelain", "--ignore-submodules=all", env=env)
@@ -1791,7 +1813,7 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     if not _quiet_since(wt, since, deadline):
         return "live", (f"lock субагента {agent}: meta не найден, " if alive is None and am else "") + \
             f"в копии правки моложе {_dur(quiet)} — похоже, в ней ещё работают"
-    out = outward_links(wt, deadline)
+    out = outward_links(wt, deadline, repo=root)
     if out is None or out[0]:
         what = ("обход длиннее лимита (%d / %d записей)" % (WALK_LIMIT, DEPS_LIMIT) if out is None else
                 "ссылки наружу (%d, первая: %s → %s)" % (out[0], out[1][0], out[1][1].replace(P.HOME, "~")))
@@ -1926,13 +1948,22 @@ def _drop(items):
             os.close(dfd)
 
 
-def _copies(root):
-    """Записи `git worktree list --porcelain` репозитория root, кроме основной копии: [(настоящий путь, запись)]."""
+def _reg_dirs(doms):
+    """Папки реестра (directions.toml) всех направлений — настоящие пути. Не копии под уборку (metis-1468): wt_roots
+    берёт основную копию и у папки-worktree (<проект>-dev → <проект>), и _copies(основная) перечислил бы эту папку как
+    «копию вне штатной папки» с советом её убрать."""
+    return {os.path.realpath(os.path.expanduser(f)) for fs in doms.values() if isinstance(fs, list)
+            for f in fs if isinstance(f, str) and f}
+
+
+def _copies(root, skip=()):
+    """Записи `git worktree list --porcelain` репозитория root, кроме основной копии и путей skip (настоящих):
+    [(настоящий путь, запись)]."""
     r = _git("-C", root, "worktree", "list", "--porcelain")
     out = []
     for block in r.stdout.split("\n\n"):
         m = re.search(r"^worktree (.+)$", block, re.M)
-        if m and os.path.realpath(m.group(1)) != root:
+        if m and os.path.realpath(m.group(1)) != root and os.path.realpath(m.group(1)) not in skip:
             out.append((os.path.realpath(m.group(1)), block))
     return out
 
@@ -1948,7 +1979,7 @@ def worktrees(agents, registry, doms, t):
     копия ждёт в заявке. Пора, но нельзя (ссылки наружу, чужой lock, архив не собрался …) — тревога координатору.
     Убранное — строкой в STATE/wt-archive/removed-<день>.txt, в alerts.md — одна сводка в день.
     Копии вне .claude/worktrees (кроме основного checkout) — только тревога после WORKTREE_DAYS без сессии, никогда
-    не удаляются. Записи с пропавшей папкой чистит один `git worktree prune` на репозиторий; решает _prune_state по пути из gitdir,
+    не удаляются. Папки реестра (directions.toml, по realpath) — не копии: ни тревоги, ни уборки (metis-1468). Записи с пропавшей папкой чистит один `git worktree prune` на репозиторий; решает _prune_state по пути из gitdir,
     как git: недоступная копия (в том числе с chmod 000 на ней самой) или живая сессия в пропавшей папке блокирует
     prune во всём репозитории (он глобален и снёс бы живую запись), недоступная — ещё и тревога.
     Срок (metis-1236): на все копии прохода — wt_budget() секунд, обходы внутри копии тоже его смотрят. Не успевшие —
@@ -1965,12 +1996,12 @@ def worktrees(agents, registry, doms, t):
             return
         items = []
         for name, folders in doms.items():
-            for f in folders if isinstance(folders, list) else []:
-                root = os.path.realpath(os.path.expanduser(f))
-                if root in seen or not os.path.isdir(os.path.join(root, ".git")):
+            # основные копии папок направления: и worktree другого репозитория, и подпапки-репозитории (metis-1468)
+            for root in P.wt_roots(folders if isinstance(folders, list) else []):
+                if root in seen:
                     continue
                 seen.append(root)
-                items += [(name, root, wt, block) for wt, block in _copies(root)]
+                items += [(name, root, wt, block) for wt, block in _copies(root, _reg_dirs(doms))]
         before = P.read_json(P.path(WT_DEFERRED), [])
         order = {x: n for n, x in enumerate(before if isinstance(before, list) else []) if isinstance(x, str)}
         # отложенные прошлым проходом — первыми и в своём порядке, прочие — после них в прежнем порядке (sort стабилен)
@@ -2158,8 +2189,7 @@ def wt_cmd(rest):
               "сессии, субагента и правок моложе 10 мин; грязную — сначала в патч и архив. Итог — "
               "STATE/wt-archive/removed-<день>.txt, отказ — строкой в alerts.md")
         return 0
-    roots = [os.path.realpath(os.path.expanduser(f)) for fs in domains().values()
-             for f in (fs if isinstance(fs, list) else []) if isinstance(f, str)]
+    roots = [r for fs in domains().values() for r in P.wt_roots(fs if isinstance(fs, list) else [])]
     found, why = _find_copy(args[0], roots)
     if not found:
         print(why, file=sys.stderr)
@@ -2202,9 +2232,8 @@ def wt_cmd(rest):
 def wt_plan(folders):
     """Сухой прогон уборки (metis-0616, 0835): для каждой копии .claude/worktrees папок — итог wt_one(dry=True) строкой
     «итог<TAB>копия<TAB>почему». Ничего не меняет: git только читает (GIT_OPTIONAL_LOCKS=0), обход — без записи."""
-    roots = [os.path.realpath(os.path.expanduser(f)) for f in folders] or \
-        [os.path.realpath(os.path.expanduser(f)) for fs in domains().values()
-         for f in (fs if isinstance(fs, list) else []) if isinstance(f, str)]
+    roots = P.wt_roots(folders) if folders else \
+        [r for fs in domains().values() for r in P.wt_roots(fs if isinstance(fs, list) else [])]
     agents = P.agents_all()
     if agents is None:
         print("предупреждение: claude agents --json не ответил — живые сессии по cwd не учтены (процессы и субагенты учтены)",

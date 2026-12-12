@@ -665,6 +665,7 @@ def test_walk_deadline_1236():
 
     saved_p, saved_one = watch.P, watch.wt_one
     watch.set_core(types.SimpleNamespace(HOME=e.home, path=lambda *a: e.st(*a), lock=taken, alert_once=noop,
+                                         wt_roots=lambda fs: [os.path.realpath(f) for f in fs],
                                          clear_once=noop, alert=noop, read_json=lambda p, d=None: store.get(p, d),
                                          write_json=lambda p, v: store.__setitem__(p, v)))
     watch.wt_one = one
@@ -712,6 +713,130 @@ def test_hookspath_inside_repo_1473():
     age(wt, 3600)
     r = e.run("wt", "done", wt, t=T0)
     check(r.returncode == 0 and not os.path.exists(wt), f"hooksPath=.githooks: wt done не убрал: {r.stdout!r} {r.stderr!r}")
+
+
+def _domains(e, folders):
+    """Папки направления g-dir в domains.json — как в directions.toml (metis-1468)."""
+    e.doms["g-dir"] = folders
+    json.dump({"domains": e.doms}, open(e.st("domains.json"), "w"))
+
+
+def test_roots_linked_and_nested_1468():
+    """metis-1468: уборка идёт по основным копиям всех папок направления. Папка — worktree другого репозитория
+    (<проект>-dev → <проект>): копии основной копии убираются; папка без .git с подпапками-репозиториями — копии её
+    подпапок-репозиториев (app) убираются. Подложный .git-файл папки (gitdir на чужую запись, обратная ссылка не
+    сходится) — репозиторий не берётся, копия цела. Откат wt_roots к прежней проверке «root/.git — папка» краснит
+    обе проверки уборки."""
+    e, folder, g = repo()
+    projects = os.path.dirname(folder)
+    dev = os.path.join(projects, "g-dev")
+    g("worktree", "add", "-q", "-b", "dev", dev)
+    via_dev = copy(folder, g, "w-via-dev")
+    fake = os.path.join(projects, "g-fake")
+    os.makedirs(fake)
+    gd = os.path.realpath(os.path.join(folder, ".git", "worktrees", "g-dev"))
+    check(os.path.isdir(gd), f"нет gitdir linked worktree: {os.listdir(os.path.join(folder, '.git', 'worktrees'))}")
+    open(os.path.join(fake, ".git"), "w").write(f"gitdir: {gd}\n")
+    parent = os.path.join(projects, "g-parent")
+    app = os.path.join(parent, "app")
+    os.makedirs(app)
+    ga = lambda *a, cwd=app: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=cwd,  # noqa: E731
+                                            capture_output=True, text=True, env=dict(os.environ, HOME=e.home))
+    ga("init", "-q", "-b", "main")
+    ga("commit", "-q", "--allow-empty", "-m", "x")
+    in_app = copy(app, ga, "w-in-app")
+    for wt in (via_dev, in_app):
+        age(wt, 2 * DAY)
+    _domains(e, [fake])
+    e.run("watch", t=T0)
+    check(os.path.isdir(via_dev), "подложный .git папки: уборка взяла чужой репозиторий и убрала копию")
+    _domains(e, [dev, parent])
+    for wt in (via_dev, in_app):
+        age(wt, 2 * DAY)
+    r = e.run("watch", t=T0)
+    check(r.returncode == 0, f"watch упал: {r.stderr[-300:]}")
+    check(not os.path.exists(via_dev), "папка — worktree: копия основной копии не убрана (её репозиторий не обойдён)")
+    check(not os.path.exists(in_app), "папка без .git: копия подпапки-репозитория не убрана")
+    check(os.path.isdir(dev), "уборка тронула саму папку направления — linked worktree вне .claude/worktrees")
+
+
+def test_registry_worktree_not_stray_1468():
+    """metis-1468, возврат argus: папка реестра — git worktree основной копии (<проект>-dev → <проект>). wt_roots берёт
+    основную копию, и _copies(основная) перечисляет эту папку; старая (дольше WORKTREE_DAYS без сессии) — ни тревоги
+    «копия вне штатной папки … слить или убрать», ни уборки. Контроль: такая же копия вне .claude/worktrees, но не из
+    реестра, тревогу получает. Откат (worktrees() без _reg_dirs в _copies, или _reg_dirs без realpath) краснит первую
+    проверку."""
+    e, folder, g = repo()
+    projects = os.path.dirname(folder)
+    dev = os.path.join(projects, "g-dev")
+    stray = os.path.join(projects, "g-stray")
+    g("worktree", "add", "-q", "-b", "dev", dev)
+    g("worktree", "add", "-q", "-b", "stray", stray)
+    _domains(e, [folder, dev])
+    for wt in (dev, stray):
+        age(wt, 5 * DAY)
+    r = e.run("watch", t=T0)
+    check(r.returncode == 0, f"watch упал: {r.stderr[-300:]}")
+    lines = [ln for ln in e.alerts().splitlines() if "вне штатной папки" in ln]
+    check(not any("g-dev" in ln for ln in lines), f"папка реестра — тревога «вне штатной папки»: {lines}")
+    check(any("g-stray" in ln for ln in lines), f"копия вне реестра и .claude/worktrees — нет тревоги: {lines}")
+    check(os.path.isdir(dev) and os.path.isfile(os.path.join(dev, "base.txt")), "уборка тронула папку реестра")
+    check("dev" == g("rev-parse", "--abbrev-ref", "HEAD", cwd=dev).stdout.strip(), "ветка папки реестра сменилась")
+
+
+def test_hookspath_abs_main_1468():
+    """metis-1468: core.hooksPath — абсолютный путь в основную копию (<основная>/.githooks, как у части проектов
+    владельца: конфиг общий, у копии он ведёт не внутрь неё) — копию убирают; абсолютный путь в .git основной копии и
+    наружу — по-прежнему «конфигурация git: core.hookspath». Откат (root не передан в _hooks_inside) краснит первую."""
+    e, folder, g = repo()
+    os.makedirs(os.path.join(folder, ".githooks"))
+    wt = copy(folder, g, "w-abs-hooks")
+    age(wt, 3600)
+    g("config", "core.hooksPath", os.path.join(os.path.realpath(folder), ".githooks"))
+    r = e.run("wt", "done", wt, "--dry-run", t=T0)
+    check(r.returncode == 0 and "убрал бы" in r.stdout,
+          f"hooksPath=<основная>/.githooks: копия не убралась бы: {r.returncode} {r.stdout!r} {r.stderr!r}")
+    for v in (os.path.join(folder, ".git", "hooks"), os.path.join(e.tmp, "hooks-out"), os.path.dirname(folder)):
+        g("config", "core.hooksPath", v)
+        r = e.run("wt", "done", wt, "--dry-run", t=T0)
+        check(r.returncode == 1 and "конфигурация git: core.hookspath" in r.stderr and os.path.isdir(wt),
+              f"hooksPath={v}: нет отказа: {r.returncode} {r.stdout!r} {r.stderr!r}")
+
+
+def test_links_into_main_1468():
+    """metis-1468: ссылки копии в основную копию (node_modules копий BA → app/node_modules) и на интерпретатор uv
+    (.venv/bin/python3 → ~/.local/share/uv/python/…) — не «ссылки наружу»: `wt done` копию убирает, цели ссылок целы.
+    Ссылка в .git или .claude основной копии и наружу — по-прежнему отказ. Откат _own_target (всегда False) краснит
+    первую проверку."""
+    e, folder, g = repo()
+    open(os.path.join(folder, ".gitignore"), "w").write("node_modules\n.venv\n")
+    g("add", ".gitignore")
+    g("commit", "-q", "-m", "ignore")
+    nm = os.path.join(folder, "node_modules")
+    os.makedirs(os.path.join(nm, "pkg"))
+    open(os.path.join(nm, "pkg", "index.js"), "w").write("x\n")
+    uv = os.path.join(e.home, ".local", "share", "uv", "python", "cpython-3.14", "bin")
+    os.makedirs(uv)
+    open(os.path.join(uv, "python3.14"), "w").write("#!/bin/sh\n")
+    wt = copy(folder, g, "w-links")
+    os.symlink(nm, os.path.join(wt, "node_modules"))
+    os.makedirs(os.path.join(wt, ".venv", "bin"))
+    os.symlink(os.path.join(uv, "python3.14"), os.path.join(wt, ".venv", "bin", "python3"))
+    for bad in (os.path.join(folder, ".git"), os.path.join(folder, ".claude"), os.path.join(e.tmp, "links-out")):
+        os.makedirs(bad, exist_ok=True)
+        lnk = os.path.join(wt, "bad-link")
+        os.symlink(bad, lnk)
+        age(wt, 3600)
+        r = e.run("wt", "done", wt, "--dry-run", t=T0)
+        check(r.returncode == 1 and "ссылки наружу" in r.stderr and os.path.isdir(wt),
+              f"ссылка на {bad}: нет отказа: {r.returncode} {r.stdout!r} {r.stderr!r}")
+        os.remove(lnk)
+    age(wt, 3600)
+    r = e.run("wt", "done", wt, t=T0)
+    check(r.returncode == 0 and not os.path.exists(wt),
+          f"ссылки в основную копию и на uv: копия не убрана: {r.returncode} {r.stdout!r} {r.stderr!r}")
+    check(os.path.isfile(os.path.join(nm, "pkg", "index.js")) and os.path.isfile(os.path.join(uv, "python3.14")),
+          "уборка копии задела цели ссылок")
 
 
 if __name__ == "__main__":
