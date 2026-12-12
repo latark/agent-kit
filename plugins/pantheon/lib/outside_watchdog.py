@@ -120,8 +120,9 @@ def _skip_event(rid, holder):
         pass
     O.log_event(id=rid, kind="watchdog-skip",
                 why="проверка заявок: running устарел, но итог уже записан или блокировку держит новый заход — не трогаю")
-    try:
-        with open(fp, "w", encoding="utf-8") as fh:
+    try:                            # O_NOFOLLOW как в _mark: ссылку на месте метки не проходим
+        fd = os.open(fp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(key)
     except OSError:
         pass                        # отметку не записать — событие повторится, проход не падает

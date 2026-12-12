@@ -113,7 +113,29 @@ finally:
     O._run_holder = _holder0
 check("metis-1504: второй проход с тем же держателем — событие не повторяется (одно watchdog-skip)",
       open(EV).read().count('"watchdog-skip"') == 1)
-check("Д2: _holder_owns — держатель новее записи → False", O._holder_owns(h.pid, R2, time.time()) is False)
+_born_k = O._born
+O._born = lambda pid: _born_k(pid) + 1000          # тот же pid, другое время старта — новая пара
+O._run_holder = lambda name="outside-run": h.pid
+try:
+    O.watchdog()
+finally:
+    O._run_holder, O._born = _holder0, _born_k
+check("metis-1505: держатель с тем же pid, но другим временем старта — новое событие (ключ с временем старта)",
+      open(EV).read().count('"watchdog-skip"') == 2)
+_sk = O.root("runs", R2 + ".skipped")
+_tgt = os.path.join(os.path.dirname(_sk), "symlink-target.txt")
+open(_tgt, "w").write("не трогать")
+os.unlink(_sk)
+os.symlink(_tgt, _sk)
+O._run_holder = lambda name="outside-run": h.pid
+try:
+    O.watchdog()
+finally:
+    O._run_holder = _holder0
+check("metis-1505: ссылка на месте .skipped не пройдена — цель не изменена, проход не упал",
+      open(_tgt).read() == "не трогать" and os.path.islink(_sk), open(_tgt).read())
+os.unlink(_sk)
+check("Д2: _holder_owns — держатель новее записи → False",O._holder_owns(h.pid, R2, time.time()) is False)
 O._born = lambda pid: mt - 10
 check("Д2: _holder_owns — держатель старше записи → True", O._holder_owns(h.pid, R2, time.time()) is True)
 O._born = lambda pid: None
