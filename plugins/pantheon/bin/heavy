@@ -30,7 +30,8 @@ heavy ищет её сам: bin версии node из nvm (alias/default, за�
 Полный набор (metis-1007): run-tests.py с папками плагинов без --affected/--only (правило — lib/fullsuite.py, то же, что у
 outside) занимает ещё и жетон locks/heavy-full.lock — на Mac идёт один полный набор, второй ждёт в очереди так же (за
 жетон — опросом, потом за место по порядку прихода; HEAVY_WAIT_MAX и сообщения те же). Узкие команды и одиночные файлы
-жетон не берут. Нет файла жетона — heavy создаёт его сам, а в песочнице идёт без него.
+жетон не берут. Полная проверка проекта `<pm> [run] check` без аргументов (в том числе под `sandbox-exec -f`, как её запускает
+outside) берёт тот же жетон (metis-1482): на двух местах очереди их шло по две, load Mac доходил до 166. Нет файла жетона — heavy создаёт его сам, а в песочнице идёт без него.
 Репозиторий «только CI» (metis-1174): ближайший git-корень cwd или пути файла тестов команды содержит .pantheon-verify
 со строкой `ci:` и команда — запуск тестов (python [флаги] … test_*.py, run-tests.py, pytest, -m pytest/unittest; за
 обёртками VAR=x, env, nice -n 10, timeout 600, uv run --with x, uvx, и в sh/bash -c, -lc) — отказ, код 2, без запуска:
@@ -174,8 +175,26 @@ class Ticket:
         self.fd = self.dfd = self.name = None
 
 
+def is_project_check(argv):
+    """Полная проверка проекта `<pm> [run] check` без аргументов (в english-coach — tsc, типизированный eslint, knip и
+    vitest разом; 09.12 несколько таких на двух местах подняли load Mac до 166, metis-1482): занимает жетон полного набора.
+    Перед командой допустим префикс outside `sandbox-exec -f профиль`. test и узкие скрипты (lint, typecheck) — нет."""
+    words = list(argv)
+    if len(words) >= 3 and os.path.basename(words[0]) == "sandbox-exec" and words[1] == "-f":
+        words = words[3:]
+    if not words or os.path.basename(words[0]) not in PMS:
+        return False
+    rest = words[1:]
+    if rest[:1] in (["run"], ["run-script"]):
+        rest = rest[1:]
+    return rest == ["check"]
+
+
 def is_full(argv):
-    """Полный набор тестов — по тому же правилу, что у outside (lib/fullsuite.py). Не загрузилось — не полный."""
+    """Полный набор тестов — по тому же правилу, что у outside (lib/fullsuite.py) — или полная проверка проекта
+    (is_project_check). Не загрузилось — не полный."""
+    if is_project_check(argv):
+        return True
     try:
         import importlib.util
         spec = importlib.util.spec_from_file_location(

@@ -319,6 +319,39 @@ def main():
         r = run(state, py, fake, "plugins/c", wait_max=3)
         check("после конца первого жетон свободен", r.returncode == 0, f"{r.returncode} {r.stderr!r}")
 
+        # metis-1482: полная проверка проекта `pnpm [run] check` тоже занимает жетон (09.12: несколько разом — load 166)
+        fbin = os.path.join(tmp, "fakebin")
+        os.makedirs(fbin)
+        fpnpm = os.path.join(fbin, "pnpm")
+        with open(fpnpm, "w") as fh:
+            fh.write("#!/bin/sh\necho pnpm ran $@\n")
+        os.chmod(fpnpm, 0o755)
+        hold = os.open(os.path.join(locks, "heavy-full.lock"), os.O_RDONLY)
+        fcntl.flock(hold, fcntl.LOCK_EX)
+        for args in (["run", "check"], ["check"]):
+            r = run(state, fpnpm, *args, wait_max=2)
+            check(f"pnpm {' '.join(args)} при занятом жетоне: ждёт, 75, не запускался",
+                  r.returncode == 75 and "pnpm ran" not in r.stdout and "полный набор" in r.stderr,
+                  f"{r.returncode} {r.stdout!r} {r.stderr!r}")
+        for args in (["run", "lint"], ["typecheck"], ["test"], ["run", "check", "--x"]):
+            r = run(state, fpnpm, *args, wait_max=5)
+            check(f"pnpm {' '.join(args)} при занятом жетоне идёт (не полная проверка)",
+                  r.returncode == 0 and "pnpm ran" in r.stdout, f"{r.returncode} {r.stderr!r}")
+        fcntl.flock(hold, fcntl.LOCK_UN)
+        os.close(hold)
+        r = run(state, fpnpm, "run", "check", wait_max=5)
+        check("pnpm run check при свободном жетоне идёт", r.returncode == 0 and "pnpm ran run check" in r.stdout,
+              f"{r.returncode} {r.stderr!r}")
+        import importlib.machinery
+        import importlib.util
+        ld = importlib.machinery.SourceFileLoader("heavy_bin", HEAVY)
+        hv = importlib.util.module_from_spec(importlib.util.spec_from_loader("heavy_bin", ld))
+        ld.exec_module(hv)
+        check("правило heavy: sandbox-exec -f профиль pnpm run check — полная проверка (путь outside)",
+              hv.is_project_check(["/usr/bin/sandbox-exec", "-f", "/x/p.sb", "pnpm", "run", "check"]) is True
+              and hv.is_project_check(["/usr/bin/sandbox-exec", "-f", "/x/p.sb", "pnpm", "run", "lint"]) is False
+              and hv.is_project_check(["sandbox-exec", "-f"]) is False and hv.is_project_check([]) is False)
+
         os.unlink(os.path.join(locks, "heavy-full.lock"))
         r = run(state, py, fake, "plugins/x", wait_max=5)
         check("нет файла жетона — heavy создаёт, команда идёт",
