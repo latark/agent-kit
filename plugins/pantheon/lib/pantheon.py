@@ -40,7 +40,7 @@ hosts = "primary" идут только на главном Mac (primary_host).
                                         (200 строк / 25 КБ), CLAUDE.md с импортами длиннее 200 строк
   pantheon alert "<строка>" [--from кто] [--critical]   дописать строку в ~/ai/pantheon/alerts.md
                                           (--critical — ещё и уведомление macOS: COMM-08)
-  pantheon archive                      «Сделано» доски старше 7 дней и тревоги старше 30 — в archive/
+  pantheon archive                      «Сделано» доски старше 7 дней и тревоги старше 7 дн. или сверх 150 КБ — в archive/
   pantheon domains build                ~/ai/pantheon/directions.toml → ~/.local/state/pantheon/domains.json
                                         и настройки окон ролей с песочницей …/settings/<направление>.json;
                                         окнам из карты plugins-by-role.toml — enabledPlugins: false и
@@ -835,7 +835,7 @@ def alert(text, who="pantheon"):
         with open(p, "a", encoding="utf-8") as fh:
             if new:
                 fh.write("# Тревоги\n\nТолько дописывание: `pantheon alert`. Строка — время · кто · что. "
-                         "В «ждёт вас» на доске переносит Пританей; старше 30 дней уносит `pantheon archive`.\n\n")
+                         "В «ждёт вас» на доске переносит Пританей; старше 7 дней уносит `pantheon archive`.\n\n")
             if "ждёт вас" in text and _alert_dup(p, who, text):  # metis-0230: та же «ждёт вас» за сутки — одна
                 return
             fh.write(f"{stamp()} · {who} · {text}\n")

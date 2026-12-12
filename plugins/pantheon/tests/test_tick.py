@@ -1079,7 +1079,7 @@ print(json.dumps({{c: p.parse_command(c) for c in cmds}}))
           and "2.1.12" in board
           and "подробности A" in arch and "старое, но не в «Сделано»" in board)
     al = open(os.path.join(home, "alerts.md")).read()
-    check("архив: тревоги старше 30 дней ушли", "старая тревога" not in al and "свежая тревога" in al
+    check("архив: тревоги старше 7 дней ушли", "старая тревога" not in al and "свежая тревога" in al
           and os.path.exists(os.path.join(home, "archive", "alerts-2026-09.md")))
 
     # критичная находка (COMM-08): строка с пометкой и уведомление; обычная — без уведомления
