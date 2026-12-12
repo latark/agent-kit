@@ -13,7 +13,10 @@ lib/config_edit.py).
   [отказ]   другое содержимое (вопрос не дословно), «нет», файл изменён после заявки, чужой проект (и заявка, подложенная
             в чужую очередь), основная копия вместо worktree, taint (в заявке и после неё), сессия не опознана, путь вне
             списка, ссылка, не JSON, вне окна, повтор той же заявки — не записано;
-  [проход]  из окна Claude Code — отказ; тик зовёт проход только при заявке.
+  [проход]  из окна Claude Code — отказ; тик зовёт проход только при заявке;
+  [без GitHub] репозиторий без remote (metis-1474): «да» → коммит файлов заявки и merge --ff-only в main; лишний коммит,
+            main ушёл вперёд, грязная основная копия, другие байты, команда в конфиге клона — не влито, тревога;
+            с remote (APP) — как раньше.
 """
 import atexit
 import contextlib
@@ -112,10 +115,12 @@ for repo in (APP, OTHER):
     write(os.path.join(repo, "README.md"), "x\n")
     git("add", "README.md", cwd=repo)
     git("commit", "-qm", "init", cwd=repo)
+git("remote", "add", "origin", "https://example.invalid/app.git", cwd=APP)   # с remote — прежний путь: коммит и PR роли
 git("worktree", "add", "-q", "-b", "w1", WT, cwd=APP)
 OTHER_WT = os.path.join(OTHER, ".claude", "worktrees", "o1")
 git("worktree", "add", "-q", "-b", "o1", OTHER_WT, cwd=OTHER)
-write(os.path.join(STATE, "domains.json"), json.dumps({"domains": {"app": [APP], "other": [OTHER]}}))
+LOC = os.path.join(HOME, "projects", "loc")   # репозитории без remote (metis-1474) — свой на каждый случай
+write(os.path.join(STATE, "domains.json"), json.dumps({"domains": {"app": [APP], "other": [OTHER], "loc": [LOC]}}))
 
 MCP_OLD = '{"mcpServers": {}}\n'
 MCP_NEW = '{"mcpServers": {"next-devtools": {"command": "npx", "args": ["-y", "next-devtools-mcp@0.3.1"]}}}\n'
@@ -239,6 +244,10 @@ check("итог роли done, заявки нет, Touch ID не спрашив
 check("основной репозиторий не тронут", not os.path.exists(os.path.join(APP, ".mcp.json")))
 git_st = git("status", "--porcelain", cwd=WT).stdout
 check("файлы в worktree — для коммита ролью", ".mcp.json" in git_st and ".claude/" in git_st, git_st)
+check("с remote — как раньше: проход не коммитит и не вливает, merged в журнале нет, тревоги нет",
+      git("rev-parse", "w1", cwd=APP).stdout == git("rev-parse", "main", cwd=APP).stdout
+      and git("rev-list", "--count", "main", cwd=APP).stdout.strip() == "1" and "merged" not in j[0]
+      and "закоммить в свою ветку" in j[0]["note"] and not [a for a in ALERTS if a[0] == "config-edit-ff"], (j, ALERTS))
 # существующий хук — права не меняются (Д3)
 fresh()
 write(HOOK_P, HOOK, 0o700)
@@ -479,6 +488,140 @@ request([(MCP_P, MCP_NEW)])
 run()
 check("заявку сменили, пока окно открыто — палец не засчитан", read(MCP_P) == MCP_OLD
       and journal()[-1]["state"] == "dropped" and not approve_log(), journal())
+
+# --- [без GitHub] репозиторий без remote: проход коммитит и вливает ff-only (metis-1474) ------------------------------
+def local(name):
+    """Репозиторий LOC/<name> без remote и worktree на ветке b от main → (main, worktree)."""
+    repo = os.path.join(LOC, name)
+    os.makedirs(repo)
+    git("init", "-q", cwd=repo)
+    write(os.path.join(repo, "README.md"), "x\n")
+    write(os.path.join(repo, ".claude", "settings.json"), '{"a": 1}\n')
+    git("add", "README.md", ".claude/settings.json", cwd=repo)
+    git("commit", "-qm", "init", cwd=repo)
+    wt = os.path.join(repo, ".claude", "worktrees", "b")
+    git("worktree", "add", "-q", "-b", "b", wt, cwd=repo)
+    return repo, wt
+
+
+def head(d, ref="HEAD"):
+    return git("rev-parse", ref, cwd=d).stdout.strip()
+
+
+def ff_case(name, before=None, setting=SETTINGS):
+    """Заявка .claude/settings.json + новый хук в worktree без remote, «да», проход → (main, wt, base, журнал, тревоги)."""
+    fresh()
+    repo, wt = local(name)
+    base = head(repo)
+    if before:
+        before(repo, wt)
+    rc, out, errs = request([(os.path.join(wt, ".claude", "settings.json"), setting),
+                             (os.path.join(wt, ".claude", "hooks", "check.sh"), HOOK)], window="loc")
+    q = reqs()
+    if rc != 0 or not q:
+        return repo, wt, base, [{"state": "нет заявки", "note": errs}], []
+    answer(q_of(q[0][1], "loc"), "А — Да, записать")
+    run()
+    return repo, wt, base, journal(), [a for a in ALERTS if a[0] == "config-edit-ff"]
+
+
+def stage_extra(repo, wt):
+    write(os.path.join(wt, "tests", "t.py"), "pass\n")
+    git("add", "tests/t.py", cwd=wt)
+
+
+repo, wt, base, j, al = ff_case("ok", before=stage_extra)
+new = head(repo)
+check("без remote: «да» → main влит ff-only на один коммит, merged true, тревоги нет",
+      j[-1]["state"] == "done" and j[-1].get("merged") is True and new != base and head(repo, "b") == new
+      and git("rev-list", "--parents", "-n", "1", new, cwd=repo).stdout.split()[1:] == [base] and not al, (j, al))
+check("без remote: в коммите только файлы заявки, байты одобренные, хук 755",
+      sorted(git("diff-tree", "-r", "--name-only", "--no-commit-id", new, cwd=repo).stdout.split())
+      == [".claude/hooks/check.sh", ".claude/settings.json"]
+      and git("show", f"{new}:.claude/settings.json", cwd=repo).stdout == SETTINGS
+      and "100755" in git("ls-tree", new, ".claude/hooks/check.sh", cwd=repo).stdout, j)
+check("без remote: основная копия на новом коммите, файлы на диске, дерево чистое",
+      read(os.path.join(repo, ".claude", "settings.json")) == SETTINGS
+      and read(os.path.join(repo, ".claude", "hooks", "check.sh")) == HOOK
+      and not git("status", "--porcelain", "--untracked-files=no", cwd=repo).stdout.strip(),
+      git("status", "--porcelain", cwd=repo).stdout)
+st = git("status", "--porcelain", cwd=wt).stdout
+check("без remote: проиндексированное ролью (tests/t.py) в коммит не попало и осталось в её индексе",
+      "tests/t.py" not in git("ls-tree", "-r", "--name-only", new, cwd=repo).stdout
+      and st.strip() == "A  tests/t.py", st)
+check("без remote: в итоге роли — «влито»", "влито" in result({"id": j[-1]["id"]}, "loc").get("note", ""), j)
+
+
+def refused_ff(label, j, al, base, repo, why):
+    check(f"без remote, {label}: файлы записаны, в main не влито, merged false, тревога с причиной",
+          j[-1]["state"] == "done" and j[-1].get("merged") is False and head(repo, "main") == base
+          and why in j[-1]["note"] and al and why in al[-1][2], (j, al))
+
+
+repo, wt, base, j, al = ff_case("extra", before=lambda r, w: (write(os.path.join(w, "x.txt"), "1\n"),
+                                                               git("add", "x.txt", cwd=w), git("commit", "-qm", "x", cwd=w)))
+refused_ff("лишний коммит в ветке", j, al, base, repo, "лишние коммиты")
+check("без remote, лишний коммит: файлы в worktree, коммита прохода нет", read(os.path.join(wt, ".claude", "settings.json"))
+      == SETTINGS and git("rev-list", "--count", "b", cwd=repo).stdout.strip() == "2", j)
+
+
+fresh()
+repo, wt = local("ahead")
+request([(os.path.join(wt, ".claude", "settings.json"), SETTINGS)], window="loc")
+_, rq, _ = reqs()[0]
+write(os.path.join(repo, "y.txt"), "1\n")
+git("add", "y.txt", cwd=repo)
+git("commit", "-qm", "y", cwd=repo)
+base = head(repo)
+answer(q_of(rq, "loc"), "А — Да, записать")
+run()
+refused_ff("main ушёл вперёд", journal(), [a for a in ALERTS if a[0] == "config-edit-ff"], base, repo, "ушёл вперёд")
+
+repo, wt, base, j, al = ff_case("dirty", before=lambda r, w: write(os.path.join(r, "README.md"), "changed\n"))
+refused_ff("грязное дерево основной копии", j, al, base, repo, "незакоммиченные правки")
+
+repo, wt, base, j, al = ff_case("bytes", before=lambda r, w: write(os.path.join(w, ".claude", "settings.json"),
+                                                                   '{"a": 2}\n'))
+refused_ff("другие байты (файл в worktree не как в main)", j, al, base, repo, "не тот, от которого одобрен дифф")
+
+repo, wt, base, j, al = ff_case("cfg", before=lambda r, w: git("config", "core.sshCommand", "touch /nonexistent/x",
+                                                               cwd=r))
+refused_ff("в конфиге клона команда", j, al, base, repo, "core.sshcommand")
+
+repo, wt, base, j, al = ff_case("feat", before=lambda r, w: git("checkout", "-q", "-b", "feat", cwd=r))
+refused_ff("основная копия не на main", j, al, base, repo, "ветки не те")
+
+# check_commit сам: коммит с другими байтами или лишним файлом — не вливать
+fresh()
+repo, wt = local("cc")
+base = head(repo)
+rq = {"files": [{"rel": ".claude/settings.json", "before": OE.sha('{"a": 1}\n'), "after": OE.sha(SETTINGS)}]}
+write(os.path.join(wt, ".claude", "settings.json"), '{"a": 3}\n')
+git("commit", "-qam", "c", cwd=wt)
+bad = head(wt)
+
+
+def nomerge(fn, *a):
+    try:
+        fn(*a)
+    except CE.NoMerge as e:
+        return str(e)
+    return ""
+
+
+check("check_commit: байты в коммите не одобренные — NoMerge", "байты" in nomerge(CE.check_commit, wt, base, bad, rq))
+write(os.path.join(wt, ".claude", "settings.json"), SETTINGS)
+write(os.path.join(wt, "z.txt"), "1\n")
+git("add", "z.txt", ".claude/settings.json", cwd=wt)
+git("commit", "-qm", "d", cwd=wt)
+check("check_commit: чужой родитель — NoMerge", "родитель" in nomerge(CE.check_commit, wt, base, head(wt), rq))
+git("reset", "-q", "--soft", base, cwd=wt)
+git("commit", "-qm", "e", cwd=wt)
+check("check_commit: лишний файл в коммите — NoMerge", "не только файлы заявки" in
+      nomerge(CE.check_commit, wt, base, head(wt), rq))
+git("rm", "-q", "--cached", "z.txt", cwd=wt)
+git("commit", "-q", "--amend", "-m", "f", cwd=wt)
+check("check_commit: ровно одобренные байты — без отказа", nomerge(CE.check_commit, wt, base, head(wt), rq) == "")
 
 # --- [проход] -------------------------------------------------------------------------------------------------------
 fresh()

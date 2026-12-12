@@ -41,6 +41,12 @@
      до записи, каждый файл — атомарно (временный рядом, os.replace), права прежние, у нового — 644, у
      нового хука — 755. Итог роли —
      <id>.result.json рядом с заявкой. Итог у id уже есть в журнале — та же заявка второй раз не применяется.
+  4. Репозиторий без remote (metis-1474, вариант А владельца 12.12): PR нет, поэтому после записи проход сам делает
+     коммит ровно файлов заявки (временный индекс от main, без хуков) в ветку worktree и `merge --ff-only` его в ветку
+     основной копии (ff_main). Только если: конфиг клона без команд (outside.unsafe_config), ветка worktree до коммита
+     равна main, в main каждый файл тот, от которого одобрен дифф, коммит меняет только файлы заявки и их байты — «sha
+     после», в основной копии нет незакоммиченных правок. Иначе не вливает: файлы остаются в worktree, тревога
+     config-edit-ff и причина в итоге (merged: false). С remote — как раньше: коммит и PR — роль.
 """
 import contextlib
 import difflib
@@ -243,6 +249,143 @@ def write_file(root, rel, data):
             raise
     finally:
         os.close(pfd)
+
+
+# --- вливание в main без GitHub (metis-1474, вариант А владельца 12.12) ----------------------------------------------
+# У репозитория без remote PR нет, а основную копию окно не правит: записанное по «да» в main не попало бы. Проход сам
+# коммитит ровно файлы заявки в ветку worktree и вливает её `merge --ff-only` в ветку основной копии — только когда
+# ветка до этого равна main. Любое сомнение — не вливать: файлы остаются в worktree, тревога с причиной. С remote — как
+# раньше (коммит и PR — роль). git — без GIT_* и глобального конфига, без хуков и fsmonitor, конфиг клона с командами —
+# отказ (outside.unsafe_config).
+
+FF_CFG = ("-c", "user.name=pantheon-config-edit", "-c", "user.email=config-edit@localhost", "-c", "commit.gpgSign=false")
+
+
+MAIN_REFS = ("refs/heads/main", "refs/heads/master")   # основная копия не на main — не вливаю (не та ветка)
+
+
+class NoMerge(Exception):
+    """Вливание в main не сделано: причина — в итог и тревогу."""
+
+
+def ff_git(d, *args, data=None, index=None):
+    """git в папке d → stdout (bytes); код не 0 или не запустился — NoMerge с причиной."""
+    Out = P.outside_mod()
+    env = Out.git_env()
+    env["PATH"] = P.merge_mod().SAFE_PATH
+    if index:
+        env["GIT_INDEX_FILE"] = index
+    try:
+        r = subprocess.run(["git", "-C", d, *Out.GIT_SAFE, *FF_CFG, *args], input=data, capture_output=True,
+                           env=env, timeout=60, **({} if data is not None else {"stdin": subprocess.DEVNULL}))
+    except (OSError, subprocess.SubprocessError) as e:
+        raise NoMerge(f"git {args[0]} не запустился: {type(e).__name__}")
+    if r.returncode != 0:
+        tail = (r.stderr or r.stdout).decode("utf-8", "replace").strip().splitlines()
+        raise NoMerge(f"git {args[0]}: {tail[-1][:200] if tail else f'код {r.returncode}'}")
+    return r.stdout
+
+
+def _s(raw):
+    return raw.decode("utf-8", "replace").strip()
+
+
+def has_remote(main):
+    """Есть ли у репозитория main хоть один remote — по файлу конфига (без include). Не прочитать — None."""
+    common = os.path.join(main, ".git")
+    try:
+        r = subprocess.run(["git", "config", "--file", os.path.join(common, "config"), "--name-only", "--get-regexp",
+                            r"^remote\."], capture_output=True, env=P.outside_mod().git_env(), timeout=30,
+                           stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode not in (0, 1):   # 1 — ключей нет
+        return None
+    return bool(r.stdout.strip())
+
+
+def ff_main(req, main):
+    """После записи файлов: репозиторий без remote → коммит файлов заявки в ветку worktree и `merge --ff-only` в ветку
+    основной копии. → None (есть remote — прежний путь), иначе строка итога «влито …»; не влито — NoMerge."""
+    remote = has_remote(main)
+    if remote is None:
+        raise NoMerge("конфиг репозитория не прочитать — есть ли remote, не знаю")
+    if remote:
+        return None
+    root = req["root"]
+    bad = P.outside_mod().unsafe_config(os.path.join(main, ".git"))
+    if bad:
+        raise NoMerge(bad)
+    head_ref = _s(ff_git(main, "symbolic-ref", "-q", "HEAD"))
+    br_ref = _s(ff_git(root, "symbolic-ref", "-q", "HEAD"))
+    if head_ref not in MAIN_REFS or not br_ref.startswith("refs/heads/") or head_ref == br_ref:
+        raise NoMerge(f"ветки не те: основная копия {head_ref or '?'}, worktree {br_ref or '?'}")
+    base = _s(ff_git(main, "rev-parse", "--verify", "-q", head_ref + "^{commit}"))
+    tip = _s(ff_git(root, "rev-parse", "--verify", "-q", br_ref + "^{commit}"))
+    if tip != base:
+        try:
+            ff_git(main, "merge-base", "--is-ancestor", base, tip)
+            ahead = True
+        except NoMerge:
+            ahead = False
+        raise NoMerge(f"ветка {br_ref[11:]} не равна {head_ref[11:]}: " + ("в ней лишние коммиты" if ahead
+                                                                         else f"{head_ref[11:]} ушёл вперёд"))
+    dirty = _s(ff_git(main, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"))
+    if dirty:
+        raise NoMerge(f"в основной копии незакоммиченные правки ({dirty.splitlines()[0][:80]}…)")
+    # коммит — во временном индексе от base: в него идут только файлы заявки, а не то, что роль держит в своём индексе
+    idx = P.path("config-edit", f"index.{os.getpid()}.{secrets.token_hex(3)}")
+    os.makedirs(os.path.dirname(idx), mode=0o700, exist_ok=True)
+    try:
+        ff_git(root, "read-tree", base, index=idx)
+        for f in req["files"]:
+            data = f["new"].encode("utf-8")
+            blob = _s(ff_git(root, "hash-object", "-w", "--no-filters", "--stdin", data=data))
+            ex = os.stat(os.path.join(root, f["rel"]), follow_symlinks=False).st_mode & 0o111
+            ff_git(root, "update-index", "--add", "--cacheinfo", f"{'100755' if ex else '100644'},{blob},{f['rel']}",
+                   index=idx)
+        tree = _s(ff_git(root, "write-tree", index=idx))
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(idx)
+    msg = f"настройки проекта по «да» владельца: {req['id']} (sha {req['sha'][:O().SHORT]}, {req['task']})\n"
+    new = _s(ff_git(root, "commit-tree", tree, "-p", base, "-F", "-", data=msg.encode("utf-8")))
+    check_commit(root, base, new, req)
+    ff_git(root, "update-ref", br_ref, new, base)
+    with contextlib.suppress(NoMerge):   # индекс роли по файлам заявки — к новому HEAD, рабочее дерево не трогается
+        ff_git(root, "reset", "-q", new, "--", *[f["rel"] for f in req["files"]])
+    if _s(ff_git(main, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all")) or \
+            _s(ff_git(main, "rev-parse", "--verify", "-q", head_ref + "^{commit}")) != base:
+        raise NoMerge(f"основная копия изменилась, пока шёл коммит — коммит {new[:12]} остался в ветке {br_ref[11:]}")
+    ff_git(main, "merge", "--ff-only", "--no-edit", "-q", new)
+    if _s(ff_git(main, "rev-parse", "HEAD")) != new:
+        raise NoMerge(f"после merge --ff-only HEAD основной копии не {new[:12]}")
+    return f"влито в {head_ref[11:]} без GitHub: коммит {new[:12]} (ветка {br_ref[11:]})"
+
+
+def check_commit(root, base, new, req):
+    """Коммит new — ровно base + одобренные байты: один родитель base, меняются только файлы заявки, в base каждый файл
+    тот, что в заявке «до» (sha256 или нет файла — иначе владелец видел дифф не от main), в new — «после». Иначе NoMerge."""
+    for f in req["files"]:
+        listed = ff_git(root, "ls-tree", "-z", "--name-only", base, "--", f["rel"]).rstrip(b"\0")
+        if f["before"] == ABSENT:
+            ok = not listed
+        else:
+            ok = listed == f["rel"].encode() and O().sha(ff_git(root, "cat-file", "blob", f"{base}:{f['rel']}")) == \
+                f["before"]
+        if not ok:
+            raise NoMerge(f"{f['rel']} в {base[:12]} не тот, от которого одобрен дифф — в worktree были незакоммиченные "
+                          "правки этого файла")
+    parents = _s(ff_git(root, "rev-list", "--parents", "-n", "1", new)).split()
+    if parents[1:] != [base]:
+        raise NoMerge(f"коммит {new[:12]}: родитель не {base[:12]}")
+    raw = ff_git(root, "diff-tree", "-r", "--no-renames", "--name-only", "-z", base, new)
+    changed = sorted(os.fsdecode(x) for x in raw.split(b"\0") if x)
+    if changed != sorted(f["rel"] for f in req["files"]):
+        raise NoMerge(f"коммит {new[:12]} меняет не только файлы заявки: {', '.join(changed)[:200]}")
+    for f in req["files"]:
+        if O().sha(ff_git(root, "cat-file", "blob", f"{new}:{f['rel']}")) != f["after"]:
+            raise NoMerge(f"коммит {new[:12]}: байты {f['rel']} не те, что одобрены")
 
 
 # --- текст, дифф, вопрос -------------------------------------------------------------------------------------------
@@ -557,7 +700,9 @@ def cmd_request(args):
           + question(req) + "\n"
           + ("Или Touch ID: плановый проход покажет окно с этой заявкой, когда владелец у Mac.\n" if touch else
              "Окно Touch ID заявку не покажет — только «да» в окне вопросов.\n")
-          + "Запишет плановый проход в эту worktree, если файлы до того не изменятся; закоммить их сам. "
+          + "Запишет плановый проход в эту worktree, если файлы до того не изменятся; "
+          + ("репозиторий без remote — проход сам закоммитит их и вольёт в main, если ветка равна main (иначе тревога). "
+             if has_remote(req["main"]) is False else "закоммить их сам. ")
           + f"Итог — pantheon config status {req['id']}")
     return 0
 
@@ -646,7 +791,7 @@ def apply(dfd, name, req, how, evidence):
     done = []
     try:
         with P.lock("config-edit-apply"):
-            facts(req)
+            main = facts(req)
             journal_open().close()   # журнал не дописать — файлы не трогаю
             if how == "touchid":
                 approve_line(req)
@@ -654,9 +799,11 @@ def apply(dfd, name, req, how, evidence):
                 write_file(req["root"], f["rel"], f["new"].encode("utf-8"))
                 done.append(f["rel"])
             got = {f["rel"]: O().sha(read_cur(req["root"], f["rel"]) or b"")[:12] for f in req["files"]}
+            merged, tail = merge_after(req, main)
+        extra = {} if merged is None else {"merged": merged}
         return finish(dfd, req, "done", f"записано ({'«да» в окне вопросов' if how == 'consent' else 'Touch ID'}) в "
-                      f"{P.tilde(req['root'])}: {', '.join(done)} — закоммить в свою ветку", how=how, after=got,
-                      evidence=evidence)
+                      f"{P.tilde(req['root'])}: {', '.join(done)} — {tail}", how=how, after=got,
+                      evidence=evidence, **extra)
     except Refuse as e:
         return finish(dfd, req, "refused", str(e), how=how)
     except OSError as e:
@@ -665,6 +812,21 @@ def apply(dfd, name, req, how, evidence):
     finally:
         with contextlib.suppress(OSError):
             os.unlink(taken, dir_fd=dfd)
+
+
+def merge_after(req, main):
+    """Вливание после записи (ff_main) → (merged, хвост итога): None — есть remote, коммит и PR роли; True — влито;
+    False — не влито, тревога с причиной, файлы остались в worktree."""
+    try:
+        line = ff_main(req, main)
+    except (NoMerge, OSError) as e:
+        why = str(e) if isinstance(e, NoMerge) else f"{type(e).__name__}: {e}"
+        P.alert_once("config-edit-ff", req["id"], f"настройки проекта: заявка {req['id']} записана в "
+                     f"{P.tilde(req['root'])}, но в main не влита — {why}", "config-edit")
+        return False, f"в main НЕ влито (репозиторий без remote): {why}; файлы — в worktree, закоммить в свою ветку"
+    if line is None:
+        return None, "закоммить в свою ветку"
+    return True, line
 
 
 def drop(dfd, name, req, state, note):
