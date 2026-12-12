@@ -27,7 +27,10 @@
                                          адрес http://127.0.0.1:<порт 4300–4399>; гаснет сам через N минут (30, ≤120);
                                          --app ИМЯ — приложение монорепо, --app ПАПКА — папка внутри корня без монорепо (metis-0790);
                                          --env ИМЯ=значение (можно несколько, ≤ 20) — флаг в окружение сервера (metis-1277): имя
-                                         только NEXT_PUBLIC_[A-Z0-9_]+, значение — печатный ASCII до 200 знаков без секретов
+                                         NEXT_PUBLIC_[A-Z0-9_]+, значение — печатный ASCII до 200 знаков без секретов; либо
+                                         имя-путь из файла .pantheon-serve-env коммита (имя на строку, metis-1482): значение —
+                                         путь, realpath которого внутри worktree заявки (EN_DATA_DIR=testdata), иначе отказ;
+                                         секретоподобные и служебные имена — отказ; путь роли важнее копии базы .data.toml
   pantheon outside claude-sync [--merge] [--wait С] защищённые пути копии (.claude/skills|hooks…, settings*.json) — к HEAD,
                                          если он равен ветке по умолчанию origin; --merge — слить её SHA (lib/claude_sync.py)
   pantheon outside status [ID]           итог заявки: состояние, код, адрес, хвост журнала (без ID — последние)
@@ -61,7 +64,8 @@
   - не больше MAX_SERVERS (2) серверов сразу; давление памяти критичное — отказ любому, предупреждение — второму;
     отказ сразу, с причиной и кодом 75, без очереди heavy. У каждого сервера лимит памяти SERVER_MEM_MB (4 ГБ,
     решение владельца 01.11): RSS группы сервера и её потомков в своих группах больше — сторож гасит его с причиной
-    «память»;
+    «память: N МБ — больше лимита …» в итоге (status ID, поля mem_mb/limit_mb) и строкой в журнале runs/<ID>.log;
+    заметка итога serving называет лимит заранее (metis-1482 п. 2);
   - ключи — только dev-ключи из STATE/outside/env/<owner>__<repo>.env и <owner>__<repo>__<app>.env (KEY=VALUE),
     проход читает их сам и передаёт окружением процесса; в итоге — только имена. Профиль закрывает чтение .env* в
     дереве и самой папки STATE/outside/env (серверы и тесты не читают ключи чужих проектов). <owner>__<repo> — из
@@ -296,18 +300,91 @@ SHORT_SHA_RE = re.compile(r"[0-9a-f]{7,40}")
 ENV_NAME_RE = re.compile(r"NEXT_PUBLIC_[A-Z0-9_]+")   # metis-1277: --env — только публичные флаги сборки
 ENV_VALUE_RE = re.compile(r"[ -~]{0,200}")           # печатный ASCII, без перевода строки и управляющих
 ENV_MAX = 20
+# metis-1482 п. 5: имя сверх NEXT_PUBLIC_* — только объявленное проектом в SERVE_ENV_FILE коммита заявки, значение —
+# путь, realpath которого внутри worktree заявки (english-coach: EN_DATA_DIR — тестовая папка данных, а не живая база)
+SERVE_ENV_FILE = ".pantheon-serve-env"
+ENV_PATH_NAME_RE = re.compile(r"[A-Z][A-Z0-9_]{0,60}")
+ENV_SECRETISH_RE = re.compile(r"KEY|SECRET|TOKEN|PASS|PWD|AUTH|CRED|PRIVATE|COOKIE|SESSION|SALT|DSN|CERT|DATABASE|DB_URL")
+# имена, которые меняют загрузку кода или git и npm: путями из заявки их не ставим
+ENV_PATH_DENY = {"BASH_ENV", "ENV", "ZDOTDIR"}
+ENV_PATH_DENY_PREFIX = ("NODE_", "NPM_CONFIG_", "PYTHON", "GIT_", "NEXT_")
+
+
+def env_path_name_why(k):
+    """Имя переменной-пути (не NEXT_PUBLIC_*) → причина отказа или None. Объявление в SERVE_ENV_FILE не проверяет."""
+    if not (isinstance(k, str) and ENV_PATH_NAME_RE.fullmatch(k)):
+        return (f"--env {str(k)[:40]}: имя — NEXT_PUBLIC_* или имя-путь из {SERVE_ENV_FILE} проекта "
+                "(заглавные буквы, цифры, _)")
+    if ENV_SECRETISH_RE.search(k):
+        return f"--env {k}: имя похоже на секрет — секреты через --env не идут (dev-ключи кладёт владелец)"
+    if k in RESERVED_ENV or k.startswith(RESERVED_ENV_PREFIX) or k in ENV_PATH_DENY \
+            or k.startswith(ENV_PATH_DENY_PREFIX):
+        return f"--env {k}: служебное имя (окружение прохода, загрузка кода, git, npm) — через --env не ставится"
+    return None
 
 
 def env_check(env):
-    """Пары --env заявки serve (dict ИМЯ → значение) → причина отказа или None (metis-1277)."""
+    """Пары --env заявки serve (dict ИМЯ → значение) → причина отказа или None (metis-1277). Имя — NEXT_PUBLIC_* или
+    имя-путь (env_path_name_why); объявлено ли оно и куда ведёт путь — path_env (metis-1482)."""
     if not isinstance(env, dict) or len(env) > ENV_MAX:
         return f"env — не больше {ENV_MAX} пар ИМЯ=значение"
     for k, v in env.items():
         if not (isinstance(k, str) and ENV_NAME_RE.fullmatch(k)):
-            return f"--env {str(k)[:40]}: имя — только NEXT_PUBLIC_ и заглавные буквы, цифры, _ (секреты сюда не идут)"
+            why = env_path_name_why(k)
+            if why:
+                return why
         if not (isinstance(v, str) and ENV_VALUE_RE.fullmatch(v)):
             return f"--env {k}: значение — печатные ASCII до 200 знаков, без перевода строки"
     return None
+
+
+def declared_env(text):
+    """Текст SERVE_ENV_FILE (имя на строку, # — комментарий) → (множество имён, причина отказа или None)."""
+    names = set()
+    for i, ln in enumerate(text.splitlines(), 1):
+        s = ln.split("#", 1)[0].strip()
+        if not s:
+            continue
+        why = env_path_name_why(s)
+        if why:
+            return set(), f"{SERVE_ENV_FILE}:{i}: {why}"
+        names.add(s)
+    if len(names) > ENV_MAX:
+        return set(), f"{SERVE_ENV_FILE}: не больше {ENV_MAX} имён"
+    return names, None
+
+
+def path_env(env, text, wt):
+    """Пары --env сверх NEXT_PUBLIC_* (metis-1482 п. 5) → ({ИМЯ: realpath}, причина отказа или None). text — содержимое
+    SERVE_ENV_FILE из коммита заявки (None — файла нет), wt — worktree заявки. Имя должно быть объявлено в файле;
+    значение — путь (относительный — от wt), который есть и чей realpath строго внутри realpath(wt): ссылка наружу,
+    «..» за корень и сам корень — отказ."""
+    extra = {k: v for k, v in (env or {}).items() if not ENV_NAME_RE.fullmatch(k)}
+    if not extra:
+        return {}, None
+    if text is None:
+        return {}, (f"--env {sorted(extra)[0]}: в коммите нет файла {SERVE_ENV_FILE} — имена сверх NEXT_PUBLIC_* "
+                    "проект объявляет в нём, по строке на имя")
+    names, why = declared_env(text)
+    if why:
+        return {}, why
+    top = os.path.realpath(wt)
+    out = {}
+    for k, v in sorted(extra.items()):
+        why = env_path_name_why(k)
+        if why:
+            return {}, why
+        if k not in names:
+            return {}, f"--env {k}: имени нет в {SERVE_ENV_FILE} коммита — проект объявляет такие имена сам"
+        if not v:
+            return {}, f"--env {k}: значение — путь внутри worktree {top}"
+        p = os.path.realpath(os.path.join(top, v))
+        if p == top or not inside(p, [top]):
+            return {}, f"--env {k}: {v} ведёт в {p} — вне worktree {top} (или ссылка наружу); только путь внутри неё"
+        if not os.path.exists(p):
+            return {}, f"--env {k}: {v} — такого пути в worktree {top} нет"
+        out[k] = p
+    return out, None
 
 
 def split_env_args(args):
@@ -2972,12 +3049,20 @@ def run_serve(rid, d, req, window, qdir):
     sha = resolve_sha(common, ref)
     if not sha:
         return fail(f"коммита {ref} нет в клоне {clone}: сделай pantheon git fetch в своей копии и повтори")
+    # metis-1482 п. 5: имена-пути — объявленные в коммите заявки (из объектов клона, не с диска), путь — внутри папки
+    # заявки; проверка ещё раз здесь, а не только в окне: путь мог смениться после заявки
+    penv, why = path_env(envp, git_dir(common, "cat-file", "blob", f"{sha}:{SERVE_ENV_FILE}"), d)
+    if why:
+        return fail(why)
+    if penv:
+        envp = {**envp, **penv}
+        base["env"] = envp
     work = os.path.join(work_root(), rid)
     base.update({"sha": sha, "dir": work})
     save_result(qdir, rid, {"state": "preparing", **base})
     log, fd = new_log(rid)
     tmp, proc, port, cancelled, busy, why, keys, used, skipped = None, None, None, False, False, None, {}, [], []
-    data = {}
+    data, shadow = {}, []
 
     def tick():
         """Сторож других серверов и «стоп» этой заявки, пока копия, зависимости и порт."""
@@ -3014,6 +3099,8 @@ def run_serve(rid, d, req, window, qdir):
         items, why = sub_mod("data").conf(origin_id(common))
         if why:
             raise RuntimeError(why)
+        shadow = sorted(e for e, _ in items if e in penv)   # metis-1482: путь роли важнее копии базы владельца
+        items = [it for it in items if it[0] not in penv]
         tmp = tempfile.mkdtemp(prefix="outside-")
         data = sub_mod("data").copies(items, tmp)
         if data:
@@ -3077,12 +3164,23 @@ def run_serve(rid, d, req, window, qdir):
         notes.append(f"служебные имена из файла ключей не переданы: {', '.join(sorted(set(skipped)))}")
     if req.get("dirty"):
         notes.append(f"в папке заявки были незакоммиченные правки — сервер на коммите {sha[:12]}, без них")
+    if shadow:
+        notes.append(f"копия данных владельца для {', '.join(shadow)} не снималась: путь задан --env")
+    notes.append(f"лимит памяти сервера {SERVER_MEM_MB} МБ: дерево процессов больше — проход серверов гасит сервер, причина — "
+                 f"pantheon outside status {rid}")
     return save_result(qdir, rid, {"state": "serving", **base, "port": port, "url": f"http://127.0.0.1:{port}",
                                    "until": P.stamp(until), "log": log, "keys": sorted(keys), "tail": tail(log),
                                    **({"note": "; ".join(notes)} if notes else {})})
 
 
 # --- серверы: сторож ----------------------------------------------------------------------------------------------
+
+def stop_note(rid, why):
+    """Строка «проход серверов: сервер погашен — <причина>» в журнал сервера runs/<ID>.log (metis-1482 п. 2): хвост журнала в
+    status и в итоге stopped показывает причину рядом с последним выводом сервера, а не молчаливый обрыв."""
+    with contextlib.suppress(OSError), open(root("runs", rid + ".log"), "a", encoding="utf-8") as fh:
+        fh.write(f"\n[pantheon outside] проход серверов: сервер погашен — {why}\n")
+
 
 def sweep(t=None, stops=None):
     """Серверы со сроком, «стопом» своего окна (own_stop: папка заявки или очередь терминала владельца) или умершим
@@ -3091,7 +3189,7 @@ def sweep(t=None, stops=None):
     stops = stop_requests() if stops is None else stops
     srv, n, table = servers(), 0, None
     for rid, s in list(srv.items()):
-        pid = int(s.get("pid") or 0)
+        pid, mem = int(s.get("pid") or 0), {}
         alien = foreign(pid, s.get("started"))
         where = own_stop(rid, s.get("qdir"), stops) if rid in stops else []
         why = ("срок вышел" if t >= float(s.get("until") or 0) else "заявка «стоп»" if where
@@ -3101,10 +3199,12 @@ def sweep(t=None, stops=None):
             mb = tree_mb(pid, table)
             if mb > SERVER_MEM_MB:
                 why = f"память: {mb} МБ — больше лимита {SERVER_MEM_MB} МБ на сервер"
+                mem = {"mem_mb": mb, "limit_mb": SERVER_MEM_MB}   # metis-1482 п. 2: число — и в итоге, и в status
         if not why:
             continue
         qdir, port = s.get("qdir"), int(s.get("port") or 0)
-        save_result(qdir, rid, {"state": "stopping", "kind": "serve", "port": port, "why": why})
+        stop_note(rid, why)
+        save_result(qdir, rid, {"state": "stopping", "kind": "serve", "port": port, "why": why, **mem})
         if pid and not alien:
             kill_group(pid)
         orphans = reap(s.get("work"))   # свои по папке копии — и у чужого номера процесса тоже
@@ -3117,7 +3217,7 @@ def sweep(t=None, stops=None):
         busy = bool(port) and port_open(port)
         log_event(id=rid, kind="stop", why=why, by=[w for _, w in where], **({"orphans": orphans} if orphans else {}),
                   **({"port_busy": port} if busy else {}))
-        save_result(qdir, rid, {"state": "stopped", "kind": "serve", "port": port, "why": why,
+        save_result(qdir, rid, {"state": "stopped", "kind": "serve", "port": port, "why": why, **mem,
                                 **{k: s[k] for k in ("src", "sha", "app") if s.get(k)},
                                 **({"dir": s["work"]} if s.get("work") else {}),
                                 "log": root("runs", rid + ".log"), "tail": tail(root("runs", rid + ".log")),
@@ -4288,6 +4388,11 @@ def cmd_request(kind, args):
             req["sha"] = head
             if not clean:
                 req["dirty"] = True
+        if envp:   # metis-1482: отказ сразу, кодом 2; проход проверяет ещё раз по объектам клона
+            _p, why = path_env(envp, git(d, "cat-file", "blob", f"{req['sha']}:{SERVE_ENV_FILE}"), d)
+            if why:
+                err(f"pantheon outside: {why}")
+                return 2
     why = check_request(req, rid)
     if why:
         err(f"pantheon outside: {why}")
