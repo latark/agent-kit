@@ -682,6 +682,38 @@ def test_walk_deadline_1236():
           f"срок: копия, на которой вышел срок, и остальные не в очереди: {store} при {listed}")
 
 
+def test_hookspath_inside_repo_1473():
+    """metis-1473, 1478: core.hooksPath — папка внутри рабочего дерева (.githooks english-coach) — `wt done` копию
+    убирает (unsafe_config не отказывает); путь наружу (абсолютный, ../x), ссылка внутри дерева на папку снаружи, «.»,
+    .git/hooks в любом регистре, «~/x» — «конфигурация git: core.hookspath», копия цела. Откат правки (hookspath снова
+    в unsafe_config) краснит первую проверку, P.hooks_inside → True — остальные."""
+    e, folder, g = repo()
+    os.makedirs(os.path.join(folder, ".githooks"))
+    open(os.path.join(folder, ".githooks", "pre-commit"), "w").write("#!/bin/sh\nexit 0\n")
+    g("add", ".githooks/pre-commit")
+    g("commit", "-q", "-m", "hooks")
+    wt = copy(folder, g, "w-hooks")
+    age(wt, 3600)
+    g("config", "core.hooksPath", ".githooks")
+    r = e.run("wt", "done", wt, "--dry-run", t=T0)
+    check(r.returncode == 0 and "убрал бы" in r.stdout and "конфигурация git" not in r.stdout + r.stderr,
+          f"hooksPath=.githooks: копия не убралась бы: {r.returncode} {r.stdout!r} {r.stderr!r}")
+    outside = os.path.join(e.tmp, "hooks-outside")
+    os.makedirs(outside)
+    os.symlink(outside, os.path.join(wt, "lnk"))
+    age(wt, 3600)
+    for v in (outside, "../x", "lnk", ".", ".git/hooks", ".GIT/hooks", "~/x"):
+        g("config", "core.hooksPath", v)
+        r = e.run("wt", "done", wt, "--dry-run", t=T0)
+        check(r.returncode == 1 and "конфигурация git: core.hookspath" in r.stderr and os.path.isdir(wt),
+              f"hooksPath={v}: нет отказа: {r.returncode} {r.stdout!r} {r.stderr!r}")
+    g("config", "core.hooksPath", ".githooks")
+    os.remove(os.path.join(wt, "lnk"))
+    age(wt, 3600)
+    r = e.run("wt", "done", wt, t=T0)
+    check(r.returncode == 0 and not os.path.exists(wt), f"hooksPath=.githooks: wt done не убрал: {r.stdout!r} {r.stderr!r}")
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in tests:

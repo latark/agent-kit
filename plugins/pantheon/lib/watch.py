@@ -1222,10 +1222,26 @@ def wt_env(root, wt):
     return None
 
 
+def _hooks_inside(wt, env):
+    """Все core.hooksPath конфигурации репозитория (не system, global и не -c команды — там GIT_SAFE с /dev/null) —
+    папки внутри рабочего дерева wt (P.hooks_inside, metis-1473: .githooks english-coach). Не прочиталось — нет."""
+    r = _git("-C", wt, "config", "--show-scope", "--includes", "-z", "--get-all", "core.hooksPath", env=env)
+    if r.returncode != 0:
+        return False
+    parts = r.stdout.split("\0")
+    if parts and parts[-1] == "":
+        parts.pop()
+    if len(parts) % 2:
+        return False
+    vals = [v for sc, v in zip(parts[::2], parts[1::2]) if sc not in ("system", "global", "command")]
+    return bool(vals) and all(P.hooks_inside(wt, v) for v in vals)
+
+
 def unsafe_config(wt, env=None):
     """Ключи конфигурации самого репозитория (не вашей глобальной) вне списка GIT_LOCAL_OK — в той конфигурации, которую
     git прочтёт в этой копии (по указателю .git копии, с include). Вывод -z: пары «область\\0ключ\\0» — имя подраздела
-    с переводом строки разбор не собьёт. Не прочиталась — тоже нельзя."""
+    с переводом строки разбор не собьёт. Не прочиталась — тоже нельзя. core.hooksPath — можно, если это папка внутри
+    рабочего дерева (_hooks_inside): git дежурного зовётся с GIT_SAFE (-c core.hooksPath=/dev/null), хуков не исполняет."""
     if env is None:
         return "каталог git копии не совпадает с записью основного репозитория"
     r = _git("-C", wt, "config", "--list", "--show-scope", "--name-only", "--includes", "-z", env=env)
@@ -1238,6 +1254,8 @@ def unsafe_config(wt, env=None):
         return "конфигурация git не разобрана"
     bad = sorted({k for sc, k in zip(parts[::2], parts[1::2])
                   if sc not in ("system", "global", "command") and not GIT_LOCAL_OK.fullmatch(k.lower())})
+    if "core.hookspath" in bad and _hooks_inside(wt, env):
+        bad.remove("core.hookspath")
     if os.path.exists(os.path.join(wt, ".gitmodules")):
         bad.append("подмодули")
     ls = _git("-C", wt, "ls-files", "-s", "-z", env=env)

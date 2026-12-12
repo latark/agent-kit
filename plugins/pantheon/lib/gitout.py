@@ -12,8 +12,10 @@
 - objects/info/alternates, http-alternates, info/grafts — отказ: объекты взялись бы из чужой папки;
 - конфиг репозитория читается без include (`--no-includes`), и ключи, которыми git исполняет код или уводит данные,
   — отказ: include, includeIf, url.*.insteadOf, remote.*.uploadpack|receivepack|pushurl|proxy|vcs|mirror,
-  credential.*, core.hooksPath|fsmonitor|sshCommand|pager|gitProxy|askPass|alternateRefsCommand|editor|worktree,
-  protocol.*, http.* (любой), extensions.worktreeConfig;
+  credential.*, core.fsmonitor|sshCommand|pager|gitProxy|askPass|alternateRefsCommand|editor|worktree,
+  protocol.*, http.* (любой), extensions.worktreeConfig; core.hooksPath — только папка внутри рабочего дерева
+  (hooks_inside, metis-1473: свой .githooks проекта): путь наружу, ~, ссылка наружу, .git/hooks — отказ. Хуков git
+  Пантеона всё равно не исполняет (-c core.hooksPath=/dev/null);
 - remote — имя из конфига (не `.`, не путь и не адрес), его url — только github.com по https или ssh, звенья пути
   без ведущей точки (`/./`, `..`) — локальный путь и чужой хост не пройдут;
 - push: ветка назначения — `X`, `heads/X` или `refs/heads/X`, не main и не master в любом регистре, без `+`, без
@@ -44,7 +46,7 @@ import re
 import subprocess
 import sys
 
-__all__ = ["git_cmd", "git_hard", "git_window"]
+__all__ = ["git_cmd", "git_hard", "git_window", "hooks_inside"]
 
 GIT_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 HARD = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.sshCommand=ssh", "-c", "core.pager=cat", "-c", "submodule.recurse=false"]
@@ -60,7 +62,7 @@ BRANCH = re.compile(rf"{NAME}(?:/{NAME})*")
 PROTECTED = {"main", "master"}
 BAD_KEY = re.compile(r"(?:include|includeif)\..*|url\..*\.(?:insteadof|pushinsteadof)"
                      r"|remote\..*\.(?:uploadpack|receivepack|pushurl|proxy|vcs|mirror)|credential\..*"
-                     r"|core\.(?:hookspath|fsmonitor|sshcommand|pager|gitproxy|askpass|alternaterefscommand|editor|worktree)"
+                     r"|core\.(?:fsmonitor|sshcommand|pager|gitproxy|askpass|alternaterefscommand|editor|worktree)"
                      r"|protocol\..*|extensions\.worktreeconfig"
                      r"|http\..*"   # любой http.* копии: прокси, TLS, адрес, cookie, заголовки (argus и проверка безопасности #507)
                      r"|fetch\.bundleuri|extensions\.partialclone|remote\..*\.promisor")  # bundle и promisor: скачивание мимо сети песочницы (argus #507)
@@ -112,22 +114,40 @@ def _config(common):
     return out
 
 
+def hooks_inside(top, value):
+    """core.hooksPath указывает на папку внутри самого рабочего дерева top (metis-1473, 1478: .githooks english-coach)?
+    Путь — относительно top (так его берёт git) или абсолютный; после realpath (ссылки раскрыты) — строго внутри
+    realpath(top), не сам top, без звена .git в любом регистре (своя .git/hooks и .git вложенного репозитория). Пусто,
+    «.», «~…» (git раскроет в HOME), путь или ссылка наружу, .git/hooks — False. Отслеживается ли папка в HEAD, не
+    важно: хуков git Пантеона не исполняет (-c core.hooksPath=/dev/null), а файл в HEAD не делает доверенным рабочее
+    дерево — его правит тот же, кто правит неотслеживаемое."""
+    if value.startswith("~"):
+        return False
+    root = os.path.realpath(top)
+    real = os.path.realpath(os.path.join(root, value))
+    if not real.startswith(root + os.sep):
+        return False
+    return all(part.lower() != ".git" for part in os.path.relpath(real, root).split(os.sep))
+
+
 def _dst_ok(refspec):
     dst = refspec.lstrip("+^").partition(":")[2]
     return not dst or dst.startswith(("refs/remotes/", "refs/tags/"))
 
 
-def _check_repo(common, gitdir, remote, fetch):
+def _check_repo(common, gitdir, remote, fetch, wt):
     for rel in FOREIGN_OBJECTS:
         if os.path.lexists(os.path.join(common, rel)):
             raise Refuse(f"в {P.tilde(common)} есть {rel}: объекты взялись бы из чужой папки — убери его сам")
     if os.path.lexists(os.path.join(common, "config.worktree")) or os.path.lexists(os.path.join(gitdir, "config.worktree")):
         raise Refuse("config.worktree в папке git: его git читает мимо проверки — убери его сам")
     conf = _config(common)
-    bad = sorted({k for k, _ in conf if BAD_KEY.fullmatch(k)})
+    bad = {k for k, _ in conf if BAD_KEY.fullmatch(k)}
+    bad |= {k for k, v in conf if k == "core.hookspath" and not hooks_inside(wt, v)}
     if bad:
-        raise Refuse(f"в {P.tilde(common)}/config — {', '.join(bad)}: этими ключами git исполнил бы код или увёл "
-                     "данные мимо песочницы — убери их сам (git config --unset)")
+        raise Refuse(f"в {P.tilde(common)}/config — {', '.join(sorted(bad))}: этими ключами git исполнил бы код или "
+                     "увёл данные мимо песочницы (core.hooksPath — только папка внутри репозитория) — убери их сам "
+                     "(git config --unset)")
     pre = f"remote.{remote.lower()}."
     urls = [v for k, v in conf if k == pre + "url"]
     if not urls:
@@ -198,7 +218,7 @@ def git_cmd(rest, cwd=None):
         sub, remote, specs = _parse(rest)
         repo, gitdir, common, wt = _where(cwd or os.getcwd())
         P.wt_own(repo)
-        _check_repo(common, gitdir, remote, sub == "fetch")
+        _check_repo(common, gitdir, remote, sub == "fetch", wt)
     except (Refuse, P.WtRefuse) as e:
         print(f"pantheon git: {e}", file=sys.stderr)
         return 2
@@ -230,7 +250,7 @@ def git_window(cwd, remote="origin"):
     try:
         repo, gitdir, common, wt = _where(cwd)
         P.wt_own(repo)  # своя копия, как у pantheon git (мутанты test_gitout держат строку push отдельно)
-        _check_repo(common, gitdir, remote, False)
+        _check_repo(common, gitdir, remote, False, wt)
     except (Refuse, P.WtRefuse) as e:
         return None, None, str(e)
     url = next(v for k, v in _config(common) if k == f"remote.{remote.lower()}.url")
