@@ -152,12 +152,14 @@ def scan(plugin, gloss, allow):
     rules = []
     for t in gloss.get("term", []):
         for pat in t.get("patterns", []):
-            rules.append((re.compile(pat, re.IGNORECASE), t["right"]))
+            rules.append((re.compile(pat, re.IGNORECASE), t["right"], t.get("id")))
     used, found = set(), []
     for rel, n, text in collect(plugin):
-        for rx, right in rules:
+        for rx, right, rid in rules:
             for m in rx.finditer(text):
-                hit = [i for i, a in enumerate(allow) if a["file"] == rel and a["text"] in text]
+                # [[allow]] гасит только своё правило (rule = id термина) и, с exact, только строку целиком (metis-0870)
+                hit = [i for i, a in enumerate(allow) if a["file"] == rel and a.get("rule") == rid
+                       and (a["text"] == text if a.get("exact") else a["text"] in text)]
                 if hit:
                     used.update(hit)
                     continue
@@ -174,6 +176,9 @@ def main():
     allow = gloss.get("allow", [])
     check("у каждого [[allow]] есть file, text и reason",
           all(a.get("file") and a.get("text") and a.get("reason") for a in allow))
+    ids = {t.get("id") for t in gloss.get("term", []) if t.get("id")}
+    check("у каждого [[allow]] rule — id существующего термина", all(a.get("rule") in ids for a in allow),
+          str([a["text"] for a in allow if a.get("rule") not in ids]))
     check("у каждого термина есть right, forbidden, patterns, where",
           all(k in t for t in gloss.get("term", []) for k in ("right", "forbidden", "patterns", "where")))
 
@@ -201,6 +206,26 @@ def main():
         check("находка: файл и строка", got == [("lib/a.py", 3), ("skills/x/SKILL.md", 2)], str(got))
         f, u = scan(fake, gloss, [{"file": "lib/a.py", "text": "снять запор", "reason": "x"}])
         check("[[allow]] гасит находку", [r for r, *_ in f] == ["skills/x/SKILL.md"] and u == [], str((f, u)))
+        # metis-0870: allow с rule гасит только своё правило; «запор» (шлюз) и «штаб» (Пританей) в одной строке
+        gate = next(t for t in gloss["term"] if "запор" in t["forbidden"])
+        sh = next(t for t in gloss["term"] if "штаб" in t["forbidden"])
+        gloss2 = {"term": [dict(gate, id="r-gate"), dict(sh, id="r-hq")]}
+        with open(os.path.join(fake, "lib", "two.py"), "w", encoding="utf-8") as fh:
+            fh.write('print("снять запор: штаб")\n')
+        al = {"file": "lib/two.py", "text": "снять запор", "reason": "x"}
+        f, u = scan(fake, gloss2, [dict(al, rule="r-gate")])
+        two = [w for r, _, w, *_ in f if r == "lib/two.py"]
+        check("allow с rule гасит своё правило, другое в той же строке ловится", two == ["штаб"] and u == [], str((two, u)))
+        f, u = scan(fake, gloss2, [dict(al, rule="r-none")])
+        check("allow с чужим rule ничего не гасит и не используется",
+              sorted(w for r, _, w, *_ in f if r == "lib/two.py") == ["запор", "штаб"] and u == [0], str((f, u)))
+        f, u = scan(fake, gloss2, [dict(al, rule="r-gate", exact=True)])
+        check("exact не гасит строку, где text — лишь часть",
+              sorted(w for r, _, w, *_ in f if r == "lib/two.py") == ["запор", "штаб"] and u == [0], str((f, u)))
+        f, u = scan(fake, gloss2, [dict(al, rule="r-gate", text="снять запор: штаб", exact=True)])
+        check("exact: text равен строке целиком — гасит своё правило, чужое ловится",
+              [w for r, _, w, *_ in f if r == "lib/two.py"] == ["штаб"] and u == [], str((f, u)))
+        os.remove(os.path.join(fake, "lib", "two.py"))
         f, u = scan(fake, gloss, [{"file": "lib/a.py", "text": "нет такого", "reason": "x"}])
         check("allow без совпадений попадает в неиспользованные", u == [0], str(u))
         # новые ветки сбора: роли, части ролей, шаблон ~/ai/pantheon, guard (README и литералы hooks), «подтолкни»
