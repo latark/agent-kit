@@ -23,7 +23,9 @@ task-notification (агент был занят), — и только перво
 
 Какая проверка — по версии файлов в точке, от которой ответвилась ветка разработчика (не по его правкам):
   Прямой прогон раннера тестов `node_modules/.bin/<имя>` этой worktree (vitest, jest, mocha, ava, playwright или имя из
-  строки проверки) тоже прогон — для проектов, где агентам pnpm запрещён (metis-1482); не `--watch`, не `..`, не чужой путь.
+  строки проверки) тоже прогон — только в двух случаях (metis-1482, metis-1492): в AGENTS.md или CLAUDE.md проекта (в
+  точке ответвления) есть пометка «pnpm запрещён», либо строка проверки сводится к тестам (`pnpm test`, `vitest run`);
+  для `pnpm run check`, линтера и сборки прямой раннер не подменяет проверку. Не `--watch`, не `..`, не чужой путь.
   0. строка `ci: <команда>` .pantheon-verify — тесты репозитория идут в CI (GitHub Actions на PR и ночью; metis-1115,
      agent-kit): локально хук ждёт только эту команду (линтер), итога локальных тестов не требует. Прогоном считается
      и `pantheon outside test` — запасной путь, когда Actions не запустились;
@@ -117,6 +119,20 @@ def verify_commands(root, base):
     if pyproject and re.search(r"^\[tool\.pytest", pyproject, re.M):
         return ("uv run pytest" if show(root, base, "uv.lock") is not None else "python3 -m pytest"), ["pytest"], False
     return None, [], False
+
+
+PNPM_BAN = re.compile(r"pnpm[^\n.]{0,40}(?:запрещ|не разреш|forbidden|banned|not allowed)"
+                      r"|(?:запрещ|не разреш|forbidden|banned)[^\n.]{0,40}pnpm", re.I)
+TESTS_ONLY = re.compile(r"(?:^|[\s:/])(?:test|vitest|jest|mocha|ava|playwright|pytest)(?:\s|$)")
+
+
+def direct_allowed(root, base, variants):
+    """Засчитывать ли прямой прогон раннера (metis-1492): в проекте есть пометка «pnpm запрещён» (AGENTS.md или
+    CLAUDE.md в точке ответвления) или строка проверки сводится к тестам. Иначе `vitest run` не заменяет проверку
+    (`pnpm run check`: линтер, типы, сборка)."""
+    if any(PNPM_BAN.search(show(root, base, f) or "") for f in ("AGENTS.md", "CLAUDE.md")):
+        return True
+    return any(TESTS_ONLY.search(v) and not re.search(r"\b(?:lint|check|build|typecheck|tsc)\b", v) for v in variants)
 
 
 def norm(cmd):
@@ -294,7 +310,9 @@ def main():
     if not variants:
         return 0
     agent = ev.get("agent_id") or ev.get("session_id") or ""
-    seen = last_runs(ev.get("agent_transcript_path") or ev.get("transcript_path") or "", [norm(v) for v in variants], root, not ci)
+    direct = not ci and direct_allowed(root, f"HEAD~{n_own}" if n_own else "HEAD", variants)
+    seen = last_runs(ev.get("agent_transcript_path") or ev.get("transcript_path") or "", [norm(v) for v in variants], root,
+                     direct)
     if seen is None:
         return 0  # транскрипта нет — проверить нечем, не держим
     ran, green, pending = seen

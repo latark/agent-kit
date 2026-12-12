@@ -90,7 +90,7 @@ for why, text, word in [
     conf(text)
     before = len(calls())
     res, _ = serve()
-    started = [x for x in calls()[before:] if x["cmd"][-3:] == ["pnpm", "run", "dev"]]
+    started = [x for x in calls()[before:] if x["cmd"][-3:] in (["pnpm", "run", "dev"], ["npm", "run", "dev"])]
     check(f"отказ до запуска — {why}: failed с причиной, сервер не пущен",
           res.get("state") == "failed" and word in res.get("why", "") and not started, (res.get("why"), started))
     kill_all_servers()
@@ -108,6 +108,27 @@ os.remove(CONF)
 check("data_conf: заявка роли живых данных не задаёт (--env EN_DATA_DIR без .pantheon-serve-env или наружу — отказ)",
       ".pantheon-serve-env" in (O.path_env({"EN_DATA_DIR": LIFE}, None, APP)[1] or "")
       and "вне worktree" in (O.path_env({"EN_DATA_DIR": LIFE}, "EN_DATA_DIR\n", APP)[1] or ""))
+
+# metis-1492: .data.toml и --env задают одно имя — путь роли важнее копии: копии нет, переменная ведёт в worktree, в заметке — «не снималась»
+os.makedirs(os.path.join(APP, "testdata"))
+commit(APP, {".pantheon-serve-env": "EN_DATA_DIR\n", "testdata/words.json": "[]"}, "serve-env")
+conf('[[copy]]\nenv = "EN_DATA_DIR"\nsqlite = "~/ai/life/english/english.db"\n')
+orig = snap()
+before = len(calls())
+rc, q, rid = role_request("athena-x", APP, "serve", "--env", "EN_DATA_DIR=testdata")
+serve_pass()
+res = O.load_result(q, rid) or {}
+c = calls()[before:]
+env = c[-1]["env"] if c else {}
+want = os.path.realpath(os.path.join(APP, "testdata"))
+check("тот же EN_DATA_DIR в .data.toml и в --env: переменная — папка worktree, копии данных нет (нет data в итоге и копии в TMPDIR)",
+      rc == 0 and res.get("state") == "serving" and env.get("EN_DATA_DIR") == want and "data" not in res
+      and not os.path.exists(os.path.join(env.get("TMPDIR", ""), "EN_DATA_DIR")), (rc, res, env.get("EN_DATA_DIR"), want))
+check("в заметке итога: копия данных владельца для EN_DATA_DIR «не снималась: путь задан --env»",
+      "копия данных владельца для EN_DATA_DIR не снималась" in res.get("note", ""), res.get("note"))
+check("оригинал владельца не тронут", snap() == orig)
+kill_all_servers()
+os.remove(CONF)
 
 con.close()
 print(f"{TOTAL[0] - len(FAILS)} из {TOTAL[0]} прошли")
