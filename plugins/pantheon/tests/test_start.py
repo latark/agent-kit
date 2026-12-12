@@ -1570,6 +1570,9 @@ def main():
                                     "Менеджер — pnpm разрешён, а npm запрещён.\n", False),
                                    ("проверка — check, в AGENTS.md «Запрещено: pnpm install без lock»", "pnpm run check\n",
                                     "Запрещено: pnpm install без lock.\n", False),
+                                   # metis-1495: запрет подкоманды стоит перед словом запрета — тоже не запрет менеджера
+                                   ("проверка — check, в AGENTS.md «pnpm install без lock запрещён»", "pnpm run check\n",
+                                    "pnpm install без lock запрещён.\n", False),
                                    ("проверка — check, в AGENTS.md «Запрещено использовать pnpm»", "pnpm run check\n",
                                     "Запрещено использовать pnpm.\n", True)):
         r2 = os.path.join(tmp, "projects", "br", "r2-" + str(abs(hash(tag))))
