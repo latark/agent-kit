@@ -565,9 +565,9 @@ def ff_direct(name, files, before=None):
     → (main, wt, base, итог или None, текст NoMerge или '')."""
     fresh()
     repo, wt = local(name)
-    base = head(repo)
     if before:
         before(repo, wt)
+    base = head(repo)  # после before: before может коммитить в main (settings_link), сравниваем с его итогом
     req = {"root": wt, "id": "t-1", "sha": "0" * 64, "task": "metis-1486",
            "files": [{"rel": rel, "new": text, "before": CE.ABSENT, "after": OE.sha(text)} for rel, text in files]}
     try:
