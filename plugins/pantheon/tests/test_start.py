@@ -1580,9 +1580,10 @@ def main():
         g2("commit", "-q", "-m", "dev", cwd=wt)
         transcript(edit, ("Bash", {"command": "node_modules/.bin/vitest run"}, False))
         r = stop("dev-p" + str(abs(hash(tag))))
-        check(f"dev-stop: прямой vitest, {tag} — {'отпускает' if want else 'выход 2'}",
-              (r.returncode == 0 and not r.stderr) if want else (r.returncode == 2 and "не прогнал" in r.stderr),
-              (r.returncode, r.stderr))
+        ok = (r.returncode == 0 and not r.stderr) if want else (r.returncode == 2 and "не прогнал" in r.stderr)
+        if not ok:
+            print("      код и stderr:", r.returncode, r.stderr)
+        check(f"dev-stop: прямой vitest, {tag} — {'отпускает' if want else 'выход 2'}", ok)
     wt = wt_saved
 
     # metis-0653: строка `dev:` в точке ответвления — узкая проверка исполнителя вместо первой строки
