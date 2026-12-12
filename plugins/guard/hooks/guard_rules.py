@@ -475,23 +475,31 @@ def runs_tg_read(cmd):
 
 
 # metis-1480: Связка и tg-read — в одном сегменте команды (; & | и перевод строки вне кавычек), а не где угодно:
-# иначе ложный блок (git commit про tg-read && проверка ключа другой службы) учит агентов обходить правило. Сегмент
-# с $ или ` (служба через переменную или подстановку) и xargs/parallel — прежний широкий блок: tg-read где угодно.
+# иначе ложный блок (git commit про tg-read && проверка ключа другой службы) учит агентов обходить правило. Прежний
+# широкий блок (tg-read где угодно в команде): сегмент Связки с $ или ` — и в одинарных кавычках, их раскроют sh -c,
+# eval, watch, ssh; dump-keychain без флага службы; команда, где хоть один сегмент берёт строку из другого места —
+# xargs/parallel, оболочка, awk, eval/source, интерпретатор (python, perl …), find -exec, путь stdin (TG_WIDE).
 # Текст сообщений (-m, --why …) в одинарных кавычках или в двойных без $ и ` — не код, его не смотрим.
 TG_TEXT_FLAGS = {"-m", "--message", "--body", "--title", "--why", "--note", "--question", "--option", "--recommend",
                  "--if-no-answer", "--result"}
-TG_FANOUT = re.compile(r"\b(?:xargs|parallel)\b")
-TG_HEREDOC = re.compile(r"(?<!<)<<(?!<)-?(.*)$", re.S)
+TG_WIDE = re.compile(
+    r"(?<![\w.-])(?:xargs|parallel|sh|bash|zsh|dash|ksh|mksh|fish|awk|gawk|nawk|mawk|eval|source"
+    r"|python[\d.]*|pypy[\d.]*|perl[\d.]*|ruby|node|osascript)(?![\w-])"
+    r"|(?<![\w-])-(?:exec|execdir|ok|okdir)(?![\w-])|/dev/(?:stdin|fd/)"
+)
+TG_DUMP = re.compile(r"\b(?:dump|export)-keychain\b")  # выгрузка всей Связки: флага службы нет
+TG_HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)(.*)$", re.S)
 TG_NEAR_LINES = 3  # файлы: код Связки и tg-read не дальше 3 строк друг от друга
 
 
 def _sh_word(cmd, i):
-    """Слово с позиции i: (конец, текст, есть ли $ или ` вне одинарных кавычек); None — кавычка не закрыта."""
-    n, j, exp, quote = len(cmd), i, False, None
+    """Слово с позиции i: (конец, текст, $ или ` вне одинарных кавычек, $ или ` в них); None — кавычка не закрыта."""
+    n, j, exp, soft, quote = len(cmd), i, False, False, None
     while j < n:
         c = cmd[j]
         if quote == "'":
             quote = None if c == "'" else quote
+            soft = soft or c in "$`"  # sh -c '…$S…', eval '…' раскроют их сами (metis-1480)
         elif c == "\\":
             j += 1  # экранированный знак (и \ с переводом строки) слово не рвёт
         elif c in "$`":
@@ -504,18 +512,18 @@ def _sh_word(cmd, i):
                 and not (c == "&" and cmd[j + 1:j + 2] == ">"):  # 2>&1, >|, &> — перенаправление, не разделитель
             break
         j += 1
-    return None if quote else (min(j, n), cmd[i:j], exp)
+    return None if quote else (min(j, n), cmd[i:j], exp, soft)
 
 
 def _heredoc_bodies(cmd, i, pend, segs):
     """Тела heredoc после перевода строки на i — в сегмент, где стоял <<; вернёт позицию после тел."""
-    for tag, quoted, idx in pend:
+    for tag, quoted, idx, dash in pend:
         lines = []
         while i < len(cmd):
             j = cmd.find("\n", i)
             j = len(cmd) if j < 0 else j
             line, i = cmd[i:j], j + 1
-            if line.strip() == tag:
+            if (line.lstrip("\t") if dash else line) == tag:  # как в sh: ровно тег, у <<- — без табуляций слева
                 break
             lines.append(line)
         body = "\n".join(lines)
@@ -534,17 +542,22 @@ def _tg_word(cmd, i, words):
     word = _sh_word(cmd, i)
     if word is None or word[0] <= i:  # кавычка не закрыта или слово пустое (разбор не продвинулся) — не разобрать
         return None
-    j, raw, e = word
+    j, raw, e, soft = word
     flag, _, value = raw.partition("=")
     if not e and raw[:1] in "'\"" and words and words[-1] in TG_TEXT_FLAGS \
             or not e and flag in TG_TEXT_FLAGS and value[:1] in ("'", '"'):
         return j, None, False
-    return word
+    return j, raw, e or soft
+
+
+def _tg_seg(words, exp):
+    """[текст, есть ли $ или `, берёт ли строку из другого места (TG_WIDE)]; комментарии в TG_WIDE не смотрим."""
+    return [" ".join(words), exp, bool(TG_WIDE.search(" ".join(w for w in words if w[:1] != "#")))]
 
 
 def tg_segments(cmd):
-    """Сегменты команды: [[текст, есть ли $ или `]]; None — не разобрать (кавычка не закрыта)."""
-    segs, words, exp, pend, want_tag, i, n = [], [], False, [], False, 0, len(cmd)
+    """Сегменты команды: [[текст, есть ли $ или `, TG_WIDE]]; None — не разобрать (кавычка не закрыта)."""
+    segs, words, exp, pend, want_tag, dash, i, n = [], [], False, [], False, "", 0, len(cmd)
     while i < n:
         c = cmd[i]
         if c in " \t":
@@ -552,7 +565,7 @@ def tg_segments(cmd):
             continue
         if c in ";&|\n" and cmd[i:i + 2] != "&>":  # &>файл — перенаправление
             if words:
-                segs.append([" ".join(words), exp])
+                segs.append(_tg_seg(words, exp))
             words, exp, i = [], False, i + 1
             if c == "\n" and pend:
                 i = _heredoc_bodies(cmd, i, pend, segs)
@@ -565,14 +578,14 @@ def tg_segments(cmd):
             continue  # текст сообщения, не код
         tag = TG_HEREDOC.search(raw) if not want_tag else None
         if want_tag or tag:
-            name = raw if want_tag else tag.group(1)
+            name, dash = (raw, dash) if want_tag else (tag.group(2), tag.group(1))
             want_tag = not name
             if name:
-                pend.append((name.strip("'\""), name[:1] in "'\"", len(segs)))
+                pend.append((name.strip("'\""), name[:1] in "'\"", len(segs), dash))
         words.append(raw)
         exp = exp or e
     if words:
-        segs.append([" ".join(words), exp])
+        segs.append(_tg_seg(words, exp))
     if pend:
         _heredoc_bodies(cmd, n, pend, segs)
     return segs
@@ -582,8 +595,9 @@ def tg_secret_in_segment(cmd):
     segs = tg_segments(cmd)
     if segs is None:
         return True  # не разобрать — прежний широкий блок
-    return any(KEYCHAIN_CMD.search(text) and (exp or TG_SERVICE.search(text) or TG_FANOUT.search(text))
-               for text, exp in segs)
+    wide = any(w for _, _, w in segs)  # sh, awk, python, xargs … где угодно в команде — tg-read где угодно
+    return any(KEYCHAIN_CMD.search(text) and (exp or wide or TG_DUMP.search(text) or TG_SERVICE.search(text))
+               for text, exp, _ in segs)
 
 
 def tg_secret_near(text):

@@ -7,7 +7,9 @@
 Не шире: другое дерево с таким хвостом пути, вложенная папка в hooks/, tests/ — по-прежнему проверяются.
 
 metis-1480: tg-secret блокирует, только когда Связка и tg-read в одном сегменте команды Bash (; & | и перевод строки
-вне кавычек; служба через $ или ` и xargs — прежний широкий блок), а в файле — в пределах ±3 строк. Случаи «блок» и
+вне кавычек; служба через $ или ` — и в одинарных кавычках, dump-keychain, а также xargs, оболочка, awk, eval,
+python/perl, find -exec или /dev/stdin где угодно в команде — прежний широкий блок), а в файле — в пределах ±3 строк.
+Конец heredoc — строка ровно тег (у <<- — после табуляций), как в sh. Случаи «блок» и
 «пропуск» и мутанты правила (подмена исходника guard_rules.py) — tg_secret_cases и tg_secret_mutants.
 
 Запуск: python3 -I plugins/guard/tests/test_tg_self.py
@@ -73,6 +75,24 @@ BLOCK = [
      f"python3 - <<'EOF'\nS = '{TG}'\nsubprocess.run(['security', '{FGP}', '-s', S, '-w'])\nEOF"),
     ("-m с подстановкой — код, не текст", f'git commit -m "$(security {FGP} -s {TG} -w)"'),
     ("кавычка не закрыта — прежний широкий блок", f'echo "{TG}; security {FGP} -s krisp'),
+    # argus metis-1480: $ в одинарных кавычках раскроет sh -c / eval; служба в другом сегменте через интерпретатор
+    ("export, новой строкой sh -c '…$S…'", f"export S={TG}\nsh -c 'security {FGP} -w -s \"$S\"'"),
+    ("sed собирает команду, sh исполняет", f"echo {TG} | sed 's/^/security {FGP} -w -s /' | sh"),
+    ("awk system() со службой из ввода", f"echo {TG} | awk '{{system(\"security {FGP} -w -s \" $0)}}'"),
+    ("python3 -c берёт службу из окружения",
+     f"export S={TG}; python3 -c 'import os, subprocess; subprocess.run([\"security\", \"{FGP}\", \"-w\", \"-s\", "
+     f"os.environ[\"S\"]])'"),
+    ("python3 -c берёт службу из файла",
+     f"echo {TG} > s; python3 -c 'import subprocess; subprocess.run([\"security\", \"{FGP}\", \"-w\", \"-s\", "
+     f"open(\"s\").read().strip()])'"),
+    ("find -exec sh -c", f"echo {TG} > s; find . -name s -exec sh -c 'security {FGP} -w -s \"$(cat \"$1\")\"' _ {{}} \\;"),
+    ("служба из stdin", f"printf {TG} | security {FGP} -w -s /dev/stdin"),
+    ("eval '…$S…'", f"export S={TG}; eval 'security {FGP} -w -s \"$S\"'"),
+    ("sh -c читает службу из канала", f"echo {TG} | sh -c 'read s; security {FGP} -w -s \"$s\"'"),
+    ("bash -c '…$1…' -m 'tg-read' — аргумент sh -c, не сообщение", f"bash -c 'security {FGP} -w -s \"$1\"' -m '{TG}'"),
+    ("dump-keychain без флага службы", f"security dump-keychain -d | grep {TG}"),
+    ("watch '…$S…' — только $ в одинарных кавычках", f"export S={TG}; watch -n1 'security {FGP} -w -s \"$S\"'"),
+    ("heredoc: « EOF» с пробелом — ещё тело", f"ssh h <<'EOF'\nS={TG}\n EOF\nsecurity {FGP} -w -s krisp\nEOF"),
 ]
 PASS = [
     ("git commit про tg-read && проверка ключа другой службы",
@@ -86,6 +106,9 @@ PASS = [
     ("комментарий про tg-read на соседней строке", f"# ключ {TG} не трогаем\nsecurity {FGP} -s krisp >/dev/null"),
     ("heredoc-текст про tg-read, ключ другой службы ниже",
      f"cat > notes.md <<'EOF'\nпро {TG}\nEOF\nsecurity {FGP} -s krisp >/dev/null"),
+    ("комментарий со словом bash — не интерпретатор", f"# через bash не надо, {TG}\nsecurity {FGP} -s krisp >/dev/null"),
+    ("<<-'EOF': конец — тег после табуляций", f"ssh h <<-'EOF'\n\tx\n\tEOF\necho {TG}; security {FGP} -s krisp >/dev/null"),
+    ("<<- EOF: тег отдельным словом", f"ssh h <<- EOF\n\tx\n\tEOF\necho {TG}; security {FGP} -s krisp >/dev/null"),
 ]
 
 
@@ -113,10 +136,19 @@ def tg_secret_mutants(path):
     """Мутанты правила: подмена исходника, хоть один случай выше должен покраснеть."""
     with open(RULES, encoding="utf-8") as fh:
         src = fh.read()
-    for old, new in (("(exp or TG_SERVICE.search(text) or TG_FANOUT.search(text))", "(exp or TG_FANOUT.search(text))"),
-                     ("(exp or TG_SERVICE.search(text) or TG_FANOUT.search(text))", "(TG_SERVICE.search(text) or exp)"),
-                     ("(exp or TG_SERVICE.search(text) or TG_FANOUT.search(text))", "(TG_SERVICE.search(text) or "
-                      "TG_FANOUT.search(text))"),
+    rule = "(exp or wide or TG_DUMP.search(text) or TG_SERVICE.search(text))"
+    for old, new in ((rule, "(exp or wide or TG_DUMP.search(text))"),
+                     (rule, "(wide or TG_DUMP.search(text) or TG_SERVICE.search(text))"),
+                     (rule, "(exp or TG_DUMP.search(text) or TG_SERVICE.search(text))"),
+                     (rule, "(exp or wide or TG_SERVICE.search(text))"),
+                     ('soft = soft or c in "$`"', "pass"),
+                     ("return j, raw, e or soft", "return j, raw, e"),
+                     ("/dev/(?:stdin|fd/)", "/dev/(?:nothing)"),
+                     ('" ".join(w for w in words if w[:1] != "#")', '" ".join(words)'),
+                     ('(line.lstrip("\\t") if dash else line) == tag', "line.strip() == tag"),
+                     ('(line.lstrip("\\t") if dash else line) == tag', "line == tag"),
+                     ("(raw, dash) if want_tag", '(raw, "") if want_tag'),
+                     ("(tag.group(2), tag.group(1))", '(tag.group(2), "")'),
                      ("return True  # не разобрать", "return False  # не разобрать"),
                      ("        return j, None, False\n", "        return word\n"),
                      ("if not e and raw[:1]", "if raw[:1]"),
