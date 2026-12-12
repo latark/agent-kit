@@ -987,7 +987,8 @@ def test_same_reset_marked_twice_1501():
 def test_late_mark_uncaught_reset_1502():
     """metis-1502 Д1: настоящий сброс 15 → 2 не пойман по падению (меньше RESET_DROP_PP), владелец отметил его поздно —
     used к отметке снова дорос до last_used − 1. Сброса этой ночью ещё не было — отметка новый сброс: spent = 3 до
-    сброса + 14,5 после (на откате — правило metis-1501 «шум ≤ MARK_DROP_PP не сброс», used_mono держит 15, spent 3)."""
+    сброса + 14,5 после (на откате — правило metis-1501 «шум ≤ MARK_DROP_PP не сброс», used_mono держит 15, spent 3).
+    last_used — замер 14,5: rebase берёт used_mono до переноса базы (после него reset_pre уже есть, и max дал бы 15)."""
     e = Env()
     open_night(e, hm("23:05"))
     e.snap(hm("23:06"), 12.0, e.resets)
@@ -1006,7 +1007,8 @@ def test_late_mark_uncaught_reset_1502():
         e.watch(hm(x))
         st = e.state_of()
         check(abs(st["spent"] - want) < 1e-6 and st["last_used"] == used and st["reset_mark_at"] == hm("00:20"),
-              f"{x} поздняя отметка непойманного сброса: spent {st['spent']}, ждали {want}: {st}")
+              f"{x} поздняя отметка непойманного сброса: spent {st['spent']}, ждали {want}; last_used "
+              f"{st['last_used']}, ждали {used}: {st}")
     check(st["start_pct"] == -3.0 and st["reset_pre"] == 15.0, f"перенос базы: {st}")
     # used к отметке выше last_used (меньше RESET_DROP_PP) — тоже сброс; после сброса этой ночью — нет
     base = {"resets_at": e.resets, "last_used": 15.0, "opened_at": hm("23:00")}
@@ -1018,7 +1020,7 @@ def test_late_mark_uncaught_reset_1502():
 def test_forward_reset_then_late_mark_1502():
     """metis-1502 (argus Б1): сброс недели этой ночью с новым resets_at (сдвиг вперёд больше часа) переносит базу и
     ставит reset_pre, но не reset_drop_at. Поздняя отметка того же сброса без падения used — уже учтённый сброс: база
-    второй раз не переносится, spent 6,5 и 7, а не 10,5 и 11 (на откате — reset_seen без reset_pre, last_used 4
+    второй раз не переносится, spent 7 и 8, а не 11 и 12 (на откате — reset_seen без reset_pre, last_used 4
     сочтён дважды)."""
     e = Env()
     open_night(e, hm("23:05"))
@@ -1039,7 +1041,8 @@ def test_forward_reset_then_late_mark_1502():
     start = st["start_pct"]
     rc, _, err = reset_mark(hm("00:20"))  # поздняя отметка того же сброса
     check(rc == 0, f"отметка не записана: {rc} {err!r}")
-    for x, used, want in (("00:30", 4.5, 6.5), ("00:45", 5.0, 7.0)):
+    # 5 и 6, а не 4,5: замер в пределах 0,5 от pre отметки (4) snapshot отсекает как старый pct (stale_after_mark)
+    for x, used, want in (("00:30", 5.0, 7.0), ("00:45", 6.0, 8.0)):
         e.snap(hm(x), used, new)
         e.watch(hm(x))
         st = e.state_of()

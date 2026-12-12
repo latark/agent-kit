@@ -1384,13 +1384,16 @@ def rebase(st, m, t):
     сброса — учтённой. Отметка не mark_new (без падения после учтённого сброса) — тот же сброс (metis-1499 Д1, 1501): учитывается без второго
     переноса базы; любая учтённая отметка снимает reset_drop_at."""
     absorbed = mark_unseen(st, m)
+    # used_mono — до переноса базы: reset_pre делает reset_seen истинным, и поздняя отметка (mark_new без падения,
+    # metis-1502 Д1) после переноса уже не сброс — max держал бы last_used на уровне до сброса, выше замера
+    used = used_mono(st, m)
     if week_reset(st, m):  # только вперёд (metis-0246); и досрочный сброс в том же окне (metis-1071, 1498)
         # неделя сбросилась посреди ночи: база переносится, чтобы следующие проходы считали used − start_pct
         by_drop = not mark_new(st, m) and abs(m["resets"] - float(st["resets_at"])) <= 3600
         st["reset_pre"] = float(st.get("last_used") or st["start_pct"])
         st["start_pct"] = float(st["start_pct"]) - st["reset_pre"]
         st["reset_drop_at"] = t if by_drop else None
-    st["last_used"], st["resets_at"] = used_mono(st, m), m["resets"]
+    st["last_used"], st["resets_at"] = used, m["resets"]
     if m.get("mark_at") is not None:  # отметка учтена: второй раз сбросом не считается (mark_new)
         st["reset_mark_at"] = m["mark_at"]
     if absorbed:
