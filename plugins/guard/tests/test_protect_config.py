@@ -225,6 +225,14 @@ def main():
         *[(f"agents: ключ {k} — отказ", "deny", APP, COORD, W(APP + "/.claude/agents/x.md", fm(k))) for k in (
             "tools: Bash", "disallowedTools: Read", "permissionMode: bypassPermissions", "hooks: {}",
             "mcpServers: {}", "permission-mode: acceptEdits")],
+        # metis-1484: tools только из инструментов чтения сужает роль — можно (mail-reader mailkeeper)
+        *[(f"agents: {k} — можно", "allow", APP, COORD, W(APP + "/.claude/agents/x.md", fm(k))) for k in (
+            "tools: Read, Grep, Glob", "tools: Read", "tools: [Read, Grep]", "tools: Glob ,Grep")],
+        *[(f"agents: {k!r} — отказ", "deny", APP, COORD, W(APP + "/.claude/agents/x.md", fm(k))) for k in (
+            "tools: Read, Bash", "tools: Read, Write", "tools: Read, Edit", "tools: Read(*)", 'tools: "Read"',
+            "tools: [Read, Grep", "tools: Read,\n  Bash", "tools:\n  - Read", "tools: Read\ntools: Bash",
+            "tools: read", "tools: Read, Grep # c", "tools: Read, mcp__x__y")],
+        ("skills: tools: Read — отказ (у навыка ключа нет)", "deny", APP, COORD, W(skill, fm("tools: Read, Grep"))),
         ("agents: !`cmd` в теле — отказ", "deny", APP, COORD, W(APP + "/.claude/agents/x.md", "---\nname: x\n---\n!`id`\n")),
         ("skills: tools (ключ не из списка навыка) — отказ", "deny", APP, COORD, W(skill, fm("tools: Read"))),
         ("skills: model (есть у роли, нет у навыка) — отказ", "deny", APP, COORD, W(skill, fm("model: opus"))),

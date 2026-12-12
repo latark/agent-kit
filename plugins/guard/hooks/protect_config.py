@@ -59,6 +59,19 @@ SAFE_KEYS = {"skills": {"name", "description", "argumenthint", "whentouse", "dis
                         "version", "license", "compatibility", "metadata"},
              "agents": {"name", "description", "model", "color", "effort", "maxturns"}}
 SAFE_KEYS["commands"] = SAFE_KEYS["skills"]
+# metis-1484: `tools` роли — белый список её инструментов (без ключа роль берёт все). Список только из инструментов
+# чтения сужает роль и прав не даёт (mail-reader mailkeeper: «tools: Read, Grep, Glob»): можно. Любой другой состав,
+# форма (вызов «Read(…)», кавычки, блок «- x», продолжение строкой с отступом) — отказ, как раньше
+READONLY_TOOLS = {"Read", "Grep", "Glob"}
+TOOLS_VALUE = re.compile(r"(\[)?[ \t]*([A-Za-z]+(?:[ \t]*,[ \t]*[A-Za-z]+)*)[ \t]*(?(1)\])", re.ASCII)
+
+
+def _readonly_tools(value):
+    """Значение `tools` роли — простой список (через запятую или в […]) только из READONLY_TOOLS."""
+    m = TOOLS_VALUE.fullmatch(value)
+    return bool(m) and all(t.strip() in READONLY_TOOLS for t in m.group(2).split(","))
+
+
 FM_LINE = re.compile(r"([A-Za-z][A-Za-z0-9_-]*):(?:[ \t]+(.*))?", re.ASCII)
 VALUE_BAD_START = set("&*!?%@`")
 # строка с отступом, похожая на ключ: под простым значением («name: x\n  allowed-tools: Bash») YAML её не примет,
@@ -316,6 +329,7 @@ def _text_risk(text, kinds, path=""):
 def _lines_risk(lines, safe, agent):
     """Строки одного frontmatter: что в них опасно или не из простых форм YAML; иначе None."""
     top = None  # значение последнего ключа у левого края; None — ключа ещё не было
+    tools = False  # последний ключ у левого края — tools роли (READONLY_TOOLS)
     for line in lines:
         if not line.strip() or line.startswith("#"):
             continue
@@ -323,6 +337,8 @@ def _lines_risk(lines, safe, agent):
         if line.startswith(" "):
             if top is None or line.strip() in ("---", "..."):
                 return f"строка frontmatter «{shown}» с отступом не под ключом (форма YAML не из простых)"
+            if tools:
+                return f"строка frontmatter «{shown}» с отступом продолжает tools (список инструментов не из простых)"
             if INDENT_KEY.match(line) and top != "" and top[:1] not in "|>":
                 return f"строка frontmatter «{shown}» с отступом похожа на ключ под простым значением"
             continue
@@ -331,7 +347,8 @@ def _lines_risk(lines, safe, agent):
             return f"строка frontmatter «{shown}» — не «ключ: значение» (форма YAML не из простых)"
         key, value = m.group(1), (m.group(2) or "").strip()
         norm = re.sub(r"[-_]", "", key.lower())
-        if norm not in safe:
+        tools = agent and norm == "tools" and _readonly_tools(value)
+        if norm not in safe and not tools:
             return f"во frontmatter ключ «{key}» не из разрешённых (права или запуск кода без вопроса)"
         if value[:1] in VALUE_BAD_START:
             return f"во frontmatter значение «{shown}» начинается с {value[:1]} (тег, якорь, алиас или вложение YAML)"
