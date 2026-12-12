@@ -40,7 +40,7 @@ hosts = "primary" идут только на главном Mac (primary_host).
                                         (200 строк / 25 КБ), CLAUDE.md с импортами длиннее 200 строк
   pantheon alert "<строка>" [--from кто] [--critical]   дописать строку в ~/ai/pantheon/alerts.md
                                           (--critical — ещё и уведомление macOS: COMM-08)
-  pantheon archive                      «Сделано» доски старше 7 дней и тревоги старше 7 дн. или сверх 150 КБ — в archive/
+  pantheon archive                      «Сделано» доски старше 7 дней и тревоги старше 30 — в archive/
   pantheon domains build                ~/ai/pantheon/directions.toml → ~/.local/state/pantheon/domains.json
                                         и настройки окон ролей с песочницей …/settings/<направление>.json;
                                         окнам из карты plugins-by-role.toml — enabledPlugins: false и
