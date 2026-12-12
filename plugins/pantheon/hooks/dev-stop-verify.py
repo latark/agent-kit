@@ -122,11 +122,13 @@ def verify_commands(root, base):
 
 
 # запрет самого pnpm агентам (metis-1494): «pnpm запрещён» — слово запрета рядом с pnpm, без запятой, точки и другого
-# менеджера между ними; «запрещено: pnpm» — pnpm без подкоманды после (запрет одной команды вроде `pnpm install` не в счёт)
-PNPM_BAN = re.compile(r"\bpnpm(?:(?!\b(?:npm|yarn|bun)\b)[^\n.,;]){0,40}?(?:запрещ|не разреш|forbidden|banned|not allowed)"
-                      r"|(?:запрещ|не разреш|forbidden|banned)[^\n.,;]{0,40}?\bpnpm\b"
-                      r"(?!\s+(?:install|i|add|remove|rm|update|up|publish|run|exec|dlx|create|link|dev|build|start|test|store|"
-                      r"prune|fetch)\b)", re.I)
+# менеджера между ними; в обеих ветках pnpm без подкоманды после (metis-1495: «pnpm install без lock запрещён» — запрет
+# одной команды, не менеджера)
+PNPM_SUB = (r"(?!\s+(?:install|i|add|remove|rm|update|up|publish|run|exec|dlx|create|link|dev|build|start|test|store|"
+            r"prune|fetch)\b)")
+PNPM_BAN = re.compile(r"\bpnpm\b" + PNPM_SUB + r"(?:(?!\b(?:npm|yarn|bun)\b)[^\n.,;]){0,40}?"
+                      r"(?:запрещ|не разреш|forbidden|banned|not allowed)"
+                      r"|(?:запрещ|не разреш|forbidden|banned)[^\n.,;]{0,40}?\bpnpm\b" + PNPM_SUB, re.I)
 TESTS_ONLY = re.compile(r"(?:^|[\s:/])(?:test|vitest|jest|mocha|ava|playwright|pytest)(?:\s|$)")
 
 
