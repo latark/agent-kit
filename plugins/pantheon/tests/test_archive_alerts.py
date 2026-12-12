@@ -6,7 +6,10 @@ alerts.md шифрует git-crypt, и каждый коммит кладёт в
 - строки старше 7 дней уходят в archive/alerts-ГГГГ-ММ.md, строки за 7 дней остаются; шапка без даты остаётся;
 - остаток больше 150 КБ — уходят самые старые, пока файл не уложится, порядок строк не меняется;
 - строки моложе суток не уходят и при потоке тревог больше предела;
-Мутанты внутри теста (подмена исходника): срок 30 дней, без предела, без защиты суток, новые первыми — набор краснеет.
+- недельные строки («без вашего слова» — обзор Зевса, «что ушло … откат» с owner/repo#N — шлюз слияния) предел не
+  уносит, только срок 7 дней; «откат» без ссылки на PR — обычная строка;
+Мутанты внутри теста (подмена исходника): срок 30 дней, без предела, без защиты суток, новые первыми, недельные не
+держит, без каждого из двух признаков, откат без ссылки PR — набор краснеет.
 """
 import importlib
 import os
@@ -78,6 +81,25 @@ def cases(P, out):
         all(f"свежая-{k} " in al for k in range(50)) and kept == [ln.rstrip("\n") for ln in body if ln.rstrip("\n") in kept]
         and len(kept) + len([ln for ln in moved.splitlines() if ln]) == len(body), len(kept))
 
+    # недельные строки (вариант Б argus): «без вашего слова» (обзор недели Зевса, roles/hq.tmpl) и «что ушло … откат»
+    # товарного PR (guard merge_gate._alert_ok) 5 дней назад при переполнении предела остаются, обычные того же дня — уходят
+    body = [line(5 * DAY + 7200, "запуск hestia без вашего слова в его окне за 15 мин"),
+            line(5 * DAY + 7100, "что ушло: latark/alexbroker#42 — новая форма заявки, откат — git revert abc123")]
+    body.append(line(5 * DAY + 7000, "откат сессии без ссылки на PR — обычная"))
+    body += [line(5 * DAY + k, f"д5-{k} ", 390) for k in range(100)]
+    body += [line(d * DAY + k, f"д{d}-{k} ", 390) for d in (4, 3, 2) for k in range(100)]
+    body += [line(3600 + k, f"свежая-{k} ", 390) for k in range(50)]
+    al, moved = rotate(P, body)
+    out("недельные: «без вашего слова» и «что ушло … откат» 5 дней назад остались сверх предела",
+        "без вашего слова" in al and "latark/alexbroker#42" in al and "без вашего слова" not in moved
+        and "alexbroker#42" not in moved, moved[:300])
+    out("недельные: обычные строки того же дня при переполнении ушли",
+        "д5-0 " not in al and "д5-0 " in moved and "откат сессии без ссылки" in moved and len(al.encode("utf-8")) <= 150_000, len(al.encode("utf-8")))
+    al, moved = rotate(P, [line(9 * DAY, "старый запуск без вашего слова"),
+                           line(9 * DAY, "что ушло: latark/x#7, откат — revert")])
+    out("недельные: старше 7 дней уходят по сроку", "без вашего слова" not in al and "x#7" not in al
+        and "старый запуск" in moved and "x#7" in moved, al)
+
     # поток: за сутки 200 КБ — больше предела; старше суток уходит, сутки остаются целиком
     body = [line(2 * DAY + k, f"вчера-{k} ", 390) for k in range(20)]
     body += [line(DAY - 600 - k, f"поток-{k} ", 390) for k in range(500)]
@@ -105,6 +127,10 @@ MUTANTS = {
     "без предела": ("archive.py", "ALERTS_MAX_BYTES = 150_000\n", "ALERTS_MAX_BYTES = 10**12\n"),
     "без защиты суток": ("archive.py", " or t - stamps[i].timestamp() < ALERTS_MIN_KEEP:", ":"),
     "новые первыми": ("archive.py", "key=lambda i: (stamps[i], i))", "key=lambda i: (stamps[i], i), reverse=True)"),
+    "недельные не держит": ("archive.py", " and not alert_weekly(lines[i])), key", "), key"),
+    "без «без вашего слова»": ("archive.py", "return ALERT_NO_WORD in low or (", "return (False) or ("),
+    "без строки отката": ("archive.py", " or (\"откат\" in low and bool(ALERT_PR_REF.search(ln)))", ""),
+    "откат без ссылки PR": ("archive.py", "(\"откат\" in low and bool(ALERT_PR_REF.search(ln)))", "(\"откат\" in low)"),
 }
 
 
