@@ -223,6 +223,15 @@ try:
     h, top = repo(origin=False)
     rc, dec, why = post(h, APP, COORD)
     check("роль из git без слитой ветки origin — отказ, как прежде", dec == "block", (rc, dec, why))
+    # metis-1484: mailkeeper — репозиторий без origin, роль mail-reader с tools только для чтения из main проекта
+    reader = "---\nname: mail-reader\ndescription: d\ntools: Read, Grep, Glob\nmodel: inherit\n---\nтело\n"
+    h = fresh()
+    put(h, APP + "/.claude/worktrees/w/.claude/agents/mail-reader.md", reader)
+    rc, dec, why = post(h, APP, COORD)
+    check("роль с tools: Read, Grep, Glob в worktree без origin — без отказа", rc == 0 and dec is None, (rc, dec, why))
+    put(h, APP + "/.claude/worktrees/w/.claude/agents/mail-reader.md", reader.replace("Glob", "Glob, Bash"))
+    rc, dec, why = post(h, APP, COORD)
+    check("та же роль с tools: …, Bash — отказ, ключ tools назван", dec == "block" and "tools" in why, (rc, dec, why))
 
     # --- сбой проверки: журнал сбоев, ход не ломается --------------------------------------------------------------
     h = fresh()
