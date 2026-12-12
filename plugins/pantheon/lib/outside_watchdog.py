@@ -107,6 +107,26 @@ def _watch_due(t=None):
     return out
 
 
+def _skip_event(rid, holder):
+    """Событие watchdog-skip (metis-1504, argus #616) — раз на пару «запись rid / держатель (pid, время старта)»: отметка
+    runs/<ID>.skipped хранит пару, повторный проход с той же парой молчит. Не тревога владельцу."""
+    key = f"{holder}:{O._born(holder)}"
+    fp = O.root("runs", rid + ".skipped")
+    try:
+        with open(fp, encoding="utf-8") as fh:
+            if fh.read() == key:
+                return
+    except OSError:
+        pass
+    O.log_event(id=rid, kind="watchdog-skip",
+                why="проверка заявок: running устарел, но итог уже записан или замок держит новый заход — не трогаю")
+    try:
+        with open(fp, "w", encoding="utf-8") as fh:
+            fh.write(key)
+    except OSError:
+        pass                        # отметку не записать — событие повторится, проход не падает
+
+
 def watchdog(t=None):
     """Сторож заявок test (metis-0723); зовётся до замка, чтобы видеть и живой заход. running дольше WATCH_RUNNING при
     живом заходе: заход (SIGKILL — итога за собой он не запишет) и все его потомки (свои группы — kill_group, в группе
@@ -130,8 +150,7 @@ def watchdog(t=None):
         holder = O._run_holder(lock)
         owns = None if holder is None else O._holder_owns(holder, rid, t)
         if owns is False:           # итог уже есть или замок держит более новый заход — его не трогать (metis-0736)
-            O.log_event(id=rid, kind="watchdog-skip",   # metis-1504: не молча (argus #616); не тревога владельцу
-                        why="проверка заявок: running устарел, но итог уже записан или замок держит новый заход — не трогаю")
+            _skip_event(rid, holder)
             continue
         if owns is None:
             if _mark(rid):

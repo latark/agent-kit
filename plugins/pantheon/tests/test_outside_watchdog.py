@@ -106,6 +106,13 @@ check("Д2: держатель запущен позже записи (замо�
 _ev2 = open(EV).read() if os.path.exists(EV) else ""
 check("metis-1504: owns False — в журнале событий watchdog-skip с id заявки, тревоги владельцу нет",
       '"watchdog-skip"' in _ev2 and R2 in _ev2 and len(ALERTS) == 1, (_ev2[-300:], ALERTS))
+O._run_holder = lambda name="outside-run": h.pid
+try:
+    O.watchdog()                                  # второй проход с той же парой запись/держатель
+finally:
+    O._run_holder = _holder0
+check("metis-1504: второй проход с тем же держателем — событие не повторяется (одно watchdog-skip)",
+      open(EV).read().count('"watchdog-skip"') == 1)
 check("Д2: _holder_owns — держатель новее записи → False", O._holder_owns(h.pid, R2, time.time()) is False)
 O._born = lambda pid: mt - 10
 check("Д2: _holder_owns — держатель старше записи → True", O._holder_owns(h.pid, R2, time.time()) is True)
