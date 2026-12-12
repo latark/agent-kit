@@ -680,11 +680,30 @@ def budget(m, d, cfg):
     return round(min(total, nl["cap_pct"]), 2), False
 
 
+# Падение недельного расхода на столько п. п. и больше относительно st["last_used"] в том же resets_at — сброс лимита,
+# а не шум замера: досрочный сброс недели (resets_at не меняется) иначе держал бы max(used, last_used) на старом
+# уровне, и ночной расход не рос бы, пока used не догонит его (metis-1071). Мелкие колебания (меньше порога) —
+# шум округления и усечённого week-usage: их по-прежнему сглаживает max. 20: колебания замера — единицы п. п.,
+# а сброс при расходе ночи в несколько п. п. роняет недельный used с десятков до единиц.
+RESET_DROP_PP = 20.0
+
+
+def week_reset(st, m):
+    """Неделя сбросилась с прошлого замера: resets_at ушёл вперёд больше чем на час или used упал на RESET_DROP_PP+."""
+    if not st.get("resets_at") or not m.get("resets"):
+        return False
+    if m["resets"] - float(st["resets_at"]) > 3600:
+        return True
+    u, lu = m.get("used"), st.get("last_used")
+    return (u is not None and lu is not None and abs(m["resets"] - float(st["resets_at"])) <= 3600
+            and float(lu) - u >= RESET_DROP_PP)
+
+
 def used_mono(st, m):
-    """Расход недели без скачков назад: в том же окне сброса не меньше st["last_used"]."""
+    """Расход недели без скачков назад: в том же окне сброса не меньше st["last_used"] (кроме сброса, week_reset)."""
     u = m["used"]
     if (u is not None and st.get("last_used") is not None and st.get("resets_at") and m.get("resets")
-            and abs(m["resets"] - float(st["resets_at"])) <= 3600):
+            and abs(m["resets"] - float(st["resets_at"])) <= 3600 and not week_reset(st, m)):
         return max(u, float(st["last_used"]))
     return u
 
@@ -693,7 +712,7 @@ def spent(st, m):
     """Расход ночи в п. п. недели; неделя сбросилась посреди ночи — прошлая до сброса плюс новая."""
     if not m["known"] or st.get("start_pct") is None:
         return float(st.get("spent") or 0.0)
-    if st.get("resets_at") and m["resets"] - float(st["resets_at"]) > 3600:
+    if week_reset(st, m):
         sp = float(st.get("last_used") or st["start_pct"]) - float(st["start_pct"]) + m["used"]
     else:
         sp = used_mono(st, m) - float(st["start_pct"])
@@ -1322,7 +1341,7 @@ def evening_pass(d, m, t, cfg):
     backward = bool(st.get("resets_at") and m["resets"] and m["resets"] < float(st["resets_at"]) - 3600)
     if st["opened_at"] and not st["skipped"] and m["known"] and not backward:
         st["spent"] = spent(st, m)
-        if st.get("resets_at") and m["resets"] - float(st["resets_at"]) > 3600:  # только вперёд (metis-0246)
+        if week_reset(st, m):  # только вперёд (metis-0246); и досрочный сброс в том же окне (metis-1071)
             # неделя сбросилась посреди ночи: база переносится, чтобы следующие проходы считали used − start_pct
             st["start_pct"] = float(st["start_pct"]) - float(st.get("last_used") or st["start_pct"])
         st["last_used"], st["resets_at"] = used_mono(st, m), m["resets"]

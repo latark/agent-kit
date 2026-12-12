@@ -231,6 +231,14 @@ def test_week_monotonic_0243():
     check(N.spent(st, m) == 11.0, f"spent упал на скачке: {N.spent(st, m)}")
     m2 = {"known": True, "used": 2.0, "resets": resets + 7 * 86400}
     check(N.spent(st, m2) == 13.0, f"спент при сбросе недели: {N.spent(st, m2)}")
+    # досрочный сброс в том же resets_at (metis-1071): last_used 99 → used 6 — расход растёт по новому used
+    st3 = {"start_pct": 90.0, "last_used": 99.0, "resets_at": resets, "spent": 9.0}
+    m3 = {"known": True, "used": 6.0, "resets": resets}
+    check(N.spent(st3, m3) == 15.0, f"spent не растёт после досрочного сброса: {N.spent(st3, m3)}")
+    check(N.used_mono(st3, m3) == 6.0, f"used_mono держит старый уровень после сброса: {N.used_mono(st3, m3)}")
+    # падение меньше порога — шум, max его сглаживает
+    m4 = {"known": True, "used": 99.0 - N.RESET_DROP_PP + 1, "resets": resets}
+    check(N.spent(st3, m4) == 9.0 and N.used_mono(st3, m4) == 99.0, f"малое падение принято за сброс: {N.spent(st3, m4)}")
 
 
 def reset_mark(t, role=""):
