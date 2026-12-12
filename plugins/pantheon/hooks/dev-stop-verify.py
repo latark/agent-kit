@@ -22,6 +22,8 @@ task-notification (агент был занят), — и только перво
 итога» в общем счёте (не больше трёх), а не отпуск — итог не известен.
 
 Какая проверка — по версии файлов в точке, от которой ответвилась ветка разработчика (не по его правкам):
+  Прямой прогон раннера тестов `node_modules/.bin/<имя>` этой worktree (vitest, jest, mocha, ava, playwright или имя из
+  строки проверки) тоже прогон — для проектов, где агентам pnpm запрещён (metis-1482); не `--watch`, не `..`, не чужой путь.
   0. строка `ci: <команда>` .pantheon-verify — тесты репозитория идут в CI (GitHub Actions на PR и ночью; metis-1115,
      agent-kit): локально хук ждёт только эту команду (линтер), итога локальных тестов не требует. Прогоном считается
      и `pantheon outside test` — запасной путь, когда Actions не запустились;
@@ -54,6 +56,12 @@ BASH_WRITES = re.compile(r"(?:^|[;&|]\s*)(?:sed\s+-i|perl\s+-[a-z]*i|mv|cp|rm|te
 # --sha — прогон коммита в копии прохода, а не этой worktree (metis-0779): не засчитывается
 OUTSIDE_TEST = re.compile(r"(?:^|[;&|]\s*)\S*pantheon\s+outside\s+test\b(?![^;&|]*--(?:script|sha)\b)"
                           r"(?=[^;&|]*--wait\s+[1-9])")
+# прямой прогон тестов проекта (metis-1482): в проектах, где агентам запрещён pnpm, команда проверки `pnpm test`
+# недоступна, и разработчик гонит `node_modules/.bin/vitest run`. Засчитывается узко: путь `node_modules/.bin/<имя>`
+# (относительный или внутри этой worktree), имя — известный раннер тестов или имя из строки проверки проекта
+DIRECT_BIN = re.compile(r"(?:^|[;&|]\s*)(\S*node_modules/\.bin/([\w.-]+))((?:\s[^;&|]*)?)")
+TEST_RUNNERS = {"vitest", "jest", "mocha", "ava", "playwright"}
+WATCH = re.compile(r"\s(?:--watch|-w|--ui)\b")
 
 
 def git(cwd, *args):
@@ -113,6 +121,34 @@ def verify_commands(root, base):
 
 def norm(cmd):
     return " ".join(str(cmd).split())
+
+
+def runner_names(variants):
+    """Имена раннеров, прямой прогон которых засчитывается: известные раннеры тестов и `node_modules/.bin/<имя>` из
+    строки проверки проекта."""
+    names = set(TEST_RUNNERS)
+    for v in variants:
+        names.update(m.group(1) for m in re.finditer(r"node_modules/\.bin/([\w.-]+)", v))
+    return names
+
+
+def direct_run(cmd, root, names):
+    """Команда — прямой прогон раннера тестов из node_modules/.bin этой worktree (metis-1482). Путь — относительный
+    без `..` или внутри root; режим наблюдения (--watch) не прогон. Хук ничего не запускает, только разбирает текст."""
+    if not root:
+        return False
+    for m in DIRECT_BIN.finditer(cmd):
+        path, name, rest = m.groups()
+        if name not in names or WATCH.search(" " + rest) or ".." in path.split("/"):
+            continue
+        if path.startswith("/") and not os.path.realpath(path).startswith(os.path.realpath(root) + os.sep):
+            continue
+        if name == "vitest" and not re.search(r"\s(?:run|--run)\b", " " + rest):  # без run — режим наблюдения
+            continue
+        if path.startswith(("~", "$")):
+            continue
+        return True
+    return False
 
 
 AFFECTED = re.compile(r"run-tests\.py\b.*--affected\b")
@@ -189,7 +225,7 @@ def scan_record(d, uses, results, order, bg, notes):
                 bg.add(x.get("tool_use_id"))
 
 
-def last_runs(transcript, variants):
+def last_runs(transcript, variants, root=None, direct=True):
     """По транскрипту: (был ли прогон проверки после последней правки, зелёный ли последний такой прогон, идёт ли он
     ещё в фоне). Фоновый прогон (run_in_background или уведённый в фон — backgroundTaskId) — по уведомлению о его
     конце: зелёный — только status completed; уведомления ещё нет — прогон идёт (metis-0905)."""
@@ -206,11 +242,13 @@ def last_runs(transcript, variants):
                 continue
             if isinstance(d, dict):
                 scan_record(d, uses, results, order, bg, notes)
+    names = runner_names(variants) if direct else set()
     last_edit, last_run = -1, None
     for i, uid in enumerate(order):
         name, inp = uses[uid]
         cmd = norm(inp.get("command", "")) if name == "Bash" else ""
-        if name == "Bash" and (any(v in cmd for v in variants) or OUTSIDE_TEST.search(cmd)):
+        if name == "Bash" and (any(v in cmd for v in variants) or OUTSIDE_TEST.search(cmd)
+                                      or direct_run(cmd, root, names)):
             if uid in results:
                 green, pending = run_state(cmd, results[uid], inp.get("run_in_background") or uid in bg,
                                            notes.get(uid))
@@ -256,7 +294,7 @@ def main():
     if not variants:
         return 0
     agent = ev.get("agent_id") or ev.get("session_id") or ""
-    seen = last_runs(ev.get("agent_transcript_path") or ev.get("transcript_path") or "", [norm(v) for v in variants])
+    seen = last_runs(ev.get("agent_transcript_path") or ev.get("transcript_path") or "", [norm(v) for v in variants], root, not ci)
     if seen is None:
         return 0  # транскрипта нет — проверить нечем, не держим
     ran, green, pending = seen

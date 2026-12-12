@@ -1535,6 +1535,25 @@ def main():
     transcript(("Edit", {"file_path": "a.txt"}, False), ("Bash", {"command": "pantheon outside test --wait 590"}, True))
     r = stop("dev-6")
     check("dev-stop: `pantheon outside test` красный или без итога (75) — выход 2", r.returncode == 2 and "красный" in r.stderr)
+    # metis-1482: pnpm агентам запрещён — прямой прогон node_modules/.bin/<раннер> этой worktree считается прогоном
+    edit = ("Edit", {"file_path": "a.txt"}, False)
+    for i, c in enumerate(("node_modules/.bin/vitest run", "cd x && ./node_modules/.bin/vitest run src/a.test.ts",
+                           f"{wt}/node_modules/.bin/vitest run")):
+        transcript(edit, ("Bash", {"command": c}, False))
+        r = stop(f"dev-d{i}")
+        check(f"dev-stop: прямой прогон {c!r} после правки, зелёный — отпускает", r.returncode == 0 and not r.stderr)
+    transcript(edit, ("Bash", {"command": "node_modules/.bin/vitest run"}, True))
+    r = stop("dev-d3")
+    check("dev-stop: прямой прогон vitest красный — выход 2", r.returncode == 2 and "красный" in r.stderr)
+    transcript(("Bash", {"command": "node_modules/.bin/vitest run"}, False), edit)
+    r = stop("dev-d4")
+    check("dev-stop: прямой прогон до последней правки — выход 2", r.returncode == 2 and "не прогнал" in r.stderr)
+    for i, c in enumerate(("node_modules/.bin/vitest", "node_modules/.bin/vitest --watch", "/other/node_modules/.bin/vitest run",
+                           "../wt/node_modules/.bin/vitest run", "node_modules/.bin/prettier --write .",
+                           "~/node_modules/.bin/vitest run", "echo node_modules/.bin/vitest run")):
+        transcript(edit, ("Bash", {"command": c}, False))
+        r = stop(f"dev-e{i}")
+        check(f"dev-stop: {c!r} — не прогон проверки проекта, выход 2", r.returncode == 2 and "не прогнал" in r.stderr)
 
     # metis-0653: строка `dev:` в точке ответвления — узкая проверка исполнителя вместо первой строки
     open(os.path.join(repo, ".pantheon-verify"), "w").write("# проверка\npnpm test\ndev: pnpm test:narrow\n")

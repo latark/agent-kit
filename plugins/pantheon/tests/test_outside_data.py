@@ -104,8 +104,10 @@ with open(_alt, "w") as fh:
 os.symlink(_alt, CONF)
 check("data_conf: .data.toml — ссылка, не читается", O.sub_mod("data").conf("latark/app") == ([], None), O.sub_mod("data").conf("latark/app"))
 os.remove(CONF)
-check("data_conf: заявка роли данных не задаёт (--env EN_DATA_DIR — отказ, как раньше)",
-      "NEXT_PUBLIC_" in (O.env_check({"EN_DATA_DIR": "/tmp/x"}) or ""))
+# metis-1482: --env EN_DATA_DIR — только путь в worktree и только объявленный проектом; путь к данным вне её — отказ
+check("data_conf: заявка роли живых данных не задаёт (--env EN_DATA_DIR без .pantheon-serve-env или наружу — отказ)",
+      ".pantheon-serve-env" in (O.path_env({"EN_DATA_DIR": LIFE}, None, APP)[1] or "")
+      and "вне worktree" in (O.path_env({"EN_DATA_DIR": LIFE}, "EN_DATA_DIR\n", APP)[1] or ""))
 
 con.close()
 print(f"{TOTAL[0] - len(FAILS)} из {TOTAL[0]} прошли")
