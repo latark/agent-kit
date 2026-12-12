@@ -38,7 +38,7 @@ def refuse(name, *env, word=""):
 
 
 def dev_starts(c):
-    return [x for x in c if x["cmd"][-3:] == ["pnpm", "run", "dev"]]
+    return [x for x in c if x["cmd"][-2:] == ["run", "dev"]]
 
 
 # NEXT_PUBLIC_* — как было: файла объявления не нужно
@@ -106,11 +106,11 @@ check("память: итог stopped с причиной «память: N МБ
 _log = res.get("log") or O.root("runs", rid + ".log")
 _text = open(_log).read() if os.path.isfile(_log) else ""
 check("память: строка сторожа с причиной — в журнале сервера и в хвосте итога",
-      "сторож: сервер погашен — память:" in _text and "сторож: сервер погашен" in res.get("tail", ""),
+      "проход серверов: сервер погашен — память:" in _text and "проход серверов: сервер погашен" in res.get("tail", ""),
       (_text[-300:], res.get("tail")))
 rc, out = say(W, "status", rid)
 check("status ID печатает причину гашения по памяти и хвост со строкой сторожа",
-      rc == 0 and "причина: память:" in out and "больше лимита" in out and "сторож: сервер погашен" in out, out)
+      rc == 0 and "причина: память:" in out and "больше лимита" in out and "проход серверов: сервер погашен" in out, out)
 check("память: сервер снят, порт свободен", rid not in O.servers() and not port_open(port))
 kill_all_servers()
 
@@ -120,7 +120,7 @@ serve_pass()
 O.sweep(t=P.now() + 10 ** 7)
 res = O.load_result(q, rid) or {}
 check("срок вышел: stopped без mem_mb, причина в журнале сервера тоже есть",
-      res.get("state") == "stopped" and "mem_mb" not in res and "сторож: сервер погашен" in res.get("tail", ""), res)
+      res.get("state") == "stopped" and "mem_mb" not in res and "проход серверов: сервер погашен" in res.get("tail", ""), res)
 kill_all_servers()
 
 # подмена после заявки: папку заменили ссылкой наружу — проход отказывает, сервер не пущен

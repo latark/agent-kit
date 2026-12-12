@@ -3166,7 +3166,7 @@ def run_serve(rid, d, req, window, qdir):
         notes.append(f"в папке заявки были незакоммиченные правки — сервер на коммите {sha[:12]}, без них")
     if shadow:
         notes.append(f"копия данных владельца для {', '.join(shadow)} не снималась: путь задан --env")
-    notes.append(f"лимит памяти сервера {SERVER_MEM_MB} МБ: дерево процессов больше — сторож гасит сервер, причина — "
+    notes.append(f"лимит памяти сервера {SERVER_MEM_MB} МБ: дерево процессов больше — проход серверов гасит сервер, причина — "
                  f"pantheon outside status {rid}")
     return save_result(qdir, rid, {"state": "serving", **base, "port": port, "url": f"http://127.0.0.1:{port}",
                                    "until": P.stamp(until), "log": log, "keys": sorted(keys), "tail": tail(log),
@@ -3176,10 +3176,10 @@ def run_serve(rid, d, req, window, qdir):
 # --- серверы: сторож ----------------------------------------------------------------------------------------------
 
 def stop_note(rid, why):
-    """Строка «сторож: сервер погашен — <причина>» в журнал сервера runs/<ID>.log (metis-1482 п. 2): хвост журнала в
+    """Строка «проход серверов: сервер погашен — <причина>» в журнал сервера runs/<ID>.log (metis-1482 п. 2): хвост журнала в
     status и в итоге stopped показывает причину рядом с последним выводом сервера, а не молчаливый обрыв."""
     with contextlib.suppress(OSError), open(root("runs", rid + ".log"), "a", encoding="utf-8") as fh:
-        fh.write(f"\n[pantheon outside] сторож: сервер погашен — {why}\n")
+        fh.write(f"\n[pantheon outside] проход серверов: сервер погашен — {why}\n")
 
 
 def sweep(t=None, stops=None):
