@@ -1980,7 +1980,8 @@ check("сторож: после тревоги queued не повод тику",
 check("сторож: повторные проходы (в том числе cmd_run) тревоги не повторяют",
       O.watchdog() == 0 and run_pass() == 0 and len(_alerts) == 1, _alerts)
 O.save_result(qa, WR, {"state": "running", "kind": "test", "sha": "a" * 40})
-_h0 = O._run_holder
+_h0, _b0 = O._run_holder, O._born
+O._born = lambda pid: 0.0   # держатель-заглушка запущен сейчас, запись состарена: «старше записи» (metis-0736)
 h, kid = holder_start()
 O._run_holder = lambda *a: h.pid
 O.watchdog()
@@ -2007,7 +2008,7 @@ O.watchdog()
 O.watchdog()
 check("сторож: замок держит не определить — тревога раз, процесс не тронут, итог тот же",
       len(_alerts) == 3 and alive(h.pid) and O.load_result(qa, WR).get("state") == "running", _alerts)
-O._run_holder = _h0
+O._run_holder, O._born = _h0, _b0
 if MAC:
     check("_run_holder: lsof находит держателя замка", O._run_holder() == h.pid, O._run_holder())
 h.kill()
