@@ -300,14 +300,15 @@ O.save_result(qa, RW, {"state": "running", "kind": "test"})
 O._LANE.name = None
 _t = time.time() - O.WATCH_RUNNING - 60
 os.utime(O.root("runs", RW + ".json"), (_t, _t))
-_h0 = O._run_holder
+_h0, _b0 = O._run_holder, O._born
+O._born = lambda pid: 0.0   # держатель запущен сейчас, запись состарена (metis-0736)
 asked = []
 O._run_holder = lambda name="outside-run": asked.append(name) or h.pid
 try:
     n = O.watchdog()
     h.wait(timeout=10)
 finally:
-    O._run_holder = _h0
+    O._run_holder, O._born = _h0, _b0
     P.alert = _pa
 check("сторож: running дорожки quick дольше срока — держатель замка outside-quick снят, итог failed",
       n == 1 and asked == ["outside-quick"] and h.poll() is not None and state(qa, RW) == "failed", (n, asked, _alerts))
