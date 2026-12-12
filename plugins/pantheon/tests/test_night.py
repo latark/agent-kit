@@ -744,6 +744,28 @@ def test_reset_mid_night_two_passes_0243():
         check(abs(got - want) < 1e-6, f"{x} после сброса: spent {got}, ждали {want}: {e.state_of()}")
 
 
+def test_early_reset_same_resets_at_passes_1071():
+    """metis-1071 (argus Б1): досрочный сброс с тем же resets_at (отметка reset-mark, used упал на 50+ п. п.) посреди
+    ночи: start_pct переносится на первом проходе после сброса, и spent верен на каждом следующем (мутант: перенос
+    только при сдвиге resets_at > 1 ч — на проходе 2 spent = used − старый start_pct, ночь не считается)."""
+    e = Env()
+    open_night(e, hm("23:05"))
+    t0 = hm("23:06")
+    u0 = e.at_line(t0, 0)
+    e.watch(t0)
+    e.snap(hm("23:30"), u0 + 6.0, e.resets)
+    e.watch(hm("23:30"))
+    check(e.state_of()["spent"] == 6.0, f"до сброса: {e.state_of()}")
+    rc, _, err = reset_mark(hm("23:35"))
+    check(rc == 0, f"отметка не записана: {rc} {err!r}")
+    for x, used, want in (("23:45", 6.0, 12.0), ("00:15", 7.0, 13.0), ("00:45", 8.0, 14.0)):
+        e.snap(hm(x), used, e.resets)  # тот же resets_at: сброс виден только по падению used
+        e.watch(hm(x))
+        st = e.state_of()
+        check(abs(st["spent"] - want) < 1e-6 and st["resets_at"] == e.resets,
+              f"{x} после досрочного сброса: spent {st['spent']}, ждали {want}: {st}")
+
+
 def test_early_reset_idle_window_0246():
     """metis-0246: неделю сбросили досрочно (новый resets_at), а простаивающее окно ещё пишет строку со старым
     resets_at позже новой. База недели переносится только вперёд: расход ночи 2, а не скачок (было 60)."""
