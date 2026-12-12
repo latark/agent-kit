@@ -813,12 +813,16 @@ def test_early_reset_small_level_by_mark_1498():
     # без отметки малое падение — по-прежнему шум (порог RESET_DROP_PP): week_reset ложно
     check(not N.week_reset({"resets_at": e.resets, "last_used": 15.0, "opened_at": hm("23:00")},
                            {"resets": e.resets, "used": 2.0, "mark_at": None}), "малое падение без отметки — сброс")
-    # ночь, открытая до metis-1498 (reset_mark_at в состоянии нет): отметка раньше opened_at — не сброс, позже — сброс
+    # ночь, открытая до metis-1498 (reset_mark_at в состоянии нет): отметка раньше opened_at — не сброс, позже — сброс.
+    # Настоящий сброс 15 → 2 (ниже RESET_DROP_PP — ловит только отметка); шум до MARK_DROP_PP после отметки — тот же
+    # сброс и для такой ночи (metis-1501)
     old = {"resets_at": e.resets, "last_used": 15.0, "opened_at": hm("23:00")}
-    check(not N.week_reset(old, {"resets": e.resets, "used": 14.0, "mark_at": hm("22:50")}),
+    check(not N.week_reset(old, {"resets": e.resets, "used": 2.0, "mark_at": hm("22:50")}),
           "отметка до открытия ночи без reset_mark_at сочтена сбросом")
-    check(N.week_reset(old, {"resets": e.resets, "used": 14.0, "mark_at": hm("23:10")}),
+    check(N.week_reset(old, {"resets": e.resets, "used": 2.0, "mark_at": hm("23:10")}),
           "отметка после открытия ночи без reset_mark_at не сочтена сбросом")
+    check(not N.week_reset(old, {"resets": e.resets, "used": 15.0 - N.MARK_DROP_PP, "mark_at": hm("23:10")}),
+          "отметка после открытия ночи без reset_mark_at при падении в шум сочтена сбросом")
 
 
 def test_drop_reset_then_mark_1499():
