@@ -38,15 +38,16 @@ RESULT_TTL = 7 * 86400
 FINAL = ("done", "failed", "declined", "refused", "dropped")
 VERBS = ("install", "upgrade")
 NAME_RE = re.compile(r"(?:homebrew/(?:core|cask)/)?[A-Za-z0-9][A-Za-z0-9@.+_-]{0,79}")
-ID_RE = re.compile(r"br-\d{8}-\d{6}-[0-9a-f]{16}")
+ID_RE = re.compile(r"br-\d{8}-\d{6}-[0-9a-f]{32}")
 
 
 def bind(req):
-    """Хвост номера — sha256 содержимого заявки (всё, кроме id и created; nonce — для разных номеров одной команды).
+    """Хвост номера — sha256 содержимого заявки (всё, кроме id и created; nonce — для разных номеров одной команды); 32 hex = 128 бит — подбор пары заявок с одним хвостом
+    (дни рождения) недостижим.
     «Да» засчитывается по [id] без сверки текста (п. 1.3), а файл заявки лежит в кэше окна роли: правка заявки после
     «да» меняет хеш, номер с ним не сходится — заявка невалидна (находка проверки безопасности PR #622)."""
     body = {k: v for k, v in req.items() if k not in ("id", "created")}
-    return hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:32]
 USAGE = ("pantheon brew request install|upgrade <формула> [--cask] --task ID --why \"зачем\" | status [ID] | cancel ID")
 
 
@@ -236,7 +237,7 @@ def cmd_status(args):
     for d, win in queue_dirs() if not os.environ.get("PANTHEON_TMP") else [(own_dir(), E().who()[0])]:
         with contextlib.suppress(OSError):
             for n in sorted(os.listdir(d)):
-                m = re.fullmatch(r"(br-\d{8}-\d{6}-[0-9a-f]{16})\.(req|result)\.json", n)
+                m = re.fullmatch(r"(br-\d{8}-\d{6}-[0-9a-f]{32})\.(req|result)\.json", n)
                 if not m or (args and m.group(1) != args[0]):
                     continue
                 if m.group(2) == "req":

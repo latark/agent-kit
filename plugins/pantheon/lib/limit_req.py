@@ -30,14 +30,14 @@ def set_core(mod):
     P = mod
 
 
-ID_RE = re.compile(r"limit-\d{8}-\d{4}-[0-9a-f]{16}")
+ID_RE = re.compile(r"limit-\d{8}-\d{4}-[0-9a-f]{32}")
 
 
 def bind(req):
-    """Хвост номера — sha256 содержимого заявки (всё, кроме id и created; nonce — для разных номеров): «да» по [id]
+    """Хвост номера — sha256 содержимого заявки (всё, кроме id и created; nonce — для разных номеров; 32 hex = 128 бит, подбор пары под один хвост недостижим): «да» по [id]
     без сверки текста (п. 1.3) держится за содержимое — правка файла после «да» номер не сохранит (PR #622)."""
     body = {k: v for k, v in req.items() if k not in ("id", "created")}
-    return hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:32]
 TARGET_RE = re.compile(r"[a-z][a-z0-9]{0,30}(?:-[a-z0-9]{1,30}){0,3}")
 REQ_TTL = 24 * 3600
 USAGE = ('pantheon limit request --pct N --until "ГГГГ-ММ-ДД[ ЧЧ:ММ]" --target <направление>[,…] [--runs N] '
