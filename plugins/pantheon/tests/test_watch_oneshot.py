@@ -99,6 +99,47 @@ def test_red_memory_warns_zeus_oneshot_0523():
           f"0523: красная память отложила запись со словом: {e.calls()}")
 
 
+def _zeus_req(e, name, t, word_ago=None):
+    """Заявка окна Зевса STATE/hq-rw/start-req/<name>.req на время t; word_ago — ваша запись в owner-log/zeus.md за
+    столько секунд до t (None — записи нет)."""
+    os.makedirs(e.st("hq-rw", "start-req"), exist_ok=True)
+    with open(e.st("hq-rw", "start-req", name + ".req"), "w") as fh:
+        fh.write(json.dumps({"target": name, "time": time.strftime("%Y-%m-%d %H:%M", time.localtime(t)),
+                             "by": "zeus"}) + "\n")
+    p = e.st("owner-log", "zeus.md")
+    if word_ago is None:
+        if os.path.exists(p):
+            os.unlink(p)
+        return
+    with open(p, "w") as fh:
+        fh.write(f"## {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(t - word_ago))} · окно вопросов\nподними\n\n")
+
+
+def test_owner_word_request_skips_zones_1114():
+    """metis-1114, план трения 13.12 п. 1.1 (решение владельца 13.12: «мимо жёлтой и красной»): заявка Зевса на запуск,
+    за которой плановый проход видит ваше слово в owner-log, поднимает окно и в жёлтой, и в красной зоне днём — без
+    заявки на лимит; без слова — ждёт зоны, как самозапуск; недельный потолок владельца держит и запрос со словом."""
+    for label, pct, cap, word, launched in (("жёлтая, слово", 31.6, "", 30, True),
+                                            ("красная, слово", 60.0, "", 30, True),
+                                            ("жёлтая, без слова", 31.6, "", None, False),
+                                            ("потолок 50, слово", 60.0, '[limits.owner_cap]\npct = 50\n'
+                                                                        'decision = "zeus-limit-budget"\n', 30, False)):
+        e = Env()
+        e.direction("hermes-x")
+        if cap:
+            with open(os.path.join(e.pantheon, "schedule.toml"), "a") as fh:
+                fh.write("\n" + cap)
+        e.week_pct = pct
+        _zeus_req(e, "hermes-x", T0, word)
+        e.run("watch", t=T0 + 30)
+        got = _bgs(e, "hermes-x")
+        check(len(got) == (1 if launched else 0), f"1114 {label}: запусков {len(got)}: {e.calls()}")
+        rec = next(x for x in json.load(open(e.st("oneshot.json")))["items"] if x["target"] == "hermes-x")
+        check(bool(rec.get("owner_word")) == (word is not None), f"1114 {label}: пометка слова: {rec}")
+        if not launched:
+            check(not rec["done_at"] and rec["wait"], f"1114 {label}: запись не ждёт с причиной: {rec}")
+
+
 def test_red_memory_warns_autostart_0523():
     """metis-0523: красный замер (своп 9 ГБ, давление «предупреждение») самозапуск не держит — запуск в первом же
     проходе, сбоя и паузы нет."""
