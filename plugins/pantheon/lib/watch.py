@@ -563,8 +563,12 @@ def pending_tool(a):
 
 
 def blocked_why(a):
-    """Что ждёт сессия, одной строкой: инструмент и цель из журнала, иначе waitingFor из claude agents, если это не
-    общее «permission prompt»; иначе «причина неизвестна»."""
+    """Что ждёт сессия, одной строкой: вопрос окна из needs его state.json (его пишет Claude Code, п. 3 плана 12.12),
+    иначе инструмент и цель из журнала, иначе waitingFor из claude agents, если это не общее «permission prompt»;
+    иначе «причина неизвестна»."""
+    needs = clean_why(P.claude_job_state(a.get("id")).get("needs"))
+    if needs:
+        return needs
     tool = pending_tool(a)
     if tool:
         return tool

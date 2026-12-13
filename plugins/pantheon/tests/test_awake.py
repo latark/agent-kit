@@ -723,6 +723,14 @@ def test_live_work_last_answer_0864():
     a["waitingFor"] = "ответ на вопрос о плане"
     check(P.watch_mod().blocked_why(a) == "ответ на вопрос о плане", f"Д1: blocked_why взял сироту: "
           f"{P.watch_mod().blocked_why(a)}")
+    # needs в state.json задания (пишет Claude Code) важнее журнала и waitingFor: вопрос окна дословно
+    jd = os.path.join(P.HOME, ".claude", "jobs", str(a["id"]))
+    os.makedirs(jd, exist_ok=True)
+    with open(os.path.join(jd, "state.json"), "w") as f:
+        json.dump({"state": "blocked", "needs": "выбрать вариант:\n А или Б"}, f)
+    _transcript(e, a, [_use("t9", "make test")])
+    check(P.watch_mod().blocked_why(a) == "выбрать вариант: А или Б",
+          f"needs не взят: {P.watch_mod().blocked_why(a)}")
 
 
 def test_live_subagent_start_and_limits_0864():
