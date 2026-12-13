@@ -20,7 +20,6 @@ import re
 import secrets
 import stat
 import sys
-from datetime import datetime
 
 P = None  # модуль pantheon — ставит night._limit_req()
 
@@ -30,7 +29,7 @@ def set_core(mod):
     P = mod
 
 
-ID_RE = re.compile(r"limit-\d{8}-\d{4}-[0-9a-f]{32}")
+ID_RE = re.compile(r"limit-[0-9a-f]{32}")   # 38 знаков: answers.QID — до 41
 
 
 def bind(req):
@@ -88,7 +87,7 @@ def valid(req, night):
               and (req.get("runs") is None or (isinstance(req["runs"], int) and not isinstance(req["runs"], bool)
                                                and req["runs"] >= 1))
               and isinstance(req.get("why"), str) and E().why_ok(req["why"])
-              and isinstance(req.get("created"), (int, float)) and req["id"].endswith("-" + bind(req)))
+              and isinstance(req.get("created"), (int, float)) and req["id"] == "limit-" + bind(req))
         if ok:
             night._cap_moment(req["until"])
         return req if ok else None
@@ -181,7 +180,7 @@ def cmd_request(args, night):
     why = " ".join(kv.get("--why", "").split())
     req = {"pct": int(pct) if pct.is_integer() else pct, "until": until, "targets": targets, "runs": runs,
            "why": why, "nonce": secrets.token_hex(8), "created": P.now()}
-    req = {"id": "limit-" + datetime.fromtimestamp(P.now()).strftime("%Y%m%d-%H%M") + "-" + bind(req), **req}
+    req = {"id": "limit-" + bind(req), **req}
     if not why or not targets or not until or valid(req, night) is None:
         return err(f"{prog}: отказ — нужны --pct от 0 до 100, --until датой, --target именами направлений, --why до "
                    f"{E().WHY_MAX} знаков без невидимых; --runs — целое от 1\n{USAGE}")

@@ -435,7 +435,7 @@ def mark(s):
 
 
 # кириллица, которая в строке выглядит как латиница: слово целиком из них читается как латинское («сах», «ЕНС»)
-LOOKALIKE = frozenset("аеорсухіјѕАВЕКМНОРСТХІЈЅ")
+LOOKALIKE = frozenset("аеорксуьхіјѕАВЕКМНОРСТУХІЈЅ")
 
 
 def mark_toml(s):
@@ -443,7 +443,10 @@ def mark_toml(s):
     \\u в вопросе, и «да» на заявку grants.toml дважды не сошлось. Остальное как у mark: знак вне печатного ASCII,
     русского и TYPO — \\uXXXX, слово из двух алфавитов — помечено. Сверх mark (R3 Б1, «е» кириллицей в латинском пути):
     слово только из кириллицы-двойников латиницы — esc целиком."""
-    s = re.sub(r"\w+", lambda m: esc(m[0]) if all(c in LOOKALIKE for c in m[0]) and not m[0].isascii() else m[0], s)
+    def word(m):
+        letters = [c for c in m[0] if c.isalpha()]   # цифры и «_» не спасают слово: «х86», «ехе_рс» (ревью argus #622, Б)
+        return esc(m[0]) if letters and all(c in LOOKALIKE for c in letters) and not m[0].isascii() else m[0]
+    s = re.sub(r"\w+", word, s)
     return mark(s)
 
 

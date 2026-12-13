@@ -38,7 +38,7 @@ RESULT_TTL = 7 * 86400
 FINAL = ("done", "failed", "declined", "refused", "dropped")
 VERBS = ("install", "upgrade")
 NAME_RE = re.compile(r"(?:homebrew/(?:core|cask)/)?[A-Za-z0-9][A-Za-z0-9@.+_-]{0,79}")
-ID_RE = re.compile(r"br-\d{8}-\d{6}-[0-9a-f]{32}")
+ID_RE = re.compile(r"br-[0-9a-f]{32}")   # 35 знаков: answers.QID — до 41
 
 
 def bind(req):
@@ -77,7 +77,7 @@ def valid(req, fname):
         and fname == f"{req['id']}.req.json" and req.get("verb") in VERBS and isinstance(req.get("name"), str) \
         and name_ok(req["name"]) and isinstance(req.get("cask"), bool) and isinstance(req.get("task"), str) \
         and E().TASK_RE.fullmatch(req["task"]) is not None and isinstance(req.get("why"), str) \
-        and E().why_ok(req["why"]) and isinstance(req.get("created"), (int, float)) and req["id"].endswith("-" + bind(req))
+        and E().why_ok(req["why"]) and isinstance(req.get("created"), (int, float)) and req["id"] == "br-" + bind(req)
 
 
 def own_dir():
@@ -208,7 +208,7 @@ def cmd_request(args):
     win, role = E().who()
     req = {"verb": pos[0], "name": pos[1], "cask": cask, "task": kv["--task"], "why": why, "role": role,
            "nonce": secrets.token_hex(8), "created": P.now()}
-    req = {"id": "br-" + datetime.fromtimestamp(P.now()).strftime("%Y%m%d-%H%M%S") + "-" + bind(req), **req}
+    req = {"id": "br-" + bind(req), **req}
     try:
         E().write_atomic(os.path.join(own_dir(), f"{req['id']}.req.json"), req)
     except OSError as e:
@@ -237,7 +237,7 @@ def cmd_status(args):
     for d, win in queue_dirs() if not os.environ.get("PANTHEON_TMP") else [(own_dir(), E().who()[0])]:
         with contextlib.suppress(OSError):
             for n in sorted(os.listdir(d)):
-                m = re.fullmatch(r"(br-\d{8}-\d{6}-[0-9a-f]{32})\.(req|result)\.json", n)
+                m = re.fullmatch(r"(br-[0-9a-f]{32})\.(req|result)\.json", n)
                 if not m or (args and m.group(1) != args[0]):
                     continue
                 if m.group(2) == "req":

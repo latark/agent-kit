@@ -514,7 +514,7 @@ def test_limit_request_hq_rw_1481():
     LR.secrets = type("S", (), {"token_hex": staticmethod(lambda n: "abcd")})
     try:
         body = {"pct": 75, "until": "2030-01-01", "targets": ["dir-alpha"], "runs": None, "why": "запуск", "nonce": "abcd"}
-        rid2 = "limit-" + datetime.fromtimestamp(P.now()).strftime("%Y%m%d-%H%M") + "-" + LR.bind(body)
+        rid2 = "limit-" + LR.bind(body)
         os.symlink(victim, os.path.join(d, rid2 + ".json"))
         rc, q2, out = _request("--pct", "75", "--until", "2030-01-01", "--target", "dir-alpha", "--why", "запуск")
         check(rc == 3 and open(victim, encoding="utf-8").read() == "keep", f"1481: запись по ссылке: {rc} {out!r}")
