@@ -3111,7 +3111,10 @@ def oneshots(agents, registry, doms, t):
         poke = nudge_target(hold)
         # план трения 13.12, п. 1.1 (metis-1114): заявка Зевса с вашим словом, сверенным при приёме, — будите вы, а не
         # программа: зоны недели, пятичасовой лимит и пауза планировщика её не держат, ваш недельный потолок — держит
-        word = it.get("by") == "zeus-request" and it.get("owner_word") is True
+        # слово живёт REQ_FRESH (15 мин) от времени записи, а не весь срок записи (3 ч): заявка, ждавшая «окно занято»
+        # или «одна сессия за проход», к ночи и красной зоне уже не живой запрос (ревью argus PR #621, Д)
+        word = (it.get("by") == "zeus-request" and it.get("owner_word") is True
+                and t - float(it.get("at") or 0) <= P.REQ_FRESH)
         why = wake_block(d, agents, registry, auto=not word, nudge=bool(poke))
         if not why:
             ok, gw = N.gate("autostart", t, [a for a in agents if a not in hold], registry, target=d, owner=word)

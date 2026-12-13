@@ -140,6 +140,35 @@ def test_owner_word_request_skips_zones_1114():
             check(not rec["done_at"] and rec["wait"], f"1114 {label}: запись не ждёт с причиной: {rec}")
 
 
+
+def _word_rec(e, name, at, word=True):
+    """Запись oneshot.json, как её ставит приём заявки Зевса (take_start_requests): by zeus-request, пометка слова."""
+    p = e.st("oneshot.json")
+    data = json.load(open(p)) if os.path.exists(p) else {"items": []}
+    data["items"].append({"id": f"os-{name}-{int(at)}", "target": name, "at": float(at), "expires": float(at) + 3 * 3600,
+                          "text": "продолжай", "by": "zeus-request", "created": time.strftime("%Y-%m-%d %H:%M:%S"),
+                          "done_at": None, "result": None, "wait": None, **({"owner_word": True} if word else {})})
+    json.dump(data, open(p, "w"))
+
+
+def test_owner_word_fresh_and_idle_1114():
+    """Ревью argus PR #621: (1) слово живёт REQ_FRESH (15 мин) от записи, а не весь её срок (3 ч) — запись со словом,
+    прождавшая 20 мин, в красной зоне уже не запускается; (2) простаивающее окно в красной зоне: запись со словом
+    передаёт ему задание (ветка poke/recheck), без слова — нет."""
+    for label, ago, launched in (("свежее слово", 60, True), ("слово 20 мин назад", 20 * 60, False)):
+        e = Env()
+        e.direction("hermes-x")
+        e.week_pct = 60.0
+        _word_rec(e, "hermes-x", T0 + 100 - ago)
+        e.run("watch", t=T0 + 100)
+        check(len(_bgs(e, "hermes-x")) == (1 if launched else 0), f"1114 {label}: запусков: {e.calls()}")
+    for label, word in (("простаивает, слово", True), ("простаивает, без слова", False)):
+        e, _ = idle_env("hx-dir", "d0ee7001-1")
+        e.week_pct = 60.0
+        _word_rec(e, "hx-dir", T0 + 110, word)
+        e.run("watch", t=T0 + 120)
+        check(len(respawns(e)) == (1 if word else 0), f"1114 {label}: передач заданий: {respawns(e)} {e.calls()}")
+
 def test_red_memory_warns_autostart_0523():
     """metis-0523: красный замер (своп 9 ГБ, давление «предупреждение») самозапуск не держит — запуск в первом же
     проходе, сбоя и паузы нет."""
