@@ -451,6 +451,18 @@ def test_limit_request_1459():
     check(ok, f"1459: «да» на вопрос не открыл запуск: {why!r}")
     check(not N.gate("autostart", T, heavy=0, target="dir-beta")[0], "1459: открыто не названному направлению")
     check(N.allow_read(T)[0]["decision"] == q[1:q.index("]")], f"1459: decision не id заявки: {N.allow_read(T)}")
+    # PR #622, проверка безопасности: «да» по [id] без сверки текста держится за содержимое — номер несёт его хеш;
+    # заявка, переписанная после «да» (другой target), невалидна, запуск закрыт
+    rid = q[1:q.index("]")]
+    rp = os.path.join(P.STATE, "hq-rw", "limit-req", rid + ".json")
+    saved = open(rp, encoding="utf-8").read()
+    data = json.loads(saved)
+    data["targets"] = ["dir-beta"]
+    with open(rp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+    check(not N.gate("autostart", T, heavy=0, target="dir-beta")[0], "622: заявка, переписанная после «да», открыла")
+    with open(rp, "w", encoding="utf-8") as fh:
+        fh.write(saved)
     _say(e, q, "Б — Нет")
     check(not N.gate("autostart", T, heavy=0, target="dir-alpha")[0], "1459: последнее «нет» не закрыло")
     env(64.0, 36.0, sec="")
@@ -501,7 +513,8 @@ def test_limit_request_hq_rw_1481():
     LR = N._limit_req()
     LR.secrets = type("S", (), {"token_hex": staticmethod(lambda n: "abcd")})
     try:
-        rid2 = "limit-" + datetime.fromtimestamp(P.now()).strftime("%Y%m%d-%H%M") + "-abcd"
+        body = {"pct": 75, "until": "2030-01-01", "targets": ["dir-alpha"], "runs": None, "why": "запуск", "nonce": "abcd"}
+        rid2 = "limit-" + datetime.fromtimestamp(P.now()).strftime("%Y%m%d-%H%M") + "-" + LR.bind(body)
         os.symlink(victim, os.path.join(d, rid2 + ".json"))
         rc, q2, out = _request("--pct", "75", "--until", "2030-01-01", "--target", "dir-alpha", "--why", "запуск")
         check(rc == 3 and open(victim, encoding="utf-8").read() == "keep", f"1481: запись по ссылке: {rc} {out!r}")

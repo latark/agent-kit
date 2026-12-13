@@ -13,6 +13,7 @@
 --HEAD, --build-from-source и скрипты brew роль задать не может — флагов у команды нет, кроме --cask.
 """
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -37,7 +38,15 @@ RESULT_TTL = 7 * 86400
 FINAL = ("done", "failed", "declined", "refused", "dropped")
 VERBS = ("install", "upgrade")
 NAME_RE = re.compile(r"(?:homebrew/(?:core|cask)/)?[A-Za-z0-9][A-Za-z0-9@.+_-]{0,79}")
-ID_RE = re.compile(r"br-\d{8}-\d{6}-[0-9a-f]{6}")
+ID_RE = re.compile(r"br-\d{8}-\d{6}-[0-9a-f]{16}")
+
+
+def bind(req):
+    """Хвост номера — sha256 содержимого заявки (всё, кроме id и created; nonce — для разных номеров одной команды).
+    «Да» засчитывается по [id] без сверки текста (п. 1.3), а файл заявки лежит в кэше окна роли: правка заявки после
+    «да» меняет хеш, номер с ним не сходится — заявка невалидна (находка проверки безопасности PR #622)."""
+    body = {k: v for k, v in req.items() if k not in ("id", "created")}
+    return hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 USAGE = ("pantheon brew request install|upgrade <формула> [--cask] --task ID --why \"зачем\" | status [ID] | cancel ID")
 
 
@@ -67,7 +76,7 @@ def valid(req, fname):
         and fname == f"{req['id']}.req.json" and req.get("verb") in VERBS and isinstance(req.get("name"), str) \
         and name_ok(req["name"]) and isinstance(req.get("cask"), bool) and isinstance(req.get("task"), str) \
         and E().TASK_RE.fullmatch(req["task"]) is not None and isinstance(req.get("why"), str) \
-        and E().why_ok(req["why"]) and isinstance(req.get("created"), (int, float))
+        and E().why_ok(req["why"]) and isinstance(req.get("created"), (int, float)) and req["id"].endswith("-" + bind(req))
 
 
 def own_dir():
@@ -196,9 +205,9 @@ def cmd_request(args):
     except Refuse as e:
         return err(f"{prog}: отказ — {e}")
     win, role = E().who()
-    req = {"id": "br-" + datetime.fromtimestamp(P.now()).strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3),
-           "verb": pos[0], "name": pos[1], "cask": cask, "task": kv["--task"], "why": why, "role": role,
-           "created": P.now()}
+    req = {"verb": pos[0], "name": pos[1], "cask": cask, "task": kv["--task"], "why": why, "role": role,
+           "nonce": secrets.token_hex(8), "created": P.now()}
+    req = {"id": "br-" + datetime.fromtimestamp(P.now()).strftime("%Y%m%d-%H%M%S") + "-" + bind(req), **req}
     try:
         E().write_atomic(os.path.join(own_dir(), f"{req['id']}.req.json"), req)
     except OSError as e:
@@ -227,7 +236,7 @@ def cmd_status(args):
     for d, win in queue_dirs() if not os.environ.get("PANTHEON_TMP") else [(own_dir(), E().who()[0])]:
         with contextlib.suppress(OSError):
             for n in sorted(os.listdir(d)):
-                m = re.fullmatch(r"(br-\d{8}-\d{6}-[0-9a-f]{6})\.(req|result)\.json", n)
+                m = re.fullmatch(r"(br-\d{8}-\d{6}-[0-9a-f]{16})\.(req|result)\.json", n)
                 if not m or (args and m.group(1) != args[0]):
                     continue
                 if m.group(2) == "req":

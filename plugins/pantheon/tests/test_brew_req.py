@@ -224,6 +224,16 @@ req = reqs()[0]
 answer(f"[{req['id']}] Поставить jq через brew?", "А — Да, выполнить")
 run()
 check("п. 1.3: «да» на пересказ с [id] — исполнено", calls() == [f"{FAKE} install jq"], (calls(), result(req)))
+# PR #622, проверка безопасности: файл заявки в кэше окна роли — подмена команды после «да» не исполняется
+fresh()
+request("install", "jq")
+req = reqs()[0]
+answer(f"[{req['id']}] Поставить jq через brew?", "А — Да, выполнить")
+rp = os.path.join(CACHES, WIN, "brew-req", f"{req['id']}.req.json")
+with open(rp, "w", encoding="utf-8") as fh:
+    json.dump(dict(req, name="wget"), fh)
+run()
+check("622: заявка, переписанная после «да», — не исполнена", calls() == [], (calls(), result(req)))
 fresh()
 request("install", "jq")
 req = reqs()[0]

@@ -13,6 +13,7 @@
 старше суток и разрешение после until не действуют.
 """
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -29,7 +30,14 @@ def set_core(mod):
     P = mod
 
 
-ID_RE = re.compile(r"limit-\d{8}-\d{4}-[0-9a-f]{4}")
+ID_RE = re.compile(r"limit-\d{8}-\d{4}-[0-9a-f]{16}")
+
+
+def bind(req):
+    """Хвост номера — sha256 содержимого заявки (всё, кроме id и created; nonce — для разных номеров): «да» по [id]
+    без сверки текста (п. 1.3) держится за содержимое — правка файла после «да» номер не сохранит (PR #622)."""
+    body = {k: v for k, v in req.items() if k not in ("id", "created")}
+    return hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 TARGET_RE = re.compile(r"[a-z][a-z0-9]{0,30}(?:-[a-z0-9]{1,30}){0,3}")
 REQ_TTL = 24 * 3600
 USAGE = ('pantheon limit request --pct N --until "ГГГГ-ММ-ДД[ ЧЧ:ММ]" --target <направление>[,…] [--runs N] '
@@ -80,7 +88,7 @@ def valid(req, night):
               and (req.get("runs") is None or (isinstance(req["runs"], int) and not isinstance(req["runs"], bool)
                                                and req["runs"] >= 1))
               and isinstance(req.get("why"), str) and E().why_ok(req["why"])
-              and isinstance(req.get("created"), (int, float)))
+              and isinstance(req.get("created"), (int, float)) and req["id"].endswith("-" + bind(req)))
         if ok:
             night._cap_moment(req["until"])
         return req if ok else None
@@ -171,9 +179,9 @@ def cmd_request(args, night):
     until = " ".join(kv.get("--until", "").split())
     targets = [x.strip() for x in kv.get("--target", "").split(",") if x.strip()]
     why = " ".join(kv.get("--why", "").split())
-    req = {"id": "limit-" + datetime.fromtimestamp(P.now()).strftime("%Y%m%d-%H%M") + "-" + secrets.token_hex(2),
-           "pct": int(pct) if pct.is_integer() else pct, "until": until, "targets": targets, "runs": runs,
-           "why": why, "created": P.now()}
+    req = {"pct": int(pct) if pct.is_integer() else pct, "until": until, "targets": targets, "runs": runs,
+           "why": why, "nonce": secrets.token_hex(8), "created": P.now()}
+    req = {"id": "limit-" + datetime.fromtimestamp(P.now()).strftime("%Y%m%d-%H%M") + "-" + bind(req), **req}
     if not why or not targets or not until or valid(req, night) is None:
         return err(f"{prog}: отказ — нужны --pct от 0 до 100, --until датой, --target именами направлений, --why до "
                    f"{E().WHY_MAX} знаков без невидимых; --runs — целое от 1\n{USAGE}")
