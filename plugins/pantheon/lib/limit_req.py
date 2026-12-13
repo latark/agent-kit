@@ -8,7 +8,8 @@
 Зевс подаёт заявку одной командой: она сама даёт номер limit-…, строку вопроса и варианты. Владелец отвечает «да» в
 окне вопросов (или выбором варианта в чате) — разрешение действует сразу, без правки файла: night.allow_read берёт его,
 когда в schedule.toml нет действующей записи [limits.allow]. Согласие — только запись хука в owner-log/zeus.md на этот
-вопрос дословно (P.consent_found, как у brew и owner-edit); текст заявки согласием не считается. Заявка без «да»
+вопрос «[id] …» (P.consent_found, как у brew; текст вопроса не сверяется — п. 1.3 плана трения, 13.12); текст заявки
+согласием не считается. Заявка без «да»
 старше суток и разрешение после until не действуют.
 """
 import contextlib
@@ -118,16 +119,15 @@ def _read(d, n):
 
 
 def said(req):
-    """«yes» — «да» владельца у Зевса на вопрос дословно, не раньше заявки; «no» — другой ответ; None — ответа нет.
-    Журнал не читается — ConsentLogError наружу."""
+    """«yes» — «да» владельца у Зевса на вопрос «[id] …», не раньше заявки; «no» — другой ответ; None — ответа нет.
+    Текст вопроса не сверяется (п. 1.3 плана трения, решение владельца 13.12): заявка после подачи не меняется, [id]
+    её и называет, а пересказ Зевса не должен стоить нового круга. Журнал не читается — ConsentLogError наружу."""
     days = min(30.0, max(0.1, (P.now() - req["created"]) / 86400 + 0.01))
     found = [(t, h, b) for t, h, b in P.consent_found(req["id"], days)[0]
              if h.endswith(" у Зевса") and t >= int(req["created"])]
     if not found:
         return None
-    body = found[-1][2]
-    q = E().one_line(body.split("\nответ:")[0].removeprefix("вопрос:"))
-    return "yes" if P.consent_is_yes(body) and q == E().one_line(question(req)) else "no"
+    return "yes" if P.consent_is_yes(found[-1][2]) else "no"
 
 
 def granted(t, night):

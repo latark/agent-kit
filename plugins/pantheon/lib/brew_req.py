@@ -256,22 +256,15 @@ def cmd_cancel(args):
 
 def consent_decision(req):
     """Последний ответ владельца у Зевса на «[<id>] …» не раньше заявки → (вердикт, заголовок) или None. Вердикт: yes —
-    «да» на вопрос дословно (md или plain для окна вопросов), wrong — «да» на другой текст, no — не «да»."""
+    «да», no — не «да». Текст вопроса не сверяется (п. 1.3 плана трения, решение владельца 13.12): команда берётся из
+    заявки, а не из вопроса, [id] её и называет."""
     days = min(30.0, max(0.1, (P.now() - req["created"]) / 86400 + 0.01))
     found, _, _ = P.consent_found(req["id"], days)
     own = [(t, head, body) for t, head, body in found if head.endswith(" у Зевса") and t >= int(req["created"])]
     if not own:
         return None
     _, head, body = own[-1]
-    if not P.consent_is_yes(body):
-        return "no", head
-    one = E().one_line
-    q = one(body.split("\nответ:")[0].removeprefix("вопрос:"))
-    window = head.removesuffix(" у Зевса").endswith("· " + P.answers_mod().WINDOW_NOTE)
-    if q != one(question(req)) and not (window and P.owner_edit_mod().plain_ok_text(question(req, plain=True))
-                                        and q == one(question(req, plain=True))):
-        return "wrong", head
-    return "yes", head
+    return ("yes" if P.consent_is_yes(body) else "no"), head
 
 
 def execute(req):
@@ -343,11 +336,8 @@ def process(dfd, win, name):
         said = None
     if said and said[0] == "yes":
         return apply(dfd, name, req, said[1])
-    if said and said[0] == "no":
-        return drop(dfd, name, req, "declined", f"владелец ответил не «да» ({said[1]})")
     if said:
-        return drop(dfd, name, req, "refused", "«да» не на дословную строку вопроса из pantheon brew request — "
-                    "новая заявка и вопрос строкой целиком")
+        return drop(dfd, name, req, "declined", f"владелец ответил не «да» ({said[1]})")
     return None
 
 
