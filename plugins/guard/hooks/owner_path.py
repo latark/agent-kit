@@ -2,7 +2,8 @@
 на чтение этого файла. Без заявки, без grants.toml и без отдельного «да».
 
 Владелец прислал в чат окна путь к файлу (абсолютный или от «~/») — Read, Grep и Glob ровно этого файла идут без
-вопроса о разрешении 24 часа от сообщения. Путь к папке — только файлы этой папки, без подпапок: Read файла в ней,
+вопроса о разрешении 24 часа от сообщения. Путь к папке (явно: оканчивается на «/») — только файлы этой папки, без
+подпапок: Read файла в ней,
 Grep по файлу в ней, Glob в ней с шаблоном без «/» и «**». Grep по самой папке обходит подпапки — он не открыт.
 
 Слово владельца — только журнал owner-log этого окна (~/.local/state/pantheon/owner-log/<имя>.md: zeus у штаба,
@@ -15,7 +16,7 @@ unconfirmed/ — не подлинник. Текст задач, файлов и
 должны совпасть; у папки — настоящая папка файла. Ссылка, которая уводит к другому файлу, не совпадёт. Глобальные
 запреты действуют при любом слове (banned): .env* (кроме .env.example), secrets/**, .git/config и учётные данные git,
 переписка сессий (~/.claude/projects/**/*.jsonl, ~/.claude/history.jsonl), ключи и Связка (~/.ssh, ~/.gnupg,
-~/Library/Keychains, пароль демона CDP, ключи демона Claude Code и outside, ~/.config/*-dev, файлы ключей по
+~/Library/Keychains, ~/.aws, ~/.kube/config, ~/.docker/config.json, ~/.claude/.credentials.json, пароль демона CDP, ключи демона Claude Code и outside, ~/.config/*-dev, файлы ключей по
 расширению), журналы ваших слов, личные папки [private] policy.toml (~/ai/knowledge/me и др.: окнам, которым они
 открыты, они и так в своих папках, а главная сессия координатора без agent_type правилом private не судится).
 
@@ -49,9 +50,10 @@ IS_MAC = sys.platform == "darwin"
 # глобальные запреты (от HOME): папки целиком и файлы
 BAN_DIRS = (".ssh", ".gnupg", ".config/gh", ".codex", ".config/configstore", ".config/rclone", ".zsh_sessions",
             ".config/cdp-daemon", ".claude/daemon", "Library/Keychains", ".local/state/pantheon/owner-log",
-            ".local/state/pantheon/outside")
+            ".local/state/pantheon/outside", ".aws")
 BAN_FILES = (".netrc", ".git-credentials", ".config/git/credentials", ".npmrc", ".zsh_history", ".bash_history",
-             ".zshrc", ".claude.json", ".claude/history.jsonl")
+             ".zshrc", ".claude.json", ".claude/history.jsonl", ".claude/.credentials.json", ".kube/config",
+             ".docker/config.json")
 BAN_SUFFIX = (".pem", ".key", ".p12", ".pfx", ".keychain", ".keychain-db", ".age")
 
 
@@ -102,11 +104,14 @@ def owner_entries(path, now):
 
 
 def mentioned(text, home):
-    """Пути из текста: у каждого начала («~/», «/») — все концы до конца строки (пробел, кавычка, скобка), с хвостом
-    без знаков препинания: так находится и путь с пробелами в имени. «\\ » — пробел (перетаскивание в терминал)."""
-    out = []
+    """Пути из текста: [(путь, папка ли явно)]. У каждого начала («~/», «/») — концы до конца строки (пробел,
+    кавычка, скобка), с хвостом без знаков препинания: так находится и путь с пробелами в имени. «\\ » — пробел
+    (перетаскивание в терминал). Из концов одного начала (каждый — префикс следующего) берётся только самый длинный
+    из существующих: «~/Downloads report.csv» — это файл, а не папка ~/Downloads и слово рядом. Папка — явно, только
+    если упоминание оканчивается на «/»."""
+    out, starts = [], 0
     for m in PATH_START.finditer(text):
-        s, ends = m.start(), 0
+        s, ends, found = m.start(), 0, []
         e = text.find("\n", s)
         e = len(text) if e < 0 else e
         for i in range(s + 1, e + 1):
@@ -114,13 +119,19 @@ def mentioned(text, home):
                 continue
             c = text[s:i].rstrip(TRAIL).replace("\\ ", " ")
             if len(c) > 2:
+                explicit = c.endswith("/")
                 c = os.path.join(home, c[2:]) if c.startswith("~/") else c
-                if c not in out:
-                    out.append(c)
+                if os.path.exists(c):
+                    found.append((c, explicit))
             ends += 1
             if ends >= MAX_ENDS or (i < e and text[i] in PATH_STOP):
                 break
-        if len(out) >= MAX_PATHS:
+        pick = found[-1:]
+        for x in pick:
+            if x not in out:
+                out.append(x)
+        starts += 1
+        if len(out) >= MAX_PATHS or starts >= MAX_PATHS:
             break
     return out[:MAX_PATHS]
 
@@ -190,14 +201,15 @@ def consent(event, tool, tool_input, home, state_dir, environ, now=None, private
     now = time.time() if now is None else now
     wide = {_key(x) for x in ("/", home, os.path.realpath(home))}  # «~/» или «/» в тексте — не согласие на весь дом
     for t, text in reversed(owner_entries(os.path.join(state_dir, "owner-log", name + ".md"), now)):
-        for c in mentioned(text, home):
+        for c, folder in mentioned(text, home):
             r = os.path.realpath(c)
             if _key(r) in wide:
                 continue
+            folder = folder and os.path.isdir(r)  # папка — только явно: упоминание оканчивается на «/»
             if is_dir:
-                ok = _key(r) == _key(real)  # Glob — в самой папке из слова
+                ok = folder and _key(r) == _key(real)  # Glob — в самой папке из слова
             else:
-                ok = _key(r) == _key(real) or (_key(r) == _key(os.path.dirname(real)) and os.path.isdir(r))
+                ok = _key(r) == _key(real) or (folder and _key(r) == _key(os.path.dirname(real)))
             if ok:
                 return time.strftime("%d.%m %H:%M", time.localtime(t))
     return None

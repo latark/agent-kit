@@ -60,7 +60,9 @@ try:
                 "Выписка ЕНС.csv", ".ssh/id_rsa", "proj/.env", "proj/plain.txt", "proj/secrets/k.txt",
                 "proj/.git/config", "ai/knowledge/me/x.md", "notes.txt", ".claude/projects/p/s.jsonl",
                 "Downloads/old.csv", "Downloads/chat.csv", "Downloads/future.csv", "Downloads/unconf.csv",
-                "Downloads/zeus.csv", "Downloads/task.csv", "projects/site-b/docs/x.md"):
+                "Downloads/zeus.csv", "Downloads/task.csv", "projects/site-b/docs/x.md", "Downloads/stray.csv",
+                "Downloads/report", "Downloads/report final.csv", ".aws/credentials", ".kube/config",
+                ".docker/config.json", ".claude/.credentials.json"):
         touch(H(rel))
     os.symlink(H(".ssh/id_rsa"), H("Downloads/link.csv"))           # ссылка на запрещённый файл
     os.symlink(H("proj/plain.txt"), H("proj/.env.local"))          # имя .env*, настоящий файл — обычный
@@ -71,7 +73,12 @@ try:
     os.makedirs(os.path.join(log, "unconfirmed"))
     said = (f"посмотри ~/Downloads/vypiska.csv и папку \"~/Docs Box/\", ещё {H('Downloads/link.csv')} ~/proj/.env "
             "~/proj/.env.local ~/proj/secrets/k.txt ~/proj/.git/config ~/ai/knowledge/me/x.md "
-            f"~/.claude/projects/p/s.jsonl ~/Выписка ЕНС.csv, и дом: {home}")
+            f"~/.claude/projects/p/s.jsonl ~/Выписка ЕНС.csv, и дом: {home}/\n"
+            # файла «~/Downloads report.csv» нет: ~/Downloads — конец до пробела, папкой не назван (нет «/»)
+            "отчёт ~/Downloads report.csv\n"
+            # есть и ~/Downloads/report, и ~/Downloads/report final.csv — взят самый длинный
+            "и ~/Downloads/report final.csv\n"
+            "ключи ~/.aws/credentials ~/.kube/config ~/.docker/config.json ~/.claude/.credentials.json")
     touch(os.path.join(log, "metis-pantheon.md"),
           f"## {stamp(NOW + 86400)}\n~/Downloads/future.csv\n\n"            # «из будущего» — не заголовок
           f"## {stamp(NOW - 25 * 3600)}\n~/Downloads/old.csv\n\n"           # старше суток
@@ -116,6 +123,14 @@ try:
          {"PANTHEON_ROLE": "athena-lead", "PANTHEON_SESSION": "metis-pantheon"}),
         ("сессия без роли — нет", False, R("Downloads/vypiska.csv"), {}),
         ("Bash правилом не судится", False, ("Bash", {"command": "cat ~/Downloads/vypiska.csv"}), COORD),
+        ("путь, разрезанный пробелом, — папка до пробела не открыта", False, R("Downloads/stray.csv"), COORD),
+        ("папка без «/» в слове — Glob в ней нет", False, ("Glob", {"pattern": "*.csv", "path": H("Downloads")}), COORD),
+        ("имя с пробелом — длинный путь открыт", True, R("Downloads/report final.csv"), COORD),
+        ("имя с пробелом — короткий префикс (другой файл) нет", False, R("Downloads/report"), COORD),
+        ("~/.aws — нет", False, R(".aws/credentials"), COORD),
+        ("~/.kube/config — нет", False, R(".kube/config"), COORD),
+        ("~/.docker/config.json — нет", False, R(".docker/config.json"), COORD),
+        ("~/.claude/.credentials.json — нет", False, R(".claude/.credentials.json"), COORD),
     ]
 
     def run_cases(mod, quiet=False):
@@ -137,7 +152,15 @@ try:
         ("срок 24 ч снят", "and now - t <= FRESH]", "]"),
         ("пометка записи не судится", "if not note and now", "if now"),
         ("«из будущего» — заголовок", "if t is not None and t <= now + FUTURE:", "if t is not None:"),
-        ("папка — с подпапками", "(_key(r) == _key(os.path.dirname(real)) and os.path.isdir(r))", "_under(real, r)"),
+        ("папка — с подпапками", "(folder and _key(r) == _key(os.path.dirname(real)))", "(folder and _under(real, r))"),
+        ("папка — и без «/» в слове", 'explicit = c.endswith("/")', "explicit = True"),
+        ("Glob — папка и без «/» в слове", "ok = folder and _key(r) == _key(real)", "ok = _key(r) == _key(real)"),
+        ("все концы, а не самый длинный", "pick = found[-1:]", "pick = found"),
+        ("~/.aws не запрещён", 'outside", ".aws")', 'outside")'),
+        ("самый длинный и несуществующий", "if os.path.exists(c):", "if True:"),
+        ("~/.kube/config не запрещён", ', ".kube/config"', ""),
+        ("~/.docker/config.json не запрещён", '".docker/config.json")', '"x-none")'),
+        ("~/.claude/.credentials.json не запрещён", ', ".claude/.credentials.json"', ""),
         (".env* не запрещён", 'x.startswith(".env") and x != ".env.example"', "False"),
         ("secrets/ не запрещён", '"secrets" in parts', "False"),
         (".git/config не запрещён", 'b in ("config", "credentials")', "False"),
