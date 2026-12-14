@@ -415,7 +415,7 @@ def test_session_waits_reaches_you():
           and used == 4, f"день ожидания двух сессий — macOS и один повтор на сессию, бюджет 4: {s!r} used={used}")
     r = e.run("task", "new", "--text", "тест", "--direction", "coord-x", "--title", "Решить вечером", "--status", "waiting",
               "--waiting-on", "human", "--next", "ответ", "--question", "Что выбрать?", "--project", "coord-x",
-              t=day + 11 * 3600 - 120)
+              "--priority", "0", t=day + 11 * 3600 - 120)  # срочный: несрочные — утренней сводкой (план трения 1.5)
     e.run("board", t=day + 11 * 3600 - 60)                       # 22:59 — ещё не тихие часы
     check(r.returncode == 0 and "Вопрос к вам: Решить вечером" in e.sent(),
           f"после дня ожидания решение «Нужен ответ» без macOS: {r.stderr} {e.sent()!r}")

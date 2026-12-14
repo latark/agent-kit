@@ -2977,6 +2977,18 @@ def owner_answers_all(log_path):
     return out
 
 
+# План трения 1.5: вопрос владельцу уходит сразу, а не утренней сводкой, только по признаку срочности — priority 0
+# («срочно») или слияние и оплата в заголовке и вопросе; срок близко политика уведомлений проверяет сама (urgent_hours).
+URGENT_Q_RE = re.compile(r"\bслить|\bслия[нт]|Touch ID|\bоплат|\bплатёж|\bплатеж", re.I)
+
+
+def question_urgent(h):
+    """Вопрос владельцу (waiting_on: human) срочный: priority 0 или слияние и оплата в title и question."""
+    if h.get("priority") == 0:
+        return True
+    return bool(URGENT_Q_RE.search(f"{h.get('title') or ''} {h.get('question') or ''}"))
+
+
 def _question_key(text):
     """Вопрос для сверки файла задачи с журналом — целиком, с точностью до пробелов и переносов (карточка их склеивает);
     «\\» снимается только там, где его ставит _one (перед «- [»). Обрезанная запись журнала (2000 знаков) не
@@ -4154,7 +4166,8 @@ def board_sync(pantheon, board, state_path, log_path, t, alert=None, notify=None
                              "due": due_ts(h.get("due")), "due_text": due_text(h.get("due")),
                              # срок-дата: пинги по сроку — к началу тихих часов дня срока, не ночью
                              "due_day": bool(DATE_RE.fullmatch(str(h.get("due") or ""))),
-                             "title": one_line(h.get("title") or tid)[:120], "recommend": h.get("recommend")})
+                             "title": one_line(h.get("title") or tid)[:120], "recommend": h.get("recommend"),
+                             "urgent": question_urgent(h)})
         long_ids = policy.decisions(decs)
 
     # 6. перерисовать карточки: задачи и заявки направлений
