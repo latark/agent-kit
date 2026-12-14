@@ -486,7 +486,10 @@ check("после сохранения была работа, файл сесс�
 # файл сессия не писала, только вы назвали его путь — старый файл не подсовывается
 saved_prev = open(prev).read()
 transcript("prev", [user("продолжим по %s" % ho, "m1", now - 300), assistant(now - 200, 0, [("Read", {"file_path": "/x"})])])
+ho_t = os.path.getmtime(ho)
+os.utime(ho, (now - 400, now - 400))
 r = run("rewake", cleared)
+os.utime(ho, (ho_t, ho_t))
 check("файл старше работы и сессия его не писала → чистый лист и причина в журнале", r.returncode == 0
       and not r.stderr.strip() and "файл старше неё" in open(os.path.join(state, "logs", "ctx-hooks.log"),
                                                              encoding="utf-8").read()[-600:], r.stderr)
