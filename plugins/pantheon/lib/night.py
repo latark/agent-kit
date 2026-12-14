@@ -310,8 +310,8 @@ def allow_read(t):
         end = _cap_moment(c["until"])[1]
     except (ValueError, TypeError, OverflowError, OSError) as e:
         return None, f"запись [limits.allow] не разобрана: {str(e)[:80]}"
-    if t >= end:
-        return None, f"истекло {P.stamp(end)}"
+    if t >= end:  # план трения 13.12, п. 1.7: истёкшая запись не заслоняет заявку с «да» владельца
+        return _by_request(t, f"истекло {P.stamp(end)}")
     tg = c.get("target")
     if tg is not None and not (isinstance(tg, str) and tg.strip()) and not (
             isinstance(tg, list) and tg and all(isinstance(x, str) and x.strip() for x in tg)):

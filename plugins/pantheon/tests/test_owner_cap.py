@@ -462,6 +462,23 @@ def test_limit_request_1459():
         check(rc != 0 and not q2, f"1459: кривая заявка {bad} принята: {out!r}")
 
 
+def test_expired_allow_falls_to_request():
+    """План трения 13.12, п. 1.7: истёкшая запись [limits.allow] не заслоняет заявку с «да» владельца — проверка идёт
+    к заявке (на этом 13.12 встал запуск Плутоса); без «да» — закрыто, пометка «истекло» остаётся для тревоги."""
+    old = '[limits.allow]\npct = 75\nuntil = "2020-01-01"\ndecision = "limit-old"\ntarget = ["dir-alpha"]\n'
+    e = env(64.0, 36.0, sec=old)
+    rc, q, out = _request("--pct", "75", "--until", "2030-01-01 23:00", "--target", "dir-alpha", "--why", "запуск")
+    check(rc == 0 and q, f"1.7: заявка: {out!r}")
+    al, note = N.allow_read(T)
+    check(al is None and note.startswith("истекло"), f"1.7: без «да» не «истекло»: {(al, note)!r}")
+    check(not N.gate("autostart", T, heavy=0, target="dir-alpha")[0], "1.7: без «да» открыт")
+    _say(e, q, "А — Да, разрешить")
+    al, note = N.allow_read(T)
+    check(al and al["decision"] == q[1:q.index("]")] and note == "", f"1.7: заявка за истёкшей не взята: {(al, note)!r}")
+    ok, why = N.gate("autostart", T, heavy=0, target="dir-alpha")
+    check(ok, f"1.7: «да» по заявке при истёкшей записи не открыл запуск: {why!r}")
+
+
 def test_limit_request_hq_rw_1481():
     """metis-1481: заявка лежит в STATE/hq-rw/limit-req (окно Зевса пишет только туда), читается status и allow_read;
     старая STATE/limit-req читается; ссылка и чужой/жёсткий файл вместо заявки — отказ записи и чтения; «да» нужен."""
