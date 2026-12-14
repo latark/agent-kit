@@ -433,6 +433,24 @@ check("в хвосте нет счётчика (огромный вывод ин
 out = run("stop", {"session_id": "s-hqbig", "transcript_path": nohand, "stop_hook_active": False, "agent_type": "hq"}).stdout
 check("штаб → сверить доску", "доску ~/ai/pantheon/board.md" in out, out)
 
+# 15.12: «всё сохранено» по памяти, а файл старше работы → Stop просит дописать
+said = {"type": "assistant", "isSidechain": False, "timestamp": iso(now - 10),
+        "message": {"role": "assistant", "content": [{"type": "text", "text": "Готово. Пора очистить: всё сохранено в HANDOFF.md → /clear"}]}}
+sv = transcript("saved", [user("сделай шаг", "v1", now - 300),
+                          assistant(now - 290, 1000, [("Edit", {"file_path": ho, "old_string": "a", "new_string": "b"})]),
+                          user("да, и в git", "v2", now - 100), assistant(now - 90, 1000, [("Bash", {"command": "git push"})]),
+                          said])
+os.utime(ho, (now - 280, now - 280))
+out = run("stop", {"session_id": "s-sv", "transcript_path": sv, "stop_hook_active": False}).stdout
+check("«всё сохранено», файл старше работы → просьба дописать файл", "Ты написал владельцу «всё сохранено»" in out
+      and "~/ai/pantheon/handoff/topic/HANDOFF.md" in out, out)
+os.utime(ho, (now - 50, now - 50))
+out = run("stop", {"session_id": "s-sv", "transcript_path": sv, "stop_hook_active": False}).stdout
+check("«всё сохранено», файл свежий → без просьбы", "всё сохранено»" not in out, out)
+os.utime(ho, (now - 280, now - 280))
+out = run("stop", {"session_id": "s-sv", "transcript_path": sv, "stop_hook_active": True}).stdout
+check("«всё сохранено» при stop_hook_active → без повтора", "всё сохранено»" not in out, out)
+
 # --- пробуждение после /clear ------------------------------------------------------
 prev = transcript("prev", [user("сделай шаг", "r1", now - 300),
                            assistant(now - 200, 150000, [("Edit", {"file_path": ho, "old_string": "a", "new_string": "b"})])])
@@ -463,7 +481,16 @@ check("реплики после сохранения с ответом толь
 append(prev, user("а ещё поправь", "r4", now - 30))
 append(prev, assistant(now - 25, 0, [("Read", {"file_path": "/x"})]))
 r = run("rewake", cleared)
-check("после сохранения была работа с инструментами → чистый лист", r.returncode == 0 and not r.stderr.strip(), r.stderr)
+check("после сохранения была работа, файл сессия писала сама → пробуждение с пометкой «файл отстаёт» и репликами",
+      r.returncode == 2 and "Файл отстаёт" in r.stderr and "а ещё поправь" in r.stderr, (r.returncode, r.stderr))
+# файл сессия не писала, только вы назвали его путь — старый файл не подсовывается
+saved_prev = open(prev).read()
+transcript("prev", [user("продолжим по %s" % ho, "m1", now - 300), assistant(now - 200, 0, [("Read", {"file_path": "/x"})])])
+r = run("rewake", cleared)
+check("файл старше работы и сессия его не писала → чистый лист и причина в журнале", r.returncode == 0
+      and not r.stderr.strip() and "файл старше неё" in open(os.path.join(state, "logs", "ctx-hooks.log"),
+                                                             encoding="utf-8").read()[-600:], r.stderr)
+open(prev, "w").write(saved_prev)
 prev = transcript("prev", [user("сделай шаг", "r1", now - 300),
                            assistant(now - 200, 150000, [("Edit", {"file_path": ho, "old_string": "a", "new_string": "b"})])])
 rec_path = os.path.join(state, "ctx", "proc-%d.json" % os.getpid())
