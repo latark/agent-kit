@@ -505,6 +505,7 @@ def _sh_word(cmd, i):
             quote = None if c == "'" else quote
             soft = soft or c in "$`"  # sh -c '…$S…', eval '…' раскроют их сами (metis-1480)
         elif c == "\\":
+            soft = soft or cmd[j + 1:j + 2] in ("$", "`")  # \$S раскроют env -S, watch, алиас git, ssh (argus #600)
             j += 1  # экранированный знак (и \ с переводом строки) слово не рвёт
         elif c in "$`":
             exp = True
