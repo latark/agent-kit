@@ -477,8 +477,117 @@ def runs_tg_read(cmd):
     return bool(PY_CMD.search(text) and (loads_tg_read(text) or TG_SOURCE.search(text)))
 
 
+# metis-1480: Связка и tg-read — в одном сегменте команды (; & | и перевод строки вне кавычек), а не где угодно:
+# иначе ложный блок (git commit про tg-read && проверка ключа другой службы) учит агентов обходить правило. Прежний
+# широкий блок (tg-read где угодно в команде): сегмент Связки с $ или ` — и в одинарных кавычках, их раскроют sh -c,
+# eval, watch, ssh; dump-keychain без флага службы; команда, где хоть один сегмент берёт строку из другого места —
+# xargs/parallel, оболочка, awk, eval/source, интерпретатор (python, perl …), find -exec, путь stdin (TG_WIDE);
+# << где угодно в тексте (heredoc, here-string, в кавычках и комментарии): тела heredoc не разбираем, ложный блок
+# grep '<<' f принят (argus круг 3).
+# Текст сообщений (-m, --why …) в одинарных кавычках или в двойных без $ и ` — не код, его не смотрим.
+TG_TEXT_FLAGS = {"-m", "--message", "--body", "--title", "--why", "--note", "--question", "--option", "--recommend",
+                 "--if-no-answer", "--result"}
+TG_WIDE = re.compile(
+    r"(?<![\w.-])(?:xargs|parallel|sh|bash|zsh|dash|ksh|mksh|fish|awk|gawk|nawk|mawk|eval|source"
+    r"|python[\d.]*|pypy[\d.]*|perl[\d.]*|ruby|node|osascript)(?![\w-])"
+    r"|(?<![\w-])-(?:exec|execdir|ok|okdir)(?![\w-])|/dev/(?:stdin|fd/)"
+)
+TG_DUMP = re.compile(r"\b(?:dump|export)-keychain\b")  # выгрузка всей Связки: флага службы нет
+TG_NEAR_LINES = 3  # файлы: код Связки и tg-read не дальше 3 строк друг от друга
+
+
+def _sh_word(cmd, i):
+    """Слово с позиции i: (конец, текст, $ или ` вне одинарных кавычек, $ или ` в них); None — кавычка не закрыта."""
+    n, j, exp, soft, quote = len(cmd), i, False, False, None
+    while j < n:
+        c = cmd[j]
+        if quote == "'":
+            quote = None if c == "'" else quote
+            soft = soft or c in "$`"  # sh -c '…$S…', eval '…' раскроют их сами (metis-1480)
+        elif c == "\\":
+            soft = soft or cmd[j + 1:j + 2] in ("$", "`")  # \$S раскроют env -S, watch, алиас git, ssh (argus #600)
+            j += 1  # экранированный знак (и \ с переводом строки) слово не рвёт
+        elif c in "$`":
+            exp = True
+        elif quote:
+            quote = None if c == '"' else quote
+        elif c in "'\"":
+            quote = c
+        elif c in " \t\n;|&" and not (c in "&|" and cmd[j - 1:j] in ("<", ">")) \
+                and not (c == "&" and cmd[j + 1:j + 2] == ">"):  # 2>&1, >|, &> — перенаправление, не разделитель
+            break
+        j += 1
+    return None if quote else (min(j, n), cmd[i:j], exp, soft)
+
+
+def _tg_word(cmd, i, words):
+    """Слово или комментарий с позиции i: (конец, текст, есть ли $ или `); текст None — сообщение после -m, --why …"""
+    if cmd[i] == "#":  # комментарий до конца строки — в сегмент, кавычки в нём не разбираем
+        j = cmd.find("\n", i)
+        j = len(cmd) if j < 0 else j
+        return j, cmd[i:j], False
+    word = _sh_word(cmd, i)
+    if word is None or word[0] <= i:  # кавычка не закрыта или слово пустое (разбор не продвинулся) — не разобрать
+        return None
+    j, raw, e, soft = word
+    flag, _, value = raw.partition("=")
+    if not e and raw[:1] in "'\"" and words and words[-1] in TG_TEXT_FLAGS \
+            or not e and flag in TG_TEXT_FLAGS and value[:1] in ("'", '"'):
+        return j, None, False
+    return j, raw, e or soft
+
+
+def _tg_seg(words, exp):
+    """[текст, есть ли $ или `, берёт ли строку из другого места (TG_WIDE)]; комментарии в TG_WIDE не смотрим."""
+    return [" ".join(words), exp, bool(TG_WIDE.search(" ".join(w for w in words if w[:1] != "#")))]
+
+
+def tg_segments(cmd):
+    """Сегменты команды: [[текст, есть ли $ или `, TG_WIDE]]; None — не разобрать (кавычка не закрыта)."""
+    segs, words, exp, i, n = [], [], False, 0, len(cmd)
+    while i < n:
+        c = cmd[i]
+        if c in " \t":
+            i += 1
+            continue
+        if c in ";&|\n" and cmd[i:i + 2] != "&>":  # &>файл — перенаправление
+            if words:
+                segs.append(_tg_seg(words, exp))
+            words, exp, i = [], False, i + 1
+            continue
+        word = _tg_word(cmd, i, words)
+        if word is None:
+            return None
+        i, raw, e = word
+        if raw is None:
+            continue  # текст сообщения, не код
+        words.append(raw)
+        exp = exp or e
+    if words:
+        segs.append(_tg_seg(words, exp))
+    return segs
+
+
+def tg_secret_in_segment(cmd):
+    if "<<" in cmd:  # heredoc, here-string или << в кавычках и комментарии — по сегментам не разбираем, широкий блок
+        return True
+    segs = tg_segments(cmd)
+    if segs is None:
+        return True  # не разобрать — прежний широкий блок
+    wide = any(w for _, _, w in segs)  # sh, awk, python, xargs … где угодно в команде — tg-read где угодно
+    return any(KEYCHAIN_CMD.search(text) and (exp or wide or TG_DUMP.search(text) or TG_SERVICE.search(text))
+               for text, exp, _ in segs)
+
+
+def tg_secret_near(text):
+    lines = text.splitlines()
+    keys = [k for k, line in enumerate(lines) if KEYCHAIN_CODE.search(line)]
+    return any(TG_SERVICE.search(line) and any(abs(k - t) <= TG_NEAR_LINES for k in keys)
+               for t, line in enumerate(lines))
+
+
 def check_tg_secret_bash(cmd):
-    if KEYCHAIN_CMD.search(cmd) and TG_SERVICE.search(cmd):
+    if KEYCHAIN_CMD.search(cmd) and TG_SERVICE.search(cmd) and tg_secret_in_segment(cmd):
         return TG_SECRET_REASON
     if runs_tg_read(cmd):  # python -c, heredoc, runpy, importlib, exec с импортом tg_read — или запись такого кода
         return TG_IMPORT_REASON
@@ -605,7 +714,7 @@ def check_tg_secret_file(tool_input):
     path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
     if not path.endswith(TG_CODE_EXT) or os.path.realpath(path) == os.path.realpath(TG_SCRIPT):
         return None
-    if any(TG_SERVICE.search(p) and KEYCHAIN_CODE.search(p) for p in tg_texts(tool_input)):
+    if any(tg_secret_near(p) for p in tg_texts(tool_input)):  # рядом, ±TG_NEAR_LINES строк (metis-1480)
         return TG_SECRET_REASON
     real = os.path.realpath(path)
     # Тесты tg-read импортируют его по делу; этот файл описывает правило, его правку подтверждает пользователь
