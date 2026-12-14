@@ -163,6 +163,8 @@ def judge(c, real, home, allow, private, guard_check):
         return ""
     if any(owner_path._under(real, a) for a in allow):
         return ""  # уже в папках окна: копия не нужна
+    if any(owner_path._under(os.path.abspath(c), a) for a in allow):
+        return "ссылка из папок окна наружу: её ставит не владелец"  # путь в папке окна, а файл вне неё
     if owner_path.banned(c, home, private) or owner_path.banned(real, home, private):
         return "запрещённый путь (ключи, .env, переписка сессий, личное)"
     if not os.path.isfile(real):
