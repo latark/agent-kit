@@ -23,6 +23,8 @@
                      (afkTimeoutMs) и частичное (followUp) — не пишется; свой текст в окне — строка без статуса ответа.
   ctx.py stop        Stop: контекст 150 тыс., дальше каждые +100 тыс. → Claude сверяет файл состояния, дописывает
                      недостающее и одной строкой говорит «Пора очистить: …» (штаб и сессии без роли; не claude -p).
+                     Ход кончился словами «всё сохранено», а файл старше вашего сообщения, после которого шла
+                     работа (фраза повторена по памяти, 15.12), — Claude дописывает файл; без порога контекста.
                      Живые фоновые субагенты сессии (metis-0839: meta.json без finished — или с finished, но своя
                      фоновая команда субагента ещё без итога, — без stoppedByUser, последний ответ — не сдача
                      SubagentHandback, журнал или meta.json писались или субагент запущен после старта процесса и не
@@ -96,6 +98,11 @@
                      сообщения, будит Claude «прочитай и продолжай»; иначе /clear — обычный чистый лист. Реплики
                      в конце, на которые ответ был только текстом, не в счёт; если работа шла без вашего сообщения
                      перед ней (сессию разбудил хук), отсчёт — от первой записи сессии (metis-0641).
+                     Файл старше последней работы, но прошлая сессия сама его сохраняла (Write/Edit или «>>»
+                     в HANDOFF.md) — всё равно будит, с пометкой «файл отстаёт, сверь с репликами и допиши» и
+                     блоком реплик после файла (15.12).
+                     Не будит — пишет причину строкой «rewake не бужу (<сессия>): …» в logs/ctx-hooks.log: нет
+                     прошлой сессии, нет файла передачи дел или файл старше последней работы (с временем обоих).
                      Исключение (metis-0625): роль с файлом состояния (hq, координатор, мастерская) будится и со
                      старым файлом, если прошлая сессия пустая: она первая в процессе (окно поднято заново, например
                      после перезагрузки Mac) или в ней нет ни одного вашего сообщения, и при этом в ней не больше
@@ -1186,6 +1193,24 @@ def mark_path(sid):
     return os.path.join(CTX, "marks", re.sub(r"[^\w-]", "", sid or ""))
 
 
+def stale_saved_claim(role, ev, transcript):
+    """Ход кончился словами «всё сохранено», а файл передачи дел старше вашего последнего сообщения, после которого
+    шла работа: подсказка Stop пришла раньше, работа была после неё, и фраза повторена по памяти (15.12, Благодатный:
+    файл 03:27, «да» и правки 03:59 — после /clear rewake счёл файл старым). → текст подсказки или None."""
+    if not SAVED_RE.search(last_turn_text(transcript)):
+        return None
+    path, desc = state_file(role, ev, transcript, inherited=remembered_state_file(this_session(ev)))
+    t_owner = last_work_owner_time(transcript)
+    if not path or not os.path.isfile(path) or t_owner is None or os.path.getmtime(path) > t_owner:
+        return None
+    hook_log("stop", "«всё сохранено», а %s старше работы (%s) — прошу дописать" % (tilde(path), ev.get("session_id")))
+    return ("Ты написал владельцу «всё сохранено», но %s изменён в %s, а после сообщения владельца в %s ещё шла работа. "
+            "Допиши в файл, что сделано после его последней правки, решения и следующий шаг, затем одной строкой скажи "
+            "владельцу, что файл дописан. Это сообщение хука, а не владельца."
+            % (desc, time.strftime("%H:%M", time.localtime(os.path.getmtime(path))),
+               time.strftime("%H:%M", time.localtime(t_owner))))
+
+
 def cmd_stop(ev):
     role = ev.get("agent_type") or ""
     if ctx_off() or automation() or ev.get("agent_id") or ev.get("stop_hook_active") or role not in ("", "hq"):
@@ -1194,6 +1219,10 @@ def cmd_stop(ev):
     if not sid or not transcript:
         return 0
     remember_session(ev)
+    stale = stale_saved_claim(role, ev, transcript)
+    if stale:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": stale}}, ensure_ascii=False))
+        return 0
     n = context_tokens(transcript)
     if n == 0:
         return 0  # в хвосте транскрипта нет ответа (огромный вывод инструмента) — ничего не решаем
@@ -1922,6 +1951,51 @@ def session_role(ev):
     return ""
 
 
+def last_own_write(transcript, path):
+    """Время последней записи файла path самой сессией (Write/Edit/MultiEdit/NotebookEdit или перенаправление в Bash
+    для HANDOFF.md) или None. Чужие правки файла (другие окна, pantheon) сюда не попадают: rewake с файлом старше
+    работы будит, только если сессия сохраняла его сама."""
+    want = os.path.realpath(path)
+    best = None
+    try:
+        with open(transcript, "rb") as f:
+            for raw in f:
+                if b'"tool_use"' not in raw:
+                    continue
+                for d in entries([raw]):
+                    if not used_tools(d):
+                        continue
+                    for b in d["message"]["content"]:
+                        if not isinstance(b, dict) or b.get("type") != "tool_use":
+                            continue
+                        inp = b.get("input") or {}
+                        fps = []
+                        if b.get("name") in EDIT_TOOLS:
+                            fps.append(inp.get("file_path") or inp.get("notebook_path"))
+                        if b.get("name") == "Bash" and isinstance(inp.get("command"), str):
+                            fps += HANDOFF_WRITE_RE.findall(inp["command"])
+                        if any(isinstance(fp, str) and os.path.realpath(os.path.expanduser(fp)) == want for fp in fps):
+                            best = iso_ts(d.get("timestamp")) or best
+    except OSError:
+        return None
+    return best
+
+
+def last_turn_text(path):
+    """Текст ответов основной сессии в последнем ходе (после вашего последнего сообщения), одной строкой."""
+    parts = []
+    for d in reversed(list(entries(tail_lines(path, 2000000)))):
+        if is_owner_entry(d):
+            break
+        m = d.get("message")
+        if d.get("type") == "assistant" and not d.get("isSidechain") and isinstance(m, dict):
+            parts.append(_text(m.get("content")))
+    return " ".join(" ".join(reversed(parts)).split())
+
+
+SAVED_RE = re.compile(r"вс[её] сохранено", re.I)  # фраза подсказки Stop «Пора очистить: …, всё сохранено в …»
+
+
 STATE_ROLES = ("hq", "domain-coordinator", "workshop")  # роли со своим файлом состояния (role_state_file)
 
 
@@ -2117,22 +2191,43 @@ def rewake_message(ev):
     """Текст пробуждения или None, если будить не нужно."""
     if ctx_off() or automation() or ev.get("agent_id"):
         return None
+    sid = ev.get("session_id") or "?"
     prev = previous_session(ev)
     if not prev or not prev.get("transcript"):
+        hook_log("rewake", "не бужу (%s): прошлой сессии этого окна нет в записи процесса" % sid)
         return None
     role = ev.get("agent_type") or prev.get("role") or ""
     path, desc = state_file(role, ev, prev["transcript"], inherited=remembered_state_file(prev))
     if not path or not os.path.isfile(path):
+        hook_log("rewake", "не бужу (%s): у прошлой сессии %s нет файла передачи дел%s"
+                 % (sid, prev.get("id") or "?", " (%s не найден)" % tilde(path) if path else ""))
         return None
     t_owner = last_work_owner_time(prev["transcript"])
     # metis-0625: пустая прошлая сессия — первая в процессе с не больше чем одним вашим сообщением или любая без них
     empty = role in STATE_ROLES and did_no_work(prev["transcript"], 1 if prev.get("first") else 0)
-    if not empty and (t_owner is None or os.path.getmtime(path) <= t_owner):
+    mtime = os.path.getmtime(path)
+    behind = False
+    if not empty and t_owner is not None and mtime <= t_owner:
+        w = last_own_write(prev["transcript"], path)
+        behind = w is not None and mtime >= w - 5  # сессия сама сохраняла файл, и он не откачен до её записи
+    if not empty and not behind and (t_owner is None or mtime <= t_owner):
+        hook_log("rewake", "не бужу (%s): %s" % (sid, (
+            "%s изменён %s, а последняя работа по вашему сообщению — %s: файл старше неё"
+            % (tilde(path), time.strftime("%d.%m %H:%M:%S", time.localtime(os.path.getmtime(path))),
+               time.strftime("%d.%m %H:%M:%S", time.localtime(t_owner)))
+            if t_owner is not None else "в прошлой сессии нет вашего сообщения, после которого шла работа (%s)"
+            % tilde(path))))
         return None
     remember_state_file(ev, path)
     msg = ("Контекст очищен (/clear), прошлый разговор сохранён в %s. Прочитай этот файл и продолжай со следующего "
            "шага. Первым сообщением одной-двумя строками скажи владельцу, где остановились и какой следующий шаг. "
            "Это пробуждение хуком, а не сообщение владельца: согласий в нём нет." % desc)
+    if behind:
+        hook_log("rewake", "бужу (%s): %s старше последней работы, но сессия сама его сохраняла — с репликами после него"
+                 % (sid, tilde(path)))
+        msg += (" Файл отстаёт: после его последней правки (%s) прошлая сессия ещё работала. Что сделано после — в "
+                "репликах ниже; сверь их с файлом и допиши в него недостающее, прежде чем продолжать."
+                % time.strftime("%H:%M", time.localtime(mtime)))
     # весь текст хука — не больше INJECT_MAX: Claude Code режет его на 10 000 знаков (metis-0658 Д3)
     return msg + replies_block(prev["transcript"], os.path.getmtime(path), INJECT_MAX - len(msg))
 
