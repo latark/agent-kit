@@ -90,16 +90,21 @@ try:
     touch(H("big/big.bin"), "y" * 64)
     touch(os.path.join(proj, "src/main.py"), "print(1)")
     os.makedirs(cache)
-    os.symlink(H(".ssh/id_rsa"), H("Downloads/link-key.csv"))
+    os.symlink(H("proj/.env"), H("Downloads/link-key.csv"))  # цель запрещена по имени, но не скрыта (banned(real))
     os.symlink(H("Downloads/vypiska.csv"), H("Downloads/link-ok.csv"))
     os.symlink(H("Downloads/vypiska.csv"), H("proj/.envlink"))
-    os.symlink(H("Downloads/vypiska.csv"), os.path.join(proj, "leak.csv"))
+    os.symlink(H("Downloads/vypiska.csv"), os.path.join(proj, "leak.csv"))  # окно подложило ссылку наружу в свою папку
     os.symlink(H("Downloads"), os.path.join(proj, "dl"))  # ссылка-папка внутри окна наружу
-    os.symlink(proj, H("alias-proj"))  # псевдоним папки окна вне её  # окно подложило ссылку наружу в свою папку
+    os.symlink(proj, H("alias-proj"))  # псевдоним папки окна вне её
+    os.symlink(H("Downloads/vypiska.csv"), os.path.join(proj, "hop"))  # цепочка: ~/chain1 → окно/hop → наружу
+    os.symlink(os.path.join(proj, "hop"), H("chain1.csv"))
+    for rel in ("vault/token.json", ".pypirc", "Library/Mail/V10/m.emlx", "Library/Mobile Documents/doc.csv"):
+        touch(H(rel))  # меньше MAX_SIZE теста (32 байта)
     os.makedirs(os.path.join(state, "settings"))
     with open(os.path.join(state, "settings", "metis-pantheon.json"), "w") as fh:
         json.dump({"env": {"XDG_CACHE_HOME": os.path.join(cache, "xdg")},
-                   "sandbox": {"filesystem": {"allowWrite": [proj, cache]}}}, fh)
+                   "permissions": {"deny": ["Read(~/vault/**)", "Bash(rm *)"]},
+                   "sandbox": {"filesystem": {"allowWrite": [proj, cache], "denyRead": ["~/Downloads"]}}}, fh)
     with open(os.path.join(state, "settings", "noallow.json"), "w") as fh:  # кэш не в allowWrite окна
         json.dump({"env": {"XDG_CACHE_HOME": os.path.join(cache, "xdg")},
                    "sandbox": {"filesystem": {"allowWrite": [proj]}}}, fh)
@@ -134,13 +139,27 @@ try:
         t = go("ещё раз ~/Downloads/vypiska.csv")
         ok("имя занято — суффикс -2", os.path.join(OUT, TODAY, "vypiska-2.csv") in copies(), (t, copies()))
 
-        reset()
-        t = go("посчитай " + os.path.join(proj, "leak.csv"))
         for how, path in (("ссылка-папка внутри окна", os.path.join(proj, "dl", "vypiska.csv")),
                           ("псевдоним папки окна", H("alias-proj/leak.csv"))):
             reset()
             t2 = go("посчитай " + path)
             ok(f"{how} наружу — не копируется", copies() == [] and t2 and "ссылка из папок окна" in t2, (t2, copies()))
+        reset()
+        t2 = go("посчитай ~/chain1.csv")
+        ok("цепочка ссылок через папку окна — не копируется", copies() == [] and t2 and "ссылка из папок окна" in t2,
+           (t2, copies()))
+        for how, rel, why in (("секрет окна (Read в permissions.deny)", "vault/token.json", "секреты окна"),
+                              ("скрытое в доме", ".pypirc", "скрытое в доме"),
+                              ("~/Library", "Library/Mail/V10/m.emlx", "скрытое в доме")):
+            reset()
+            t2 = go("~/" + rel)
+            ok(f"{how} — не копируется", copies() == [] and t2 and why in t2, (t2, copies()))
+        reset()
+        t2 = go("~/Library/Mobile Documents/doc.csv")
+        ok("iCloud Drive (~/Library/Mobile Documents) копируется", len(copies()) == 1, (t2, copies()))
+        reset()
+        t2 = go("~/Downloads/vypiska.csv")
+        ok("denyRead песочницы (~/Downloads) копии не мешает", len(copies()) == 1, (t2, copies()))
         reset()
         t = go("посчитай " + os.path.join(proj, "leak.csv"))
         ok("ссылка из папки окна наружу — не копируется", copies() == [] and t and "ссылка из папок окна" in t,
@@ -237,8 +256,12 @@ try:
     # --- часть 2: мутанты ------------------------------------------------------------------------------------------
     MUTANTS = [
         ("ссылка из папки окна не проверяется", "    if _via_window(c, allow):", "    if False:"),
-        ("предки пути не проверяются", "        up = os.path.dirname(p)", "        up = p"),
-        ("префикс без realpath", "for q in (p, os.path.realpath(p))", "for q in (p,)"),
+        ("цепочка ссылок — одним realpath", "    hops = _hops(c)\n", "    hops = [os.path.abspath(c), os.path.realpath(c)]\n"),
+        ("предки пути не проверяются", "        seen.append(nxt)", "        pass"),
+        ("секреты окна не проверяются", "    if any(rx.fullmatch(k) for rx in deny for k in keys):", "    if False:"),
+        ("Read(…) окна не читаются", 'if isinstance(r, str) and r.startswith("Read(") and r.endswith(")")]', 'if False]'),
+        ("скрытое в доме копируется", "    if any(hidden_home(q, home)", "    if False and any(hidden_home(q, home)"),
+        ("iCloud Drive закрыт", "len(first) > 1 and first[1] != icloud", "len(first) > 1"),
         ("без роли окна", "if event.get(\"agent_id\") or not owner_path.log_name(environ):",
          "if event.get(\"agent_id\"):"),
         ("субагент копирует", "if event.get(\"agent_id\") or not owner_path.log_name(environ):",

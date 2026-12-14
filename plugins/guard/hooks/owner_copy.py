@@ -61,7 +61,10 @@ class Skip(Exception):
 
 
 def window_dirs(environ, home, state_dir):
-    """(кэш окна, [папки allowWrite]) из файла окна <STATE>/settings/<PANTHEON_WINDOW>.json; не найти — Skip."""
+    """(кэш окна, [папки allowWrite], [запреты чтения]) из файла окна <STATE>/settings/<PANTHEON_WINDOW>.json; не найти —
+    Skip. Запреты — Read(…) из permissions.deny (секреты окна, metis-1333): их Claude Code держит и после owner-path, копия
+    их тоже не открывает (ревью #625). denyRead песочницы не берётся: он закрывает Bash почти весь дом, включая
+    ~/Downloads, — ради этого копия и нужна; секреты в нём — те же Read(…) плюс скрытое в доме (hidden_home)."""
     win = environ.get("PANTHEON_WINDOW") or ""
     if not WINDOW.fullmatch(win):
         raise Skip("окно без PANTHEON_WINDOW — папки копий нет")
@@ -70,12 +73,66 @@ def window_dirs(environ, home, state_dir):
             data = json.load(fh)
         allow = [os.path.realpath(p) for p in data["sandbox"]["filesystem"]["allowWrite"] if isinstance(p, str)]
         cache = os.path.realpath(os.path.dirname(data["env"]["XDG_CACHE_HOME"]))
+        deny = [r[5:-1] for r in (data.get("permissions") or {}).get("deny") or []
+                if isinstance(r, str) and r.startswith("Read(") and r.endswith(")")]
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise Skip(f"файл окна {win} не прочитан ({type(e).__name__})") from e
     caches = os.path.realpath(os.path.join(home, *CACHES))
     if os.path.dirname(cache) != caches or cache not in allow or not os.path.isdir(cache):
         raise Skip(f"кэш окна {win} не в песочнице окна")
-    return cache, allow
+    return cache, allow, [rx for rx in (_deny_rx(r, home) for r in deny) if rx]
+
+
+def _deny_rx(rule, home):
+    """Правило запрета чтения (Read(…) окна или denyRead) → регулярка по абсолютному пути: «~/» — HOME, «//» — корень,
+    «**» — что угодно, «*» и «?» — в пределах имени; правило закрывает и всё внутри. Относительное — None."""
+    if rule.startswith("~/"):
+        rule = home.rstrip("/") + rule[1:]
+    elif rule.startswith("//"):
+        rule = rule[1:]
+    elif not rule.startswith("/"):
+        return None
+    rule, rx = owner_path._key(rule), ""  # сравнение — по ключу owner_path (регистр и Юникод на macOS)
+    for tok in re.split(r"(\*\*/?|\*|\?)", rule.rstrip("/")):
+        rx += {"**": ".*", "**/": "(?:.*/)?", "*": "[^/]*", "?": "[^/]"}.get(tok, re.escape(tok))
+    return re.compile(rx + "(?:/.*)?", re.S)
+
+
+def hidden_home(p, home):
+    """Скрытое в корне дома (~/.config, ~/.pypirc, ~/.cargo …) и ~/Library, кроме iCloud Drive (Mobile Documents): там
+    ключи и токены программ, которых нет в списках запретов; присланные владельцем документы там не живут."""
+    k, h = owner_path._key(p), owner_path._key(home).rstrip("/")
+    if not k.startswith(h + "/"):
+        return False
+    first = k[len(h) + 1:].split("/")
+    lib = "library" if owner_path.IS_MAC else "Library"  # _key на macOS — casefold
+    icloud = "mobile documents" if owner_path.IS_MAC else "Mobile Documents"
+    # сам ~/Library — предок на пути к iCloud Drive, не файл: закрыто только то, что внутри, кроме iCloud
+    return first[0].startswith(".") or first[0] == lib and len(first) > 1 and first[1] != icloud
+
+
+def _hops(c, limit=40):
+    """Все пути, через которые идёт разрешение c: каждый компонент, каждая ссылка по одному шагу (цель ссылки — тоже).
+    Цепочка длиннее limit → None (не копировать)."""
+    parts, cur, seen, n = os.path.abspath(c).strip("/").split("/"), "/", [], 0
+    while parts:
+        comp = parts.pop(0)
+        if comp in ("", "."):
+            continue
+        if comp == "..":
+            cur = os.path.dirname(cur)
+            continue
+        nxt = os.path.join(cur, comp)
+        seen.append(nxt)
+        if os.path.islink(nxt):
+            n += 1
+            if n > limit:
+                return None
+            t = os.readlink(nxt)
+            parts, cur = os.path.join(cur, t).strip("/").split("/") + parts, "/"
+            continue
+        cur = nxt
+    return seen + [cur]
 
 
 def open_dir(parent_fd, name, create):
@@ -160,17 +217,13 @@ def make_target(dfd, name):
 def _via_window(c, allow):
     """Идёт ли путь через папку окна: любой его префикс (как дан и после realpath) — в allowWrite. Ссылки там
     ставит окно, а не владелец (ревью безопасности #625: псевдоним предка и ссылка-папка внутри окна)."""
-    p = os.path.abspath(c)
-    while True:
-        if any(owner_path._under(q, a) for q in (p, os.path.realpath(p)) for a in allow):
-            return True
-        up = os.path.dirname(p)
-        if up == p:
-            return False
-        p = up
+    hops = _hops(c)
+    if hops is None:
+        return True  # цепочка ссылок слишком длинная — не разбираю, не копирую
+    return any(owner_path._under(q, a) for q in hops for a in allow)
 
 
-def judge(c, real, home, allow, private, guard_check):
+def judge(c, real, home, allow, private, guard_check, deny=()):
     """Почему файл не копировать (строка), «» — не копировать молча, None — копировать."""
     if os.path.isdir(real):
         return ""
@@ -182,6 +235,11 @@ def judge(c, real, home, allow, private, guard_check):
         return "запрещённый путь (ключи, .env, переписка сессий, личное)"
     if not os.path.isfile(real):
         return "не обычный файл"
+    keys = [owner_path._key(q) for q in [os.path.abspath(c), real, *(_hops(c) or ())]]
+    if any(rx.fullmatch(k) for rx in deny for k in keys):
+        return "закрыт окну запретом чтения (секреты окна)"
+    if any(hidden_home(q, home) for q in [os.path.abspath(c), real, *(_hops(c) or ())]):
+        return "скрытое в доме или ~/Library: там ключи программ"
     for p in (c, real):
         why = guard_check(p)
         if why:
@@ -198,7 +256,7 @@ def handle(event, environ, home, state_dir, now=None, private=(), guard_check=No
     now = time.time() if now is None else now
     cands = owner_path.mentioned(event.get("prompt") or "", home)
     try:
-        cache, allow = window_dirs(environ, home, state_dir)
+        cache, allow, deny = window_dirs(environ, home, state_dir)
     except Skip as e:
         files = [c for c, _ in cands if os.path.isfile(c)]
         return "\n".join(f"не скопирован: {c} — {e}" for c in files[:MAX_FILES]) or None
@@ -212,7 +270,7 @@ def handle(event, environ, home, state_dir, now=None, private=(), guard_check=No
     lines, copied, deadline = lines_head, 0, time.monotonic() + BUDGET
     for c, _ in cands:
         real = os.path.realpath(c)
-        why = judge(c, real, home, allow, private, guard_check)
+        why = judge(c, real, home, allow, private, guard_check, deny)
         if why == "":
             continue
         if why is None and copied >= MAX_FILES:
