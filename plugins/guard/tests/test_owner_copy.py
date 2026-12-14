@@ -154,6 +154,18 @@ try:
             reset()
             t2 = go("~/" + rel)
             ok(f"{how} — не копируется", copies() == [] and t2 and why in t2, (t2, copies()))
+        real_dv = m.DATA_VOLUME
+        try:  # том данных macOS: /System/Volumes/Data/Users/… — тот же файл, realpath firmlink не раскрывает; в тесте
+            # «том» — обычная папка с копией дома (не ссылка: её раскрыл бы realpath)
+            m.DATA_VOLUME = os.path.join(os.path.dirname(home), "vol")
+            for rel, why in ((".pypirc", "скрытое в доме"), ("vault/token.json", "секреты окна")):
+                reset()
+                dv = m.DATA_VOLUME + H(rel)
+                touch(dv)
+                t2 = go(dv)
+                ok(f"путь через том данных ({rel}) — не копируется", copies() == [] and t2 and why in t2, (t2, copies()))
+        finally:
+            m.DATA_VOLUME = real_dv
         reset()
         t2 = go("~/Library/Mobile Documents/doc.csv")
         ok("iCloud Drive (~/Library/Mobile Documents) копируется", len(copies()) == 1, (t2, copies()))
@@ -258,7 +270,8 @@ try:
         ("ссылка из папки окна не проверяется", "    if _via_window(c, allow):", "    if False:"),
         ("цепочка ссылок — одним realpath", "    hops = _hops(c)\n", "    hops = [os.path.abspath(c), os.path.realpath(c)]\n"),
         ("предки пути не проверяются", "        seen.append(nxt)", "        pass"),
-        ("секреты окна не проверяются", "    if any(rx.fullmatch(k) for rx in deny for k in keys):", "    if False:"),
+        ("секреты окна не проверяются", "    if any(rx.fullmatch(owner_path._key(q)) for rx in deny for q in names):", "    if False:"),
+        ("том данных macOS не снимается", "    return out + [q[len(DATA_VOLUME):]", "    return out + [q"),
         ("Read(…) окна не читаются", 'if isinstance(r, str) and r.startswith("Read(") and r.endswith(")")]', 'if False]'),
         ("скрытое в доме копируется", "    if any(hidden_home(q, home)", "    if False and any(hidden_home(q, home)"),
         ("iCloud Drive закрыт", "len(first) > 1 and first[1] != icloud", "len(first) > 1"),
@@ -267,14 +280,10 @@ try:
         ("субагент копирует", "if event.get(\"agent_id\") or not owner_path.log_name(environ):",
          "if not owner_path.log_name(environ):"),
         ("не только сообщение владельца", "if not (owner or _owner)(event):", "if False:"),
-        ("запреты не судятся", "if owner_path.banned(c, home, private) or owner_path.banned(real, home, private):",
-         "if False:"),
-        ("запрет только по пути из слова", "owner_path.banned(c, home, private) or owner_path.banned(real, home, private)",
-         "owner_path.banned(c, home, private)"),
-        ("личное не передаётся", "owner_path.banned(c, home, private) or owner_path.banned(real, home, private)",
-         "owner_path.banned(c, home) or owner_path.banned(real, home)"),
-        ("запрет только по realpath", "owner_path.banned(c, home, private) or owner_path.banned(real, home, private)",
-         "owner_path.banned(real, home, private)"),
+        ("запреты не судятся", "    if any(owner_path.banned(q, home, private) for q in names):", "    if False:"),
+        ("запрет только по пути из слова", "    names = _paths(c, real)\n", "    names = [c]\n"),
+        ("личное не передаётся", "owner_path.banned(q, home, private) for q in names", "owner_path.banned(q, home) for q in names"),
+        ("запрет только по realpath", "    names = _paths(c, real)\n", "    names = [real]\n"),
         ("guard не спрашивается", "        why = guard_check(p)\n", "        why = None\n"),
         ("предел 5 снят", "if why is None and copied >= MAX_FILES:", "if False:"),
         ("предел размера снят", "if st.st_size > MAX_SIZE:", "if False:"),

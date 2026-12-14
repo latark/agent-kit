@@ -214,6 +214,17 @@ def make_target(dfd, name):
     raise Skip("нет свободного имени")
 
 
+DATA_VOLUME = "/System/Volumes/Data"
+
+
+def _paths(c, real):
+    """Все имена файла для запретов: как дан, realpath, каждый шаг ссылок — и каждое без префикса тома данных macOS
+    (/System/Volumes/Data/Users/… — тот же файл, что /Users/…, а realpath firmlink не раскрывает; ревью #625)."""
+    out = [os.path.abspath(c), real, *(_hops(c) or ())]
+    pre = owner_path._key(DATA_VOLUME) + "/"
+    return out + [q[len(DATA_VOLUME):] for q in out if owner_path._key(q).startswith(pre)]
+
+
 def _via_window(c, allow):
     """Идёт ли путь через папку окна: любой его префикс (как дан и после realpath) — в allowWrite. Ссылки там
     ставит окно, а не владелец (ревью безопасности #625: псевдоним предка и ссылка-папка внутри окна)."""
@@ -231,16 +242,16 @@ def judge(c, real, home, allow, private, guard_check, deny=()):
         return ""  # уже в папках окна: копия не нужна
     if _via_window(c, allow):
         return "ссылка из папок окна наружу: её ставит не владелец"  # путь идёт через папку окна, а файл вне неё
-    if owner_path.banned(c, home, private) or owner_path.banned(real, home, private):
+    names = _paths(c, real)
+    if any(owner_path.banned(q, home, private) for q in names):
         return "запрещённый путь (ключи, .env, переписка сессий, личное)"
     if not os.path.isfile(real):
         return "не обычный файл"
-    keys = [owner_path._key(q) for q in [os.path.abspath(c), real, *(_hops(c) or ())]]
-    if any(rx.fullmatch(k) for rx in deny for k in keys):
+    if any(rx.fullmatch(owner_path._key(q)) for rx in deny for q in names):
         return "закрыт окну запретом чтения (секреты окна)"
-    if any(hidden_home(q, home) for q in [os.path.abspath(c), real, *(_hops(c) or ())]):
+    if any(hidden_home(q, home) for q in names):
         return "скрытое в доме или ~/Library: там ключи программ"
-    for p in (c, real):
+    for p in dict.fromkeys(names):
         why = guard_check(p)
         if why:
             return "guard не открывает его чтение: " + str(why).split(" — ")[0][:160]
