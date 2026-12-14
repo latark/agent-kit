@@ -12,7 +12,8 @@
 - Журнал notify-log.jsonl: исход только «answer», «expired», «closed»; «answer» — только по журналу владельца.
 - Вопросы ролей — пачкой раз в день (план трения 1.5, решение владельца 13.12): несрочный вопрос не пингует, а идёт
   в утренний дайджест («Новые вопросы: N — …») и раздел сводки. Срочный — сразу: срок ближе urgent_hours или признак
-  urgent (priority 0, слияние, деньги — tasks.question_urgent). batch_questions = false — прежние пинги по вопросам.
+  urgent (priority 0, слияние, Touch ID, оплата — tasks.question_urgent); в тихие часы и он ждёт утра.
+  batch_questions = false — прежние пинги по вопросам.
 - Тревоги — владельцу только с его действием (план трения 1.6): alert_route делит строку alerts.md на «владельцу» и
   «журнал». Вид из JOURNAL_KINDS пишется в alerts.md с пометкой JOURNAL_MARK, без уведомления, и в сводку Зевса идёт
   числом. Вид — только вся строка от начала (re.match). Слово защиты (GUARD_RE: guard, утечка, журнал ваших слов,
@@ -157,7 +158,7 @@ JOURNAL_KINDS = (
     ("старые пути", r"старые пути перенесённых папок в \d+ файлах: .* — pantheon check --moved, замена — pantheon "
                     r"migrate-paths$"),
     ("задача застряла", r"задача застряла: .* \([a-z]+-\d+\) — в работе без движения с \d{4}-\d\d-\d\d$"),
-    ("виновники памяти", r"виновники памяти \([^()]*(\(\d+ ядер\)[^()]*)?\), процессы старше \d+ ч — процесс → чей → "),
+    ("виновники памяти", r"(?=.*своё живое: 0\. )виновники памяти \([^()]*(\(\d+ ядер\)[^()]*)?\), процессы старше \d+ ч — процесс → чей → "),
     ("копия для Obsidian разрослась", _P + r"/inbox-view: \d+ файлов \(было \d+, предел \d+\) — копия для Obsidian "),
 )
 _JOURNAL_RE = [(name, re.compile(rx)) for name, rx in JOURNAL_KINDS]
@@ -449,7 +450,12 @@ class Policy:
                     ping.append((tid, True))
                     self._phone(("urgent", tid))
                 continue
-            if d.get("urgent"):  # признак срочности (tasks.question_urgent): сразу, мимо бюджета, один пинг на вопрос
+            if d.get("urgent"):  # признак срочности (tasks.question_urgent): мимо бюджета, один пинг на вопрос
+                if self.quiet:  # тихие часы, как на main: ночью в очередь, пинг — когда тишина кончится (ревью #624)
+                    if not c.get("queued"):
+                        self._enqueue("decision", tid, self._decision_text(d, False))
+                        c["queued"] = True
+                    continue
                 if not c.get("urgent"):
                     c["urgent"], c["level"] = True, "urgent"
                     ping.append((tid, True))

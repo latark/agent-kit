@@ -76,6 +76,8 @@ def load(lib, fname, name):
 OBS = "~/ai/pantheon/inbox-view: 3 файлов (было 1, предел 2) — копия для Obsidian переносит лишнее"
 ROUTES = [  # (строка, critical, куда должна уйти[, источник who])
     ("задача view упала (код 1, подряд 1): x — журнал ~/l", False, "journal"),
+    ("виновники памяти (своп 5 ГБ), процессы старше 6 ч — процесс → чей → память → возраст: node 1 → athena → 2 ГБ → 7 ч. Брошено: 1, своё живое: 0. Брошенное гасит плановый проход", False, "journal"),
+    ("виновники памяти (своп 5 ГБ), процессы старше 6 ч — процесс → чей → память → возраст: node 1 → athena → 2 ГБ → 7 ч. Брошено: 0, своё живое: 1. Брошенное гасит плановый проход", False, "owner"),  # живое — решать Зевсу и вам
     ("задача view упала (код 1, подряд 1): — журнал ~/l", False, "journal"),  # пустой хвост вывода
     ("задача view упала (код 1, подряд 5): x — журнал ~/l", False, "owner"),
     ("задача release-tick упала (код 1, подряд 1): x", False, "owner"),
@@ -128,6 +130,14 @@ def alert_cases(P, out):
     ln = [x for x in alerts(P.PANTHEON) if "test_x.py" in x]
     out("чужая пометка «журнал: » на строке владельца снимается", r == "owner" and len(ln) == 1
         and "журнал:" not in ln[0], (r, ln))
+    r = P.alert("журнал: журнал: tests красные на main: test_y.py", "nightly")
+    ln = [x for x in alerts(P.PANTHEON) if "test_y.py" in x]
+    out("двойная чужая пометка снимается целиком", r == "owner" and len(ln) == 1 and "журнал:" not in ln[0], (r, ln))
+    r = P.alert("tests красные на main: test_z.py", "nightly · журнал:")
+    ln = [x for x in alerts(P.PANTHEON) if "test_z.py" in x]
+    C0 = load(os.environ.get("ALERT_ROUTE_HOOKS") or os.path.join(PLUGIN, "hooks"), "ctx.py", "ctx_who")
+    out("пометка через источник (who с «·») не подделывается", r == "owner" and len(ln) == 1
+        and not C0.JOURNAL_LINE.search(ln[0]), (r, ln))
     r = P.alert("окно athena ждёт вас: разрешение", "watch")
     ln = [x for x in alerts(P.PANTHEON) if "athena" in x]
     out("вид владельца: строка без пометки", r == "owner" and len(ln) == 1 and "журнал:" not in ln[0], (r, ln))
@@ -207,6 +217,12 @@ def batch_cases(lib, out):
     sent.clear()
     tick(at(21, 14), 3600, [q, u])
     out("срочный: повтора нет, несрочный по-прежнему молчит", not sent, sent)
+    sent.clear()
+    u4 = {"id": "metis-0004", "sig": "s4", "since": at(22, 2), "title": "Слить PR #4", "urgent": True}
+    tick(at(22, 2, 1), 3600, [q, u, u4])
+    out("срочный в тихие часы: ночью пинга нет (как на main)", not any(x[0] == "metis-0004" for x in sent), sent)
+    tick(at(22, 9), 0, [q, u, u4])
+    out("срочный ночной: утром владелец о нём узнаёт", any("Слить PR #4" in x[1] for x in sent), sent)
     # batch_questions = false — прежнее поведение: пинг при «нет»
     os.remove(st)
     cfg = N.settings({"batch_questions": False})
@@ -261,7 +277,11 @@ def run(lib, tag):
 
 MUTANTS = {
     "без пометки журнала": ("lib/pantheon.py", "text = N.JOURNAL_MARK + text", "pass"),
-    "чужая пометка не снимается": ("lib/pantheon.py", "text = text[len(N.JOURNAL_MARK):]", "pass"),
+    "чужая пометка не снимается": ("lib/pantheon.py", "text = text[len(N.JOURNAL_MARK):].lstrip()", "break"),
+    "срочный будит ночью": ("lib/notify.py", "                if self.quiet:  # тихие часы, как на main", "                if False:"),
+    "виновники с живым — в журнал": ("lib/notify.py", "(?=.*своё живое: 0\\. )", ""),
+    "источник с «·» не чистится": ("lib/pantheon.py", 'who = who.replace("·", "-")', "pass"),
+    "пометка снимается один раз": ("lib/pantheon.py", "while N.journal_line(text):", "if N.journal_line(text):"),
     "защита только по источнику, не по тексту": ("lib/notify.py", "if GUARD_RE.search(flat) or GUARD_RE.search(",
                                                  "if GUARD_RE.search("),
     "защита только по тексту, не по источнику": ("lib/notify.py", 'or GUARD_RE.search(" ".join(str(who or "").split()))',

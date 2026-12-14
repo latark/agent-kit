@@ -827,11 +827,12 @@ def alert(text, who="pantheon", critical=False):
     """Строка в ~/ai/pantheon/alerts.md: время · кто · что. Файл только дописывается. Вид без действия владельца
     (notify.alert_route, план трения 1.6) — с пометкой «журнал: », без уведомления. → "owner" | "journal"."""
     text, who = " ".join(str(text).split()), " ".join(str(who).split()) or "pantheon"
+    who = who.replace("·", "-")  # «·» делит поля строки: источник не подделает пометку журнала (ревью #624)
     route = "owner"
     with contextlib.suppress(Exception):  # разбор не удался — строка владельцу, как раньше: важное не теряется
         N = notify_mod()
-        if N.journal_line(text):  # пометку ставит только маршрут: чужая «журнал: » не глушит строку (ревью безопасности)
-            text = text[len(N.JOURNAL_MARK):]
+        while N.journal_line(text):  # пометку ставит только маршрут: чужие «журнал: » (и повторы) снимаются
+            text = text[len(N.JOURNAL_MARK):].lstrip()
         route = N.alert_route(text, critical, who)[0]
         if route == "journal":
             text = N.JOURNAL_MARK + text
