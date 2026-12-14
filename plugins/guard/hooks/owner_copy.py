@@ -38,7 +38,10 @@ import stat
 import sys
 import time
 
-import owner_path
+# тесты зовут хук с -I (папки скрипта нет в sys.path), как guard_rules — путь явно
+if "__file__" in globals():  # тест мутантов исполняет исходник без __file__ и путь ставит сам
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import owner_path  # noqa: E402
 
 MAX_SIZE = 100 * 1024 * 1024   # байт на файл
 MAX_FILES = 5                  # копий на сообщение
