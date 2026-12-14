@@ -255,7 +255,8 @@ put(O.raw_dir(), _wrid + ".log", f"url={URL_APP}\n")
 put(O.raw_dir(), "20261109-020202-cccccc.log", f"url={URL_APP}\n")   # чужой прогон: сторож его не трогает
 _holder = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
 TEST_PROCS.append(_holder)
-_saved = (O._watch_due, O._run_holder, O.P.locked, O.P.alert)
+_saved = (O._watch_due, O._run_holder, O.P.locked, O.P.alert, O._holder_owns)
+O._holder_owns = lambda *a: True   # записи runs/ у _wrid нет: сверку держателя проверяет test_outside_watchdog.py
 O._watch_due = lambda t=None: [("running", None, _wrid)]
 _asked = []
 O._run_holder = lambda name="outside-run": _asked.append(name) or _holder.pid
@@ -264,7 +265,7 @@ O.P.alert = lambda *a, **kw: None
 try:
     _n = O.watchdog()
 finally:
-    O._watch_due, O._run_holder, O.P.locked, O.P.alert = _saved
+    O._watch_due, O._run_holder, O.P.locked, O.P.alert, O._holder_owns = _saved
     _holder.wait(timeout=10)
 check("сторож: спросили замок outside-run", _asked == ["outside-run"], _asked)
 check("сторож: заход убит, его сырой журнал удалён, чужой — цел", _n == 1

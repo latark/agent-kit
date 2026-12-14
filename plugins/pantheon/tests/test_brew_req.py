@@ -179,7 +179,8 @@ request("install", "jq")
 req = reqs()[0]
 answer(f"[{req['id']}] Выполнить brew install wget (задача metis-1054)?", "А — Да, выполнить")
 run()
-check("«да» на другой текст — не исполнено, refused", calls() == [] and result(req).get("state") == "refused", result(req))
+check("п. 1.3: «да» по [id] на другой текст — исполнена команда заявки, а не вопроса",
+      calls() == [f"{FAKE} install jq"], (calls(), result(req)))
 fresh()
 request("install", "jq")
 req = reqs()[0]
@@ -209,14 +210,37 @@ answer(B.question(req), "А — Да, выполнить", head="ответ в �
 run()
 check("«да» в чате (md) — cask upgrade", calls() == [f"{FAKE} upgrade --cask iterm2"], (calls(), result(req)))
 
-# plain-вариант с Markdown в пояснении (окно рисует иначе, чем видит владелец) — не исполняется (проверка
-# безопасности PR #574, как plain_ok у owner-edit)
+# п. 1.3 плана трения (решение владельца 13.12): «да» засчитывается по [id], текст вопроса не сверяется — команда
+# берётся из заявки. Пересказ Зевса и plain-вариант с Markdown исполняются; «нет» на пересказ — нет
 fresh()
 request("install", "jq", why="см. [ссылку](http://x) **жирно**")
 req = reqs()[0]
 answer(B.question(req, plain=True), "А — Да, выполнить")
 run()
-check("plain с Markdown в окне вопросов — не исполняется", calls() == [], (calls(), result(req)))
+check("п. 1.3: plain с Markdown — исполнено по [id]", calls() == [f"{FAKE} install jq"], (calls(), result(req)))
+fresh()
+request("install", "jq")
+req = reqs()[0]
+answer(f"[{req['id']}] Поставить jq через brew?", "А — Да, выполнить")
+run()
+check("п. 1.3: «да» на пересказ с [id] — исполнено", calls() == [f"{FAKE} install jq"], (calls(), result(req)))
+# PR #622, проверка безопасности: файл заявки в кэше окна роли — подмена команды после «да» не исполняется
+fresh()
+request("install", "jq")
+req = reqs()[0]
+answer(f"[{req['id']}] Поставить jq через brew?", "А — Да, выполнить")
+rp = os.path.join(CACHES, WIN, "brew-req", f"{req['id']}.req.json")
+with open(rp, "w", encoding="utf-8") as fh:
+    json.dump(dict(req, name="wget"), fh)
+run()
+check("622: заявка, переписанная после «да», — не исполнена", calls() == [], (calls(), result(req)))
+fresh()
+request("install", "jq")
+req = reqs()[0]
+answer(f"[{req['id']}] Поставить jq через brew?", "Б — Нет")
+run()
+check("п. 1.3: «нет» на пересказ — отклонено", calls() == [] and result(req).get("state") == "declined",
+      (calls(), result(req)))
 
 # --- [повтор] и сбой -----------------------------------------------------------------------------------------------
 fresh()

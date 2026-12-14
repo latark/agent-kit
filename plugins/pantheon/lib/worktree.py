@@ -51,7 +51,7 @@ import stat
 import subprocess
 import sys
 
-__all__ = ["WT_NAME", "worktree_cmd", "wt_repo", "wt_own", "wt_verify_copy", "WtRefuse"]
+__all__ = ["WT_NAME", "worktree_cmd", "wt_repo", "wt_own", "wt_roots", "wt_verify_copy", "WtRefuse"]
 
 WT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*")
 WT_MAX = 120
@@ -210,6 +210,44 @@ def _listed(repo):
         elif ln == "detached" and cur:
             out[cur] = True
     return out
+
+
+def _main_dir(d):
+    """d — основная копия: .git — настоящая папка (не ссылка) без commondir."""
+    g = os.path.join(d, ".git")
+    return os.path.isdir(g) and not os.path.islink(g) and not os.path.lexists(os.path.join(g, "commondir"))
+
+
+def wt_roots(folders):
+    """Основные копии репозиториев папок направлений — где искать копии .claude/worktrees (metis-1468). Папка — сама
+    основная копия; worktree другого репозитория (<проект>-dev → <проект>) — его основная копия, проверенная по файлам
+    (_verify_copy, git не зовётся); папка без .git с подпапками-репозиториями — её прямые подпапки-основные копии, без перехода по ссылкам. → [настоящий путь] без повторов, в порядке папок."""
+    out = []
+    for f in folders or []:
+        if not isinstance(f, str) or not f:
+            continue
+        d = os.path.realpath(os.path.expanduser(f))
+        dotgit = os.path.join(d, ".git")
+        if _main_dir(d):
+            out.append(d)
+        elif os.path.isfile(dotgit) and not os.path.islink(dotgit):
+            m = re.fullmatch(r"gitdir: *(\S[^\n]*?) *\n?", _small(dotgit) or "")
+            main = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(os.path.join(d, m.group(1)))))) \
+                if m else ""
+            try:
+                if main and _main_dir(main):
+                    _verify_copy(main, d)
+                    out.append(main)
+            except (Refuse, OSError):
+                pass
+        elif not os.path.lexists(dotgit) and os.path.isdir(d):
+            try:
+                kids = sorted(os.listdir(d))
+            except OSError:
+                kids = []
+            out += [os.path.join(d, k) for k in kids
+                    if not os.path.islink(os.path.join(d, k)) and _main_dir(os.path.join(d, k))]
+    return list(dict.fromkeys(out))
 
 
 def _small(p, limit=4096):

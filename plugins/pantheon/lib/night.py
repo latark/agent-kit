@@ -310,8 +310,8 @@ def allow_read(t):
         end = _cap_moment(c["until"])[1]
     except (ValueError, TypeError, OverflowError, OSError) as e:
         return None, f"запись [limits.allow] не разобрана: {str(e)[:80]}"
-    if t >= end:
-        return None, f"истекло {P.stamp(end)}"
+    if t >= end:  # план трения 13.12, п. 1.7: истёкшая запись не заслоняет заявку с «да» владельца
+        return _by_request(t, f"истекло {P.stamp(end)}")
     tg = c.get("target")
     if tg is not None and not (isinstance(tg, str) and tg.strip()) and not (
             isinstance(tg, list) and tg and all(isinstance(x, str) and x.strip() for x in tg)):
@@ -568,11 +568,12 @@ def snapshot():
     max заново; отметка другого окна не действует. По падению pct сброс не угадывается (ревью argus #417)."""
     five = _nums(_text(P.LIMIT_SNAPSHOT).strip())
     rows, last = week_rows()
-    week = None
+    week = mark_at = None
     if rows:
         pcts = [r[0] for r in rows if abs(r[1] - last[1]) <= 3600]
         mark = reset_mark()
         if mark and abs(mark[1] - last[1]) <= 3600:
+            mark_at = mark[0]  # время отметки этого окна — сброс для ночи (week_reset, metis-1498)
             seen = [r[0] for r in rows if abs(r[1] - last[1]) <= 3600 and r[2] >= mark[0]
                     and not stale_after_mark(r[0], mark[3])]
             if seen and (mark[2] is None or max(seen) > mark[2]):
@@ -581,16 +582,16 @@ def snapshot():
         if pcts:
             week = (max(pcts), last[1], last[2])
     ats = [x[2] for x in (five, week) if x]
-    return {"five": tuple(five) if five else None, "week": week, "at": max(ats) if ats else None}
+    return {"five": tuple(five) if five else None, "week": week, "at": max(ats) if ats else None, "mark_at": mark_at}
 
 
 def measure(t, cfg=None, target=None):
     """Состояние недели на момент t: known (можно ли решать по снимку), why (почему нет), stale (строка в тревоги),
-    age_min, used, resets, line, over, zone."""
+    age_min, used, resets, line, over, zone; mark_at — время отметки досрочного сброса этого окна или None."""
     lim = (cfg or config())[0]
     s = snapshot()
     m = {"known": False, "stale": False, "age_min": None, "used": None, "resets": None, "line": None, "over": None,
-         "zone": None, "why": ""}
+         "zone": None, "why": "", "mark_at": s.get("mark_at")}
     if s["at"] is None:
         m.update(stale=True, why="лимит неизвестен (снимка нет)")
         return m
@@ -680,20 +681,100 @@ def budget(m, d, cfg):
     return round(min(total, nl["cap_pct"]), 2), False
 
 
+# Падение недельного расхода на столько п. п. и больше относительно st["last_used"] в том же resets_at — сброс лимита,
+# а не шум замера: досрочный сброс недели (resets_at не меняется) иначе держал бы max(used, last_used) на старом
+# уровне, и ночной расход не рос бы, пока used не догонит его (metis-1071). Мелкие колебания (меньше порога) —
+# шум округления и усечённого week-usage: их по-прежнему сглаживает max. 20: колебания замера — единицы п. п.,
+# а сброс при расходе ночи в несколько п. п. роняет недельный used с десятков до единиц.
+RESET_DROP_PP = 20.0
+
+# После учтённого этой ночью сброса отметка — новый сброс, только если замер после неё ниже st["last_used"] больше чем
+# на столько п. п. (metis-1501; без сброса этой ночью — всегда, metis-1502):
+# настоящий сброс роняет used, а поздняя или повторная отметка уже учтённого сброса — нет (расход после него только
+# растёт). 1: шум округления замера меньше, а сброс с уровня ниже 1 п. п. меняет расход ночи меньше чем на 1 п. п.
+MARK_DROP_PP = 1.0
+
+
+def mark_unseen(st, m):
+    """Отметка досрочного сброса этого окна (m["mark_at"], pantheon limit reset-mark) поставлена после открытия ночи и
+    ночью ещё не учтена (st["reset_mark_at"] — отметка, которую ночь уже видела: при открытии или после переноса базы)."""
+    ma = m.get("mark_at")
+    return (ma is not None and float(ma) > float(st.get("opened_at") or 0) and ma != st.get("reset_mark_at")
+            and abs(m["resets"] - float(st["resets_at"])) <= 3600)
+
+
+def reset_seen(st):
+    """Этой ночью уже учтён досрочный сброс того же окна (metis-1502): пойман по падению и ещё не отмечен
+    (st["reset_drop_at"]), учтена отметка, поставленная после открытия ночи (st["reset_mark_at"] > opened_at), или
+    база уже переносилась этой ночью (st["reset_pre"]: его ставит только rebase при week_reset, в том числе по сдвигу
+    resets_at вперёд, где reset_drop_at не ставится). Отметка до открытия уже в start_pct и сбросом этой ночи не
+    считается."""
+    ma = st.get("reset_mark_at")
+    return (st.get("reset_drop_at") is not None or st.get("reset_pre") is not None
+            or (ma is not None and float(ma) > float(st.get("opened_at") or 0)))
+
+
+def mark_new(st, m):
+    """Неучтённая отметка (mark_unseen) — новый сброс, если замер после неё ниже st["last_used"] больше чем на
+    MARK_DROP_PP или если этой ночью сброса ещё не было (reset_seen). Порог RESET_DROP_PP не видит сброса с 15 до 2
+    (metis-1498 Д1), а отметка с падением видит. Без падения отметка — уже учтённый сброс (metis-1501), только если он
+    этой ночью был: поздняя отметка сброса, пойманного по падению (st["reset_drop_at"], metis-1071, 1499 Д1), или
+    повторная отметка того же сброса, чтобы снять stale_jump (1499 Д2). Второй перенос базы посчитал бы last_used
+    дважды; такую отметку rebase записывает учтённой без переноса. Сброса этой ночью не было — отметка без падения тоже
+    новый сброс (metis-1502 Д1): поздняя отметка сброса 15 → 2, не пойманного по падению, когда used к отметке снова
+    дорос до last_used; иначе used_mono держал бы старый уровень и расход после сброса терялся. Второй настоящий сброс
+    после уже учтённого (15 → 2) роняет used. pre отметки не годится: это максимум окна по всем замерам, с week-usage
+    до первого сброса, — он одинаков у той же и у новой отметки. Нет замера или last_used — новый сброс."""
+    if not mark_unseen(st, m):
+        return False
+    u, lu = m.get("used"), st.get("last_used")
+    return u is None or lu is None or float(lu) - u > MARK_DROP_PP or not reset_seen(st)
+
+
+def week_reset(st, m):
+    """Неделя сбросилась с прошлого замера: resets_at ушёл вперёд больше чем на час, used упал на RESET_DROP_PP+ или
+    после открытия ночи появилась новая отметка сброса этого окна (mark_new)."""
+    if not st.get("resets_at") or not m.get("resets"):
+        return False
+    if m["resets"] - float(st["resets_at"]) > 3600:
+        return True
+    if mark_new(st, m):
+        return True
+    u, lu = m.get("used"), st.get("last_used")
+    return (u is not None and lu is not None and abs(m["resets"] - float(st["resets_at"])) <= 3600
+            and float(lu) - u >= RESET_DROP_PP)
+
+
+def stale_jump(st, m):
+    """Замер после сброса недели этой ночью (st["reset_pre"]) в том же окне на RESET_DROP_PP+ выше st["last_used"] —
+    старый высокий pct простаивающего окна, а не расход (metis-1498 Д2): отметка его не отсекла (pct не равен pre или
+    отметка без pre), а snapshot держит его в max отметки. Такой замер spent не поднимает и last_used не двигает;
+    новое ночью не запускается, пока он держится (night_open) — расход ночи неизвестен, но и не завышен до 100 %.
+    Держится до конца ночи (reset_pre — в состоянии этой ночи, следующая открывается без него) или до новой отметки
+    владельца: она начинает max отметки заново, и snapshot больше не отдаёт старый pct (metis-1499 Д2).
+    Так же — первый замер после новой отметки (mark_unseen) на RESET_DROP_PP+ выше last_used, и без сброса этой ночью
+    (metis-1502 Д2): это старый pct простаивающего окна, а не расход после сброса. Иначе отметка без reset_pre учла бы
+    его в spent (по mark_new — ещё и поверх last_used). Отметка остаётся неучтённой, пока скачок держится."""
+    u, lu = m.get("used"), st.get("last_used")
+    return (u is not None and lu is not None and bool(st.get("resets_at"))
+            and bool(m.get("resets")) and abs(m["resets"] - float(st["resets_at"])) <= 3600
+            and u - float(lu) >= RESET_DROP_PP and (st.get("reset_pre") is not None or mark_unseen(st, m)))
+
+
 def used_mono(st, m):
-    """Расход недели без скачков назад: в том же окне сброса не меньше st["last_used"]."""
+    """Расход недели без скачков назад: в том же окне сброса не меньше st["last_used"] (кроме сброса, week_reset)."""
     u = m["used"]
     if (u is not None and st.get("last_used") is not None and st.get("resets_at") and m.get("resets")
-            and abs(m["resets"] - float(st["resets_at"])) <= 3600):
+            and abs(m["resets"] - float(st["resets_at"])) <= 3600 and not week_reset(st, m)):
         return max(u, float(st["last_used"]))
     return u
 
 
 def spent(st, m):
     """Расход ночи в п. п. недели; неделя сбросилась посреди ночи — прошлая до сброса плюс новая."""
-    if not m["known"] or st.get("start_pct") is None:
+    if not m["known"] or st.get("start_pct") is None or stale_jump(st, m):
         return float(st.get("spent") or 0.0)
-    if st.get("resets_at") and m["resets"] - float(st["resets_at"]) > 3600:
+    if week_reset(st, m):
         sp = float(st.get("last_used") or st["start_pct"]) - float(st["start_pct"]) + m["used"]
     else:
         sp = used_mono(st, m) - float(st["start_pct"])
@@ -713,6 +794,9 @@ def night_open(st, m, cfg):
     sp = spent(st, m)
     if sp >= work:
         return False, f"бюджет работы ночи исчерпан: {num(sp)} из {num(work)} %"
+    if m["known"] and stale_jump(st, m):
+        return False, (f"неделя {num(m['used'])} % после сброса скачком выше {num(float(st['last_used']))} % — похоже "
+                       "на старый pct простаивающего окна, расход ночи неизвестен")
     return True, ""
 
 
@@ -752,10 +836,11 @@ def heavy_count(agents=None, registry=None):
     return n
 
 
-def gate(kind, t, agents=None, registry=None, heavy=None, target=None):
+def gate(kind, t, agents=None, registry=None, heavy=None, target=None, owner=False):
     """Можно ли сейчас начать новое: (ok, reason). kind — autostart (самозапуск), wake (подъём уснувшей), respawn
     (продолжение прерванной). reason — короткая фраза, почему нельзя (или пустая). target — имя направления: разрешение
-    [limits.allow] с target действует только для него (metis-1128)."""
+    [limits.allow] с target действует только для него (metis-1128). owner — запуск по вашему живому слову (заявка Зевса,
+    слово сверено плановым проходом): держит только ваш недельный потолок, зоны, ночь и тяжёлые — нет (metis-1114)."""
     if kind not in KINDS:
         return False, f"неизвестный вид запуска {kind}"
     cfg = config()
@@ -767,6 +852,8 @@ def gate(kind, t, agents=None, registry=None, heavy=None, target=None):
     if cap_hit(m, cap, t):
         cap_notice(t, m, cap)
         return False, cap_why(m, cap)
+    if owner:  # план трения 13.12, п. 1.1: лимит придерживает только фоновую работу, начатую системой
+        return True, ""
     if not m["known"]:
         # днём продолжение прерванной снимка не ждёт: «лимит неизвестен — новое не запускать» (решение 16.10) — о
         # новом; иначе без строки статуса за 30 мин встал бы любой автоподъём (решение лида 17.10)
@@ -1295,6 +1382,27 @@ def power_check(t, cfg):
     P.alert_once("night-power", d.isoformat(), text, "night", note=text)
 
 
+def rebase(st, m, t):
+    """Замер m учтён в ночи st (после spent): сброс недели — перенос базы, last_used и resets_at — по замеру, отметка
+    сброса — учтённой. Отметка не mark_new (без падения после учтённого сброса) — тот же сброс (metis-1499 Д1, 1501): учитывается без второго
+    переноса базы; любая учтённая отметка снимает reset_drop_at."""
+    absorbed = mark_unseen(st, m)
+    # used_mono — до переноса базы: reset_pre делает reset_seen истинным, и поздняя отметка (mark_new без падения,
+    # metis-1502 Д1) после переноса уже не сброс — max держал бы last_used на уровне до сброса, выше замера
+    used = used_mono(st, m)
+    if week_reset(st, m):  # только вперёд (metis-0246); и досрочный сброс в том же окне (metis-1071, 1498)
+        # неделя сбросилась посреди ночи: база переносится, чтобы следующие проходы считали used − start_pct
+        by_drop = not mark_new(st, m) and abs(m["resets"] - float(st["resets_at"])) <= 3600
+        st["reset_pre"] = float(st.get("last_used") or st["start_pct"])
+        st["start_pct"] = float(st["start_pct"]) - st["reset_pre"]
+        st["reset_drop_at"] = t if by_drop else None
+    st["last_used"], st["resets_at"] = used, m["resets"]
+    if m.get("mark_at") is not None:  # отметка учтена: второй раз сбросом не считается (mark_new)
+        st["reset_mark_at"] = m["mark_at"]
+    if absorbed:
+        st["reset_drop_at"] = None
+
+
 def evening_pass(d, m, t, cfg):
     st = load(d)
     before = json.dumps(st, sort_keys=True)
@@ -1314,18 +1422,17 @@ def evening_pass(d, m, t, cfg):
             _skip(st, d, t, "бюджета нет: неделя у порога")
         else:
             st.update(opened_at=max(float(st["answer_at"]), start_t), start_pct=m["used"], budget_pct=b,
-                      resets_at=m["resets"], last_used=m["used"], spent=0.0, last_night=last_night)
+                      resets_at=m["resets"], last_used=m["used"], spent=0.0, last_night=last_night,
+                      reset_mark_at=m.get("mark_at"))  # отметка до открытия — уже в start_pct (metis-1498)
             P.alert(f"ночь {d.strftime('%d.%m')} открыта с {P.stamp(st['opened_at'])[11:]}: бюджет {num(b)} % недели"
                     + (" (последняя ночь перед сбросом)" if last_night else ""), "night")
     # замер со сбросом раньше сохранённого больше чем на час — старая неделя (простаивающее окно, усечённый
     # week-usage): расход ночи не пересчитываем (только вперёд, metis-0246)
     backward = bool(st.get("resets_at") and m["resets"] and m["resets"] < float(st["resets_at"]) - 3600)
-    if st["opened_at"] and not st["skipped"] and m["known"] and not backward:
+    # старый высокий pct простаивающего окна после сброса этой ночью (metis-1498 Д2) — замер не учитываем
+    if st["opened_at"] and not st["skipped"] and m["known"] and not backward and not stale_jump(st, m):
         st["spent"] = spent(st, m)
-        if st.get("resets_at") and m["resets"] - float(st["resets_at"]) > 3600:  # только вперёд (metis-0246)
-            # неделя сбросилась посреди ночи: база переносится, чтобы следующие проходы считали used − start_pct
-            st["start_pct"] = float(st["start_pct"]) - float(st.get("last_used") or st["start_pct"])
-        st["last_used"], st["resets_at"] = used_mono(st, m), m["resets"]
+        rebase(st, m, t)
         b = float(st["budget_pct"])
         for th in THRESHOLDS:
             if st["spent"] >= b * th / 100 - 1e-9 and th not in st["alerts"]:

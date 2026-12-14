@@ -10,6 +10,14 @@
 - Тихие часы и сверх бюджета — в очередь: утренний дайджест при первом движении и раздел сводки.
 - Утренний дайджест: строка «Закрыто за сутки: N» (done с прошлой сводки, не старше суток; каждая задача — в одной сводке); done_digest = false — без неё.
 - Журнал notify-log.jsonl: исход только «answer», «expired», «closed»; «answer» — только по журналу владельца.
+- Вопросы ролей — пачкой раз в день (план трения 1.5, решение владельца 13.12): несрочный вопрос не пингует, а идёт
+  в утренний дайджест («Новые вопросы: N — …») и раздел сводки. Срочный — сразу: срок ближе urgent_hours или признак
+  urgent (priority 0, слияние, Touch ID, оплата — tasks.question_urgent); в тихие часы и он ждёт утра.
+  batch_questions = false — прежние пинги по вопросам.
+- Тревоги — владельцу только с его действием (план трения 1.6): alert_route делит строку alerts.md на «владельцу» и
+  «журнал». Вид из JOURNAL_KINDS пишется в alerts.md с пометкой JOURNAL_MARK, без уведомления, и в сводку Зевса идёт
+  числом. Вид — только вся строка от начала (re.match). Слово защиты (GUARD_RE: guard, утечка, журнал ваших слов,
+  выпуск, слияние) в тексте или в источнике who и критичное — всегда владельцу.
 
 Пороги — DEFAULTS, переопределение — таблица [notify] в schedule.toml. Состояние — STATE/notify.json (пишется под
 lock("notify") в pantheon.py). Про задачи и доску модуль ничего не знает: решения передаёт tasks.py словарями,
@@ -33,6 +41,7 @@ DEFAULTS = {
     "daily_budget": 5,            # прерывающих уведомлений в день
     "done_digest": True,          # в утренней сводке — «Закрыто за сутки: N» (done за сутки); false — без строки
     "phone": False,               # push на телефон — выключено: нужно отдельное «да» владельца
+    "batch_questions": True,      # несрочные вопросы — в утренний дайджест, без пинга; false — пинг по каждому
 }
 OUTCOMES = ("answer", "expired", "closed")
 LEVELS = ("normal", "urgent", "long", "fault", "critical", "digest")
@@ -64,7 +73,7 @@ def settings(raw=None):
         v = raw[k]
         if k in ("quiet_start", "quiet_end"):
             ok = _hm(v) is not None
-        elif k in ("phone", "done_digest"):
+        elif k in ("phone", "done_digest", "batch_questions"):
             ok = isinstance(v, bool)
         elif k == "urgent_remind_min":
             ok = isinstance(v, list) and all(_num(x) and 0 < x <= 1440 for x in v)
@@ -122,6 +131,63 @@ def iso(t):
 
 def day_of(t):
     return datetime.fromtimestamp(t).strftime("%Y-%m-%d")
+
+
+# --- тревоги: владельцу или в журнал (план трения 1.6) ------------------------------------------------------------
+# Виды без действия владельца — по разбору alerts.md за 30.11–14.12 (1471 строка): сбой задачи прохода один раз (302,
+# сам проходит или повторится с «подряд 5»), уборка и сверка, которую делают роли и плановый проход. Пишутся в
+# alerts.md с пометкой JOURNAL_MARK и без уведомления; Зевс видит их числом (ctx.py hq_news), в сводку владельцу не несёт.
+JOURNAL_MARK = "журнал: "
+# (вид, шаблон): шаблон — вся ожидаемая строка от её начала (re.match по тексту без «журнал: »), как её пишет
+# источник; вкрапление такого текста в середину чужой тревоги вид не даёт (ревью безопасности 14.12)
+_P = r"~?/?[^\s()]+"  # путь или имя без пробелов и скобок
+JOURNAL_KINDS = (
+    ("сбой задачи прохода, первый", r"задача [\w.-]+ упала \(код -?\d+, подряд 1\): (.* )?— журнал " + _P + r"$"),
+    ("повтор пересмотра", r"снова: пора пересмотреть [\w.-]+ \((срок \d{4}-\d\d-\d\d|событие [^()]+)\): "),
+    ("копия не убрана", r"копия " + _P + r" \([\w-]+\) не убрана: .* — координатору: разобрать и убрать вручную$"),
+    ("уборка копий", r"уборка копий: убрано \d+ — .*; журнал дня — " + _P + r"$"),
+    ("кэши песочниц", r"кэши песочниц(: убрано записей \d+ \(старше \d+ дн\., без процессов\)$| \d+ МБ при потолке "
+                      r"\d+ МБ даже после уборки \(" + _P + r"\) — координатору: посмотреть, что держит место$)"),
+    ("автозакрытие не успело", r"автозакрытие задач: [\w.-]+/[\w.-]+: (открытые PR: )?не хватило времени прохода$"),
+    ("inbox без задачи", r"файл inbox старше суток без задачи разбора \(нет ссылки source/from или в тексте\): "),
+    ("хвост журнала без задачи", r"хвост в журнале без задачи \(нет id задачи в строке\): "),
+    ("STATUS.md не обновлялся", r"STATUS\.md [\w-]+ не обновлялся \d+ дн\., а задача «В работе» есть — спросить "
+                                r"координатора, где он"),
+    ("файл длиннее предела", _P + r": \d+ знаков при пределе \d+ — после сжатия контекста хук кладёт только первые "),
+    ("инструкции длиннее", r"Claude: инструкции длиннее \d+ строк \(хуже соблюдаются\): "),
+    ("старые пути", r"старые пути перенесённых папок в \d+ файлах: .* — pantheon check --moved, замена — pantheon "
+                    r"migrate-paths$"),
+    ("задача застряла", r"задача застряла: .* \([a-z]+-\d+\) — в работе без движения с \d{4}-\d\d-\d\d$"),
+    ("виновники памяти", r"(?=.*своё живое: 0\. )виновники памяти \([^()]*(\(\d+ ядер\)[^()]*)?\), процессы старше \d+ ч — процесс → чей → "),
+    ("копия для Obsidian разрослась", _P + r"/inbox-view: \d+ файлов \(было \d+, предел \d+\) — копия для Obsidian "),
+)
+_JOURNAL_RE = [(name, re.compile(rx)) for name, rx in JOURNAL_KINDS]
+# Защиты не глушатся никогда: слово защиты в любом месте текста или в источнике (who) — владельцу, даже если строка
+# похожа на вид журнала («задача release-tick упала … подряд 1», «задача застряла: … guard …», who = guard-*).
+GUARD_RE = re.compile(r"guard|hookd|release|выпуск|plugins-update|merge|слия|слит|owner-log|журнал\S* ваших слов|"
+                      r"consent|canary|secret|секрет|leak|утечк|подделк|без ревью|Touch ID|карантин", re.I)
+
+
+def alert_route(text, critical=False, who=""):
+    """Строка тревоги → (куда, вид): ("owner", None) — владельцу как раньше; ("journal", вид) — только журнал.
+    critical (COMM-08), слово защиты (GUARD_RE) в тексте или в источнике who — всегда владельцу; журнал — только
+    если вся строка от начала совпала с видом из JOURNAL_KINDS; иначе владельцу (важное не теряется)."""
+    if critical:
+        return "owner", None
+    flat = " ".join(str(text).split())
+    if flat.startswith(JOURNAL_MARK):
+        flat = flat[len(JOURNAL_MARK):]
+    if GUARD_RE.search(flat) or GUARD_RE.search(" ".join(str(who or "").split())):
+        return "owner", None
+    for name, rx in _JOURNAL_RE:
+        if rx.match(flat):
+            return "journal", name
+    return "owner", None
+
+
+def journal_line(text):
+    """Строка вида журнала уже с пометкой: alerts.md читают по ней (ctx.py hq_news, pantheon status)."""
+    return " ".join(str(text).split()).startswith(JOURNAL_MARK)
 
 
 def journal(path, t, id, level, shown=None, outcome=None, answered=None):
@@ -243,6 +309,10 @@ class Policy:
         ref = datetime.fromtimestamp(due).replace(hour=a // 60, minute=a % 60, second=0, microsecond=0).timestamp()
         return min(ref, due)
 
+    def _now_urgent(self, d):
+        """Вопрос уходит сразу, а не сводкой: признак urgent или срок близко."""
+        return bool(d.get("urgent")) or self._urgent(d)
+
     def _urgent(self, d):
         """Срочно: в тихие часы — только срок раньше их конца; вне тихих часов — срок ближе urgent_hours."""
         ref = self._ref(d)
@@ -307,9 +377,9 @@ class Policy:
 
     def _decision_text(self, d, urgent):
         title = d.get("title") or d["id"]
-        if urgent:
-            return f"⏰ Срочно, срок {d.get('due_text') or ''}: {title}"
-        text = f"❓ Вопрос к вам: {title}"
+        if urgent and d.get("due_text"):
+            return f"⏰ Срочно, срок {d['due_text']}: {title}"
+        text = ("⏰ Срочно. " if urgent else "") + f"❓ Вопрос к вам: {title}"
         if d.get("due_text"):
             text += f" · срок {d['due_text']}"
         if d.get("recommend"):
@@ -336,7 +406,8 @@ class Policy:
             return
         self.st["digest_day"] = self.today
         since = max(self.st.get("digest_t") or 0, self.t - DAY)
-        held = sum(1 for x in self.st["queue"] if x.get("t", 0) > since)
+        batch = self.cfg.get("batch_questions", True)
+        held = sum(1 for x in self.st["queue"] if x.get("t", 0) > since and not (batch and x.get("kind") == "decision"))
         self.st["digest_t"] = self.t
         done_ids = sorted({str(x) for x in done}) if isinstance(done, (list, tuple, set)) else []
         done = len(set(done_ids) - set(self.st.get("digest_done") or [])) if self.cfg.get("done_digest", True) else 0
@@ -344,10 +415,18 @@ class Policy:
         for c in self.st["cycles"].values():  # ночное отложенное вышло дайджестом: отсчёт повтора — от него
             if c.pop("night", None):
                 c["last"], c["queued"] = self.t, False
+        fresh = []  # план трения 1.5: несрочные вопросы с прошлой сводки — здесь, одной строкой
+        for tid, c in self.st["cycles"].items():
+            d = self._cur.get(tid)
+            if (batch and d and c.get("since", 0) > since
+                    and not (c.get("out") or c.get("owner_put") or self._now_urgent(d))):
+                fresh.append(d.get("title") or tid)
         n, overdue, inbox = counts
-        if not (n or overdue or inbox or held or done):
+        if not (n or overdue or inbox or held or done or fresh):
             return
         text = f"Доброе утро. {HUMAN_WAIT}: {n}, просрочено: {overdue}, входящих заявок: {inbox}."
+        if fresh:
+            text += f" Новые вопросы: {len(fresh)} — " + "; ".join(fresh[:3]) + (" …" if len(fresh) > 3 else "") + "."
         if done:
             text += f" Закрыто за сутки: {done}."
         if held:
@@ -370,6 +449,22 @@ class Policy:
                     c["rem"] = sorted(set(c["rem"]) | set(crossed), reverse=True)
                     ping.append((tid, True))
                     self._phone(("urgent", tid))
+                continue
+            if d.get("urgent"):  # признак срочности (tasks.question_urgent): мимо бюджета, один пинг на вопрос
+                if self.quiet:  # тихие часы, как на main: ночью в очередь, пинг — когда тишина кончится (ревью #624)
+                    if not c.get("queued"):
+                        self._enqueue("decision", tid, self._decision_text(d, False))
+                        c["queued"] = True
+                    continue
+                if not c.get("urgent"):
+                    c["urgent"], c["level"] = True, "urgent"
+                    ping.append((tid, True))
+                    self._phone(("urgent", tid))
+                continue
+            if cfg.get("batch_questions", True):  # несрочный — без пинга: утренний дайджест и раздел сводки
+                if not c.get("queued"):
+                    self._enqueue("decision", tid, self._decision_text(d, False))
+                    c["queued"] = True
                 continue
             if tid in self.long:
                 continue  # долго ждёт: только доска и сводка

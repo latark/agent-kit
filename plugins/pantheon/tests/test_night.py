@@ -231,6 +231,14 @@ def test_week_monotonic_0243():
     check(N.spent(st, m) == 11.0, f"spent упал на скачке: {N.spent(st, m)}")
     m2 = {"known": True, "used": 2.0, "resets": resets + 7 * 86400}
     check(N.spent(st, m2) == 13.0, f"спент при сбросе недели: {N.spent(st, m2)}")
+    # досрочный сброс в том же resets_at (metis-1071): last_used 99 → used 6 — расход растёт по новому used
+    st3 = {"start_pct": 90.0, "last_used": 99.0, "resets_at": resets, "spent": 9.0}
+    m3 = {"known": True, "used": 6.0, "resets": resets}
+    check(N.spent(st3, m3) == 15.0, f"spent не растёт после досрочного сброса: {N.spent(st3, m3)}")
+    check(N.used_mono(st3, m3) == 6.0, f"used_mono держит старый уровень после сброса: {N.used_mono(st3, m3)}")
+    # падение меньше порога — шум, max его сглаживает
+    m4 = {"known": True, "used": 99.0 - N.RESET_DROP_PP + 1, "resets": resets}
+    check(N.spent(st3, m4) == 9.0 and N.used_mono(st3, m4) == 99.0, f"малое падение принято за сброс: {N.spent(st3, m4)}")
 
 
 def reset_mark(t, role=""):
@@ -734,6 +742,342 @@ def test_reset_mid_night_two_passes_0243():
         e.watch(hm(x))
         got = e.state_of()["spent"]
         check(abs(got - want) < 1e-6, f"{x} после сброса: spent {got}, ждали {want}: {e.state_of()}")
+
+
+def test_early_reset_same_resets_at_passes_1071():
+    """metis-1071 (argus Б1): досрочный сброс с тем же resets_at (отметка reset-mark, used упал на 50+ п. п.) посреди
+    ночи: start_pct переносится на первом проходе после сброса, и spent верен на каждом следующем (мутант: перенос
+    только при сдвиге resets_at > 1 ч — на проходе 2 spent = used − старый start_pct, ночь не считается)."""
+    e = Env()
+    open_night(e, hm("23:05"))
+    t0 = hm("23:06")
+    u0 = e.at_line(t0, 0)
+    e.watch(t0)
+    e.snap(hm("23:30"), u0 + 6.0, e.resets)
+    e.watch(hm("23:30"))
+    check(e.state_of()["spent"] == 6.0, f"до сброса: {e.state_of()}")
+    rc, _, err = reset_mark(hm("23:35"))
+    check(rc == 0, f"отметка не записана: {rc} {err!r}")
+    for x, used, want in (("23:45", 6.0, 12.0), ("00:15", 7.0, 13.0), ("00:45", 8.0, 14.0)):
+        e.snap(hm(x), used, e.resets)  # тот же resets_at: сброс виден только по падению used
+        e.watch(hm(x))
+        st = e.state_of()
+        check(abs(st["spent"] - want) < 1e-6 and st["resets_at"] == e.resets,
+              f"{x} после досрочного сброса: spent {st['spent']}, ждали {want}: {st}")
+
+
+def test_early_reset_small_level_by_mark_1498():
+    """metis-1498 Д1: досрочный сброс с тем же resets_at при малом уровне (15 → 2, падение меньше RESET_DROP_PP)
+    распознаётся по отметке reset-mark после открытия ночи: spent растёт от нового уровня на каждом проходе (на откате —
+    used_mono держит 15, spent стоит на 3). Отметка учитывается один раз: следующие проходы — обычный расход."""
+    e = Env()
+    open_night(e, hm("23:05"))
+    e.snap(hm("23:06"), 12.0, e.resets)
+    e.watch(hm("23:06"))
+    st = e.state_of()
+    check(st["start_pct"] == 12.0 and st.get("reset_mark_at") is None, f"открытие: {st}")
+    e.snap(hm("23:30"), 15.0, e.resets)
+    e.watch(hm("23:30"))
+    check(e.state_of()["spent"] == 3.0, f"до сброса: {e.state_of()}")
+    rc, _, err = reset_mark(hm("23:35"))
+    check(rc == 0, f"отметка не записана: {rc} {err!r}")
+    for x, used, want in (("23:45", 2.0, 5.0), ("00:15", 3.0, 6.0), ("00:45", 4.0, 7.0)):
+        e.snap(hm(x), used, e.resets)
+        e.watch(hm(x))
+        st = e.state_of()
+        check(abs(st["spent"] - want) < 1e-6 and st["last_used"] == used and st["reset_mark_at"] == hm("23:35"),
+              f"{x} после сброса 15 → 2: spent {st['spent']}, ждали {want}: {st}")
+    # отметка до открытия ночи — уже в start_pct, сбросом ночи не считается (иначе spent = used, а не used − start)
+    e2 = Env()
+    open_night(e2, hm("23:05"))
+    e2.snap(hm("22:30"), 15.0, e2.resets)
+    rc, _, err = reset_mark(hm("22:40"))
+    check(rc == 0, f"отметка до открытия: {rc} {err!r}")
+    e2.snap(hm("23:06"), 2.0, e2.resets)
+    e2.watch(hm("23:06"))
+    e2.snap(hm("23:30"), 3.0, e2.resets)
+    e2.watch(hm("23:30"))
+    st = e2.state_of()
+    check(st["start_pct"] == 2.0 and abs(st["spent"] - 1.0) < 1e-6, f"отметка до открытия сочтена сбросом ночи: {st}")
+    # отметка после открытия, но не позже прохода открытия (ночь открылась с 23:00 на проходе 23:10) — тоже уже в
+    # start_pct: spent 1, а не 3
+    e3 = Env()
+    open_night(e3, hm("23:05"))
+    rc, _, err = reset_mark(hm("23:02"))
+    e3.snap(hm("23:10"), 2.0, e3.resets)
+    e3.watch(hm("23:10"))
+    e3.snap(hm("23:30"), 3.0, e3.resets)
+    e3.watch(hm("23:30"))
+    st = e3.state_of()
+    check(rc == 0 and abs(st["spent"] - 1.0) < 1e-6, f"отметка на проходе открытия сочтена сбросом: {rc} {st}")
+    # без отметки малое падение — по-прежнему шум (порог RESET_DROP_PP): week_reset ложно
+    check(not N.week_reset({"resets_at": e.resets, "last_used": 15.0, "opened_at": hm("23:00")},
+                           {"resets": e.resets, "used": 2.0, "mark_at": None}), "малое падение без отметки — сброс")
+    # ночь, открытая до metis-1498 (reset_mark_at в состоянии нет): отметка раньше opened_at — не сброс, позже — сброс.
+    # Настоящий сброс 15 → 2 (ниже RESET_DROP_PP — ловит только отметка). Без сброса этой ночью и отметка без падения —
+    # сброс (поздняя отметка, metis-1502 Д1); после сброса по падению шум до MARK_DROP_PP — тот же сброс (metis-1501)
+    old = {"resets_at": e.resets, "last_used": 15.0, "opened_at": hm("23:00")}
+    check(not N.week_reset(old, {"resets": e.resets, "used": 2.0, "mark_at": hm("22:50")}),
+          "отметка до открытия ночи без reset_mark_at сочтена сбросом")
+    check(N.week_reset(old, {"resets": e.resets, "used": 2.0, "mark_at": hm("23:10")}),
+          "отметка после открытия ночи без reset_mark_at не сочтена сбросом")
+    check(N.week_reset(old, {"resets": e.resets, "used": 15.0 - N.MARK_DROP_PP, "mark_at": hm("23:10")}),
+          "поздняя отметка без сброса этой ночью при шуме не сочтена сбросом")
+    check(not N.week_reset(dict(old, reset_drop_at=hm("23:05")),
+                           {"resets": e.resets, "used": 15.0 - N.MARK_DROP_PP, "mark_at": hm("23:10")}),
+          "отметка после сброса по падению при шуме сочтена сбросом")
+
+
+def test_drop_reset_then_mark_1499():
+    """metis-1499 Д1: досрочный сброс с тем же resets_at пойман по падению (metis-1071), а владелец отметил его позже
+    (reset-mark). Отметка — тот же сброс: база второй раз не переносится, расход после сброса не считается дважды (на
+    откате spent 21 вместо 14). Следующая отметка — снова сброс (15 → 2, ниже порога падения)."""
+    e = Env()
+    open_night(e, hm("23:05"))
+    t0 = hm("23:06")
+    u0 = e.at_line(t0, 0)
+    e.watch(t0)
+    e.snap(hm("23:30"), u0 + 6.0, e.resets)
+    e.watch(hm("23:30"))
+    check(e.state_of()["spent"] == 6.0 and u0 + 6.0 - 6.0 >= N.RESET_DROP_PP, f"до сброса: {u0} {e.state_of()}")
+    e.snap(hm("23:40"), 6.0, e.resets)  # падение на u0 п. п. без отметки — сброс по падению
+    e.watch(hm("23:40"))
+    st = e.state_of()
+    check(abs(st["spent"] - 12.0) < 1e-6 and st.get("reset_drop_at") == hm("23:40"), f"сброс по падению: {st}")
+    e.snap(hm("23:50"), 7.0, e.resets)
+    e.watch(hm("23:50"))
+    check(abs(e.state_of()["spent"] - 13.0) < 1e-6, f"после сброса: {e.state_of()}")
+    rc, _, err = reset_mark(hm("23:55"))  # pre = 7 (seven-day)
+    check(rc == 0, f"отметка не записана: {rc} {err!r}")
+    for x, used, want in (("00:15", 8.0, 14.0), ("00:45", 9.0, 15.0)):
+        e.snap(hm(x), used, e.resets)
+        e.watch(hm(x))
+        st = e.state_of()
+        check(abs(st["spent"] - want) < 1e-6 and st["last_used"] == used and st["reset_mark_at"] == hm("23:55")
+              and st.get("reset_drop_at") is None, f"{x} отметка после сброса по падению: spent {st['spent']}, "
+              f"ждали {want}: {st}")
+    # следующая отметка той же ночи — новый сброс 9 → 2: spent 15 + 2; перенос по отметке reset_drop_at не ставит
+    rc, _, err = reset_mark(hm("01:00"))  # pre = 9
+    e.snap(hm("01:15"), 2.0, e.resets)
+    e.watch(hm("01:15"))
+    st = e.state_of()
+    check(rc == 0 and abs(st["spent"] - 17.0) < 1e-6 and st["reset_mark_at"] == hm("01:00")
+          and st.get("reset_drop_at") is None, f"вторая отметка не сочтена сбросом: {rc} {err!r} {st}")
+
+
+def test_idle_window_high_pct_after_reset_1498():
+    """metis-1498 Д2: после досрочного сброса этой ночью простаивающее окно пишет старый высокий pct с тем же resets_at
+    (не равный pre — отметка его не отсекла, а max отметки его держит). spent не завышается (на откате — около 56 и ночь
+    закрыта на 100 %), новое не запускается, пока скачок держится. Держится он до конца ночи или до новой отметки
+    (metis-1499 Д2): свежий низкий замер блок не снимает — max отметки всё ещё старый pct; новая отметка начинает max
+    заново, и расход снова растёт. Проверено по настоящему snapshot, а не подменой замера."""
+    e = Env()
+    open_night(e, hm("23:05"))
+    t0 = hm("23:06")
+    u0 = e.at_line(t0, 0)
+    e.watch(t0)
+    check(e.state_of()["budget_pct"] == 3, f"бюджет ночи не 3: {e.state_of()}")
+    e.snap(hm("23:30"), u0 + 0.5, e.resets)
+    e.watch(hm("23:30"))
+    rc, _, err = reset_mark(hm("23:35"))  # pre = u0 + 0,5
+    check(rc == 0, f"отметка не записана: {rc} {err!r}")
+    for x, used in (("23:45", 0.5), ("00:15", 0.8)):
+        e.snap(hm(x), used, e.resets)
+        e.watch(hm(x))
+    check(abs(e.state_of()["spent"] - 1.3) < 1e-6, f"после сброса: {e.state_of()}")
+    e.snap(hm("00:30"), u0 - 2.0, e.resets)  # старый pct простаивающего окна: ниже pre на 2,5 — отметка не отсекла
+    e.watch(hm("00:30"))
+    st = e.state_of()
+    m = N.measure(hm("00:30"))
+    check(m["used"] == u0 - 2.0, f"snapshot не держит старый pct — проба не о том: {m}")
+    check(abs(st["spent"] - 1.3) < 1e-6 and st["last_used"] == 0.8 and not st.get("closed")
+          and 100 not in st["alerts"], f"старый pct простаивающего окна завысил spent: {st}")
+    ok, why = N.night_open(st, m, N.config())
+    check(not ok and "простаивающего окна" in why and N.spent(st, m) == 1.3, f"скачок не отсечён явно: {ok} {why!r}")
+    # без сброса этой ночью (reset_pre нет) скачок вверх — расход, как раньше
+    st3 = {k: v for k, v in st.items() if k != "reset_pre"}
+    check(not N.stale_jump(st3, m), f"скачок без сброса ночью отсечён: {st3}")
+    # metis-1499 Д2, по настоящему snapshot: блок держится, пока max отметки держит старый pct, — свежий низкий замер
+    # его не снимает (неделя — максимум после отметки), spent стоит, новое закрыто
+    e.snap(hm("00:40"), 1.0, e.resets)
+    e.watch(hm("00:40"))
+    st, m = e.state_of(), N.measure(hm("00:40"))
+    ok, why = N.night_open(st, m, N.config())
+    check(m["used"] == u0 - 2.0 and N.stale_jump(st, m) and not ok and "простаивающего окна" in why
+          and abs(st["spent"] - 1.3) < 1e-6 and st["last_used"] == 0.8,
+          f"блок снят свежим замером без новой отметки: {m} {st} {why!r}")
+    # новая отметка владельца начинает max заново: snapshot отдаёт свежий замер, скачка нет, расход снова растёт
+    rc, _, err = reset_mark(hm("00:45"))  # pre = 1,0 (seven-day), замер 1,6 — вне допуска pre
+    e.snap(hm("00:50"), 1.6, e.resets)
+    e.watch(hm("00:50"))
+    st, m = e.state_of(), N.measure(hm("00:50"))
+    # metis-1501 п. 2: повторная отметка того же сброса — не новый сброс: spent = 1,6 − start_pct (−0,5) = 2,1, а не
+    # 0,8 + 0,5 + 1,6 = 2,9 (last_used 0,8 сочтён бы второй раз)
+    check(rc == 0 and m["used"] == 1.6 and not N.stale_jump(st, m) and abs(st["spent"] - 2.1) < 1e-6
+          and st["last_used"] == 1.6 and st["reset_mark_at"] == hm("00:45"),
+          f"новая отметка не сняла блок или посчитала last_used дважды: {rc} {err!r} {m} {st}")
+
+
+def test_drop_reset_then_second_reset_by_mark_1501():
+    """metis-1501 п. 1: после сброса по падению (reset_drop_at) отметка — тот же сброс только без падения used. Второй
+    настоящий сброс той же ночью (15 → 2, ниже порога RESET_DROP_PP) с отметкой — новый сброс: spent 21 + 2 (на откате —
+    отметка поглощена, used_mono держит 15, spent стоит на 21)."""
+    e = Env()
+    open_night(e, hm("23:05"))
+    t0 = hm("23:06")
+    u0 = e.at_line(t0, 0)
+    e.watch(t0)
+    e.snap(hm("23:30"), u0 + 6.0, e.resets)
+    e.watch(hm("23:30"))
+    e.snap(hm("23:40"), 6.0, e.resets)  # сброс по падению
+    e.watch(hm("23:40"))
+    check(abs(e.state_of()["spent"] - 12.0) < 1e-6 and e.state_of().get("reset_drop_at") == hm("23:40"),
+          f"сброс по падению: {e.state_of()}")
+    e.snap(hm("23:50"), 15.0, e.resets)
+    e.watch(hm("23:50"))
+    check(abs(e.state_of()["spent"] - 21.0) < 1e-6, f"после сброса до 15: {e.state_of()}")
+    rc, _, err = reset_mark(hm("23:55"))  # второй досрочный сброс 15 → 2
+    check(rc == 0, f"отметка не записана: {rc} {err!r}")
+    for x, used, want in (("00:15", 2.0, 23.0), ("00:45", 3.0, 24.0)):
+        e.snap(hm(x), used, e.resets)
+        e.watch(hm(x))
+        st = e.state_of()
+        check(abs(st["spent"] - want) < 1e-6 and st["last_used"] == used and st["reset_mark_at"] == hm("23:55")
+              and st.get("reset_drop_at") is None, f"{x} второй сброс 15 → 2 после сброса по падению: spent "
+              f"{st['spent']}, ждали {want}: {st}")
+
+
+def test_same_reset_marked_twice_1501():
+    """metis-1501 п. 2: повторная отметка уже учтённого сброса (used после неё не упал) не переносит базу второй раз и
+    не считает last_used дважды: spent 7, а не 10 (на откате — 3 + 3 + 4). Граница MARK_DROP_PP: шум до 1 п. п. — не
+    сброс; нет замера или last_used — сброс, как до metis-1501."""
+    e = Env()
+    open_night(e, hm("23:05"))
+    e.snap(hm("23:06"), 12.0, e.resets)
+    e.watch(hm("23:06"))
+    e.snap(hm("23:30"), 15.0, e.resets)
+    e.watch(hm("23:30"))
+    rc, _, err = reset_mark(hm("23:35"))
+    e.snap(hm("23:45"), 2.0, e.resets)
+    e.watch(hm("23:45"))
+    e.snap(hm("00:15"), 3.0, e.resets)
+    e.watch(hm("00:15"))
+    st = e.state_of()
+    check(rc == 0 and abs(st["spent"] - 6.0) < 1e-6 and st["start_pct"] == -3.0, f"сброс по отметке: {rc} {err!r} {st}")
+    rc, _, err = reset_mark(hm("00:20"))  # тот же сброс отмечен ещё раз
+    e.snap(hm("00:30"), 4.0, e.resets)
+    e.watch(hm("00:30"))
+    st = e.state_of()
+    check(rc == 0 and abs(st["spent"] - 7.0) < 1e-6 and st["start_pct"] == -3.0 and st["last_used"] == 4.0
+          and st["reset_mark_at"] == hm("00:20"), f"повторная отметка того же сброса: {rc} {err!r} {st}")
+    e.snap(hm("00:45"), 5.0, e.resets)
+    e.watch(hm("00:45"))
+    check(abs(e.state_of()["spent"] - 8.0) < 1e-6, f"после повторной отметки: {e.state_of()}")
+    # после учтённой этой ночью отметки (reset_mark_at позже opened_at) — шум не сброс (metis-1502: без сброса этой
+    # ночью отметка — сброс всегда, test_late_mark_uncaught_reset_1502)
+    base = {"resets_at": e.resets, "last_used": 7.0, "opened_at": hm("23:00"), "reset_mark_at": hm("23:05")}
+    m = {"resets": e.resets, "used": 6.5, "mark_at": hm("23:10")}
+    check(not N.mark_new(base, m), "шум 0,5 п. п. с отметкой сочтён сбросом")
+    check(N.mark_new(dict(base, reset_mark_at=hm("22:50")), m), "отметка до открытия сочтена сбросом этой ночи")
+    check(N.mark_new(base, dict(m, used=5.9)), "падение 1,1 п. п. с отметкой не сочтено сбросом")
+    check(N.mark_new(base, dict(m, used=None)), "отметка без замера не сочтена сбросом")
+    check(N.mark_new(dict(base, last_used=None), m), "отметка без last_used не сочтена сбросом")
+
+
+def test_late_mark_uncaught_reset_1502():
+    """metis-1502 Д1: настоящий сброс 15 → 2 не пойман по падению (меньше RESET_DROP_PP), владелец отметил его поздно —
+    used к отметке снова дорос до last_used − 1. Сброса этой ночью ещё не было — отметка новый сброс: spent = 3 до
+    сброса + 14,5 после (на откате — правило metis-1501 «шум ≤ MARK_DROP_PP не сброс», used_mono держит 15, spent 3).
+    last_used — замер 14,5: rebase берёт used_mono до переноса базы (после него reset_pre уже есть, и max дал бы 15)."""
+    e = Env()
+    open_night(e, hm("23:05"))
+    e.snap(hm("23:06"), 12.0, e.resets)
+    e.watch(hm("23:06"))
+    e.snap(hm("23:30"), 15.0, e.resets)
+    e.watch(hm("23:30"))
+    for x, used in (("23:45", 2.0), ("00:15", 9.0)):  # сброс 15 → 2 без отметки: падение — шум, used_mono держит 15
+        e.snap(hm(x), used, e.resets)
+        e.watch(hm(x))
+    st = e.state_of()
+    check(st["spent"] == 3.0 and st["last_used"] == 15.0 and st.get("reset_drop_at") is None, f"до отметки: {st}")
+    rc, _, err = reset_mark(hm("00:20"))  # pre = 9
+    check(rc == 0, f"отметка не записана: {rc} {err!r}")
+    for x, used, want in (("00:30", 15.0 - 0.5, 17.5), ("00:45", 16.0, 19.0)):
+        e.snap(hm(x), used, e.resets)
+        e.watch(hm(x))
+        st = e.state_of()
+        check(abs(st["spent"] - want) < 1e-6 and st["last_used"] == used and st["reset_mark_at"] == hm("00:20"),
+              f"{x} поздняя отметка непойманного сброса: spent {st['spent']}, ждали {want}; last_used "
+              f"{st['last_used']}, ждали {used}: {st}")
+    check(st["start_pct"] == -3.0 and st["reset_pre"] == 15.0, f"перенос базы: {st}")
+    # used к отметке выше last_used (меньше RESET_DROP_PP) — тоже сброс; после сброса этой ночью — нет
+    base = {"resets_at": e.resets, "last_used": 15.0, "opened_at": hm("23:00")}
+    m = {"resets": e.resets, "used": 16.0, "mark_at": hm("23:10")}
+    check(N.mark_new(base, m) and not N.stale_jump(base, m), "поздняя отметка с used выше last_used не сброс")
+    check(not N.mark_new(dict(base, reset_drop_at=hm("23:05")), m), "отметка после сброса по падению — новый сброс")
+
+
+def test_forward_reset_then_late_mark_1502():
+    """metis-1502 (argus Б1): сброс недели этой ночью с новым resets_at (сдвиг вперёд больше часа) переносит базу и
+    ставит reset_pre, но не reset_drop_at. Поздняя отметка того же сброса без падения used — уже учтённый сброс: база
+    второй раз не переносится, spent 7 и 8, а не 11 и 12 (на откате — reset_seen без reset_pre, last_used 4
+    сочтён дважды)."""
+    e = Env()
+    open_night(e, hm("23:05"))
+    t0 = hm("23:06")
+    u0 = e.at_line(t0, 0)
+    e.watch(t0)
+    e.snap(hm("23:30"), u0 + 2.0, e.resets)
+    e.watch(hm("23:30"))
+    check(e.state_of()["spent"] == 2.0, f"до сброса: {e.state_of()}")
+    new = e.resets + 7 * 86400
+    for x, used, want in (("23:45", 3.0, 5.0), ("00:15", 4.0, 6.0)):  # сброс с новым resets_at
+        e.snap(hm(x), used, new)
+        e.watch(hm(x))
+        st = e.state_of()
+        check(abs(st["spent"] - want) < 1e-6 and st["resets_at"] == new, f"{x} после сброса вперёд: {st}")
+    check(st.get("reset_pre") is not None and st.get("reset_drop_at") is None and N.reset_seen(st),
+          f"сброс вперёд не учтён как сброс этой ночи: {st}")
+    start = st["start_pct"]
+    rc, _, err = reset_mark(hm("00:20"))  # поздняя отметка того же сброса
+    check(rc == 0, f"отметка не записана: {rc} {err!r}")
+    # 5 и 6, а не 4,5: замер в пределах 0,5 от pre отметки (4) snapshot отсекает как старый pct (stale_after_mark)
+    for x, used, want in (("00:30", 5.0, 7.0), ("00:45", 6.0, 8.0)):
+        e.snap(hm(x), used, new)
+        e.watch(hm(x))
+        st = e.state_of()
+        check(abs(st["spent"] - want) < 1e-6 and st["start_pct"] == start and st["last_used"] == used
+              and st["reset_mark_at"] == hm("00:20"),
+              f"{x} поздняя отметка сброса вперёд: spent {st['spent']}, ждали {want}: {st}")
+
+
+def test_idle_window_first_after_mark_1502():
+    """metis-1502 Д2: первый замер после отметки — старый pct простаивающего окна (не равен pre, выше last_used на
+    RESET_DROP_PP+), а сброса этой ночью ещё не было (reset_pre нет): ночь открыта после отметки сброса, владелец
+    отметил его ещё раз. Замер не засчитан в расход (на откате — spent 36 или 39 и ночь закрыта), новое закрыто, отметка
+    не учтена. Пока max отметки держит старый pct, блок стоит (snapshot не убывает, metis-0243)."""
+    e = Env()
+    open_night(e, hm("23:05"))
+    e.week_usage([(hm("22:20"), e.resets, 40.0)])
+    e.snap(hm("22:30"), 40.0, e.resets)
+    rc, _, err = reset_mark(hm("22:40"))  # сброс до открытия ночи: pre = 40
+    e.snap(hm("23:06"), 2.0, e.resets)
+    e.watch(hm("23:06"))
+    e.snap(hm("23:30"), 3.0, e.resets)
+    e.watch(hm("23:30"))
+    st = e.state_of()
+    check(rc == 0 and st["start_pct"] == 2.0 and abs(st["spent"] - 1.0) < 1e-6 and st.get("reset_pre") is None,
+          f"открытие после отметки: {rc} {err!r} {st}")
+    rc, _, err = reset_mark(hm("23:35"))  # та же неделя отмечена ещё раз: pre = 40
+    check(rc == 0, f"вторая отметка не записана: {rc} {err!r}")
+    for x, used in (("23:45", 38.0), ("00:00", 4.0)):  # 38 — старый pct простаивающего окна, первым после отметки
+        e.snap(hm(x), used, e.resets)
+        e.watch(hm(x))
+        st, m = e.state_of(), N.measure(hm(x))
+        ok, why = N.night_open(st, m, N.config())
+        check(m["used"] == 38.0 and N.stale_jump(st, m) and abs(st["spent"] - 1.0) < 1e-6 and st["last_used"] == 3.0
+              and st["reset_mark_at"] == hm("22:40") and not st.get("closed") and not ok
+              and "простаивающего окна" in why, f"{x} старый pct первым после отметки засчитан: {m} {st} {why!r}")
 
 
 def test_early_reset_idle_window_0246():

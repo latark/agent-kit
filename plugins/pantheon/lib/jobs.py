@@ -123,9 +123,9 @@ def run_job(name):
                 P.write_json(P.path("heavy.json"), {"last_end": P.now()})
             if rc not in (0, P.TEMPFAIL, P.ALERTED, P.BUDGET_CUT) and st["fails"] in (1, 5, 20):
                 tail = (out or "").strip().splitlines()[-1:] or [""]
-                P.alert(f"задача {name} упала (код {rc}, подряд {st['fails']}): {tail[0][:200]} — журнал {log.replace(P.HOME, '~')}",
-                      "pantheon-tick")
-                if job.get("notify", True):
+                route = P.alert(f"задача {name} упала (код {rc}, подряд {st['fails']}): {tail[0][:200]} — журнал "
+                                f"{log.replace(P.HOME, '~')}", "pantheon-tick")
+                if job.get("notify", True) and route != "journal":  # первый сбой — журнал (план трения 1.6)
                     P.notify_soon("job-" + name, f"Задача {name} упала (код {rc})")
             return rc
 

@@ -592,7 +592,7 @@ def main():
     open(nlog, "w").close()
     run(env, "task", "new", "--text", "тест", "--direction", "athena-shop", "--title", "Выбрать тариф", "--status", "waiting",
         "--waiting-on", "human", "--next", "ответ", "--question", "Какой тариф?", "--option", "A", "--option", "B",
-        "--project", "ExampleApp", t=day - 60)
+        "--project", "ExampleApp", "--priority", "0", t=day - 60)  # срочный: несрочные — утренней сводкой (план трения 1.5)
     run(away, "board", t=day)
     lines = [l for l in open(nlog, encoding="utf-8").read().split("\n") if l]
     check("уведомление «❓ Вопрос к вам» ведёт в карточку", any("Вопрос к вам: Выбрать тариф" in l and "open?path=%2F" in l and "file=" not in l and "%D0%92%D1%8B%D0%B1%D1%80" in l for l in lines))

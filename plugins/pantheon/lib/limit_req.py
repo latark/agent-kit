@@ -8,16 +8,18 @@
 Зевс подаёт заявку одной командой: она сама даёт номер limit-…, строку вопроса и варианты. Владелец отвечает «да» в
 окне вопросов (или выбором варианта в чате) — разрешение действует сразу, без правки файла: night.allow_read берёт его,
 когда в schedule.toml нет действующей записи [limits.allow]. Согласие — только запись хука в owner-log/zeus.md на этот
-вопрос дословно (P.consent_found, как у brew и owner-edit); текст заявки согласием не считается. Заявка без «да»
+вопрос «[id] …» (P.consent_found, как у brew; текст вопроса не сверяется — п. 1.3 плана трения, 13.12); текст заявки
+согласием не считается. Заявка без «да»
 старше суток и разрешение после until не действуют.
 """
 import contextlib
+import hashlib
 import json
 import os
 import re
 import secrets
+import stat
 import sys
-from datetime import datetime
 
 P = None  # модуль pantheon — ставит night._limit_req()
 
@@ -27,7 +29,14 @@ def set_core(mod):
     P = mod
 
 
-ID_RE = re.compile(r"limit-\d{8}-\d{4}-[0-9a-f]{4}")
+ID_RE = re.compile(r"limit-[0-9a-f]{32}")   # 38 знаков: answers.QID — до 41
+
+
+def bind(req):
+    """Хвост номера — sha256 содержимого заявки (всё, кроме id и created; nonce — для разных номеров; 32 hex = 128 бит, подбор пары под один хвост недостижим): «да» по [id]
+    без сверки текста (п. 1.3) держится за содержимое — правка файла после «да» номер не сохранит (PR #622)."""
+    body = {k: v for k, v in req.items() if k not in ("id", "created")}
+    return hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:32]
 TARGET_RE = re.compile(r"[a-z][a-z0-9]{0,30}(?:-[a-z0-9]{1,30}){0,3}")
 REQ_TTL = 24 * 3600
 USAGE = ('pantheon limit request --pct N --until "ГГГГ-ММ-ДД[ ЧЧ:ММ]" --target <направление>[,…] [--runs N] '
@@ -44,8 +53,17 @@ def err(text, code=2):
     return code
 
 
+SUB = "limit-req"
+
+
 def qdir():
-    return P.path("limit-req")
+    """Папка заявок — STATE/hq-rw/limit-req: окно Зевса пишет только туда (metis-1481, как start-req)."""
+    return P.path(P.HQ_RW, SUB)
+
+
+def old_qdir():
+    """Прежняя папка STATE/limit-req (до metis-1481): заявки в ней читаются, пока не истекли; новые не пишутся."""
+    return P.path(SUB)
 
 
 def question(req):
@@ -69,7 +87,7 @@ def valid(req, night):
               and (req.get("runs") is None or (isinstance(req["runs"], int) and not isinstance(req["runs"], bool)
                                                and req["runs"] >= 1))
               and isinstance(req.get("why"), str) and E().why_ok(req["why"])
-              and isinstance(req.get("created"), (int, float)))
+              and isinstance(req.get("created"), (int, float)) and req["id"] == "limit-" + bind(req))
         if ok:
             night._cap_moment(req["until"])
         return req if ok else None
@@ -78,30 +96,45 @@ def valid(req, night):
 
 
 def load_all(night):
-    out = []
-    with contextlib.suppress(OSError):
-        for n in sorted(os.listdir(qdir())):
-            if not n.endswith(".json"):
-                continue
-            with contextlib.suppress(OSError, ValueError):
-                with open(os.path.join(qdir(), n), encoding="utf-8") as fh:
-                    req = valid(json.load(fh), night)
-                if req and n == req["id"] + ".json":
-                    out.append(req)
+    out, seen = [], set()
+    for d in (qdir(), old_qdir()):  # новая папка первой: заявка с тем же id из старой не дублируется
+        with contextlib.suppress(OSError):
+            for n in sorted(os.listdir(d)):
+                if not n.endswith(".json"):
+                    continue
+                with contextlib.suppress(OSError, ValueError):
+                    req = valid(_read(d, n), night)
+                    if req and n == req["id"] + ".json" and req["id"] not in seen:
+                        seen.add(req["id"])
+                        out.append(req)
     return out
 
 
+def _read(d, n):
+    """JSON из файла папки заявок: ссылка, не обычный файл, чужой или с жёсткой ссылкой — ValueError (не читается)."""
+    try:
+        fd = os.open(os.path.join(d, n), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as e:
+        if e.errno in P.HQ_BAD_ERRNO:
+            raise ValueError(f"{n}: ссылка или не файл") from None
+        raise
+    with os.fdopen(fd, encoding="utf-8") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.getuid():
+            raise ValueError(f"{n}: не обычный файл или чужой")
+        return json.load(fh)
+
+
 def said(req):
-    """«yes» — «да» владельца у Зевса на вопрос дословно, не раньше заявки; «no» — другой ответ; None — ответа нет.
-    Журнал не читается — ConsentLogError наружу."""
+    """«yes» — «да» владельца у Зевса на вопрос «[id] …», не раньше заявки; «no» — другой ответ; None — ответа нет.
+    Текст вопроса не сверяется (п. 1.3 плана трения, решение владельца 13.12): заявка после подачи не меняется, [id]
+    её и называет, а пересказ Зевса не должен стоить нового круга. Журнал не читается — ConsentLogError наружу."""
     days = min(30.0, max(0.1, (P.now() - req["created"]) / 86400 + 0.01))
     found = [(t, h, b) for t, h, b in P.consent_found(req["id"], days)[0]
              if h.endswith(" у Зевса") and t >= int(req["created"])]
     if not found:
         return None
-    body = found[-1][2]
-    q = E().one_line(body.split("\nответ:")[0].removeprefix("вопрос:"))
-    return "yes" if P.consent_is_yes(body) and q == E().one_line(question(req)) else "no"
+    return "yes" if P.consent_is_yes(found[-1][2]) else "no"
 
 
 def granted(t, night):
@@ -145,9 +178,9 @@ def cmd_request(args, night):
     until = " ".join(kv.get("--until", "").split())
     targets = [x.strip() for x in kv.get("--target", "").split(",") if x.strip()]
     why = " ".join(kv.get("--why", "").split())
-    req = {"id": "limit-" + datetime.fromtimestamp(P.now()).strftime("%Y%m%d-%H%M") + "-" + secrets.token_hex(2),
-           "pct": int(pct) if pct.is_integer() else pct, "until": until, "targets": targets, "runs": runs,
-           "why": why, "created": P.now()}
+    req = {"pct": int(pct) if pct.is_integer() else pct, "until": until, "targets": targets, "runs": runs,
+           "why": why, "nonce": secrets.token_hex(8), "created": P.now()}
+    req = {"id": "limit-" + bind(req), **req}
     if not why or not targets or not until or valid(req, night) is None:
         return err(f"{prog}: отказ — нужны --pct от 0 до 100, --until датой, --target именами направлений, --why до "
                    f"{E().WHY_MAX} знаков без невидимых; --runs — целое от 1\n{USAGE}")
@@ -157,9 +190,8 @@ def cmd_request(args, night):
     if not E().plain_ok_text(q):
         return err(f"{prog}: отказ — в --why знаки Markdown, окну вопросов вопрос не годится; перепиши словами")
     try:
-        os.makedirs(qdir(), mode=0o700, exist_ok=True)
-        P.write_json(os.path.join(qdir(), req["id"] + ".json"), req)
-    except OSError as e:
+        P.hq_put(SUB, req["id"] + ".json", json.dumps(req, ensure_ascii=False, indent=1))
+    except OSError as e:  # UnsafeFile — тоже OSError
         return err(f"{prog}: заявку не записать ({e})", 3)
     print(f"заявка {req['id']}. Спроси владельца окном вопросов (AskUserQuestion), вопрос строкой целиком:\n  {q}\n"
           f"Варианты: «А — Да, разрешить» и «Б — Нет». После «да» разрешение действует само, schedule.toml не правь;\n"

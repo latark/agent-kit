@@ -1,7 +1,8 @@
 # Словарь терминов Пантеона (решение владельца [zeus-terminology] 17.10; metis-0205).
 # Правильное слово, запрещённые слова и regex-шаблоны (без учёта регистра) для tests/test_glossary.py.
 # patterns = [] — правило для ролей и описаний PR, тест по нему не ищет.
-# [[allow]]: file — путь от plugins/pantheon (или README.md репозитория), text — фрагмент строки, reason — почему можно.
+# [[allow]]: file — путь от plugins/pantheon (или README.md репозитория), text — фрагмент строки, rule — id правила ([[term]] id),
+# которое он гасит (только его), reason — почему можно; exact = true — text равен всему тексту строки (литерал f-строки).
 
 [[term]]
 right = "Пританей"
@@ -70,12 +71,14 @@ patterns = ['\bядр\w*\s+(?:окон|окна|окну|окном|окне)\b'
 where = "роли, README, сообщения Зевса, описания PR; решение владельца [zeus-term-core] 18.10"
 
 [[term]]
+id = "button"
 right = "на доске: галочка, выбор"
 forbidden = ["кнопка"]
 patterns = ['кнопк']
 where = "карточки, сообщения Зевса"
 
 [[term]]
+id = "sync"
 right = "синхронизировать пока не с кем"
 forbidden = ["второй Mac", "другие Mac"]
 patterns = ['втор(ой|ого|ом) Mac', 'други[ехм]и? Mac']
@@ -97,86 +100,111 @@ where = "роли, отчёты argus и разработчиков, описа�
 [[allow]]
 file = 'lib/quarantine.py'
 text = 'Отправить на другие Mac'
+rule = "sync"
 reason = 'прежняя метка старых карточек sync: SYNC_ACT её принимает, ~/.claude/sync.sh принимает её же (стр. 121); новые карточки sync.sh выдаёт с вариантом «Отправить»'
 
 [[allow]]
 file = 'scripts/config-check.py'
 text = 'Отправить на другие Mac'
+rule = "sync"
 reason = 'прежняя метка старых карточек sync (option и recommend): SYNC_ACT в lib/quarantine.py и ~/.claude/sync.sh (стр. 121) принимают её; менять только вместе с ними'
 
 [[allow]]
 file = "roles/hq.tmpl"
 text = "слово «кнопка» в текстах для него не используешь"
+rule = "button"
 reason = "правило роли называет запрещённое слово, чтобы Зевс его не писал"
 
 [[allow]]
 file = "roles/hq.tmpl"
 text = "Задачи «только про второй Mac»"
+rule = "sync"
 reason = "Зевс узнаёт по этим словам текст чужой задачи; в тексте владельцу он их не пишет"
 
 # Буквальные кнопки интерфейса (веб-формы, системное окно Touch ID), а не жаргон в тексте владельцу.
 [[allow]]
 file = "README.md"
 text = "кнопка отказа «Отказать»"
+rule = "button"
 reason = "надпись кнопки отказа в системном окне Touch ID (lib/touchid.swift)"
 
 # metis-1268: Харон различает элементы веб-страницы — кнопку поиска, кнопку формы, раскрытие блока
 [[allow]]
 file = "roles/charon.tmpl"
 text = "`div`, кнопка, вкладка"
+rule = "button"
 reason = "перечень элементов веб-страницы, которые click раскрывает (metis-1268)"
 
 [[allow]]
 file = "roles/charon.tmpl"
 text = "Кнопка в форме и кнопка «Сохранить»"
+rule = "button"
 reason = "элементы веб-формы, на которые click отвечает «это submit»"
 
 [[allow]]
 file = "roles/charon.tmpl"
 text = "поиск кнопкой «Найти»"
+rule = "button"
 reason = "элемент веб-страницы реестра: поиск без поручения (metis-1268)"
 
 [[allow]]
 file = "roles/charon.tmpl"
 text = "без такой кнопки"
+rule = "button"
 reason = "элемент веб-страницы реестра: форма без кнопки поиска — важная (metis-1268)"
 
 [[allow]]
 file = "lib/browser.py"
 text = "кнопка поиска"
+rule = "button"
 reason = "причина действия без поручения: кнопка поиска на веб-странице (metis-1268)"
 
 [[allow]]
 file = "lib/browser.py"
 text = "не кнопка формы"
+rule = "button"
 reason = "справка Харона: элемент веб-формы (metis-1268)"
 
 [[allow]]
 file = "lib/browser.py"
 text = "кнопка «Найти»/«Поиск …»"
+rule = "button"
 reason = "справка Харона: кнопка поиска на веб-странице (metis-1268)"
 
 [[allow]]
 file = "roles/charon.tmpl"
 text = "такая кнопка что-то отправляет"
+rule = "button"
 reason = "элемент веб-страницы, объяснение отказа click"
 
 [[allow]]
 file = "lib/browser.py"
-text = "Кнопка «"
+text = " Кнопка «"
+rule = "button"
+exact = true
+reason = "надпись нажимаемой кнопки сайта в окне согласия: владелец сверяет, что именно нажмёт Харон"
+
+[[allow]]
+file = "lib/browser.py"
+text = ". Кнопка «"
+rule = "button"
+exact = true
 reason = "надпись нажимаемой кнопки сайта в окне согласия: владелец сверяет, что именно нажмёт Харон"
 
 [[allow]]
 file = "lib/touchid.swift"
 text = "кнопки отказа"
+rule = "button"
 reason = "надпись кнопки системного окна Touch ID (localizedCancelTitle)"
 
 [[allow]]
 file = "lib/touchid.swift"
 text = "отказ или кнопка отказа"
+rule = "button"
 reason = "код выхода при нажатии кнопки отказа системного окна Touch ID"
 
 [[allow]]
 file = "lib/touchid.swift"
 text = "[кнопка отказа]"
+rule = "button"
 reason = "аргумент вызова: надпись кнопки системного окна Touch ID"

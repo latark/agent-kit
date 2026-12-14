@@ -1555,6 +1555,49 @@ def main():
         r = stop(f"dev-e{i}")
         check(f"dev-stop: {c!r} — не прогон проверки проекта, выход 2", r.returncode == 2 and "не прогнал" in r.stderr)
 
+    # metis-1492: прямой раннер — только при пометке «pnpm запрещён» или когда строка проверки сводится к тестам
+    wt_saved = wt
+    for tag, verify, doc, want in (("проверка — check, пометки нет", "pnpm run check\n", "", False),
+                                   ("проверка — check, в AGENTS.md pnpm запрещён", "pnpm run check\n",
+                                    "# Правила\nАгентам pnpm запрещён: тесты — node_modules/.bin/vitest run.\n", True),
+                                   ("проверка — check, в AGENTS.md про pnpm без запрета", "pnpm run check\n",
+                                    "Менеджер пакетов — pnpm.\n", False),
+                                   ("проверка — тесты, пометки нет", "vitest run\n", "", True),
+                                   # metis-1494: вторая ветка direct_allowed (TESTS_ONLY): строка `pnpm test` не входит в
+                                   # команду `node_modules/.bin/vitest run`, засчитывает именно сужение до тестов
+                                   ("проверка — `pnpm test`, пометки нет", "pnpm test\n", "", True),
+                                   ("проверка — check, в AGENTS.md «pnpm разрешён, а npm запрещён»", "pnpm run check\n",
+                                    "Менеджер — pnpm разрешён, а npm запрещён.\n", False),
+                                   ("проверка — check, в AGENTS.md «Запрещено: pnpm install без lock»", "pnpm run check\n",
+                                    "Запрещено: pnpm install без lock.\n", False),
+                                   # metis-1495: запрет подкоманды стоит перед словом запрета — тоже не запрет менеджера
+                                   ("проверка — check, в AGENTS.md «pnpm install без lock запрещён»", "pnpm run check\n",
+                                    "pnpm install без lock запрещён.\n", False),
+                                   ("проверка — check, в AGENTS.md «Запрещено использовать pnpm»", "pnpm run check\n",
+                                    "Запрещено использовать pnpm.\n", True)):
+        r2 = os.path.join(tmp, "projects", "br", "r2-" + str(abs(hash(tag))))
+        os.makedirs(r2)
+        g2 = lambda *a, cwd=r2: subprocess.run(["git", "-C", cwd, "-c", "user.email=t@t", "-c", "user.name=t", *a],
+                                               check=True, capture_output=True)
+        g2("init", "-q", "-b", "epic")
+        open(os.path.join(r2, ".pantheon-verify"), "w").write(verify)
+        if doc:
+            open(os.path.join(r2, "AGENTS.md"), "w").write(doc)
+        g2("add", "-A")
+        g2("commit", "-q", "-m", "base")
+        wt = r2 + "-dev"
+        g2("worktree", "add", "-q", "-b", "worktree-agent-" + str(abs(hash(tag))), wt)
+        open(os.path.join(wt, "a.txt"), "w").write("x")
+        g2("add", "-A", cwd=wt)
+        g2("commit", "-q", "-m", "dev", cwd=wt)
+        transcript(edit, ("Bash", {"command": "node_modules/.bin/vitest run"}, False))
+        r = stop("dev-p" + str(abs(hash(tag))))
+        ok = (r.returncode == 0 and not r.stderr) if want else (r.returncode == 2 and "не прогнал" in r.stderr)
+        if not ok:
+            print("      код и stderr:", r.returncode, r.stderr)
+        check(f"dev-stop: прямой vitest, {tag} — {'отпускает' if want else 'выход 2'}", ok)
+    wt = wt_saved
+
     # metis-0653: строка `dev:` в точке ответвления — узкая проверка исполнителя вместо первой строки
     open(os.path.join(repo, ".pantheon-verify"), "w").write("# проверка\npnpm test\ndev: pnpm test:narrow\n")
     git("add", "-A")

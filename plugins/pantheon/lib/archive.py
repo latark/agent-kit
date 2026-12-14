@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 __all__ = [
     "VIEW_INBOX", "VIEW_INBOX_LIMIT", "VIEW_INBOX_GROWTH", "view_inbox_count", "view_inbox_check", "view", "PUSH_POST_BUFFER", "PUSH_FAIL_LIMIT", "PUSH_SERVER_ERR", "push_failed", "commit", "data_guard", "_append_ignore", "DATA_MAX_BYTES", "DATA_EXT",
     "DONE_HEAD", "DATE_ISO", "DATE_RU", "line_date", "archive", "archive_status",
+    "ALERTS_KEEP_DAYS", "ALERTS_MAX_BYTES", "ALERTS_MIN_KEEP", "ALERT_HEAD", "alerts_split",
 ]
 
 
@@ -244,8 +245,57 @@ def line_date(line, t):
     return None
 
 
+# metis-1467: alerts.md шифрует git-crypt, дельты версий не сжимаются — каждый коммит (pantheon commit раз в 5 мин,
+# ~56 в сутки) кладёт в .git файл целиком. При 30 днях файл был 2,2 МБ (~120 МБ в сутки); 7 дней и 150 КБ — ~10 МБ.
+# Строки моложе суток предел не уносит: по ним сверяют повтор (_alert_dup), сводку «за сутки» и новое для Зевса.
+ALERTS_KEEP_DAYS = 7
+ALERTS_MAX_BYTES = 150_000
+ALERTS_MIN_KEEP = 86400
+ALERT_HEAD = re.compile(r"^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}) · ")
+# Строки, которые читают за неделю (metis-1467, вариант Б argus): предел их не уносит, только срок ALERTS_KEEP_DAYS.
+# «без вашего слова» — обзор недели Зевса (roles/hq.tmpl, «запуски не по слову владельца»); строка «что ушло» товарного
+# PR — ссылка owner/repo#N и слово «откат», её ищет шлюз слияния (guard/hooks/merge_gate.py, _alert_ok).
+ALERT_NO_WORD = "без вашего слова"
+ALERT_PR_REF = re.compile(r"(?<![\w.-])[\w.-]+/[\w.-]+#\d")
+
+
+def alert_weekly(ln):
+    """Строку alerts.md читают за неделю (обзор Зевса или шлюз слияния) — предел ALERTS_MAX_BYTES её не уносит."""
+    low = ln.lower()
+    return ALERT_NO_WORD in low or ("откат" in low and bool(ALERT_PR_REF.search(ln)))
+
+
+def alerts_split(lines, t):
+    """Строки alerts.md → (остаются, {ГГГГ-ММ: уходят в архив}, сколько ушло). Уходят строки с датой старше
+    ALERTS_KEEP_DAYS дней; остаток больше ALERTS_MAX_BYTES — ещё самые старые, но не моложе ALERTS_MIN_KEEP секунд и
+    не недельные (alert_weekly: «без вашего слова», «что ушло … откат» с owner/repo#N) — те держит только срок.
+    Строки без метки времени (шапка) остаются всегда; порядок строк не меняется."""
+    today = datetime.fromtimestamp(t)
+    stamps = {}
+    for i, ln in enumerate(lines):
+        m = ALERT_HEAD.match(ln)
+        with contextlib.suppress(ValueError):
+            if m:
+                stamps[i] = datetime(*(int(x) for x in m.groups()))
+    gone = {i for i, d in stamps.items() if (today - d.replace(hour=0, minute=0)).days > ALERTS_KEEP_DAYS}
+    size = sum(len(ln.encode("utf-8")) for i, ln in enumerate(lines) if i not in gone)
+    for i in sorted((i for i in stamps if i not in gone and not alert_weekly(lines[i])), key=lambda i: (stamps[i], i)):
+        if size <= ALERTS_MAX_BYTES or t - stamps[i].timestamp() < ALERTS_MIN_KEEP:
+            break
+        gone.add(i)
+        size -= len(lines[i].encode("utf-8"))
+    out, old = [], {}
+    for i, ln in enumerate(lines):
+        if i in gone:
+            old.setdefault(stamps[i].strftime("%Y-%m"), []).append(ln)
+        else:
+            out.append(ln)
+    return out, old, len(gone)
+
+
 def archive():
-    """Раздел «Сделано» доски старше 7 дней и строки alerts.md старше 30 дней — в ~/ai/pantheon/archive/; STATUS.md
+    """Раздел «Сделано» доски старше 7 дней и строки alerts.md старше ALERTS_KEEP_DAYS дней (и сверх ALERTS_MAX_BYTES
+    — самые старые, кроме последних суток, alerts_split) — в ~/ai/pantheon/archive/; STATUS.md
     длиннее предела 9 000 знаков — разделы с датой старше суток в archive/ направления (archive_status). Файл
     состояния и после этого длиннее предела — тревога: строки без даты архив не режет (metis-0397). Запуск — задача
     `pantheon archive` в schedule.toml раз в сутки или руками."""
@@ -293,14 +343,7 @@ def archive():
     if os.path.exists(alerts):
         with P.lock("alerts"):
             lines = open(alerts, encoding="utf-8").read().splitlines(keepends=True)
-            out, old = [], {}
-            for ln in lines:
-                m = re.match(r"^(\d{4})-(\d{2})-(\d{2}) \d{2}:\d{2} · ", ln)
-                if m and (today - datetime(int(m[1]), int(m[2]), int(m[3]))).days > 30:
-                    old.setdefault(f"{m[1]}-{m[2]}", []).append(ln)
-                    moved["alerts"] += 1
-                else:
-                    out.append(ln)
+            out, old, moved["alerts"] = alerts_split(lines, t)
             for key, items in sorted(old.items()):
                 append(f"alerts-{key}.md", items)
             if moved["alerts"]:

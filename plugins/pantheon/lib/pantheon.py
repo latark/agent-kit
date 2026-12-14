@@ -464,8 +464,8 @@ HQ_RW = "hq-rw"
 BOARD_LOCK = "board-git"
 HEAVY_QUEUE = "heavy-queue"  # папка билетов очереди heavy в STATE/locks (metis-0659)
 # start-req — заявки Зевса на запуск (metis-0771); saved — метка `pantheon saved --by zeus*`, когда в STATE/maintenance и
-# STATE/plugins окно писать не может (metis-0577)
-HQ_RW_DIRS = ("locks", "autostart-reset", "start-req", "saved")
+# STATE/plugins окно писать не может (metis-0577); limit-req — заявки `pantheon limit request` (metis-1481)
+HQ_RW_DIRS = ("locks", "autostart-reset", "start-req", "saved", "limit-req")
 HQ_LOCK_WAIT = float(os.environ.get("PANTHEON_HQ_LOCK_WAIT") or 60)  # с; переменная — для тестов
 # errno, которые даёт подложенная запись (ссылка, FIFO без читателя, папка, не папка на месте папки) — это UnsafeFile
 HQ_BAD_ERRNO = {errno.ELOOP, errno.ENXIO, errno.EISDIR, errno.ENOTDIR, errno.EMLINK, errno.EOPNOTSUPP}
@@ -823,12 +823,22 @@ def claude_env():
     return env
 
 
-def alert(text, who="pantheon"):
-    """Строка в ~/ai/pantheon/alerts.md: время · кто · что. Файл только дописывается."""
+def alert(text, who="pantheon", critical=False):
+    """Строка в ~/ai/pantheon/alerts.md: время · кто · что. Файл только дописывается. Вид без действия владельца
+    (notify.alert_route, план трения 1.6) — с пометкой «журнал: », без уведомления. → "owner" | "journal"."""
     text, who = " ".join(str(text).split()), " ".join(str(who).split()) or "pantheon"
+    who = who.replace("·", "-")  # «·» делит поля строки: источник не подделает пометку журнала (ревью #624)
+    route = "owner"
+    with contextlib.suppress(Exception):  # разбор не удался — строка владельцу, как раньше: важное не теряется
+        N = notify_mod()
+        while N.journal_line(text):  # пометку ставит только маршрут: чужие «журнал: » (и повторы) снимаются
+            text = text[len(N.JOURNAL_MARK):].lstrip()
+        route = N.alert_route(text, critical, who)[0]
+        if route == "journal":
+            text = N.JOURNAL_MARK + text
     if os.environ.get("PANTHEON_DRYRUN") == "1" and not os.environ.get("PANTHEON_ALERTS_IN_DRYRUN"):
         print(f"[alert] {who} · {text}")
-        return
+        return route
     p = os.path.join(PANTHEON, "alerts.md")
     with lock("alerts"):
         new = not os.path.exists(p)
@@ -837,8 +847,9 @@ def alert(text, who="pantheon"):
                 fh.write("# Тревоги\n\nТолько дописывание: `pantheon alert`. Строка — время · кто · что. "
                          "В «ждёт вас» на доске переносит Пританей; старше 30 дней уносит `pantheon archive`.\n\n")
             if "ждёт вас" in text and _alert_dup(p, who, text):  # metis-0230: та же «ждёт вас» за сутки — одна
-                return
+                return route
             fh.write(f"{stamp()} · {who} · {text}\n")
+    return route
 
 
 ALERT_WINDOW = 86400  # metis-0230: окно слияния одинаковых строк и тревог о файле
@@ -980,10 +991,10 @@ def alert_once(key, value, text, who="pantheon", note=None, group=None, policy=N
             return
     except OSError:
         pass
-    alert(text, who)
+    route = alert(text, who, critical=True) if critical else alert(text, who)  # тесты подменяют alert(text, who)
     if note and critical:
         notify_critical(note, group=group or key, policy=policy)
-    elif note:
+    elif note and route != "journal":  # вид без действия владельца — только журнал (план трения 1.6)
         notify_soon(key, note, group=group or key, policy=policy)
     os.makedirs(path("once"), exist_ok=True)
     open(mark, "w").write(str(value))
@@ -2290,7 +2301,8 @@ def status():
     with contextlib.suppress(OSError):
         recent = [ln.strip() for ln in open(os.path.join(PANTHEON, "alerts.md"), encoding="utf-8")
                   if re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d · ", ln) and ln[:16] >= day]
-        lines = [f"за сутки: {len(recent)}"] + [ln[:110] for ln in recent[-3:]]
+        own = [ln for ln in recent if not notify_mod().journal_line(ln.split(" · ", 2)[-1])]  # план трения 1.6
+        lines = [f"за сутки: {len(own)} вам, {len(recent) - len(own)} в журнал"] + [ln[:110] for ln in own[-3:]]
     section("Тревоги", lines)
 
     # guard и защиты
@@ -10410,7 +10422,10 @@ def main(argv):
         if not " ".join(rest).strip():
             print("pantheon alert: пустая строка", file=sys.stderr)
             return 2
-        alert(("КРИТИЧНО: " if critical else "") + " ".join(rest), who)
+        if critical:
+            alert("КРИТИЧНО: " + " ".join(rest), who, critical=True)
+        else:
+            alert(" ".join(rest), who)
         if critical:  # COMM-08: безопасность, деньги, данные клиентов, юридическое, прод, контракт — сразу владельцу
             # отправителя называет он сам (--from, PANTHEON_ROLE — переменные вызова): заголовок не утверждает, кто
             # прислал, имя — в тексте со словами «со слов». Сразу всегда (и ночью), но в счёт бюджета и в журнал

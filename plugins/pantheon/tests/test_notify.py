@@ -43,7 +43,12 @@ def check(name, ok):
     print(("ok  " if ok else "FAIL") + " " + name)
 
 
-def make(schedule=""):
+def make(schedule="", batch=False):
+    """batch=False — прежние пинги по каждому вопросу (batch_questions = false): на них написаны случаи до плана
+    трения 1.5; пачку вопросов раз в день проверяет batch_case и test_alert_route.py."""
+    if not batch:
+        schedule = (schedule.replace("[notify]\n", "[notify]\nbatch_questions = false\n", 1) if "[notify]" in schedule
+                    else schedule + "\n[notify]\nbatch_questions = false\n")
     tmp = os.path.realpath(tempfile.mkdtemp(prefix="notify-test-"))
     home, state, view = (os.path.join(tmp, x) for x in ("pantheon", "state", "view"))
     for d in ("directions/metis-pantheon/tasks", "inbox/tasks"):
@@ -547,9 +552,40 @@ def done_digest_case():
     check("вторая сводка считает только новые закрытия", len(d2) == 1 and "Закрыто за сутки: 1." in d2[0])
 
 
+def batch_case():
+    """План трения 1.5 (решение владельца 13.12): по умолчанию несрочный вопрос не пингует ни «здесь», ни «нет» и
+    приходит утренним дайджестом «Новые вопросы: N — …» один раз; priority 0 — пинг сразу, один на вопрос."""
+    w = make("", batch=True)
+    board(w, at(19, 9), idle=0)  # утренняя сводка 19-го уже была: вопрос дня — в сводке 20-го
+    sent(w)
+    q1 = question(w, "Выбрать цвет", at(19, 12))
+    board(w, at(19, 12, 1), idle=0)
+    board(w, at(19, 12, 30), idle=3600)  # «нет» и повтор прошёл — прежде был бы пинг
+    check("несрочный вопрос: пинга нет ни при «здесь», ни при «нет»", not pings(sent(w)))
+    check("несрочный вопрос — в разделе сводки «Без уведомления»", "Выбрать цвет" in summary(w))
+    board(w, at(20, 9), idle=0)
+    dg = [x[1] for x in sent(w) if x[3] == "digest"]
+    check("утренний дайджест называет новый вопрос", len(dg) == 1 and "Новые вопросы: 1 — Выбрать цвет" in dg[0])
+    board(w, at(21, 9), idle=0)
+    dg = [x[1] for x in sent(w) if x[3] == "digest"]
+    check("второй дайджест не повторяет его в «Новые вопросы»", not any("Новые вопросы" in x for x in dg))
+    r = run(w, "task", "new", "--text", "тест", "--direction", "metis-pantheon", "--title", "Срочно продлить домен",
+            "--status", "waiting", "--waiting-on", "human", "--next", "ответ", "--question", "Продлить?",
+            "--option", "А — да", "--option", "Б — нет", "--project", "Пантеон", "--priority", "0", t=at(21, 12))
+    assert r.returncode == 0, r.stderr
+    q2 = r.stdout.split()[0]
+    board(w, at(21, 12, 1), idle=0)  # «здесь» — прежде пинг шёл только при «нет»
+    p = pings(sent(w))
+    check("priority 0: пинг сразу, «Срочно», ссылка на карточку", len(p) == 1 and "Срочно" in p[0][1]
+          and "Срочно продлить домен" in p[0][1] and p[0][3] == q2)
+    board(w, at(21, 14), idle=3600)
+    check("priority 0: повтора нет", not pings(sent(w)))
+    check("несрочный q1 так и не пинговал", not any(x[3] == q1 or "Выбрать цвет" in x[1] for x in p))
+
+
 def main():
     for case in (presence_case, quiet_case, repeat_case, group_case, journal_case, budget_case, config_case,
-                 faults_case, conflict_case, legacy_and_due_case, review_case, done_digest_case):
+                 faults_case, conflict_case, legacy_and_due_case, review_case, done_digest_case, batch_case):
         case()
     print(f"\n{sum(results)} из {len(results)} прошли")
     sys.exit(0 if all(results) else 1)

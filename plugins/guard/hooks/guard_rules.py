@@ -43,6 +43,9 @@ PostToolUse (Bash:
   hq-projects  — окну штаба (PANTHEON_ROLE=hq) Read, Grep, Glob папок проектов направлений из domains.json — отказ
                  с именем координатора: поручение в inbox и `pantheon start <имя>` (metis-0771); открыты agent-kit,
                  направления с coordinator = false, ~/ai, README.md, AGENTS.md и .git проекта; Bash — песочница окна;
+  owner-path   — не отказ, а пропуск (metis-1450): Read, Grep, Glob файла, путь к которому (или к его папке) вы
+                 прислали в чат окна за 24 ч (owner-log окна), — «allow» без вопроса, если ни одно правило не отказало;
+                 глобальные запреты (.env*, secrets/, ключи, переписка сессий) — никогда. Шапка — hooks/owner_path.py;
   hq-telegram  — окну штаба (PANTHEON_ROLE=hq) Telegram закрыт: субагент tg-reader, навык telegram-read, скрипт
                  tg-read и демон tg-readd в Bash (P0-1, metis-0060);
   hq-gh        — окну штаба gh pr — только с -R из [merge_repos], PR номером, без GH_* в команде и GH_REPO/GH_HOST/
@@ -5624,6 +5627,13 @@ def check_roles(event, tool, tool_input):
     return allow(notes)
 
 
+def owner_consent(event, tool, tool_input):
+    """owner-path (metis-1450): путь из журнала ваших слов окна — время записи; правило — шапка owner_path.py."""
+    import owner_path
+    return owner_path.consent(event, tool, tool_input, HOME, STATE_DIR, os.environ,
+                              private=_norm(private_conf(load_policy())["paths"]))
+
+
 def strict(check, event, tool, tool_input):
     """Проверка прав: сбой самой проверки — блок кодом 2 с причиной в stderr, в любой сессии, и у вас тоже (SEC-10,
     metis-0094): запись не проходит мимо карты прав."""
@@ -5747,6 +5757,11 @@ def main(raw=None):
                 "permissionDecision": "deny",
                 "permissionDecisionReason": reason,
             }}, ensure_ascii=False))
+        elif tool in ("Read", "Grep", "Glob") and "owner-path" not in OFF and (said := soft(owner_consent, event, tool,
+                                                                                           tool_input)):
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
+                              "permissionDecisionReason": f"guard owner-path: путь из вашего сообщения {said} "
+                              "(owner-log окна, 24 ч) — чтение без вопроса"}}, ensure_ascii=False))
         elif notes:
             # шлюз слияния пропустил, но есть красная необязательная проверка CI (metis-0633) — строка пользователю;
             # предупреждения — из возврата проверки этого события, а не из модуля (metis-0650)
