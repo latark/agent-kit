@@ -95,6 +95,7 @@ PostToolUse (Bash:
                 (metis-0245); git push и gh pr create|edit — только при свежей метке «да» на задачу окна
                 (`pantheon consent`, metis-0562), -R и --body-file в gh ограничены, сети у окна нет;
   cdp-role    — демон браузера с вашими входами — никому из ролей (до Харона, metis-0077), /close — никому (SEC-13);
+                субагент вашей сессии без роли (general-purpose и т. п.) — можно, как и сама сессия;
                 только подключение: curl, nc, интерпретатор с кодом в -c/-e или из stdin, /dev/tcp рядом с портом,
                 запуск cdp-daemon.mjs, чтение пароля; слова о демоне в тексте — можно (metis-0823);
   daemon-roster — реестр демона Claude Code ~/.claude/daemon/roster.json (ключи сокетов rvAuth, ptyAuth) ролям и
@@ -2849,8 +2850,8 @@ def check_pantheon(event, tool, tool_input):
 #            $(…), `…`, <(…) — отказ, как до 0823 (bash_fed). Слова-текст (echo, git commit -m, pantheon task
 #            --note) и шаблон поиска — не пути.
 #   cdp-role (SEC-13, BROW-06) — демон браузера с вашими входами (127.0.0.1:9333–9339, cdp-daemon.mjs, пароль
-#            ~/.config/cdp-daemon/token): никому из ролей (CDP_READERS и CDP_ACTORS пусты, metis-0227). /close —
-#            никому из ролей: демон общий для всех сессий. Bash — только подключение (metis-0823, _cdp_connects):
+#            ~/.config/cdp-daemon/token): никому из ролей (CDP_READERS и CDP_ACTORS пусты, metis-0227); субагенту
+#            вашей сессии без роли — можно (owner_helper). /close — никому из ролей и субагентов: демон общий для всех. Bash — только подключение (metis-0823, _cdp_connects):
 #            сетевой клиент (CDP_NET), имя команды не вычислить, интерпретатор с кодом в -c/-e или из stdin, /dev/tcp
 #            или неразобранная команда — вместе с портом 9222, 9333–9339 или адресом devtools в тексте; запуск
 #            cdp-daemon.mjs; путь в папку пароля среди слов, кроме текста и ls/stat (CDP_TOKEN_META), и `< пароль`;
@@ -3400,6 +3401,14 @@ def _cdp_connects(cmd, cwd):
     return None
 
 
+def owner_helper(role, sub):
+    """Субагент вашей сессии без роли (general-purpose, claude, Explore …): окно без PANTHEON_ROLE и тип субагента не
+    роль Пантеона. Он работает за вас в вашей же сессии, а сама она к демону браузера допущена, поэтому cdp-role его
+    пускает (кроме /close): отказ только заставлял делать то же руками (сессия a49a3926, 14.12). Субагенты-роли
+    (dev-*, argus, prometheus …) и любые субагенты в окнах ролей, в том числе у Зевса, по-прежнему закрыты."""
+    return sub and not window_role() and not is_pantheon_role(role)
+
+
 def check_cdp_role(event, tool, tool_input):
     ok, role, sub, _ = limited(event)
     if ok and tool == "WebFetch" and _local_url((tool_input.get("url") or "").strip()):
@@ -3429,6 +3438,8 @@ def check_cdp_role(event, tool, tool_input):
         return ("Правило cdp-role: /close выключает общий демон браузера у всех сессий — ролям нельзя. "
                 "Вкладку демона закрывать не нужно.")
     if role in CDP_ACTORS and not sub:
+        return None
+    if owner_helper(role, sub):
         return None
     if role in CDP_READERS and not re.search(r"/cmd\b", cmd):
         return None
