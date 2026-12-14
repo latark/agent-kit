@@ -166,6 +166,17 @@ try:
                 ok(f"путь через том данных ({rel}) — не копируется", copies() == [] and t2 and why in t2, (t2, copies()))
         finally:
             m.DATA_VOLUME = real_dv
+        real_rl = os.readlink
+        def gone(_p):
+            raise FileNotFoundError(_p)
+        try:  # ссылку подменили между islink и readlink: хук не падает, файл не копируется
+            os.readlink = gone
+            reset()
+            t2 = go("посчитай ~/chain1.csv")
+        finally:
+            os.readlink = real_rl
+        ok("ссылка исчезла посреди разбора — не копируется, хук отвечает", copies() == [] and t2 and "не скопирован" in t2,
+           (t2, copies()))
         reset()
         t2 = go("~/Library/Mobile Documents/doc.csv")
         ok("iCloud Drive (~/Library/Mobile Documents) копируется", len(copies()) == 1, (t2, copies()))

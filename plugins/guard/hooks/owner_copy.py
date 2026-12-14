@@ -113,7 +113,7 @@ def hidden_home(p, home):
 
 def _hops(c, limit=40):
     """Все пути, через которые идёт разрешение c: каждый компонент, каждая ссылка по одному шагу (цель ссылки — тоже).
-    Цепочка длиннее limit → None (не копировать)."""
+    Цепочка длиннее limit или ссылка исчезла посреди разбора → None (не копировать)."""
     parts, cur, seen, n = os.path.abspath(c).strip("/").split("/"), "/", [], 0
     while parts:
         comp = parts.pop(0)
@@ -128,7 +128,10 @@ def _hops(c, limit=40):
             n += 1
             if n > limit:
                 return None
-            t = os.readlink(nxt)
+            try:
+                t = os.readlink(nxt)
+            except OSError:
+                return None  # ссылку подменили между islink и readlink — не разбираю, не копирую (Д4 ревью #625)
             parts, cur = os.path.join(cur, t).strip("/").split("/") + parts, "/"
             continue
         cur = nxt
