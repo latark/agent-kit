@@ -347,10 +347,49 @@ def launch_rule_tests():
     check(f"metis-1052: мутанты правила запуска окон убиты (выжили: {alive})", rule and not alive)
 
 
+# правило малого (план трения 13.12, п. 1.4): Зевс сам делает разовое и короткое без контекста направления
+SMALL_RULE = "**Правило малого (план трения 13.12, п. 1.4).**"
+SMALL_RULE_MUST = ("прочитать файл, который владелец принёс", "Не гоняй такую задачу по направлениям",
+                   "Направлению отдаёшь, когда нужен код проекта, PR, журнал или план направления",
+                   "Права это не расширяет")
+# прежние формулировки, которые велели отдавать всё или запрещали делать самому
+SMALL_RULE_OLD = ("код и длинные файлы сам не читаешь, задачи раздаёшь",
+                  "- мелкое, личное, разовое, сайт с входами владельца — мастерская",
+                  "- прочитать код или длинный файл — субагент Explore, тебе приходит итог;")
+
+
+def small_rule_problems(hq):
+    """п. 1.4 плана трения: правило малого одно, прежние запреты не вернулись → список расхождений."""
+    t = " ".join(hq.split())
+    out = [] if t.count(SMALL_RULE) == 1 else ["правила малого нет или оно не одно"]
+    out += [f"в правиле нет «{w[:40]}…»" for w in SMALL_RULE_MUST if w not in t]
+    out += [f"прежняя формулировка: «{w[:40]}…»" for w in SMALL_RULE_OLD if w in t]
+    return out
+
+
+def small_rule_tests():
+    hq = read(os.path.join(ROLES, "hq.tmpl"))
+    got = small_rule_problems(hq)
+    check(f"п. 1.4: правило малого одно, прежних запретов нет {got}", got == [])
+    flat = " ".join(hq.split())
+    mutants = {
+        "правило удалено": flat.replace(SMALL_RULE, "", 1),
+        "правило задвоено": flat + " " + SMALL_RULE,
+        "нет отсылки на направление": flat.replace("Не гоняй такую задачу по направлениям", "", 1),
+        "нет оговорки о правах": flat.replace("Права это не расширяет", "", 1),
+        "прежний запрет читать": flat + " " + SMALL_RULE_OLD[0],
+        "прежнее «мелкое — мастерская»": flat + " " + SMALL_RULE_OLD[1],
+        "прежнее «читать — Explore»": flat + " " + SMALL_RULE_OLD[2],
+    }
+    alive = [n for n, h in mutants.items() if not small_rule_problems(h)]
+    check(f"п. 1.4: мутанты правила малого убиты (выжили: {alive})", not alive)
+
+
 def main():
     hook_tests()
     template_tests()
     launch_rule_tests()
+    small_rule_tests()
     build_test()
     bad = results.count(False)
     print(f"{len(results) - bad}/{len(results)} проверок прошли")
