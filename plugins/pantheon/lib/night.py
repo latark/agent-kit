@@ -836,10 +836,11 @@ def heavy_count(agents=None, registry=None):
     return n
 
 
-def gate(kind, t, agents=None, registry=None, heavy=None, target=None):
+def gate(kind, t, agents=None, registry=None, heavy=None, target=None, owner=False):
     """Можно ли сейчас начать новое: (ok, reason). kind — autostart (самозапуск), wake (подъём уснувшей), respawn
     (продолжение прерванной). reason — короткая фраза, почему нельзя (или пустая). target — имя направления: разрешение
-    [limits.allow] с target действует только для него (metis-1128)."""
+    [limits.allow] с target действует только для него (metis-1128). owner — запуск по вашему живому слову (заявка Зевса,
+    слово сверено плановым проходом): держит только ваш недельный потолок, зоны, ночь и тяжёлые — нет (metis-1114)."""
     if kind not in KINDS:
         return False, f"неизвестный вид запуска {kind}"
     cfg = config()
@@ -851,6 +852,8 @@ def gate(kind, t, agents=None, registry=None, heavy=None, target=None):
     if cap_hit(m, cap, t):
         cap_notice(t, m, cap)
         return False, cap_why(m, cap)
+    if owner:  # план трения 13.12, п. 1.1: лимит придерживает только фоновую работу, начатую системой
+        return True, ""
     if not m["known"]:
         # днём продолжение прерванной снимка не ждёт: «лимит неизвестен — новое не запускать» (решение 16.10) — о
         # новом; иначе без строки статуса за 30 мин встал бы любой автоподъём (решение лида 17.10)

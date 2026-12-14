@@ -964,7 +964,10 @@ def take_start_requests(doms, t):
                 P.watch_mod().unstop(target, "заявка Зевса pantheon resume по вашему слову в owner-log/zeus.md")
             text = (f"Прочитай ~/ai/pantheon/directions/{target}/STATUS.md и inbox/, затем продолжай текущий эпик по "
                     "нему.")
-            oid = P.night_mod().oneshot_add(target, t, text, "zeus-request", t=t)
+            # план трения 13.12, п. 1.1 (metis-1114, решение владельца 13.12 «мимо жёлтой и красной»): ваше слово в
+            # owner-log перед заявкой — живой запрос: зоны недели его не держат, только ваш потолок (night.gate owner)
+            word = _req_word_problem(items, t) is None
+            oid = P.night_mod().oneshot_add(target, t, text, "zeus-request", t=t, **({"owner_word": True} if word else {}))
             P.alert(f"заявка Зевса: окно {target} — разовый запуск {oid} на этом проходе", "watch")
             out.append((target, oid))
     finally:
