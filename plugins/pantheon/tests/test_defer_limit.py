@@ -149,7 +149,8 @@ check("следующий проход: сводка не плодит дубл�
 w = world("newq", n_board=3, rec_q="Старый вопрос?")
 pol, _ = tick(w, T0)
 check("3 переноса прежнего вопроса: на новый вопрос цикл пингов живой, поручения нет",
-      w[2] in pol.st["cycles"] and not made(w[0]) and not pol.queue_view(), (list(pol.st["cycles"]), made(w[0])))
+      w[2] in pol.st["cycles"] and not made(w[0]) and not any(q[1] == "defer" for q in pol.queue_view()),
+      (list(pol.st["cycles"]), made(w[0])))  # «decision» в очереди — несрочный вопрос сводкой (план трения 1.5)
 w = world("newq-z", zeus_log=ZLOG.replace("ответ: А — да", "ответ: отложить"), rec_q="Старый вопрос?")
 pol, _ = tick(w, T0)
 check("3 переноса прежнего вопроса в окне: то же — пинги идут", w[2] in pol.st["cycles"] and not made(w[0]),
