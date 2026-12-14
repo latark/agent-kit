@@ -124,6 +124,10 @@ def alert_cases(P, out):
     P.alert("журнал: копия ~/p/wt2 (x) не убрана: есть — координатору: разобрать и убрать вручную", "watch")
     ln = [x for x in alerts(P.PANTHEON) if "wt2" in x]
     out("пометка не удваивается", len(ln) == 1 and "журнал: журнал:" not in ln[0], ln)
+    r = P.alert("журнал: tests красные на main: test_x.py", "nightly")
+    ln = [x for x in alerts(P.PANTHEON) if "test_x.py" in x]
+    out("чужая пометка «журнал: » на строке владельца снимается", r == "owner" and len(ln) == 1
+        and "журнал:" not in ln[0], (r, ln))
     r = P.alert("окно athena ждёт вас: разрешение", "watch")
     ln = [x for x in alerts(P.PANTHEON) if "athena" in x]
     out("вид владельца: строка без пометки", r == "owner" and len(ln) == 1 and "журнал:" not in ln[0], (r, ln))
@@ -257,6 +261,7 @@ def run(lib, tag):
 
 MUTANTS = {
     "без пометки журнала": ("lib/pantheon.py", "text = N.JOURNAL_MARK + text", "pass"),
+    "чужая пометка не снимается": ("lib/pantheon.py", "text = text[len(N.JOURNAL_MARK):]", "pass"),
     "защита только по источнику, не по тексту": ("lib/notify.py", "if GUARD_RE.search(flat) or GUARD_RE.search(",
                                                  "if GUARD_RE.search("),
     "защита только по тексту, не по источнику": ("lib/notify.py", 'or GUARD_RE.search(" ".join(str(who or "").split()))',
