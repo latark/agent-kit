@@ -39,6 +39,14 @@ NotebookEdit, Read, Grep, Glob, WebFetch, Agent, Task, Skill, EnterWorktree) и 
    (кроме `.env.example`), `secrets/`, `.git/config`, переписка сессий (`~/.claude/projects/**/*.jsonl`,
    `history.jsonl`), ключи и Связка, личное `[private]`. Остальные ступени не меняются: отказы guard судят раньше,
    запреты Read настроек окна Claude Code держит и после «allow», Bash (`cat`, скрипты) — по-прежнему через grant read.
+   Чтобы окно могло обработать такой файл командой, хук UserPromptSubmit `owner-copy` (`hooks/owner_copy.py`, «давай»
+   владельца 14.12) на ваше сообщение копирует упомянутые файлы в кэш окна, который песочница Bash пропускает:
+   `~/Library/Caches/pantheon-sandbox/<окно>/owner-files/<день>/<имя>` (права 600), и называет агенту путь копии строкой
+   «файл владельца скопирован: … → …; обрабатывай копию». Только окнам с журналом ваших слов, только ваше сообщение (не
+   сообщение сессии, не расписание), только обычные файлы до 100 МБ и до 5 на сообщение; запреты те же, что выше, и
+   правила ролей guard на Read этого файла (hq-projects и др.) — для пути и его realpath. Файл в папках окна не
+   копируется. Сбой — строка «не скопирован: … — причина», сообщение не блокируется; копии старше 7 дней хук убирает сам.
+   Выключить: `GUARD_OFF=owner-copy`.
 
 **Известные дыры** (п. 3; закрывают их, а не ослабляют ступени, которые на них держатся; закрыта — строку убрать):
 
@@ -1856,6 +1864,7 @@ config роли на выкладку не влияют. В коммите `.git
     python3 -I tests/test_misc.py         # PY_LOADER (`re.compile(` не загрузка модуля), умолчания [private]
     python3 -I tests/test_tg_self.py      # tg-secret не трогает файлы самого плагина guard в любой копии, но не шире
     python3 -I tests/test_taint.py        # tg-taint: флаг, ask по классам, снятие, сессии, deny важнее ask
+    python3 -I tests/test_owner_copy.py   # owner-copy: файл из вашего сообщения — копией в кэш окна, запреты, уборка
     python3 -I tests/test_mcp_gate.py     # список разрешённых MCP окна: сервер, шаблон, плохой вход, записи карты
     python3 -I tests/test_shell_diff.py   # живая сверка разбора Bash с настоящими zsh и bash; guard внутри процесса (metis-1148)
     python3 -I tests/test_context.py      # контекст вызова: configure(), set_context против нового процесса
