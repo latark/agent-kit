@@ -1,8 +1,8 @@
 {
   "plugins": {
     "guard": {
-      "tree": "5d0fc1cb7a9aa6b309a2a557d66f28b526dd8812573cd6e836ddea7031c46ec3",
-      "version": "0.5.139"
+      "tree": "53806ae0edba38273b6daee397c04453e4361fb854a007a26b2ced0535c3a851",
+      "version": "0.5.140"
     },
     "pantheon": {
       "tree": "7fccaf97c564f16d0ff30b527e2ea27e1e3b171568523290ea9d71edb7bf1ada",
