@@ -233,6 +233,12 @@ def main():
          B("curl -s 127.0.0.1:9334/health")),
         ("cdp: general-purpose в окне Зевса — отказ", "deny", ".", "general-purpose", True,
          B("curl -s 127.0.0.1:9334/health"), None, {"PANTHEON_ROLE": "hq"}),
+        ("cdp: general-purpose у сессии claude --agent dev-opus без PANTHEON_ROLE — отказ", "deny", ".",
+         "general-purpose", True, B("curl -s 127.0.0.1:9334/health"), None, {"CLAUDE_CODE_AGENT": "dev-opus"}),
+        *[(f"cdp: {r} в вашей сессии — отказ (не встроенный тип)", "deny", ".", r, True,
+           B("curl -s 127.0.0.1:9334/health")) for r in ("charon", "codex-dev", "tg-reader", "my-custom")],
+        ("cdp: general-purpose у сессии --agent claude — можно", "allow", ".", "general-purpose", True,
+         B("curl -s 127.0.0.1:9334/health"), None, {"CLAUDE_CODE_AGENT": "claude"}),
         *[(f"mktemp: {c!r} — запись в $TMPDIR, можно", "allow", br, "dev-sonnet", True, B(c)) for c in (
             'f=$(mktemp -p "$TMPDIR"); echo x > $f', 'f=$(mktemp -p $TMPDIR); echo x > $f',
             'f=$(mktemp -p "${TMPDIR}"); echo x > $f', 'f=$(mktemp -d -p "$TMPDIR"); echo x > $f/a',
