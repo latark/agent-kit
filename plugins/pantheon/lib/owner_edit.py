@@ -434,6 +434,22 @@ def mark(s):
     return "".join(c if " " <= c <= "~" or RU.fullmatch(c) or c in TYPO else _u(c) for c in s)
 
 
+# кириллица, которая в строке выглядит как латиница: слово целиком из них читается как латинское («сах», «ЕНС»)
+LOOKALIKE = frozenset("аеорксуьхіјѕАВЕКМНОРСТУХІЈЅ")
+
+
+def mark_toml(s):
+    """Строка TOML для вопроса (п. 1.3 плана трения, 13.12): русский текст читаем, а не \\uXXXX — 12.12 Зевс раскодировал
+    \\u в вопросе, и «да» на заявку grants.toml дважды не сошлось. Остальное как у mark: знак вне печатного ASCII,
+    русского и TYPO — \\uXXXX, слово из двух алфавитов — помечено. Сверх mark (R3 Б1, «е» кириллицей в латинском пути):
+    слово только из кириллицы-двойников латиницы — esc целиком."""
+    def word(m):
+        letters = [c for c in m[0] if c.isalpha()]   # цифры и «_» не спасают слово: «х86», «ехе_рс» (ревью argus #622, Б)
+        return esc(m[0]) if letters and all(c in LOOKALIKE for c in letters) and not m[0].isascii() else m[0]
+    s = re.sub(r"\w+", word, s)
+    return mark(s)
+
+
 def _label(path):
     if not path:
         return ROOT
@@ -659,9 +675,9 @@ def shown(req):
     """Строки правки, как их видит владелец, по одной, с разделом: у policy.toml — «[таблица] +строка» (одна строка в
     [sandbox_write] и в [coordinators] даёт разные права, ревью PR #362, круг 2, Б), у .part — «[## Можно] +строка»
     (перенос строки из «## Нельзя» в «## Можно» виден, R3-2 Д1). У «-» — раздел в старом тексте, у «+» — в новом; не
-    определить — «[?]». Сама строка у .toml — esc (каждый знак вне печатного ASCII — \\uXXXX: в TOML любой знак может
-    быть путём; строка-комментарий toml_comment — mark, русский комментарий читаем, R4-1 Д1), у .part — mark (русский
-    текст как есть, смешанные алфавиты помечены). SEP внутри строки — экранирован."""
+    определить — «[?]». Сама строка у .toml — mark_toml (русский как есть, двойники латиницы и смешанные слова — \\u,
+    п. 1.3 плана трения; строка с «#», которая не комментарий, — esc, R4-1 Д1; строка-комментарий toml_comment — mark),
+    у .part — mark (русский текст как есть, смешанные алфавиты помечены). SEP внутри строки — экранирован."""
     new = req.get("new")
     old = old_text(req["file"], new, req["diff"]) if isinstance(new, str) else None
     toml = req["file"].endswith(".toml")
@@ -686,7 +702,10 @@ def shown(req):
         return False
 
     def fix(ln, i):
-        return esc(ln) if toml and not comment(ln, i) else mark(ln)
+        if not toml or comment(ln, i):
+            return mark(ln)
+        # «#» в начале строки, которая не комментарий (внутри многострочной строки), — esc: не читается как комментарий
+        return esc(ln) if ln[1:].lstrip().startswith("#") else mark_toml(ln)
     return [f"{sec(ln, i)} {fix(ln, i)}".replace(SEP, "\\u23ce") for ln, i in walk(req["diff"])]
 
 

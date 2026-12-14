@@ -859,7 +859,7 @@ rc, out, errs = propose("~/.claude/pantheon/policy.toml", HG_NEW, window="metis-
 _, req, win = reqs()[0] if reqs() else (None, {}, None)
 q, wt = (seen(OE.question(req)), OE.window_text(dict(req, window=win)) or "") if req else ("", "")
 check("R3-2 Б1: вопрос содержит \\u0435 — и в строке «+», и в ключах; самой «е» в вопросе нет",
-      rc == 0 and '[private] +dirs = ["~/ai/knowledge/m\\u0435"]' in q
+      rc == 0 and '[private] +dirs = ["~/ai/knowledge/[смешаны алфавиты: m\\u0435]"]' in q
       and 'private.dirs: ["~/ai/knowledge/me"] → ["~/ai/knowledge/m\\u0435"]' in q and "mе" not in q, (rc, errs, q))
 check("R3-2 Б1: окно Touch ID — тоже \\u0435", "m\\u0435" in wt and "mе" not in wt, wt)
 check("R3 Б1: esc — всё вне печатного ASCII, \\U для знаков за U+FFFF; печатный ASCII как есть",
@@ -1046,6 +1046,18 @@ cm = OE.shown(mkreq(TOML_REL, "[t]\nk = 1\n", '[t]\n# путь к mе\nk = 1\ns 
 check("R4-1 Д1: комментарий TOML — русский как есть, смешанное слово помечено; «#» в строке TOML — \\u",
       cm == ["[t] +# путь к [смешаны алфавиты: m\\u0435]", '[t] +s = """', "[t] +# \\u0421\\u0435\\u043a\\u0440\\u0435\\u0442",
              '[t] +"""'], cm)
+
+# п. 1.3 плана трения (13.12): 12.12 вопрос на grants.toml шёл с \\u вместо русского, Зевс его раскодировал — «да» не
+# сошлось дважды. Строка TOML — русский как есть; слово только из двойников латиницы («ЕНС», «сах») — \\u
+gr = OE.shown(mkreq(TOML_REL, "", '[[grant]]   # plutus-0016, заявка из окна plutus-finance\nwhy = "выписку ЕНС"\n'
+                                  'read = ["~/сах"]\n'))
+check("1.3: русский в строке TOML читаем, двойники латиницы — \\u",
+      "заявка из окна" in gr[0] and 'why = "выписку \\u0415\\u041d\\u0421"' in gr[1]
+      and 'read = ["~/\\u0441\\u0430\\u0445"]' in gr[2] and not any("\\u0437" in r for r in gr), gr)
+check("622 Б: слово из двойников с цифрой или «_» — \\u («х86», «ехе_рс», «ТОР_2»)",
+      [OE.mark_toml(w) for w in ("х86", "ехе_рс", "ТОР_2", "x86")]
+      == ["\\u044586", "\\u0435\\u0445\\u0435_\\u0440\\u0441", "\\u0422\\u041e\\u0420_2", "x86"],
+      [OE.mark_toml(w) for w in ("х86", "ехе_рс", "ТОР_2", "x86")])
 
 # --- [проход] -------------------------------------------------------------------------------------------------------
 fresh()

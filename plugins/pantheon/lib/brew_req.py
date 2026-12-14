@@ -13,6 +13,7 @@
 --HEAD, --build-from-source и скрипты brew роль задать не может — флагов у команды нет, кроме --cask.
 """
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -37,7 +38,16 @@ RESULT_TTL = 7 * 86400
 FINAL = ("done", "failed", "declined", "refused", "dropped")
 VERBS = ("install", "upgrade")
 NAME_RE = re.compile(r"(?:homebrew/(?:core|cask)/)?[A-Za-z0-9][A-Za-z0-9@.+_-]{0,79}")
-ID_RE = re.compile(r"br-\d{8}-\d{6}-[0-9a-f]{6}")
+ID_RE = re.compile(r"br-[0-9a-f]{32}")   # 35 знаков: answers.QID — до 41
+
+
+def bind(req):
+    """Хвост номера — sha256 содержимого заявки (всё, кроме id и created; nonce — для разных номеров одной команды); 32 hex = 128 бит — подбор пары заявок с одним хвостом
+    (дни рождения) недостижим.
+    «Да» засчитывается по [id] без сверки текста (п. 1.3), а файл заявки лежит в кэше окна роли: правка заявки после
+    «да» меняет хеш, номер с ним не сходится — заявка невалидна (находка проверки безопасности PR #622)."""
+    body = {k: v for k, v in req.items() if k not in ("id", "created")}
+    return hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:32]
 USAGE = ("pantheon brew request install|upgrade <формула> [--cask] --task ID --why \"зачем\" | status [ID] | cancel ID")
 
 
@@ -67,7 +77,7 @@ def valid(req, fname):
         and fname == f"{req['id']}.req.json" and req.get("verb") in VERBS and isinstance(req.get("name"), str) \
         and name_ok(req["name"]) and isinstance(req.get("cask"), bool) and isinstance(req.get("task"), str) \
         and E().TASK_RE.fullmatch(req["task"]) is not None and isinstance(req.get("why"), str) \
-        and E().why_ok(req["why"]) and isinstance(req.get("created"), (int, float))
+        and E().why_ok(req["why"]) and isinstance(req.get("created"), (int, float)) and req["id"] == "br-" + bind(req)
 
 
 def own_dir():
@@ -196,9 +206,9 @@ def cmd_request(args):
     except Refuse as e:
         return err(f"{prog}: отказ — {e}")
     win, role = E().who()
-    req = {"id": "br-" + datetime.fromtimestamp(P.now()).strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3),
-           "verb": pos[0], "name": pos[1], "cask": cask, "task": kv["--task"], "why": why, "role": role,
-           "created": P.now()}
+    req = {"verb": pos[0], "name": pos[1], "cask": cask, "task": kv["--task"], "why": why, "role": role,
+           "nonce": secrets.token_hex(8), "created": P.now()}
+    req = {"id": "br-" + bind(req), **req}
     try:
         E().write_atomic(os.path.join(own_dir(), f"{req['id']}.req.json"), req)
     except OSError as e:
@@ -227,7 +237,7 @@ def cmd_status(args):
     for d, win in queue_dirs() if not os.environ.get("PANTHEON_TMP") else [(own_dir(), E().who()[0])]:
         with contextlib.suppress(OSError):
             for n in sorted(os.listdir(d)):
-                m = re.fullmatch(r"(br-\d{8}-\d{6}-[0-9a-f]{6})\.(req|result)\.json", n)
+                m = re.fullmatch(r"(br-[0-9a-f]{32})\.(req|result)\.json", n)
                 if not m or (args and m.group(1) != args[0]):
                     continue
                 if m.group(2) == "req":
@@ -256,22 +266,15 @@ def cmd_cancel(args):
 
 def consent_decision(req):
     """Последний ответ владельца у Зевса на «[<id>] …» не раньше заявки → (вердикт, заголовок) или None. Вердикт: yes —
-    «да» на вопрос дословно (md или plain для окна вопросов), wrong — «да» на другой текст, no — не «да»."""
+    «да», no — не «да». Текст вопроса не сверяется (п. 1.3 плана трения, решение владельца 13.12): команда берётся из
+    заявки, а не из вопроса, [id] её и называет."""
     days = min(30.0, max(0.1, (P.now() - req["created"]) / 86400 + 0.01))
     found, _, _ = P.consent_found(req["id"], days)
     own = [(t, head, body) for t, head, body in found if head.endswith(" у Зевса") and t >= int(req["created"])]
     if not own:
         return None
     _, head, body = own[-1]
-    if not P.consent_is_yes(body):
-        return "no", head
-    one = E().one_line
-    q = one(body.split("\nответ:")[0].removeprefix("вопрос:"))
-    window = head.removesuffix(" у Зевса").endswith("· " + P.answers_mod().WINDOW_NOTE)
-    if q != one(question(req)) and not (window and P.owner_edit_mod().plain_ok_text(question(req, plain=True))
-                                        and q == one(question(req, plain=True))):
-        return "wrong", head
-    return "yes", head
+    return ("yes" if P.consent_is_yes(body) else "no"), head
 
 
 def execute(req):
@@ -343,11 +346,8 @@ def process(dfd, win, name):
         said = None
     if said and said[0] == "yes":
         return apply(dfd, name, req, said[1])
-    if said and said[0] == "no":
-        return drop(dfd, name, req, "declined", f"владелец ответил не «да» ({said[1]})")
     if said:
-        return drop(dfd, name, req, "refused", "«да» не на дословную строку вопроса из pantheon brew request — "
-                    "новая заявка и вопрос строкой целиком")
+        return drop(dfd, name, req, "declined", f"владелец ответил не «да» ({said[1]})")
     return None
 
 

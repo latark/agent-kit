@@ -434,20 +434,35 @@ def _request(*args, role="hq"):
 def test_limit_request_1459():
     """metis-1459 (слово владельца 29.11 «нужно чтобы автоматически было»): `pantheon limit request` даёт [limit-…] и
     вопрос; без ответа и с «нет» — запуск закрыт; «да» на вопрос дословно — открыт только названному, без правки
-    schedule.toml; «да» на другой текст — не в счёт; окно роли заявку не подаёт."""
+    schedule.toml; окно роли заявку не подаёт. П. 1.3 плана трения (решение владельца 13.12): «да» засчитывается по [id],
+    текст вопроса не сверяется — пересказ Зевса открывает запуск по значениям заявки."""
     e = env(64.0, 36.0, sec="")
     rc, q, out = _request("--pct", "75", "--until", "2030-01-01 23:00", "--target", "dir-alpha", "--why",
                           "поднять окно Метиды на metis-1452")
     check(rc == 0 and q.startswith("[limit-") and "75 процентов" in q and "dir-alpha" in q, f"1459: заявка: {out!r}")
     ok, why = N.gate("autostart", T, heavy=0, target="dir-alpha")
     check(not ok and "красная зона" in why, f"1459: без ответа открыт: {why!r}")
-    _say(e, q.replace("75 процентов", "95 процентов"), "А — Да, разрешить")
-    check(not N.gate("autostart", T, heavy=0, target="dir-alpha")[0], "1459: «да» на другой текст открыл запуск")
+    _say(e, q.split(" Разрешить")[0] + " Поднять окно Метиды?", "Б — Нет")
+    check(not N.gate("autostart", T, heavy=0, target="dir-alpha")[0], "1459: «нет» на пересказ открыл запуск")
+    _say(e, q.split(" Разрешить")[0] + " Поднять окно Метиды?", "А — Да, разрешить")
+    check(N.gate("autostart", T, heavy=0, target="dir-alpha")[0], "1.3: «да» на пересказ с [id] не открыл запуск")
     _say(e, q, "А — Да, разрешить")
     ok, why = N.gate("autostart", T, heavy=0, target="dir-alpha")
     check(ok, f"1459: «да» на вопрос не открыл запуск: {why!r}")
     check(not N.gate("autostart", T, heavy=0, target="dir-beta")[0], "1459: открыто не названному направлению")
     check(N.allow_read(T)[0]["decision"] == q[1:q.index("]")], f"1459: decision не id заявки: {N.allow_read(T)}")
+    # PR #622, проверка безопасности: «да» по [id] без сверки текста держится за содержимое — номер несёт его хеш;
+    # заявка, переписанная после «да» (другой target), невалидна, запуск закрыт
+    rid = q[1:q.index("]")]
+    rp = os.path.join(P.STATE, "hq-rw", "limit-req", rid + ".json")
+    saved = open(rp, encoding="utf-8").read()
+    data = json.loads(saved)
+    data["targets"] = ["dir-beta"]
+    with open(rp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+    check(not N.gate("autostart", T, heavy=0, target="dir-beta")[0], "622: заявка, переписанная после «да», открыла")
+    with open(rp, "w", encoding="utf-8") as fh:
+        fh.write(saved)
     _say(e, q, "Б — Нет")
     check(not N.gate("autostart", T, heavy=0, target="dir-alpha")[0], "1459: последнее «нет» не закрыло")
     env(64.0, 36.0, sec="")
@@ -515,7 +530,8 @@ def test_limit_request_hq_rw_1481():
     LR = N._limit_req()
     LR.secrets = type("S", (), {"token_hex": staticmethod(lambda n: "abcd")})
     try:
-        rid2 = "limit-" + datetime.fromtimestamp(P.now()).strftime("%Y%m%d-%H%M") + "-abcd"
+        body = {"pct": 75, "until": "2030-01-01", "targets": ["dir-alpha"], "runs": None, "why": "запуск", "nonce": "abcd"}
+        rid2 = "limit-" + LR.bind(body)
         os.symlink(victim, os.path.join(d, rid2 + ".json"))
         rc, q2, out = _request("--pct", "75", "--until", "2030-01-01", "--target", "dir-alpha", "--why", "запуск")
         check(rc == 3 and open(victim, encoding="utf-8").read() == "keep", f"1481: запись по ссылке: {rc} {out!r}")
