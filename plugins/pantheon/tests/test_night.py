@@ -156,17 +156,22 @@ def zone(e, over, used=None, t=None):
 
 
 def test_zones():
+    """План трения 13.12, п. 1 / решение владельца 14.12: запас над линией даёт только жёлтую, красная — от red_pct
+    (65) или hard_pct (85) при любом запасе. Подробно и с мутантами — test_limit_zones.py."""
     e = Env()
-    for over, want in ((2, "green"), (2.1, "yellow"), (5, "yellow"), (5.1, "red"), (-3, "green")):
+    # линия ~57 %: запас до +7 п. п. — ниже 65 %, красной нет (раньше stop_pp 5 делал красную)
+    for over, want in ((2, "green"), (2.1, "yellow"), (5, "yellow"), (5.1, "yellow"), (7, "yellow"), (-3, "green")):
         check(zone(e, over) == want, f"запас {over:+} → {want}, а вышло {zone(e, over)}")
-    # неделя 85 % — красная при любом запасе: линия ~88 %, запас −3
+    check(zone(e, 8) == "red", f"запас +8 (неделя ~65,1 %) — не красная: {zone(e, 8)}")
+    # неделя 65 % и 85 % — красная при любом запасе: линия ~88 %, запас отрицательный
     t = day()
     resets = t + 0.12 * WEEK
-    e.snap(t, 85.0, resets)
-    m = N.measure(t)
-    check(m["zone"] == "red" and m["over"] < 0, f"85 % при запасе {m['over']} — не красная: {m['zone']}")
-    e.snap(t, 84.9, resets)
-    check(N.measure(t)["zone"] == "green", "84,9 % при запасе −3 — не зелёная")
+    for used in (85.0, 65.0):
+        e.snap(t, used, resets)
+        m = N.measure(t)
+        check(m["zone"] == "red" and m["over"] < 0, f"{used} % при запасе {m['over']} — не красная: {m['zone']}")
+    e.snap(t, 64.9, resets)
+    check(N.measure(t)["zone"] == "green", "64,9 % при запасе −23 — не зелёная")
 
 
 def test_snapshot_age():
@@ -458,12 +463,12 @@ def test_heavy_agents_unknown_1180():
 def test_day_rules_and_respawn():
     e = Env()
     t = day()
-    e.at_line(t, 3)  # жёлтая
+    e.at_line(t, 3)  # жёлтая — запуск идёт (решение владельца 14.12)
     ok, why = N.gate("autostart", t, heavy=0)
-    check(not ok and why.startswith("жёлтая зона днём"), f"жёлтая днём — autostart: {ok} {why}")
-    check(not N.gate("wake", t, heavy=0)[0], "жёлтая днём — wake пустил")
+    check(ok and not why, f"жёлтая днём — autostart не пустил: {ok} {why}")
+    check(N.gate("wake", t, heavy=0) == (True, ""), "жёлтая днём — wake не пустил")
     check(N.gate("respawn", t) == (True, ""), "respawn днём в жёлтой — не пустил")
-    e.at_line(t, 6)  # красная
+    e.at_line(t, 10)  # красная: неделя ~67 % ≥ red_pct 65
     ok, why = N.gate("respawn", t)
     check(not ok and why.startswith("красная зона"), f"respawn днём в красной: {ok} {why}")
     e.at_line(t - 3600, 0)  # неизвестен
@@ -475,7 +480,7 @@ def test_day_rules_and_respawn():
     # жёлтая в 22:30 — ещё день (ночь с 23:00)
     t2 = hm("22:30")
     e.at_line(t2, 3)
-    check(not N.gate("autostart", t2, heavy=0)[0], "22:30 жёлтая — пустил")
+    check(N.gate("autostart", t2, heavy=0) == (True, ""), "22:30 жёлтая — не пустил")
     # ночью, даже в открытой ночи, продолжение прерванной без свежего снимка не пускается
     e2 = Env()
     open_night(e2, hm("23:05"))
@@ -1184,14 +1189,15 @@ def test_zone_notifications():
     e.at_line(t, 3)
     e.watch(t)
     e.watch(t + 600)
-    yellow = [x for x in e.alerts().splitlines() if "зона жёлтая" in x]
-    check(len(yellow) == 1 and "п.п." in yellow[0] and "линии" in yellow[0], f"жёлтая — строк {yellow}")
-    e.at_line(t + 1200, 6)
+    yellow = [x for x in e.alerts().splitlines() if "быстрее нормы" in x]
+    check(len(yellow) == 1 and "журнал: идём быстрее нормы" in yellow[0] and "п.п." in yellow[0]
+          and "линии" in yellow[0] and "жёлтая зона, фоновые запуски идут" in yellow[0], f"жёлтая — строк {yellow}")
+    e.at_line(t + 1200, 10)
     e.watch(t + 1200)
     check(sum("зона красная" in x for x in e.alerts().splitlines()) == 1, "красная — нет строки")
     e.at_line(t + 86400, 3)
     e.watch(t + 86400)
-    check(sum("зона жёлтая" in x for x in e.alerts().splitlines()) == 2, "жёлтая на другой день — не повторилась")
+    check(sum("быстрее нормы" in x for x in e.alerts().splitlines()) == 2, "жёлтая на другой день — не повторилась")
 
 
 def test_not_primary():
@@ -1244,7 +1250,7 @@ def test_status_format():
     t = resets - 0.57 * WEEK
     e.snap(t - 300, 41.0, resets)
     lines = N.status_lines(t)
-    check(lines[0] == "Неделя: 41 % · линия 43 % · запас −2 п.п. · зона: зелёная · сброс пт 10:00", lines[0])
+    check(lines[0] == "Неделя: 41 % · линия 43 % · запас −2 п.п. · зона: зелёная (красная с 65 %) · сброс пт 10:00", lines[0])
     check(lines[2] == "Снимок лимита: 5 мин назад", lines[2])
     check(lines[1] == "Ночь: не открыта — только по вашему ответу на вопрос о пачке (pantheon night ask)", lines[1])
     e.snap(t - 45 * 60, 41.0, resets)
@@ -1655,9 +1661,10 @@ def test_night_declined_no_repeat_0392():
 
 
 def test_limits_allow_1124():
-    """metis-1124: [limits.allow] pct + until — внутри окна и ниже pct красная и жёлтая зоны запуск не держат; на pct — стоп,
-    как потолок; после until — прежняя зона; кривая запись не действует и названа пометкой; строка в status."""
-    base = 'primary_host = "mac-a"\n'
+    """metis-1124: [limits.allow] pct + until — внутри окна и ниже pct красная зона запуск не держит; на pct — стоп,
+    как потолок; после until — прежняя зона; кривая запись не действует и названа пометкой; строка в status.
+    red_pct = 20: при линии ~14 % красная — от 20 % (решение владельца 14.12: запас над линией даёт только жёлтую)."""
+    base = 'primary_host = "mac-a"\n[limits]\nred_pct = 20\n'
     allow = '[limits.allow]\npct = 30\nuntil = "2026-10-15 15:00"\ndecision = "owner-word-ref"\n'
     t, late = day("14:00"), day("16:00")
     resets = t + 6 * 86400  # линия ≈ 14 %
@@ -1666,12 +1673,12 @@ def test_limits_allow_1124():
         e.at_line(now, over, resets=resets)
         return N.gate("autostart", now, heavy=0)
 
-    # без записи: красная (над линией 10 п.п.) и жёлтая (3 п.п.) днём держат
+    # без записи: красная (неделя ~24 % ≥ red_pct 20) держит, жёлтая (~17 %) — нет (решение владельца 14.12)
     e0 = Env(base)
     ok, why = gate_at(e0, t, 10)
     check(not ok and "красная" in why, f"1124: красная без записи: {ok} {why}")
     ok, why = gate_at(e0, t, 3)
-    check(not ok and "жёлтая" in why, f"1124: жёлтая без записи: {ok} {why}")
+    check(ok and N.measure(t)["zone"] == "yellow", f"1124: жёлтая без записи держит: {ok} {why}")
     # внутри окна и ниже pct — идёт при той же красной и жёлтой
     e = Env(base + allow)
     check(gate_at(e, t, 10) == (True, ""), f"1124: красная в окне, ниже pct: {gate_at(e, t, 10)}")

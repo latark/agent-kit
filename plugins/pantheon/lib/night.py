@@ -28,9 +28,16 @@
 неделя с неизвестным расходом: закрыто, пока строка статуса не запишет новый снимок.
 
 Линия L = 100 × (t − (resets_at − 7 д)) / 7 д — сколько процентов недели «положено» к этому моменту; запас over =
-used − L (п. п.). Зона: зелёная — over ≤ warn_pp; жёлтая — warn_pp < over ≤ stop_pp (днём новое не запускается,
-одно уведомление с числами на зону в день); красная — over > stop_pp или used ≥ hard_pct (новое не запускается,
-идущее не трогаем).
+used − L (п. п.). Зоны (план трения 13.12, п. 1 / решение владельца 14.12: темп выше линии не стопорит фон, пока до потолка
+владельца далеко):
+- красная — used ≥ порога красной R: новое фоновое не запускается, идущее не трогаем, тревога владельцу раз в день;
+  R = min(red_pct, hard_pct), а при действующем потолке владельца [limits.owner_cap] — ещё не выше pct − RED_CAP_GAP
+  (10 п. п. запаса на окна владельца: потолок 75 → 65, потолок 60 → 50). [limits.allow] порог не двигает;
+- зелёная — used ≤ L + warn_pp и ниже R;
+- жёлтая — выше L + warn_pp, но ниже R: запуск идёт (днём и ночью, очередь — в своём порядке), одна строка журнала в
+  день «идём быстрее нормы: неделя X % при линии Y % …» (вид notify.JOURNAL_KINDS, без уведомления и вопросов).
+Прежний порог красной stop_pp (запас над линией больше 5 п. п.) снят: 28.11 неделя 23 % при линии 14 % остановила
+всё фоновое при потолке 75 %. Ключ stop_pp в schedule.toml больше не читается.
 
 Ночь — с start до end по местному времени (P.now(), учитывает PANTHEON_NOW); «вечер D» — ночь, что начинается в дату
 D. Бюджет ночи — budget_pct недели, из него check_pct — запас на проверки, на работу — budget_pct − check_pct. Перенос:
@@ -64,9 +71,9 @@ answer_at, answers_seen, pack_jobs, spent, last_used, resets_at, closed, last_ni
 Пороги — schedule.toml, без раздела или ключа — значения по умолчанию:
 
   [limits]
-  warn_pp = 2              # запас выше — жёлтая зона
-  stop_pp = 5              # запас выше — красная зона
-  hard_pct = 85            # неделя на столько и выше — красная зона при любом запасе
+  warn_pp = 2              # запас над линией выше — жёлтая зона (запуск идёт, строка журнала раз в день)
+  red_pct = 65             # неделя на столько и выше — красная зона (не выше потолка владельца − 10, решение 14.12)
+  hard_pct = 85            # неделя на столько и выше — красная зона при любом red_pct
   snapshot_ok_min = 30     # снимок старше — лимит неизвестен, новое не запускается
   snapshot_max_min = 180   # снимок старше — ещё и строка в тревогах
   heavy_max = 2            # тяжёлых (сессии направлений в работе и тяжёлые задачи тика) столько — новое не запускается
@@ -100,8 +107,8 @@ answer_at, answers_seen, pack_jobs, spent, last_used, resets_at, closed, last_ni
 Разрешённый расход до даты (metis-1124; пишет Зевс по слову владельца: «до <даты> можно потратить N % недели»):
 
   [limits.allow]
-  pct = 30                 # пока неделя < pct % и t < until: зона не красная и жёлтая днём не держит запуск
-                           # (линия недели, stop_pp, warn_pp и hard_pct не мешают); на pct — стоп, как потолок
+  pct = 30                 # пока неделя < pct % и t < until: зона не красная и не жёлтая
+                           # (линия недели, warn_pp, red_pct и hard_pct не мешают); на pct — стоп, как потолок
   until = "2026-11-14 23:59"  # обязателен: дата (по конец суток), «ГГГГ-ММ-ДД ЧЧ:ММ» или дата-время TOML; после него
                            # правило не действует само, owner_cap не трогается
   decision = "owner-word-ref"  # строка-ссылка на слово владельца
@@ -109,7 +116,7 @@ answer_at, answers_seen, pack_jobs, spent, last_used, resets_at, closed, last_ni
                            # allow_spend (limit-runs.json); decision с target — только [limit-…], другой [id] не открывает
   target = "dir-alpha"   # необязателен (metis-1128): строка или список имён — разрешение только на запуск этих направлений
                            # (pantheon start, wake, самозапуск, разовый запуск и субагенты из окна с таким PANTHEON_SESSION);
-                           # для них оно заменяет и красную, и жёлтую зону, и потолок владельца — в том числе выше него
+                           # для них оно заменяет красную зону и потолок владельца — в том числе выше него
                            # (слово «обоих сейчас сверх потолка»); остальным не действует. Без decision не разбирается
 Кривая запись (pct не число в (0, 100], нет until или он кривой, target не строка и не список строк) не действует,
 `pantheon night status` пишет почему и watch — одна тревога. Строка «Разрешение до даты» — в `pantheon night status`.
@@ -117,7 +124,7 @@ answer_at, answers_seen, pack_jobs, spent, last_used, resets_at, closed, last_ni
 запускает python, если в schedule.toml есть owner_cap или limits.allow (metis-1128: раньше только owner_cap, и при одном
 [limits.allow] стоп по pct субагентов не держал).
 
-Потолок только сужает: жёлтую и красную зону, heavy_max, hard_pct и ночь не снимает (решение 25.10; дневной потолок
+Потолок только сужает (и опускает порог красной до pct − 10): красную зону, heavy_max, hard_pct и ночь не снимает (решение 25.10; дневной потолок
 metis-0275 работал как разрешение). Достигнут — неделя по снимку ≥ pct при сбросе в будущем; старый снимок тоже
 годится: в пределах недели расход не убывает. Кривая запись (pct не число в (0, 100], nan, until = "reset" без since,
 кривая дата) не действует, а `pantheon night status` пишет почему; кривая или истёкшая запись — ещё и одна тревога
@@ -184,8 +191,9 @@ WEEK = 7 * 86400
 KINDS = ("autostart", "wake", "respawn")
 CAP_ROLES = ("domain-coordinator", "workshop", "hq")  # окна, чьи новые субагенты держит потолок владельца (agent-gate)
 OVER_CAP = "--over-cap"  # ручной запуск сверх потолка — только из терминала владельца (launch_cap, metis-0444)
-LIMITS = {"warn_pp": 2.0, "stop_pp": 5.0, "hard_pct": 85.0, "snapshot_ok_min": 30.0, "snapshot_max_min": 180.0,
+LIMITS = {"warn_pp": 2.0, "red_pct": 65.0, "hard_pct": 85.0, "snapshot_ok_min": 30.0, "snapshot_max_min": 180.0,
           "heavy_max": 2.0}
+RED_CAP_GAP = 10.0  # красная зона — не выше потолка владельца минус столько п. п.: запас на окна владельца (решение 14.12)
 NIGHT = {"start": "23:00", "end": "08:00", "budget_pct": 3.0, "check_pct": 1.0, "cap_pct": 5.0, "carry_share": 0.3,
          "carry_after_pp": 5.0, "morning_after": "04:00", "morning_five_hour_max": 50.0, "last_night_pct": 10.0}
 ASK = {"ask_at": "22:00", "power_at": "21:30", "batt_min": 80.0}
@@ -436,7 +444,7 @@ def cap_notice(t, m, cap):
         title = f"Решить: стоять до сброса недели или поднять потолок до {num(up)} %"
         stay = f"А — стоять до сброса недели ({reset}): новых запусков и исполнителей нет, идущие доделывают шаг"
         raise_ = (f"Б — поднять потолок до {num(up)} %: потолок перестанет закрывать запуски раньше {num(up)} % недели; "
-                  f"самозапуск и подъём окон при этом открыты только в зелёной зоне недели, исполнители окон — до "
+                  f"самозапуск и подъём окон при этом открыты, пока неделя ниже порога красной зоны, исполнители окон — до "
                   f"{num(up)} %. Цена: меньше запаса до сброса")
         try:
             tid, _ = P.tasks_mod().task_new(
@@ -587,11 +595,11 @@ def snapshot():
 
 def measure(t, cfg=None, target=None):
     """Состояние недели на момент t: known (можно ли решать по снимку), why (почему нет), stale (строка в тревоги),
-    age_min, used, resets, line, over, zone; mark_at — время отметки досрочного сброса этого окна или None."""
+    age_min, used, resets, line, over, zone, red_pct (порог красной зоны); mark_at — время отметки досрочного сброса этого окна или None."""
     lim = (cfg or config())[0]
     s = snapshot()
     m = {"known": False, "stale": False, "age_min": None, "used": None, "resets": None, "line": None, "over": None,
-         "zone": None, "why": "", "mark_at": s.get("mark_at")}
+         "zone": None, "red_pct": None, "why": "", "mark_at": s.get("mark_at")}
     if s["at"] is None:
         m.update(stale=True, why="лимит неизвестен (снимка нет)")
         return m
@@ -610,7 +618,8 @@ def measure(t, cfg=None, target=None):
         return m
     line = min(100.0, max(0.0, 100.0 * (t - (w[1] - WEEK)) / WEEK))
     over = round(w[0] - line, 6)
-    if over > lim["stop_pp"] or w[0] >= lim["hard_pct"]:
+    red = min(red_pct(t, lim, w[1]), lim["hard_pct"])
+    if w[0] >= red:  # план трения 13.12, п. 1 / решение владельца 14.12: темп выше линии — жёлтая, а не стоп
         zone = "red"
     elif over > lim["warn_pp"]:
         zone = "yellow"
@@ -620,8 +629,19 @@ def measure(t, cfg=None, target=None):
         al = allow_for(t, target)
         if al and w[0] < al["pct"]:
             zone = "green"
-    m.update(known=True, line=line, over=over, zone=zone)
+    m.update(known=True, line=line, over=over, zone=zone, red_pct=red)
     return m
+
+
+def red_pct(t, lim, resets):
+    """Порог красной зоны, % недели: red_pct из [limits] (по умолчанию 65), но не выше действующего потолка владельца
+    [limits.owner_cap] минус RED_CAP_GAP (потолок 60 → 50). Потолок — только запись владельца, не [limits.allow]:
+    разрешение снимает зоны, а не сдвигает их (план трения 13.12, п. 1 / решение владельца 14.12)."""
+    red = lim["red_pct"]
+    cap = cap_read(t, {"resets": resets})[0]
+    if cap:
+        red = min(red, cap["pct"] - RED_CAP_GAP)
+    return red
 
 
 # --- календарь ночи ----------------------------------------------------------------------------------------------
@@ -865,8 +885,7 @@ def gate(kind, t, agents=None, registry=None, heavy=None, target=None, owner=Fal
         # его разрешение по слову владельца не подняло окно (29.11: decision с target не [limit-…])
         note = allow_read(t)[1]
         note = note if note.startswith(("запись", "запуски по")) else ""   # истёкшее — не новость, не шум
-        return False, (f"красная зона — неделя {num(m['used'])} % при линии {num(m['line'])} %"
-                       + (f"; [limits.allow] не действует: {note}" if note else ""))
+        return False, (red_why(m) + (f"; [limits.allow] не действует: {note}" if note else ""))
     if kind == "respawn":
         if d is None:
             return True, ""
@@ -874,8 +893,8 @@ def gate(kind, t, agents=None, registry=None, heavy=None, target=None, owner=Fal
         if not ok:
             return False, why
         return morning(t, d, cfg)  # у правила утра исключения для продолжения нет (решение лида 17.10)
-    if d is None and m["zone"] == "yellow":
-        return False, f"жёлтая зона днём — неделя {num(m['used'])} % при линии {num(m['line'])} %"
+    # жёлтая зона запуск не держит ни днём, ни ночью (план трения 13.12, п. 1 / решение владельца 14.12): темп выше
+    # линии — строка в журнале раз в день (watch), а не стоп; очередь идёт в своём порядке
     if heavy is None:
         heavy = heavy_count(agents, registry)
     hmax = cfg[0]["heavy_max"]
@@ -887,6 +906,43 @@ def gate(kind, t, agents=None, registry=None, heavy=None, target=None, owner=Fal
             return False, why
         return morning(t, d, cfg)
     return True, ""
+
+
+def yellow_line(m):
+    """Строка журнала о жёлтой зоне (вид «темп недели выше нормы» в notify.JOURNAL_KINDS): владельцу без уведомления."""
+    return (f"идём быстрее нормы: неделя {num(m['used'])} % при линии {num(m['line'])} % (запас {signed(m['over'])} "
+            f"п.п., красная с {num(m['red_pct'])} %) — жёлтая зона, фоновые запуски идут")
+
+
+def red_why(m):
+    """Причина отказа в красной зоне: неделя, порог красной, линия (план трения 13.12, п. 1 / решение владельца 14.12)."""
+    return (f"красная зона — неделя {num(m['used'])} % при пороге красной {num(m['red_pct'])} % (линия "
+            f"{num(m['line'])} %): новые фоновые запуски стоят, идущие работают; запуск по вашему слову идёт "
+            "(решение владельца 14.12)")
+
+
+# Заметка окна «красная зона … очередь не беру» (28.11 — 435 карточек): одна строка журнала в день на направление
+# вместо строки в каждой карточке (план трения 13.12, п. 1 / решение владельца 14.12). Заметка — красная зона недели
+# или лимита (не памяти) и «очередь», «не беру» или «без слова владельца»
+PARK_NOTE = re.compile(r"(?=.*?(недел|лимит))красн\w*\s+зон\w*.*?(очеред|не\s+бер|без\s+слова\s+владельца)", re.I | re.S)
+
+
+def park_note(tid, note, t=None):
+    """`pantheon task set <id> --note` с заметкой о стоянке очереди в красной зоне (PARK_NOTE): в карточку она не идёт,
+    вместо неё — строка «очередь <направление> стоит: …» в alerts.md (вид журнала, notify.JOURNAL_KINDS), одна в день
+    на направление. → True — заметка забрана; False — не такая заметка или задачи нет (пусть task_set скажет)."""
+    if not note or not PARK_NOTE.search(note):
+        return False
+    T = P.tasks_mod()
+    got = T.load_tasks(P.PANTHEON, T.WORK_TYPES).get(tid)
+    if not got:
+        return False
+    d = str(got[1].get("direction") or "inbox")
+    t = P.now() if t is None else t
+    P.alert_once(f"limit-park-{d}", datetime.fromtimestamp(t).strftime("%Y-%m-%d"),
+                 f"очередь {d} стоит: красная зона недельного лимита — заметки о стоянке в карточки не пишутся, строка "
+                 f"одна в день на направление (первая сегодня — {tid})", "night")
+    return True
 
 
 def morning(t, d, cfg):
@@ -1021,11 +1077,12 @@ def watch(agents=None, registry=None, doms=None, t=None):
                      + " — новые запуски стоят; жива ли строка статуса (~/.local/state/claude-statusline)?", "night")
     elif m["age_min"] is not None:
         P.clear_once("limit-snapshot")
-    if m["known"] and m["zone"] in ("yellow", "red"):
-        what = ("днём новых запусков нет" if m["zone"] == "yellow" else "новых запусков нет, идущие работают")
-        text = (f"Недельный лимит: {num(m['used'])} % при линии {num(m['line'])} % (запас {signed(m['over'])} п.п.) — "
-                f"зона {ZONES[m['zone']]}: {what}")
-        P.alert_once(f"limit-zone-{m['zone']}", day, text, "night", note=text)
+    if m["known"] and m["zone"] == "yellow":  # одна строка журнала в день, без уведомления и вопросов (решение 14.12)
+        P.alert_once("limit-zone-yellow", day, yellow_line(m), "night")
+    elif m["known"] and m["zone"] == "red":
+        text = (f"Недельный лимит: {num(m['used'])} % при пороге красной {num(m['red_pct'])} % (линия "
+                f"{num(m['line'])} %) — зона красная: новых фоновых запусков нет, идущие работают")
+        P.alert_once("limit-zone-red", day, text, "night", note=text)
     cap, note = cap_read(t, m)
     if note.startswith(("запись [limits.owner_cap] не разобрана", "истёк")):  # решение владельца не должно пропасть молча
         P.alert_once("owner-cap-note", note, f"потолок владельца не действует: {note}", "night", note=note)
@@ -1517,7 +1574,7 @@ def when(ts):
 def week_line(m):
     if m["known"]:
         return (f"Неделя: {num(m['used'])} % · линия {num(m['line'])} % · запас {signed(m['over'])} п.п. · "
-                f"зона: {ZONES[m['zone']]} · сброс {when(m['resets'])}")
+                f"зона: {ZONES[m['zone']]} (красная с {num(m['red_pct'])} %) · сброс {when(m['resets'])}")
     if m["used"] is not None and m["resets"]:
         return f"Неделя: {num(m['used'])} % по старому снимку · зона неизвестна · сброс {when(m['resets'])}"
     return "Неделя: расход неизвестен — новые запуски стоят"
@@ -1579,8 +1636,8 @@ def allow_lines(t, m):
     if m["used"] >= al["pct"]:
         return [s + f" · достигнуто (неделя {num(m['used'])} %) — стоп, как потолок"]
     if al["targets"]:
-        return [s + f" · для названных красная и жёлтая зоны и потолок не держат, запас {num(al['pct'] - m['used'])} п.п."]
-    return [s + f" · красная и жёлтая зоны не держат, запас {num(al['pct'] - m['used'])} п.п."]
+        return [s + f" · для названных красная зона и потолок не держат, запас {num(al['pct'] - m['used'])} п.п."]
+    return [s + f" · красная зона не держит, запас {num(al['pct'] - m['used'])} п.п."]
 
 
 def agent_gate(t=None):
