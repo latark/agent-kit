@@ -830,7 +830,7 @@ def alert(text, who="pantheon", critical=False):
     route = "owner"
     with contextlib.suppress(Exception):  # разбор не удался — строка владельцу, как раньше: важное не теряется
         N = notify_mod()
-        route = N.alert_route(text, critical)[0]
+        route = N.alert_route(text, critical, who)[0]
         if route == "journal" and not N.journal_line(text):
             text = N.JOURNAL_MARK + text
     if os.environ.get("PANTHEON_DRYRUN") == "1" and not os.environ.get("PANTHEON_ALERTS_IN_DRYRUN"):

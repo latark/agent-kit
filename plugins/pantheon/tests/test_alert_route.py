@@ -4,13 +4,15 @@
 Запуск: python3 -I plugins/pantheon/tests/test_alert_route.py  (код выхода 0 — все прошли)
 - вид тревоги без действия владельца (notify.JOURNAL_KINDS) пишется в alerts.md с пометкой «журнал: » и без
   уведомления: alert_once не зовёт notify_soon, первый сбой задачи прохода (run-job) не шлёт macOS;
-- тревоги защит не глушатся: сбой задачи прохода guard, release, plugins, merge — с уведомлением; critical — всегда;
-  строка вне видов журнала — владельцу, как раньше;
+- тревоги защит не глушатся: слово защиты в тексте (сбой задачи прохода guard, release, plugins-update, merge) или
+  источник who = guard-* — владельцу; critical — всегда; шаблон журнала в середине чужой тревоги вида не даёт
+  (ревью безопасности 14.12); строка вне видов журнала — владельцу, как раньше;
 - несрочный вопрос владельцу не пингует ни «здесь», ни «нет», лежит в очереди сводки и выходит утренним дайджестом
   «Новые вопросы: N — …» один раз; срочный (urgent: priority 0, слияние, оплата — tasks.question_urgent) — пинг
   сразу, один; batch_questions = false — прежний пинг при «нет»;
 - Зевс видит строки журнала числом, а не текстом (hooks/ctx.py hq_news).
-Мутанты внутри теста (подмена исходника): без пометки, без проверки защит, пинг несрочного, без срочного, без
+Мутанты внутри теста (подмена исходника): без пометки, защита только по тексту или только по источнику, шаблон в
+любом месте строки, P.alert без источника, пинг несрочного, без срочного, без
 счёта журнала в ctx.py, notify_soon на виде журнала — набор краснеет.
 """
 import importlib
@@ -71,18 +73,30 @@ def load(lib, fname, name):
     return m
 
 
-ROUTES = [  # (строка, critical, куда должна уйти)
+OBS = "~/ai/pantheon/inbox-view: 3 файлов (было 1, предел 2) — копия для Obsidian переносит лишнее"
+ROUTES = [  # (строка, critical, куда должна уйти[, источник who])
     ("задача view упала (код 1, подряд 1): x — журнал ~/l", False, "journal"),
+    ("задача view упала (код 1, подряд 1): — журнал ~/l", False, "journal"),  # пустой хвост вывода
     ("задача view упала (код 1, подряд 5): x — журнал ~/l", False, "owner"),
     ("задача release-tick упала (код 1, подряд 1): x", False, "owner"),
     ("задача guard-agents упала (код 2, подряд 1): x", False, "owner"),
     ("задача plugins-update упала (код 124, подряд 1): таймаут", False, "owner"),
     ("задача merge-window упала (код 1, подряд 1): x", False, "owner"),
-    ("копия ~/p/.claude/worktrees/x (metis) не убрана: есть изменения", False, "journal"),
+    ("копия ~/p/.claude/worktrees/x (metis) не убрана: есть изменения — координатору: разобрать и убрать вручную", False, "journal"),
     ("снова: пора пересмотреть R-x (срок 2026-10-01): …", False, "journal"),
     ("пора пересмотреть R-x (срок 2026-10-01): …", False, "owner"),
-    ("кэши песочниц: убрано записей 3", False, "journal"),
-    ("задача застряла: x — в работе без движения с 2026-10-01", False, "journal"),
+    ("кэши песочниц: убрано записей 3 (старше 7 дн., без процессов)", False, "journal"),
+    ("задача застряла: x (metis-0001) — в работе без движения с 2026-10-01", False, "journal"),
+    (OBS, False, "journal"),
+    # ревью безопасности 14.12: шаблон журнала в середине чужой тревоги вида не даёт
+    ("tests красные на main: " + OBS, False, "owner"),
+    ("подделка журнала: строка «кэши песочниц: убрано записей 3 (старше 7 дн., без процессов)»", False, "owner"),
+    # слово защиты в тексте строки вида журнала — владельцу
+    ("копия ~/p/wt/codex-guard (m) не убрана: есть изменения — координатору: разобрать и убрать вручную", False,
+     "owner"),
+    # источник — защита: владельцу; тот же текст от дежурного — журнал
+    ("кэши песочниц: убрано записей 3 (старше 7 дн., без процессов)", False, "owner", "guard-hookd"),
+    ("кэши песочниц: убрано записей 3 (старше 7 дн., без процессов)", False, "journal", "watch"),
     ("окно athena ждёт вас: разрешение", False, "owner"),
     ("журнал ваших слов изменён не хуком", False, "owner"),
     ("копия x не убрана", True, "owner"),  # critical — всегда владельцу
@@ -93,9 +107,9 @@ ROUTES = [  # (строка, critical, куда должна уйти)
 
 def route_cases(lib, out):
     N = load(lib, "notify.py", "notify_route")
-    for text, crit, want in ROUTES:
-        got = N.alert_route(text, crit)[0]
-        out(f"маршрут «{text[:40]}» critical={crit} → {want}", got == want, got)
+    for text, crit, want, *who in ROUTES:
+        got = N.alert_route(text, crit, *who)[0]
+        out(f"маршрут «{text[:60]}» critical={crit} who={who} → {want}", got == want, got)
 
 
 def alert_cases(P, out):
@@ -103,17 +117,22 @@ def alert_cases(P, out):
     calls = []
     P.notify_soon = lambda key, text, **k: calls.append(("soon", key))
     P.notify_critical = lambda text, **k: calls.append(("crit", text))
-    r = P.alert("копия ~/p/wt (metis) не убрана: есть изменения", "watch")
+    r = P.alert("копия ~/p/wt (metis) не убрана: есть изменения — координатору: разобрать и убрать вручную", "watch")
     ln = [x for x in alerts(P.PANTHEON) if "не убрана" in x]
     out("вид журнала: строка в alerts.md с «журнал: » после «кто · »", r == "journal" and len(ln) == 1
         and " · watch · журнал: копия ~/p/wt" in ln[0], (r, ln))
-    P.alert("журнал: копия ~/p/wt2 (x) не убрана", "watch")
+    P.alert("журнал: копия ~/p/wt2 (x) не убрана: есть — координатору: разобрать и убрать вручную", "watch")
     ln = [x for x in alerts(P.PANTHEON) if "wt2" in x]
     out("пометка не удваивается", len(ln) == 1 and "журнал: журнал:" not in ln[0], ln)
     r = P.alert("окно athena ждёт вас: разрешение", "watch")
     ln = [x for x in alerts(P.PANTHEON) if "athena" in x]
     out("вид владельца: строка без пометки", r == "owner" and len(ln) == 1 and "журнал:" not in ln[0], (r, ln))
-    P.alert_once("k1", "v", "задача застряла: x — в работе без движения", "board", note="застряла x")
+    P.alert_once("k1", "v", "задача застряла: x (metis-0001) — в работе без движения с 2026-10-01", "board",
+                 note="застряла x")
+    r = P.alert("кэши песочниц: убрано записей 4 (старше 7 дн., без процессов)", "guard-hookd")
+    ln = [x for x in alerts(P.PANTHEON) if "убрано записей 4" in x]
+    out("P.alert: источник-защита (who = guard-hookd) — без пометки, владельцу", r == "owner" and len(ln) == 1
+        and "журнал:" not in ln[0], (r, ln))
     out("alert_once вида журнала: строка есть, notify_soon не звали",
         not calls and any("журнал: задача застряла" in x for x in alerts(P.PANTHEON)), (calls, alerts(P.PANTHEON)))
     P.alert_once("k3", "v", "окно metis ждёт вас", "watch", note="metis ждёт")
@@ -238,7 +257,12 @@ def run(lib, tag):
 
 MUTANTS = {
     "без пометки журнала": ("lib/pantheon.py", "text = N.JOURNAL_MARK + text", "pass"),
-    "без проверки защит": ("lib/notify.py", "if subject and GUARD_RE.search(subject)", "if False"),
+    "защита только по источнику, не по тексту": ("lib/notify.py", "if GUARD_RE.search(flat) or GUARD_RE.search(",
+                                                 "if GUARD_RE.search("),
+    "защита только по тексту, не по источнику": ("lib/notify.py", 'or GUARD_RE.search(" ".join(str(who or "").split()))',
+                                                 ""),
+    "шаблон журнала в любом месте строки": ("lib/notify.py", "if rx.match(flat):", "if rx.search(flat):"),
+    "P.alert не передаёт источник": ("lib/pantheon.py", "N.alert_route(text, critical, who)", "N.alert_route(text, critical)"),
     "critical глушится": ("lib/notify.py", "    if critical:\n        return \"owner\", None\n", ""),
     "notify_soon на виде журнала": ("lib/pantheon.py", 'elif note and route != "journal":', "elif note:"),
     "run-job шлёт macOS на виде журнала": ("lib/jobs.py", 'and route != "journal":', ":"),
