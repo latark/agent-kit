@@ -96,6 +96,8 @@
                      сообщения, будит Claude «прочитай и продолжай»; иначе /clear — обычный чистый лист. Реплики
                      в конце, на которые ответ был только текстом, не в счёт; если работа шла без вашего сообщения
                      перед ней (сессию разбудил хук), отсчёт — от первой записи сессии (metis-0641).
+                     Не будит — пишет причину строкой «rewake не бужу (<сессия>): …» в logs/ctx-hooks.log: нет
+                     прошлой сессии, нет файла передачи дел или файл старше последней работы (с временем обоих).
                      Исключение (metis-0625): роль с файлом состояния (hq, координатор, мастерская) будится и со
                      старым файлом, если прошлая сессия пустая: она первая в процессе (окно поднято заново, например
                      после перезагрузки Mac) или в ней нет ни одного вашего сообщения, и при этом в ней не больше
@@ -2117,17 +2119,27 @@ def rewake_message(ev):
     """Текст пробуждения или None, если будить не нужно."""
     if ctx_off() or automation() or ev.get("agent_id"):
         return None
+    sid = ev.get("session_id") or "?"
     prev = previous_session(ev)
     if not prev or not prev.get("transcript"):
+        hook_log("rewake", "не бужу (%s): прошлой сессии этого окна нет в записи процесса" % sid)
         return None
     role = ev.get("agent_type") or prev.get("role") or ""
     path, desc = state_file(role, ev, prev["transcript"], inherited=remembered_state_file(prev))
     if not path or not os.path.isfile(path):
+        hook_log("rewake", "не бужу (%s): у прошлой сессии %s нет файла передачи дел%s"
+                 % (sid, prev.get("id") or "?", " (%s не найден)" % tilde(path) if path else ""))
         return None
     t_owner = last_work_owner_time(prev["transcript"])
     # metis-0625: пустая прошлая сессия — первая в процессе с не больше чем одним вашим сообщением или любая без них
     empty = role in STATE_ROLES and did_no_work(prev["transcript"], 1 if prev.get("first") else 0)
     if not empty and (t_owner is None or os.path.getmtime(path) <= t_owner):
+        hook_log("rewake", "не бужу (%s): %s" % (sid, (
+            "%s изменён %s, а последняя работа по вашему сообщению — %s: файл старше неё"
+            % (tilde(path), time.strftime("%d.%m %H:%M:%S", time.localtime(os.path.getmtime(path))),
+               time.strftime("%d.%m %H:%M:%S", time.localtime(t_owner)))
+            if t_owner is not None else "в прошлой сессии нет вашего сообщения, после которого шла работа (%s)"
+            % tilde(path))))
         return None
     remember_state_file(ev, path)
     msg = ("Контекст очищен (/clear), прошлый разговор сохранён в %s. Прочитай этот файл и продолжай со следующего "

@@ -446,6 +446,9 @@ check("файл передачи дел обновлён после вашего
 os.utime(ho, (now - 400, now - 400))
 r = run("rewake", cleared)
 check("файл старше вашего сообщения → чистый лист (код 0, тишина)", r.returncode == 0 and not r.stderr.strip(), r.stderr)
+hooklog = open(os.path.join(state, "logs", "ctx-hooks.log"), encoding="utf-8").read()
+check("файл старше → причина в журнале хуков с путём", "rewake не бужу (s-new):" in hooklog
+      and "~/ai/pantheon/handoff/topic/HANDOFF.md изменён" in hooklog and "файл старше неё" in hooklog, hooklog[-500:])
 os.utime(ho, (now - 100, now - 100))
 check("выключатель → без пробуждения", run("rewake", cleared, PANTHEON_CTX_OFF="1").returncode == 0)
 check("claude -p → без пробуждения", run("rewake", cleared, CLAUDE_CODE_ENTRYPOINT="sdk-py").returncode == 0)
