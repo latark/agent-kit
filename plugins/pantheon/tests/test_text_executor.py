@@ -293,7 +293,11 @@ LAUNCH_RULE_MUST = ("Окна поднимаются сами: по распис
 # прежние правила, которые противоречили одному (ROLE-11 и SCHED до metis-1052)
 LAUNCH_RULE_OLD = ("`--restart` — остановить и начать заново — только по слову владельца",
                    "Запуск и перезапуск окна по слову владельца",
-                   "Технический перезапуск — только по слову владельца")
+                   "Технический перезапуск — только по слову владельца",
+                   "слово в чате запуск не открывает")  # до metis-1114 (#621): живой запрос идёт мимо зон
+# живой запрос (metis-1114, решение владельца 13.12 «мимо жёлтой и красной»): в ROLE-11, SCHED роли и в README
+LIVE_WORD_ROLE = "сразу `pantheon start <имя>`: его слово в `owner-log/zeus.md` за 15 мин до прохода ведёт заявку"
+LIVE_WORD_PARA = "Живой запрос (план трения 13.12, п. 1.1, metis-1114, решение владельца 13.12 «мимо жёлтой и красной»)"
 
 
 def launch_rule(text):
@@ -312,6 +316,9 @@ def launch_rule_problems(hq, readme):
     out += [f"в правиле нет «{w[:40]}…»" for w in LAUNCH_RULE_MUST if a is not None and w not in a]
     out += [f"прежнее правило в {n}: «{w[:40]}…»" for w in LAUNCH_RULE_OLD
             for n, x in (("hq.tmpl", hq), ("README", readme)) if w in " ".join(x.split())]
+    out += [f"нет живого запроса в {n}" for n, x, w in (("hq.tmpl ROLE-11", hq, LIVE_WORD_ROLE),
+                                                       ("hq.tmpl SCHED", hq, LIVE_WORD_PARA),
+                                                       ("README", readme, LIVE_WORD_PARA)) if w not in " ".join(x.split())]
     return out
 
 
@@ -331,6 +338,10 @@ def launch_rule_tests():
         "правила нет в README": (hq, readme.replace(LAUNCH_RULE_START, "")),
         "README расходится с hq.tmpl": (hq, readme.replace("по заявкам Зевса.", "по слову владельца.", 1)),
         "в правиле третий случай слова": (hq.replace("в двух случаях", "в трёх случаях", 1), readme),
+        "откат ROLE-11 к limit request (слово в чате запуск не открывает)": (hq + "\n  " + LAUNCH_RULE_OLD[3] + ";", readme),
+        "нет живого запроса в ROLE-11": (" ".join(hq.split()).replace(LIVE_WORD_ROLE, "", 1), readme),
+        "нет живого запроса в SCHED": (" ".join(hq.split()).replace(LIVE_WORD_PARA, "", 1), readme),
+        "нет живого запроса в README": (hq, " ".join(readme.split()).replace(LIVE_WORD_PARA, "", 1)),
     }
     alive = [n for n, (h, r) in mutants.items() if not launch_rule_problems(h, r)]
     check(f"metis-1052: мутанты правила запуска окон убиты (выжили: {alive})", rule and not alive)
