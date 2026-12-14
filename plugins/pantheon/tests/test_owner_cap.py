@@ -4,7 +4,8 @@
 Потолок только сужает: достигнут (неделя ≥ pct) — autostart, wake и respawn отказаны днём и ночью, новые субагенты из
 окон координаторов и штаба — тоже (хук `pantheon night agent-gate`); задачи `claude -p` тика ждут, запуск по ответу в
 окне вопросов отказан (metis-0444; ручные start и wake — test_start.py); ниже потолка — поведение как без него (жёлтая
-и красная зона, hard_pct, ночь). При достижении — одна тревога и одна карточка Зевсу на неделю и pct.
+и красная зона, hard_pct, ночь), только порог красной зоны не выше pct − 10 (план трения 13.12, п. 1 / решение
+владельца 14.12). При достижении — одна тревога и одна карточка Зевсу на неделю и pct.
 
 Запуск: python3 -I plugins/pantheon/tests/test_owner_cap.py  (код выхода 0 — все прошли)
 Помощники (Env, hm, check) — из test_night.py.
@@ -62,7 +63,8 @@ def test_criterion_cap50_week50():
         check(ok, f"без потолка, неделя 50 в зелёной, {kind}: {ok} {why}")
     check(with_role("domain-coordinator", lambda: N.agent_gate(T)) is None, "без потолка agent_gate отказал")
     e = env(50.0, 50.0)
-    check(N.measure(T)["zone"] == "green", "зона не зелёная")
+    m = N.measure(T)  # потолок 50 опускает порог красной до 40 (решение владельца 14.12); отказ — всё равно по потолку
+    check(m["zone"] == "red" and m["red_pct"] == 40, f"потолок 50: зона {m['zone']}, порог {m['red_pct']}")
     for _ in range(3):
         for kind in ("autostart", "wake", "respawn"):
             ok, why = N.gate(kind, T, heavy=0)
@@ -122,31 +124,41 @@ def test_cap_reached_dryrun_and_not_primary():
 
 
 def test_below_cap_yellow_as_without():
-    """Критерий metis-0403: неделя 49 при потолке 50 в жёлтой зоне — как без потолка (днём и ночью)."""
+    """Критерий metis-0403: ниже порога красной неделя в жёлтой зоне с потолком — как без потолка (днём и ночью).
+    Решение владельца 14.12 (план трения 13.12, п. 1): потолок 50 опускает порог красной до 40 — неделя 39 жёлтая и с
+    потолком, а 45 с потолком красная (без потолка — жёлтая), причина — красная зона, не потолок; жёлтая днём идёт."""
     for t in (T, TN_NIGHT):
-        e = env(49.0, 46.0, sec="", t=t)
+        e = env(39.0, 36.0, sec="", t=t)
         check(N.measure(t)["zone"] == "yellow", f"зона не жёлтая: {N.measure(t)}")
         base = {k: N.gate(k, t, heavy=0) for k in ("autostart", "wake", "respawn")}
-        e = env(49.0, 46.0, t=t)
+        e = env(39.0, 36.0, t=t)
         got = {k: N.gate(k, t, heavy=0) for k in ("autostart", "wake", "respawn")}
-        check(got == base, f"49 в жёлтой с потолком 50 ≠ без потолка: {got} vs {base}")
+        check(got == base, f"39 в жёлтой с потолком 50 ≠ без потолка: {got} vs {base}")
         check(not e.cards() and cap_alerts(e) == 0, "ниже потолка — карточка или тревога")
         check(with_role("domain-coordinator", lambda: N.agent_gate(t)) is None, "ниже потолка agent_gate отказал")
-    check(not base["wake"][0] or N.night_of(TN_NIGHT, N.config()) is not None, "проверка жёлтой без смысла")
-    e = env(49.0, 46.0, sec="")
-    check(not N.gate("wake", T, heavy=0)[0] and "жёлтая зона" in N.gate("wake", T, heavy=0)[1], "жёлтая днём открыта")
+    e = env(39.0, 36.0, sec="")
+    check(N.gate("wake", T, heavy=0) == (True, ""), f"жёлтая днём держит: {N.gate('wake', T, heavy=0)}")
+    e = env(45.0, 36.0, sec="")
+    check(N.measure(T)["zone"] == "yellow" and N.gate("wake", T, heavy=0) == (True, ""), "45 без потолка — не жёлтая")
+    e = env(45.0, 36.0)
+    ok, why = N.gate("wake", T, heavy=0)
+    check(N.measure(T)["zone"] == "red" and not ok and why.startswith("красная зона") and "40 %" in why
+          and "потолок" not in why, f"45 при потолке 50 (порог красной 40): {ok} {why}")
+    check(not e.cards() and cap_alerts(e) == 0, "ниже потолка в красной — карточка или тревога потолка")
 
 
 def test_cap_only_narrows():
-    """Потолок выше расхода не снимает красную и жёлтую зону, heavy_max и hard_pct (дневной metis-0275 снимал)."""
-    env(40.0, 30.0, sec='[limits.owner_cap]\npct = 90\n')  # красная: запас +10
+    """Потолок выше расхода не снимает красную зону, heavy_max и hard_pct (дневной metis-0275 снимал) и порог красной
+    выше red_pct не поднимает (решение владельца 14.12: порог — не выше pct − 10, не ниже — нет правила)."""
+    env(66.0, 60.0, sec='[limits.owner_cap]\npct = 90\n')  # красная: неделя 66 ≥ red_pct 65
+    check(N.measure(T)["red_pct"] == 65, f"потолок 90 поднял порог красной: {N.measure(T)['red_pct']}")
     for kind in ("wake", "autostart", "respawn"):
         ok, why = N.gate(kind, T, heavy=0)
         check(not ok and "красная зона" in why, f"потолок 90 открыл красную, {kind}: {ok} {why}")
-    env(40.0, 37.0, sec=f'[limits.owner_cap]\ndate = "{DAY}"\npct = 90\n')  # жёлтая, старый вид записи
+    env(66.0, 60.0, sec=f'[limits.owner_cap]\ndate = "{DAY}"\npct = 90\n')  # красная, старый вид записи
     for kind in ("wake", "autostart"):
         ok, why = N.gate(kind, T, heavy=0)
-        check(not ok and "жёлтая зона" in why, f"дневной потолок открыл жёлтую, {kind}: {ok} {why}")
+        check(not ok and "красная зона" in why, f"дневной потолок открыл красную, {kind}: {ok} {why}")
     env(40.0, 40.0, sec='[limits.owner_cap]\npct = 90\n')
     check(N.gate("wake", T, heavy=0)[0], "зелёная ниже потолка закрыта")
     check(not N.gate("autostart", T, heavy=2)[0], "потолок отменил heavy_max")
@@ -158,10 +170,11 @@ def test_cap_only_narrows():
 def test_cap_boundary_and_stale_snapshot():
     """Граница: 49,9 — не достигнут, 50 — достигнут. Старый снимок ≥ потолка — достигнут (расход не убывает); новая
     неделя (сброс в прошлом) — не достигнут."""
-    e = env(49.9, 49.0)
-    check(N.gate("wake", T, heavy=0)[0], "49,9 при потолке 50 закрыт")
+    e = env(49.9, 49.0)  # красная (порог 40 при потолке 50, решение 14.12), но не по потолку
+    check("потолок" not in N.gate("wake", T, heavy=0)[1], "49,9 при потолке 50 закрыт потолком")
     e = env(50.0, 49.0)
-    check(not N.gate("wake", T, heavy=0)[0], "50 при потолке 50 открыт")
+    ok, why = N.gate("wake", T, heavy=0)
+    check(not ok and "потолок" in why, f"50 при потолке 50 не закрыт потолком: {ok} {why}")
     e = env(52.0, 50.0)
     e.snap(T - 3 * 3600, 52.0, e.resets)  # снимок трёхчасовой: лимит неизвестен, но потолок уже был достигнут
     ok, why = N.gate("respawn", T, heavy=0)
@@ -403,14 +416,14 @@ def test_red_zone_names_broken_allow_1454():
     """metis-1454: запись [limits.allow] есть, но не разобрана (decision с target не [limit-…], 29.11) — отказ красной
     зоны называет её причину; истёкшее разрешение в отказ не пишется; [limit-…] — запуск открыт."""
     bad = ('[limits.allow]\npct = 75\nuntil = "2030-01-01"\ndecision = "metis-1452-go"\ntarget = ["dir-alpha"]\n')
-    env(64.0, 36.0, sec=bad)
+    env(66.0, 36.0, sec=bad)
     ok, why = N.gate("autostart", T, heavy=0, target="dir-alpha")
     check(not ok and "красная зона" in why and "[limits.allow] не действует" in why and "limit-" in why,
           f"1454: причина не названа: {why!r}")
-    env(64.0, 36.0, sec=bad.replace("2030-01-01", "2020-01-01"))
+    env(66.0, 36.0, sec=bad.replace("2030-01-01", "2020-01-01"))
     ok, why = N.gate("autostart", T, heavy=0, target="dir-alpha")
     check(not ok and "не действует" not in why, f"1454: истёкшее разрешение в отказе: {why!r}")
-    env(64.0, 36.0, sec=bad.replace("metis-1452-go", "limit-1452-2911"))
+    env(66.0, 36.0, sec=bad.replace("metis-1452-go", "limit-1452-2911"))
     check(N.gate("autostart", T, heavy=0, target="dir-alpha")[0], "1454: [limit-…] с target не открыл запуск")
 
 
@@ -436,7 +449,7 @@ def test_limit_request_1459():
     вопрос; без ответа и с «нет» — запуск закрыт; «да» на вопрос дословно — открыт только названному, без правки
     schedule.toml; окно роли заявку не подаёт. П. 1.3 плана трения (решение владельца 13.12): «да» засчитывается по [id],
     текст вопроса не сверяется — пересказ Зевса открывает запуск по значениям заявки."""
-    e = env(64.0, 36.0, sec="")
+    e = env(66.0, 36.0, sec="")
     rc, q, out = _request("--pct", "75", "--until", "2030-01-01 23:00", "--target", "dir-alpha", "--why",
                           "поднять окно Метиды на metis-1452")
     check(rc == 0 and q.startswith("[limit-") and "75 процентов" in q and "dir-alpha" in q, f"1459: заявка: {out!r}")
@@ -465,7 +478,7 @@ def test_limit_request_1459():
         fh.write(saved)
     _say(e, q, "Б — Нет")
     check(not N.gate("autostart", T, heavy=0, target="dir-alpha")[0], "1459: последнее «нет» не закрыло")
-    env(64.0, 36.0, sec="")
+    env(66.0, 36.0, sec="")
     rc, q2, out = _request("--pct", "75", "--until", "2030-01-01", "--target", "dir-alpha", "--why", "x",
                            role="domain-coordinator")
     check(rc == 2 and not q2, f"1459: окно роли подало заявку: {out!r}")
@@ -481,7 +494,7 @@ def test_expired_allow_falls_to_request():
     """План трения 13.12, п. 1.7: истёкшая запись [limits.allow] не заслоняет заявку с «да» владельца — проверка идёт
     к заявке (на этом 13.12 встал запуск Плутоса); без «да» — закрыто, пометка «истекло» остаётся для тревоги."""
     old = '[limits.allow]\npct = 75\nuntil = "2020-01-01"\ndecision = "limit-old"\ntarget = ["dir-alpha"]\n'
-    e = env(64.0, 36.0, sec=old)
+    e = env(66.0, 36.0, sec=old)
     rc, q, out = _request("--pct", "75", "--until", "2030-01-01 23:00", "--target", "dir-alpha", "--why", "запуск")
     check(rc == 0 and q, f"1.7: заявка: {out!r}")
     al, note = N.allow_read(T)
@@ -497,7 +510,7 @@ def test_expired_allow_falls_to_request():
 def test_limit_request_hq_rw_1481():
     """metis-1481: заявка лежит в STATE/hq-rw/limit-req (окно Зевса пишет только туда), читается status и allow_read;
     старая STATE/limit-req читается; ссылка и чужой/жёсткий файл вместо заявки — отказ записи и чтения; «да» нужен."""
-    e = env(64.0, 36.0, sec="")
+    e = env(66.0, 36.0, sec="")
     rc, q, out = _request("--pct", "75", "--until", "2030-01-01 23:00", "--target", "dir-alpha", "--why", "запуск")
     rid = q[1:q.index("]")]
     new_p = os.path.join(P.STATE, "hq-rw", "limit-req", rid + ".json")

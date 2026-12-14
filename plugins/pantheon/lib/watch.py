@@ -3422,7 +3422,7 @@ def autostart(agents, registry, doms, t, dry=False):
             why = f"нет места: уже работают {', '.join(running)} (не больше {AUTOSTART_MAX} направлений)"
         if not why and not poke and not swap and len(running) + len(shop) >= SESSIONS_MAX:
             why = f"нет места: сессий Пантеона {len(running) + len(shop)} из {SESSIONS_MAX}"
-        # новое дело: жёлтая зона днём, тяжёлые, ночь и её бюджет, утро после 04:00 (metis-0127); передача задания —
+        # новое дело: красная зона (жёлтая с 14.12 не держит), тяжёлые, ночь и её бюджет, утро после 04:00 (metis-0127); передача задания —
         # тоже новое дело, а простаивающий держатель тяжёлым не считается (его working остался от прежнего процесса)
         if not why:
             ok, gw = P.night_mod().gate("autostart", t, [a for a in agents if a not in hold], registry, target=d)
