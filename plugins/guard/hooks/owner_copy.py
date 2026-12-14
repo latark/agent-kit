@@ -157,14 +157,27 @@ def make_target(dfd, name):
     raise Skip("нет свободного имени")
 
 
+def _via_window(c, allow):
+    """Идёт ли путь через папку окна: любой его префикс (как дан и после realpath) — в allowWrite. Ссылки там
+    ставит окно, а не владелец (ревью безопасности #625: псевдоним предка и ссылка-папка внутри окна)."""
+    p = os.path.abspath(c)
+    while True:
+        if any(owner_path._under(q, a) for q in (p, os.path.realpath(p)) for a in allow):
+            return True
+        up = os.path.dirname(p)
+        if up == p:
+            return False
+        p = up
+
+
 def judge(c, real, home, allow, private, guard_check):
     """Почему файл не копировать (строка), «» — не копировать молча, None — копировать."""
     if os.path.isdir(real):
         return ""
     if any(owner_path._under(real, a) for a in allow):
         return ""  # уже в папках окна: копия не нужна
-    if any(owner_path._under(os.path.abspath(c), a) for a in allow):
-        return "ссылка из папок окна наружу: её ставит не владелец"  # путь в папке окна, а файл вне неё
+    if _via_window(c, allow):
+        return "ссылка из папок окна наружу: её ставит не владелец"  # путь идёт через папку окна, а файл вне неё
     if owner_path.banned(c, home, private) or owner_path.banned(real, home, private):
         return "запрещённый путь (ключи, .env, переписка сессий, личное)"
     if not os.path.isfile(real):

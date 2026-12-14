@@ -93,7 +93,9 @@ try:
     os.symlink(H(".ssh/id_rsa"), H("Downloads/link-key.csv"))
     os.symlink(H("Downloads/vypiska.csv"), H("Downloads/link-ok.csv"))
     os.symlink(H("Downloads/vypiska.csv"), H("proj/.envlink"))
-    os.symlink(H("Downloads/vypiska.csv"), os.path.join(proj, "leak.csv"))  # окно подложило ссылку наружу в свою папку
+    os.symlink(H("Downloads/vypiska.csv"), os.path.join(proj, "leak.csv"))
+    os.symlink(H("Downloads"), os.path.join(proj, "dl"))  # ссылка-папка внутри окна наружу
+    os.symlink(proj, H("alias-proj"))  # псевдоним папки окна вне её  # окно подложило ссылку наружу в свою папку
     os.makedirs(os.path.join(state, "settings"))
     with open(os.path.join(state, "settings", "metis-pantheon.json"), "w") as fh:
         json.dump({"env": {"XDG_CACHE_HOME": os.path.join(cache, "xdg")},
@@ -132,6 +134,13 @@ try:
         t = go("ещё раз ~/Downloads/vypiska.csv")
         ok("имя занято — суффикс -2", os.path.join(OUT, TODAY, "vypiska-2.csv") in copies(), (t, copies()))
 
+        reset()
+        t = go("посчитай " + os.path.join(proj, "leak.csv"))
+        for how, path in (("ссылка-папка внутри окна", os.path.join(proj, "dl", "vypiska.csv")),
+                          ("псевдоним папки окна", H("alias-proj/leak.csv"))):
+            reset()
+            t2 = go("посчитай " + path)
+            ok(f"{how} наружу — не копируется", copies() == [] and t2 and "ссылка из папок окна" in t2, (t2, copies()))
         reset()
         t = go("посчитай " + os.path.join(proj, "leak.csv"))
         ok("ссылка из папки окна наружу — не копируется", copies() == [] and t and "ссылка из папок окна" in t,
@@ -227,8 +236,9 @@ try:
 
     # --- часть 2: мутанты ------------------------------------------------------------------------------------------
     MUTANTS = [
-        ("ссылка из папки окна не проверяется", "    if any(owner_path._under(os.path.abspath(c), a) for a in allow):",
-         "    if False:"),
+        ("ссылка из папки окна не проверяется", "    if _via_window(c, allow):", "    if False:"),
+        ("предки пути не проверяются", "        up = os.path.dirname(p)", "        up = p"),
+        ("префикс без realpath", "for q in (p, os.path.realpath(p))", "for q in (p,)"),
         ("без роли окна", "if event.get(\"agent_id\") or not owner_path.log_name(environ):",
          "if event.get(\"agent_id\"):"),
         ("субагент копирует", "if event.get(\"agent_id\") or not owner_path.log_name(environ):",
