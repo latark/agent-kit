@@ -2710,12 +2710,15 @@ SERVICE_START = ("<command-", "<local-command-", "<bash-", "<teammate-message", 
 COMMAND_PART = re.compile(r"<command-(name|args)>(.*?)</command-\1>", re.S)
 
 
+# Строка внутри цитаты, похожая на подпись или конец цитат: в хвосте она идёт с отступом
+QUOTE_MARK = re.compile(r"\n(?=владелец:|Зевс:|Конец цитат)")
 USER_SAID = "the user said:\n"   # так Claude Code передаёт комментарий владельца к отклонённому вызову
 
 
 def zeus_tail_answer(C, d):
     """Слова владельца из результата инструмента: ответ в окне вопросов (правила — как у cmd_answer: закрытое по простою
-    и частичный ответ — не его) и комментарий к отклонённому вызову. Иначе ""."""
+    и частичный ответ — не его) и комментарий к отклонённому вызову. Отказ узнаётся по toolDenialKind — поле записи, его
+    пишет Claude Code; текст ошибки приходит от инструмента и доказательством не служит. Иначе ""."""
     res, out = d.get("toolUseResult"), []
     if isinstance(res, dict) and not (res.get("afkTimeoutMs") or res.get("followUp")) and "questions" in res:
         answers, notes = res.get("answers"), res.get("annotations")
@@ -2727,7 +2730,7 @@ def zeus_tail_answer(C, d):
                            + (f"; заметка: {note.strip()}" if isinstance(note, str) and note.strip() else ""))
         if isinstance(res.get("response"), str) and res["response"].strip():
             out.append("(ответ в окне вопросов) " + res["response"].strip())
-    for x in d["message"]["content"]:
+    for x in d["message"]["content"] if d.get("toolDenialKind") == "user-rejected" else ():
         if isinstance(x, dict) and x.get("type") == "tool_result" and x.get("is_error"):
             said = C._str_text(x.get("content")).partition(USER_SAID)[2].strip()
             if said:
@@ -2809,8 +2812,9 @@ def zeus_tail(transcript, since):
 
     def text(limit=None):
         # NUL и одиночный суррогат в argv уронили бы запуск уже после claude stop
-        return "\n\n".join(f"{who}: " + (x[:limit - 1] + "…" if limit and who == "Зевс" and len(x) > limit else x)
-                           for who, x in items).replace("\0", "").encode("utf-8", "replace").decode("utf-8")
+        return "\n\n".join(f"{who}: " + QUOTE_MARK.sub("\n  ", x[:limit - 1] + "…" if limit and who == "Зевс" and len(x) > limit
+                                                     else x) for who, x in items
+                           ).replace("\0", "").encode("utf-8", "replace").decode("utf-8")
     tail = text()
     if len(tail) > ZEUS_TAIL_MAX:
         tail = text(ZEUS_TAIL_REPLY)
