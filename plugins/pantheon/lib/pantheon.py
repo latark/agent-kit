@@ -362,7 +362,7 @@ hosts = "primary" идут только на главном Mac (primary_host).
                                         каждого argus: «принять» — только с полным перечнем, на любой модели (вне
                                         ядра шлюз так и считает); если часть «принять» не на Opus — ещё строка «для PR
                                         ядра» с числами только по Opus. По ним решают об узком повторе, metis-0393
-  pantheon commit                       commit → pull без rebase → push ~/ai/pantheon
+  pantheon commit                       commit → pull без rebase → push ~/ai/pantheon (раз в 30 мин — и ~/ai/knowledge)
   pantheon install | uninstall          поставить или снять задачу launchd pantheon.tick
   pantheon tick                         один проход планировщика (его вызывает launchd)
 Уведомления (lib/notify.py): присутствие по простою, тихие часы, утренний дайджест, повтор и «долго ждёт», склейка
@@ -10396,6 +10396,7 @@ _attach("taskcli")
 _attach("consent")
 _attach("jobs")
 _attach("archive")
+_attach("knowledge_save")
 _attach("quarantine")
 _attach("instructions")
 _attach("rolecmd")
@@ -10482,7 +10483,9 @@ def main(argv):
     if cmd == "view":
         return view(quiet="--quiet" in rest)
     if cmd == "commit":
-        return commit()
+        rc = commit()
+        knowledge_save()  # ~/ai/knowledge: код выхода — от ~/ai/pantheon, у базы своя тревога (metis-1113)
+        return rc
     if cmd == "board" and rest[:1] == ["archive"]:
         return board_archive(rest[1:])
     if cmd == "board":
