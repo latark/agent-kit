@@ -2711,7 +2711,7 @@ COMMAND_PART = re.compile(r"<command-(name|args)>(.*?)</command-\1>", re.S)
 
 
 # Строка внутри цитаты, похожая на подпись или конец цитат: в хвосте она идёт с отступом
-QUOTE_MARK = re.compile(r"\n(?=владелец:|Зевс:|Конец цитат)")
+QUOTE_MARK = re.compile(r"[\n\r\x0b\x0c\x85\u2028\u2029](?=владелец:|Зевс:|Конец цитат)")
 USER_SAID = "the user said:\n"   # так Claude Code передаёт комментарий владельца к отклонённому вызову
 
 
@@ -2810,11 +2810,12 @@ def zeus_tail(transcript, since):
     if cut and since is not None and since < first:
         return None, "несохранённое длиннее прочитанных 4 МБ транскрипта"
 
+    # NUL и одиночный суррогат в argv уронили бы запуск уже после claude stop. До QUOTE_MARK: NUL перед подписью её прячет
+    items = [(who, x.replace("\0", "").encode("utf-8", "replace").decode("utf-8")) for who, x in items]
+
     def text(limit=None):
-        # NUL и одиночный суррогат в argv уронили бы запуск уже после claude stop
         return "\n\n".join(f"{who}: " + QUOTE_MARK.sub("\n  ", x[:limit - 1] + "…" if limit and who == "Зевс" and len(x) > limit
-                                                     else x) for who, x in items
-                           ).replace("\0", "").encode("utf-8", "replace").decode("utf-8")
+                                                     else x) for who, x in items)
     tail = text()
     if len(tail) > ZEUS_TAIL_MAX:
         tail = text(ZEUS_TAIL_REPLY)
