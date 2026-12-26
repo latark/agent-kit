@@ -40,6 +40,11 @@ REQUEST_TTL — заявка остаётся, тревога повторяет
 окно Touch ID, как раньше. Отметка light только глушит тревогу о снятии: слить ядро она не даёт — окно решают свежие
 файлы PR, слияние проверяет шлюз guard.
 
+Принятые PR без заявки (stuck_pass): раз в STUCK_EVERY проход обходит открытые PR [merge_repos] с «принять» argus. Шлюз
+пройден — сам ставит обычную заявку (by «плановый проход»), дальше всё ниже как обычно; не пройден, а «принять» старше
+STUCK_AGE — одна тревога в сутки на head. Отказ владельца и cancel на этот head — ни заявки, ни тревоги; погасла
+(expired) — только тревога; сняли по другой причине — снова не раньше STUCK_RETRY. Обход ничего не сливает.
+
 Проход по каждой заявке (одна заявка — одно применение):
   1. Старше REQUEST_TTL (24 ч) — снята с тревогой. Кроме заявки вне ядра (отметка light, ниже): она не снимается,
      тревога «не слит N ч» повторяется раз в REQUEST_TTL (nag), пока PR не сольют или заявку не снимут (слово
@@ -2471,6 +2476,18 @@ def split_restart(args):
     return rest, name, why and f"--restart {name[:40]}: {why}"
 
 
+def request_gate(repo, pr, sha, view):
+    """Можно ли ставить заявку: (ok|wait|fail, текст) — gate, затем отметки пунктов и конфликт с base. Одно правило
+    у `pantheon merge request` и обхода stuck_pass."""
+    state, why = gate(repo, pr, sha, view)
+    # конфликт с base — заявки нет, BLOCKED и «GitHub ещё считает» — заявка ждёт (metis-0987), как в check_all
+    conflict = (P.review_criteria_gap(repo, pr, sha, view, criteria_api()) or merge_conflict(view)) \
+        if state != "fail" else None
+    if conflict and (conflict[0] == "fail" or state == "ok"):
+        return conflict
+    return state, why
+
+
 def cmd_request(args):
     """Заявка на один PR или пачку (metis-0668: одно окно Touch ID на все). Пачка ставится целиком или никак: шлюз
     не пройден хоть у одного — заявок нет ни на один. --restart <окно> (metis-1153) — окно, которое проход
@@ -2495,12 +2512,7 @@ def cmd_request(args):
         if not SHA_RE.fullmatch(sha):
             err(f"pantheon merge request: у PR #{pr} нет head SHA — заявки нет")
             return 1
-        state, why = gate(repo, pr, sha, view)
-        # конфликт с base — заявки нет, BLOCKED и «GitHub ещё считает» — заявка ждёт (metis-0987), как в check_all
-        conflict = (P.review_criteria_gap(repo, pr, sha, view, criteria_api()) or merge_conflict(view)) \
-            if state != "fail" else None
-        if conflict and (conflict[0] == "fail" or state == "ok"):
-            state, why = conflict
+        state, why = request_gate(repo, pr, sha, view)
         if state == "fail":
             bad.append(f"#{pr}: {why}" if len(prs) > 1 else why)
         elif state != "ok":
@@ -3008,7 +3020,175 @@ def cmd_run(click=False):
             with contextlib.suppress(Exception):
                 P.alert(f"управляемые настройки guard: сбой прохода ({type(e).__name__}: {e})", "pantheon-managed")
             print(f"управляемые настройки guard: сбой ({type(e).__name__})")
+        try:   # принятые PR без заявки — раз в STUCK_EVERY, тем же проходом
+            said = stuck_pass()
+            if said:
+                print(f"принятые PR без заявки: {said}")
+        except Exception as e:  # сбой не роняет проход; следующий обход — через STUCK_EVERY
+            rc = 1
+            with contextlib.suppress(Exception):
+                P.alert(f"обход принятых PR без заявки: сбой прохода ({type(e).__name__}: {e})", "pantheon-merge")
+            print(f"принятые PR без заявки: сбой ({type(e).__name__})")
         return rc
+
+
+# --- принятые PR без заявки -----------------------------------------------------------------------------------------
+# «Принять» argus есть, CI зелёный, а заявку никто не подал или шлюз её однажды снял — PR стоял сутками молча. Раз в
+# STUCK_EVERY проход сам ставит обычную заявку, если шлюз пройден, иначе напоминает тревогой. Сам обход не сливает.
+STUCK_FILE = "merge-stuck.json"   # STATE: {at} — начало последнего обхода
+STUCK_EVERY = 3600
+STUCK_AGE = 24 * 3600             # последнее «принять» старше — тревога, раз в сутки на head
+STUCK_RETRY = 6 * 3600            # заявку на тот же head сняли — снова не раньше
+STUCK_LIST = 100                  # открытых PR в одном gh pr list
+STUCK_MAX = 20                    # PR со сверкой шлюза за обход
+STUCK_TIME = 120                  # с: после этого новых сверок в обходе нет
+
+
+def stuck_due():
+    """Пора ли обходить (спрашивают и тик, и проход). Метки нет или она из будущего — отсчёт с этой минуты, первый
+    обход через STUCK_EVERY."""
+    if not allowed_repos():
+        return False
+    p, t = P.path(STUCK_FILE), P.now()
+    st = P.read_json(p, {})
+    at = st.get("at") if isinstance(st, dict) else None
+    if isinstance(at, (int, float)) and at <= t:
+        return t - at >= STUCK_EVERY
+    P.write_json(p, {"at": int(t)})
+    return False
+
+
+def stuck_list(repo):
+    """Открытые PR repo без черновиков: [(updatedAt, repo, номер, head)] или None — gh не ответил."""
+    try:
+        r = gh_run(["pr", "list", "-R", repo, "--state", "open", "--limit", str(STUCK_LIST), "--json",
+                    "number,headRefOid,isDraft,baseRefName,updatedAt"])
+        rows = json.loads(r.stdout) if r.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if not isinstance(rows, list):
+        return None
+    out = []
+    for x in rows:
+        sha = str(x.get("headRefOid") or "").lower() if isinstance(x, dict) else ""
+        if SHA_RE.fullmatch(sha) and type(x.get("number")) is int and not x.get("isDraft"):
+            out.append((str(x.get("updatedAt") or ""), repo, x["number"], sha))
+    return out
+
+
+def stuck_accepts(repo):
+    """{номер PR: время последнего «принять» argus на любом head} по журналу шлюза; время не разобрать — 0."""
+    out = {}
+    for r in P.review_records(repo):
+        by = r.get("by") if isinstance(r.get("by"), dict) else {}
+        if r.get("kind") == "accept" and by.get("agent_type") == "argus" and type(r.get("pr")) is int:
+            try:
+                at = datetime.fromisoformat(str(r.get("time"))).timestamp()
+            except ValueError:
+                at = 0
+            out[r["pr"]] = max(at, out.get(r["pr"], 0))
+    return out
+
+
+def stuck_past():
+    """{(repo, номер, head): {событие из DONE_EVENTS: время последнего}} по merge.jsonl и прошлой его половине. Файл
+    есть, но не читается — исключение: без журнала не видно отказа владельца, заявку ставить нельзя."""
+    out = {}
+    for name in ("merge.jsonl.1", "merge.jsonl"):
+        try:
+            with open(P.path("logs", name), encoding="utf-8", errors="replace") as fh:
+                lines = fh.read().splitlines()
+        except FileNotFoundError:
+            continue
+        for ln in lines:
+            try:
+                rec = json.loads(ln)
+            except ValueError:
+                continue
+            if not isinstance(rec, dict) or rec.get("event") not in DONE_EVENTS:
+                continue
+            try:
+                at = datetime.strptime(str(rec.get("time")), "%Y-%m-%d %H:%M").timestamp()
+            except ValueError:
+                at = 0
+            out.setdefault((rec.get("repo"), rec.get("pr"), rec.get("sha")), {})[rec["event"]] = at
+    return out
+
+
+def stuck_request(repo, pr, sha, view):
+    """Обычная одиночная заявка от планового прохода → поставлена ли. Заявку на этот head и пачку не трогает."""
+    req = {"repo": repo, "pr": pr, "sha": sha, "by": "плановый проход", "created": int(P.now()),
+           "summary": body_summary(view)}
+    p = req_file(repo, pr)
+    with P.lock("merge-queue"):
+        cur = read_req(p) if os.path.lexists(p) else None
+        if cur and (cur["sha"] == sha or cur.get("batch")):
+            return False
+        write_req(req)
+    log(req, "request", auto=True)
+    return True
+
+
+def stuck_one(repo, pr, sha, accepted, past):
+    """Один принятый PR без заявки: «заявка», «стоит» (тревога), «gh» (не ответил) или None — трогать нечего."""
+    view, t = pr_view(repo, pr), P.now()
+    if view is None:
+        return "gh"
+    if _view_problem(view, sha):   # закрыли, новый коммит, черновик — между списком и сверкой
+        return None
+    state, why = request_gate(repo, pr, sha, view)
+    tail = ""
+    if state == "ok" and "expired" in past:
+        why = "шлюз пройден, но прошлая заявка погасла без ответа"
+        tail = f"; поставить снова: pantheon merge request {pr} -R {repo}"
+    elif state == "ok":
+        if past and 0 <= t - max(past.values()) < STUCK_RETRY:
+            return None
+        return "заявка" if stuck_request(repo, pr, sha, view) else None
+    if not accepted or t - accepted <= STUCK_AGE:
+        return None
+    # подсказка годится, только если её назвал и сам шлюз: при красном CI повтор заявки ничего не даст
+    hint = decision_hint(repo, pr, sha, view) if state == "fail" else None
+    if hint and hint in why:
+        why, tail = why.replace(hint, "").rstrip(" ;:"), f"; {hint}"
+    P.alert_daily(f"merge-stuck-{repo}-{pr}-{sha}",
+                  f"PR {repo}#{pr} ({sha[:7]}) не слит {int((t - accepted) // 3600)} ч после «принять» argus: "
+                  f"{short_why(why)}; очередь координатора {MERGE_DIRECTION}{tail}", "pantheon-merge")
+    return "стоит"
+
+
+def stuck_pass():
+    """Обход открытых PR из [merge_repos]: принятые и без заявки — заявка или тревога. → строка итога, пусто — рано.
+    Отказ владельца и cancel на этом head — молча пропустить; новый head — снова в счёт. Сначала давно не менявшиеся."""
+    if not stuck_due():
+        return ""
+    P.write_json(P.path(STUCK_FILE), {"at": int(P.now())})   # до gh: сбой не повторяется каждую минуту
+    end = time.monotonic() + STUCK_TIME
+    found, accepts, got = [], {}, {"заявка": 0, "стоит": 0, "gh": 0}
+    for repo in sorted(allowed_repos()):
+        accepts[repo] = stuck_accepts(repo)
+        if not accepts[repo]:
+            continue
+        rows = stuck_list(repo) if time.monotonic() < end else None
+        if rows is None:
+            got["gh"] += 1
+        found += [x for x in rows or [] if x[2] in accepts[repo]]
+    # очередь — раньше журнала: заявку, снятую между ними, журнал уже назовёт
+    waiting, past = {(q["repo"], q["pr"], q["sha"]) for q in queue()}, stuck_past()
+    done = left = 0
+    for _, repo, pr, sha in sorted(found):
+        was = past.get((repo, pr, sha), {})
+        if (repo, pr, sha) in waiting or "refused" in was or "cancelled" in was:
+            continue
+        if done >= STUCK_MAX or time.monotonic() >= end:
+            left += 1
+            continue
+        done += 1
+        res = stuck_one(repo, pr, sha, accepts[repo][pr], was)
+        if res:
+            got[res] += 1
+    return (f"сверено {done}, заявок поставлено {got['заявка']}, стоят дольше суток {got['стоит']}"
+            + (f", gh не ответил: {got['gh']}" if got["gh"] else "") + (f", не успел: {left}" if left else ""))
 
 
 def pending():
