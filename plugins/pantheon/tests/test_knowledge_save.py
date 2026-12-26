@@ -132,6 +132,13 @@ for i, rel in enumerate(("COMMIT_EDITMSG", "logs/HEAD", "info/exclude")):
     os.path.lexists(link + ".old") and os.rename(link + ".old", link)
     os.unlink(os.path.join(ROOT, "state", "knowledge-save.json"))
 
+logs = os.path.join(KN, ".git", "logs")
+os.chmod(logs, 0o300)
+got = save(T + 19995)
+os.chmod(logs, 0o755)
+check("папку в .git не прочитать — отказ", got == "error" and "d.md" not in remote_files(), got)
+os.unlink(os.path.join(ROOT, "state", "knowledge-save.json"))
+
 M = P.knowledge_save.__globals__
 M["MAX_BYTES"] = 100
 put("big.bin", "z" * 500)

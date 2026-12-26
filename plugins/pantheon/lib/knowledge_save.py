@@ -72,8 +72,13 @@ def _skip(root, git):
 
 def _link(dot):
     """Первая ссылка внутри .git или None. git пишет в COMMIT_EDITMSG, FETCH_HEAD, logs/ и refs/ сквозь ссылку — в чужой
-    файл; сам он ссылок там не делает (HEAD-ссылка — формат до 2005 года)."""
-    for d, dirs, files in os.walk(dot):
+    файл; сам он ссылок там не делает (HEAD-ссылка — формат до 2005 года). Папку не прочитать — OSError: не проверено
+    значит нельзя (knowledge_save превратит его в отказ с тревогой); исчезла по ходу (gc) — не ошибка."""
+    def unread(e):
+        if not isinstance(e, FileNotFoundError):
+            raise e
+
+    for d, dirs, files in os.walk(dot, onerror=unread):
         for x in dirs + files:
             if os.path.islink(os.path.join(d, x)):
                 return os.path.join(d, x)
