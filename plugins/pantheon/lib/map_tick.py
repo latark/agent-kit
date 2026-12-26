@@ -277,6 +277,19 @@ def work(job):
     return 0 if ok is not False else 1
 
 
+WORKER_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+
+def worker_env():
+    """Окружение release_tick, но PATH — Homebrew первым, как в CI и окнах (metis-1010). Команды /usr/bin на Mac —
+    обёртки Xcode: git читает gitconfig из Xcode и при GIT_CONFIG_NOSYSTEM=1 (credential.helper — отказ уборки копий),
+    а git и python3 добавляют детям SDKROOT и CPATH. От этого пять файлов тестов падали при каждой сборке карты."""
+    env = dict(P.release_tick_mod()._env(), PATH=WORKER_PATH)
+    for k in ("SDKROOT", "CPATH", "LIBRARY_PATH", "MANPATH"):
+        env.pop(k, None)
+    return env
+
+
 def spawn(job):
     """Работник в своей группе процессов; тик его не ждёт. Тесты подменяют на прямой вызов work()."""
     log = os.path.join(os.path.dirname(job["state"]), "logs", "map-tick-worker.log")
@@ -284,7 +297,7 @@ def spawn(job):
     with open(log, "a", encoding="utf-8") as fh:  # в argv — только job без окружения; env — отдельным аргументом Popen
         subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), json.dumps(job)], stdin=subprocess.DEVNULL,
                          stdout=fh, stderr=fh, start_new_session=True, cwd=job["copy"],
-                         env=P.release_tick_mod()._env())
+                         env=worker_env())
 
 
 # --- тик ---------------------------------------------------------------------------------------------------------

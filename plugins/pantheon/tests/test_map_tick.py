@@ -348,14 +348,20 @@ class FakePopen:
 real_popen = MT.subprocess.Popen
 MT.subprocess.Popen = FakePopen
 try:
+    os.environ["SDKROOT"] = "/x"
     ORIG_SPAWN({"repo": REPO, "copy": w.work, "sha": w.sha, "state": os.path.join(w.state, "map-tick.json"),
                 "heavy": []})
 finally:
     MT.subprocess.Popen = real_popen
     os.environ.pop("MAP_TICK_SECRET")
+    os.environ.pop("SDKROOT", None)
 check("argv работника не несёт окружения (ps видит всех)", "s3cret-token" not in " ".join(seen["argv"])
       and "env" not in json.loads(seen["argv"][-1]), seen["argv"])
 check("окружение идёт отдельным env= Popen", seen["kw"].get("env", {}).get("MAP_TICK_SECRET") == "s3cret-token", seen["kw"])
+wenv = seen["kw"].get("env", {})
+check("[1010] PATH работника — Homebrew раньше /usr/bin, без SDKROOT от обёрток Xcode; git — без общих config",
+      wenv.get("PATH", "").split(":")[:3] == ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] and "SDKROOT" not in wenv
+      and wenv.get("GIT_CONFIG_NOSYSTEM") == "1", wenv.get("PATH"))
 w = World("argv-job")
 MT.tick(T)
 check("job из тика — без поля env", w.heavy_calls and "env" not in w.heavy_calls[0], w.heavy_calls)
