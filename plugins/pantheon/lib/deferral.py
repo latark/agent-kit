@@ -2,6 +2,7 @@
 в tasks.py). Модуль tasks передаётся аргументом T: его грузят и под другим именем."""
 import os
 import re
+import time
 
 # metis-0834: после DEFER_LIMIT «отложить» по одной задаче тот же вопрос владельцу не повторяется (athena-0205 переносили
 # 11 раз, проход каждые часы снова спрашивал). Вместо этого координатору направления (Зевсу — у входящих и у
@@ -124,3 +125,115 @@ def hold(T, pantheon, t, tasks, cards, log_path, registry, primary, policy, aler
                                        f"{T.one_line(tasks[tid][1].get('title') or tid)[:100]}"
                                        + (f" — поручение {st['defer_task']}" if st.get("defer_task") else ""))
     return held
+
+
+# metis-1453: окно athena 29.11 пять раз возвращалось с вопросом, на который владелец уже ответил: фраза запуска «ответа
+# на это нет, задай вопрос снова» ответов не искала. Здесь — поиск ответа и предел повторов одного вопроса.
+ASK_REPEAT_MAX = 2
+ASK_REPEAT_DAYS = 14
+_ASK_ID = re.compile(r"\[([a-z0-9][a-z0-9-]{0,40})\]|\b([a-z]+-\d{4}(?:-[a-z0-9]+)*)\b")
+_LAUNCH_ASK = re.compile(r"(?:запустить|перезапустить|вернуть)\s+[a-z][a-z0-9-]*\?$", re.I)
+ASK_TEXT_MIN = 30  # вопрос без [id] сверяется по тексту, только если общая часть не короче
+
+
+def _read(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def ask_answer(q, since, log_text, decisions_text="", heads=None, today=""):
+    """Где уже есть ответ на вопрос q окна, начатого в since → строка для текста запуска или None. По порядку: запись
+    ответа в owner-log после since (тот же [id], у вопроса без id — тот же текст), строка decisions.md с [id] того же
+    дня или позже, карточка waiting с due впереди. Ответы на вопросы запуска окон («Запустить X?») не в счёт. Строка —
+    подсказка, где читать, а не согласие: его по-прежнему подтверждает только owner-log."""
+    q = _qkey(q)
+    ids = {a or b for a, b in _ASK_ID.findall(q)}
+    found = None
+    marks = list(WINDOW_ANSWER_RE.finditer(log_text))
+    for k, m in enumerate(marks):
+        stamp = m.group(0)[3:22]
+        block = log_text[m.end():marks[k + 1].start() if k + 1 < len(marks) else len(log_text)]
+        rq = re.match(r"\s*вопрос: ([^\n]*)", block)
+        ans = re.search(r"^ответ: (.+)$", block, re.M)
+        if not (rq and ans) or time.mktime(time.strptime(stamp, "%Y-%m-%d %H:%M:%S")) < since:
+            continue
+        rid = re.match(r"\[([a-z0-9][a-z0-9-]{0,40})\]\s*", rq.group(1))
+        text = _qkey(rq.group(1)[rid.end():] if rid else rq.group(1))
+        if _LAUNCH_ASK.match(text):
+            continue
+        bare = _qkey(re.sub(r"^\[[^\]]*\]\s*", "", q))
+        n = min(len(bare), len(text))
+        if (rid and rid.group(1) in ids) or (not ids and n >= ASK_TEXT_MIN and bare[:n] == text[:n]):
+            found = f"владелец ответил {stamp[:16]}: «{_qkey(ans.group(1))[:160]}»"
+    if found:
+        return found
+    day = time.strftime("%Y-%m-%d", time.localtime(since))
+    for ln in decisions_text.splitlines():
+        d = re.match(r"- (\d\d)\.(\d\d) ", ln)
+        if d and any(f"[{i}]" in ln for i in ids):
+            # года в строке нет: берётся ближайший к началу сессии день, не раньше него — не дальше полугода
+            y = int(day[:4])
+            near = [f"{yy}-{d.group(2)}-{d.group(1)}" for yy in (y, y + 1)]
+            near = [x for x in near if x >= day and _days(day, x) <= 183]
+            if near:
+                found = f"решение записано в decisions.md, строка {d.group(1)}.{d.group(2)}"
+    if found:
+        return found
+    for i in sorted(ids):
+        h = (heads or {}).get(i) or {}
+        due = str(h.get("due") or "")[:10]
+        if h.get("status") == "waiting" and re.fullmatch(r"\d{4}-\d\d-\d\d", due) and due > today:
+            return f"задача {i} отложена до {due}"
+    return None
+
+
+def _days(a, b):
+    try:
+        return (time.mktime(time.strptime(b, "%Y-%m-%d")) - time.mktime(time.strptime(a, "%Y-%m-%d"))) / 86400
+    except (ValueError, OverflowError):
+        return float("inf")
+
+
+def asks_text(P, T, name, verb, asked, since):
+    """Хвост текста запуска по вопросам окна asked — [(id сессии, вопрос)]; since — {id сессии: её начало}. Отвеченный —
+    где ответ, без ответа — «задай снова», больше ASK_REPEAT_MAX раз — не спрашивать, с тревогой."""
+    t = P.now()
+    log, dec = _read(P.path("owner-log", "zeus.md")), _read(os.path.join(P.PANTHEON, "decisions.md"))
+    try:
+        heads = {i: h for i, (_, h, _) in T.load_tasks(P.PANTHEON).items()}
+    except Exception:  # noqa: BLE001 — сбой чтения доски не должен ронять запуск по ответу
+        heads = {}
+    p = P.path("asks-repeat.json")
+    st = P.read_json(p, {})
+    st = {k: v for k, v in (st if isinstance(st, dict) else {}).items()
+          if isinstance(v, list) and len(v) == 2 and t - v[1] < ASK_REPEAT_DAYS * 86400}
+    done, again, stop = [], [], []
+    for aid, q in asked:
+        got = ask_answer(q, since.get(aid, t), log, dec, heads, time.strftime("%Y-%m-%d", time.localtime(t)))
+        key = f"{name}|{_qkey(q)[:160]}"
+        if got:
+            done.append(f"«{q[:160]}» — {got}")
+            st.pop(key, None)
+            continue
+        n = st.get(key, [0, 0])[0] + 1
+        st[key] = [n, t]
+        (again if n <= ASK_REPEAT_MAX else stop).append(f"«{q[:160]}»")
+        if n == ASK_REPEAT_MAX + 1:
+            P.alert(f"{name}: вопрос «{q[:120]}» возвращался {ASK_REPEAT_MAX} раза без ответа — окно больше его не "
+                    "повторяет; ответьте Зевсу, когда удобно", "watch")
+    P.write_json(p, st)
+    out = ""
+    if done:
+        out += (" Перед смертью окно спрашивало владельца, и ответ, похоже, уже есть: " + "; ".join(done)
+                + ". Прочитай его (decisions.md, карточка задачи) и действуй по нему; тот же вопрос снова не задавай.")
+    if again:
+        out += (" Перед смертью окно спрашивало владельца: " + "; ".join(again) + " — ответа на это нет (ответ «Да — "
+                + verb + "» только поднял окно): не продолжай по догадке, задай вопрос снова один раз. Вопрос задан — "
+                "это поручение выполнено, повторять его в каждом отчёте не нужно.")
+    if stop:
+        out += (" Эти вопросы уже задавались несколько раз и ждут владельца: " + "; ".join(stop) + " — не повторяй их и "
+                "не продолжай по догадке; бери другую работу, а если её нет — отчёт «Статус: заблокировано».")
+    return out

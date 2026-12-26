@@ -604,6 +604,63 @@ def test_goal_dates_0829():
     check(n() == 4 and "бюджет недели устарела" in e.alerts(), f"0829: бюджет с прошедшей датой — нет тревоги: {e.alerts()!r}")
 
 
+def _sent_1453(e):
+    d = e.st("push")
+    return " ".join(x for c in e.calls() for x in c) + "".join(
+        push_read(os.path.join(d, f)) for f in (os.listdir(d) if os.path.isdir(d) else []))
+
+
+def test_ghost_question_already_answered_1453():
+    """metis-1453 (29.11: athena-0003 спрашивали пять раз, ответ лежал в журнале): запуск по ответу сверяет вопрос окна с
+    owner-log, decisions.md и карточкой — отвеченный не велит задать снова."""
+    t = T0 + 60
+    q = "[zz-0001] Подаём ли уведомление 01.12?"
+    day = time.strftime("%d.%m", time.localtime(t))
+    for label, setup, want in (
+            ("owner-log", lambda e: _zeus_answer(e, t + 20, q, "Б — не подавать"), "«Б — не подавать»"),
+            ("decisions.md", lambda e: open(os.path.join(e.pantheon, "decisions.md"), "w").write(
+                f"- {day} 10:1x [zz-0001] владелец: не подавать\n"), "decisions.md, строка"),
+            ("карточка", lambda e: e.task("zz-0001", "zz-ga", status="waiting",
+                                                extra="next: ждём\nwaiting_on: human\ndue: 2099-01-01\n"),
+             "отложена до 2099-01-01"),
+            ("ответ до сессии", lambda e: _zeus_answer(e, T0 - 90000, q, "Б — старый ответ"), None)):
+        e = _ghost_env("zz-ga", updated=T0 - 1000)
+        e.task("zz-0001", "zz-ga", status="doing")
+        e.task("zz-0002", "zz-ga", status="doing")
+        e.agents([dict(bg("zz-ga", "blocked", "cccccccc-1"), waitingFor=q)])
+        e.run("watch", t=t)
+        setup(e)
+        _zeus_answer(e, t + 30, "[zz-0002] Запустить zz-ga?", "Да — запустить zz-ga")
+        e.run("watch", t=t + 60)
+        sent = _sent_1453(e)
+        if want:
+            check(want in sent and "задай вопрос снова" not in sent, f"1453 ({label}): велено переспросить: {sent[-500:]}")
+        else:
+            check("задай вопрос снова" in sent and "старый ответ" not in sent, f"1453 ({label}): {sent[-500:]}")
+
+
+def test_ghost_question_repeat_limit_1453():
+    """metis-1453: вопрос без ответа возвращают окну не больше двух раз, третий подъём — «не повторяй» и одна тревога."""
+    t = T0 + 60
+    e = _ghost_env("zz-ga", updated=T0 - 1000)
+    e.task("zz-0002", "zz-ga", status="doing")
+    rec = dict(bg("zz-ga", "blocked", "cccccccc-1"), waitingFor="какую базу брать?")
+    e.agents([rec])
+    e.run("watch", t=t)
+    for i in range(1, 5):
+        open(e.log, "w").close()
+        d = e.st("push")
+        for f in (os.listdir(d) if os.path.isdir(d) else []):
+            os.unlink(os.path.join(d, f))
+        _zeus_answer(e, t + i * 600, "[zz-0002] Запустить zz-ga?", "Да — запустить zz-ga")
+        e.agents([rec])
+        e.run("watch", t=t + i * 600 + 30)
+        sent = _sent_1453(e)
+        check(("задай вопрос снова" in sent) == (i <= 2) and ("не повторяй их" in sent) == (i > 2),
+              f"1453: подъём {i}: {sent[-400:]}")
+    check(e.alerts().count("возвращался 2 раза") == 1, f"1453: тревога не одна: {e.alerts()!r}")
+
+
 if __name__ == "__main__":
     sys.path.append(os.path.join(os.path.dirname(ROOT), "guard", "tests"))
     from _par import run_cases  # случаи параллельно, каждый в своём fork (metis-0544)
