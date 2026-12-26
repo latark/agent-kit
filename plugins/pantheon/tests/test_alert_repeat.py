@@ -7,6 +7,7 @@
   тревога сразу, как прежде; gh_json повторяет сетевой сбой один раз, прочие — нет;
 - 1382: файл inbox, что выпал из набора и вернулся, тревогу заново не даёт (свёртка по файлу, 14 суток);
 - 1384: срок задачи check не ниже TIMEOUT_FLOOR, как бы ни стоял timeout в schedule.toml;
+- 1025: одиночный таймаут частой задачи (LOAD_JOBS) — без тревоги; пятый подряд, другой код и другая задача — тревога;
 - 1385: тревога о длинных CLAUDE.md не повторяется при каждом изменении числа строк.
 Мутанты внутри теста (подмена исходника в копии lib/): без счётчика серии, без свёртки inbox, без пола срока, без
 свёртки инструкций, без повтора gh, сброс серии при count=False (metis-1402, 1406), 403 как сетевой сбой (metis-1407)
@@ -200,6 +201,28 @@ def jobs_cases(out, lib):
     out("run_job берёт срок с полом", 'max(float(job.get("timeout", 600)), TIMEOUT_FLOOR.get(name, 0))' in src)
 
 
+def timeout_cases(P, out):
+    """metis-1025: run_job с задачей, которая не укладывается в срок 1 с или падает сама."""
+    at(T0)
+    keep = P.load_schedule, P.parse_command
+
+    def go(name, command, fails=0):
+        P.save_job_state(name, {"fails": fails})
+        n = len(lines(P, f"задача {name} упала"))
+        job = {"name": name, "command": command, "every": 5, "class": "light", "timeout": 1, "notify": False}
+        P.load_schedule = lambda *a, **k: {"job": [job]}
+        P.parse_command = lambda c: ["/bin/sh", "-c", c]
+        try:
+            rc = P.run_job(name)
+        finally:
+            P.load_schedule, P.parse_command = keep
+        return rc, len(lines(P, f"задача {name} упала")) - n, P.job_state(name).get("fails")
+    out("1025: domains, одиночный таймаут — строки нет, сбой посчитан", (r := go("domains", "sleep 20")) == (124, 0, 1), r)
+    out("1025: domains, пятый таймаут подряд — тревога", (r := go("domains", "sleep 20", 4)) == (124, 1, 5), r)
+    out("1025: domains, первый сбой с другим кодом — тревога", (r := go("domains", "exit 3")) == (3, 1, 1), r)
+    out("1025: plugins-update, первый таймаут — тревога", (r := go("plugins-update", "sleep 20")) == (124, 1, 1), r)
+
+
 def run(lib, tag):
     """Случаи на lib/ (настоящей или копии с мутантом) → [(имя, ок, подробность)]."""
     env(tag)
@@ -215,6 +238,7 @@ def run(lib, tag):
     instr_cases(P, out)
     gh_cases(out, lib)
     jobs_cases(out, lib)
+    timeout_cases(P, out)
     return got
 
 
