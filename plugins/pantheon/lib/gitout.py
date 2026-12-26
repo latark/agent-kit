@@ -47,7 +47,7 @@ import re
 import subprocess
 import sys
 
-__all__ = ["git_cmd", "git_hard", "git_window", "hooks_inside"]
+__all__ = ["git_cmd", "git_hard", "git_origin", "git_window", "hooks_inside"]
 
 GIT_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 HARD = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.sshCommand=ssh", "-c", "core.pager=cat", "-c", "submodule.recurse=false"]
@@ -277,7 +277,23 @@ def git_window(cwd, remote="origin"):
     return run, slug, None
 
 
-def git_hard(repo, args, check=True):
+def git_origin(repo):
+    """Адрес origin основной копии repo после той же проверки папки и конфига, что у `pantheon git push` (metis-1113):
+    (url, None) или (None, причина). Проверка — _check_repo: pushurl, insteadOf, чужой хост — отказ."""
+    try:
+        _repo, gitdir, common, wt = _where(repo)
+        if wt != os.path.realpath(repo) or gitdir != common:
+            raise Refuse(f"{P.tilde(repo)} — не основная копия")
+        _check_repo(common, gitdir, "origin", True, wt)
+        urls = [v for k, v in _config(common) if k == "remote.origin.url"]
+        if len(urls) != 1:
+            raise Refuse("у origin несколько адресов: push ушёл бы на каждый")
+    except (Refuse, P.WtRefuse) as e:
+        return None, str(e)
+    return urls[0], None
+
+
+def git_hard(repo, args, check=True, timeout=None):
     """git в основной копии repo без хуков и env окна; папка .git — настоящий каталог, не ссылка и без commondir."""
     dotgit = os.path.join(repo, ".git")
     if os.path.islink(dotgit) or not os.path.isdir(dotgit) or os.path.lexists(os.path.join(dotgit, "commondir")):
@@ -286,4 +302,5 @@ def git_hard(repo, args, check=True):
             raise subprocess.CalledProcessError(2, args, r.stdout, r.stderr)
         return r
     cmd = ["git", "--no-replace-objects", f"--git-dir={dotgit}", f"--work-tree={repo}", *HARD, *args]
-    return subprocess.run(cmd, cwd=repo, capture_output=True, text=True, check=check, env=_env(system=True))
+    return subprocess.run(cmd, cwd=repo, capture_output=True, text=True, check=check, env=_env(system=True),
+                          timeout=timeout)
