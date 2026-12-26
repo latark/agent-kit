@@ -115,6 +115,9 @@ put("x.md", "x\n", sub)
 git(sub, "add", "-A")
 git(sub, "commit", "-qm", "x")
 git(sub, "config", "core.fsmonitor", f"touch {MARK}; false")
+put(".gitignore", "ign/\n")
+ign = os.path.join(KN, "ign", "r")
+subprocess.run(["git", "init", "-q", ign], check=True)
 exclude = os.path.join(KN, ".git", "info", "exclude")
 victim = os.path.join(ROOT, "victim")
 put(victim, "целый\n")
@@ -131,9 +134,20 @@ check("вложенный репозиторий не взят, его конф�
       and not any(x.startswith("raw") for x in remote_files()) and "raw/repo" in alerts(), remote_files())
 check("ссылка на месте info/exclude — чужой файл цел", open(victim, encoding="utf-8").read() == "целый\n")
 
+check("репозиторий под .gitignore: сохранению не мешает, тревоги нет", ".gitignore" in remote_files()
+      and "ign/r" not in alerts(), alerts()[-300:])
+
+real = P.git_hard
+P.git_hard = lambda repo, args, check=True, timeout=None: (_ for _ in ()).throw(
+    subprocess.TimeoutExpired(args, timeout)) if timeout else real(repo, args, check=check)
+put("slow.md", "x\n")
+got = save(T + 21900)
+check("сеть зависла: срок, коммит есть, тревоги нет", got == "offline" and "slow.md" in git(KN, "ls-files"), got)
+P.git_hard = real
+
 head = git(sub, "rev-parse", "HEAD")
 git(KN, "update-index", "--add", "--cacheinfo", f"160000,{head},raw/repo")
-check("подмодуль в индексе — отказ, конфиг не исполнен", save(T + 22000) == "submodule" and not os.path.exists(MARK))
+check("подмодуль в индексе — отказ, конфиг не исполнен", save(T + 23800) == "submodule" and not os.path.exists(MARK))
 git(KN, "update-index", "--force-remove", "raw/repo")
 
 other = os.path.join(ROOT, "other")
@@ -142,7 +156,7 @@ put("a.md", "там\n", other)
 git(other, "commit", "-qam", "там")
 git(other, "push", "-q")
 put("a.md", "здесь\n")
-got = save(T + 24000)
+got = save(T + 25700)
 check("конфликт — слияние отменено, свой коммит цел, тревога", str(got).startswith("conflict") and "конфликт" in alerts()
       and open(os.path.join(KN, "a.md"), encoding="utf-8").read() == "здесь\n"
       and not os.path.exists(os.path.join(KN, ".git", "MERGE_HEAD")), (got, alerts()))
@@ -151,9 +165,9 @@ git(KN, "pull", "-q", "--no-rebase", "--no-edit", "-X", "ours")
 os.rename(BARE, BARE + ".away")
 put("e.md", "x\n")
 n = alerts().count("больше суток")
-check("нет связи — коммит есть, тревоги нет", save(T + 26000) == "offline" and "e.md" in git(KN, "ls-files")
+check("нет связи — коммит есть, тревоги нет", save(T + 27600) == "offline" and "e.md" in git(KN, "ls-files")
       and alerts().count("больше суток") == n)
-check("нет связи дольше суток — тревога", save(T + 26000 + 2 * 86400) == "push" and "больше суток" in alerts(), alerts()[-400:])
+check("нет связи дольше суток — тревога", save(T + 27600 + 2 * 86400) == "push" and "больше суток" in alerts(), alerts()[-400:])
 
 print(f"\n{sum(results)}/{len(results)}")
 sys.exit(0 if all(results) else 1)

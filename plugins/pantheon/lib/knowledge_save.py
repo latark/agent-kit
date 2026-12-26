@@ -2,17 +2,18 @@
 
 Базу сохранял только плагин obsidian-git, а он работает лишь при открытом в Obsidian хранилище: в декабре 2026 база стояла
 без коммита 11 дней. `pantheon commit` после ~/ai/pantheon зовёт knowledge_save(): не чаще раза в SAVE_EVERY, коммит →
-pull без rebase → push в уже настроенный origin. Obsidian открыт и сохранил сам — здесь делать нечего.
+fetch и слияние без rebase → push в уже настроенный origin. Obsidian открыт и сохранил сам — здесь делать нечего.
 
 В базу пишут и роли, а этот код идёт мимо песочницы. Поэтому git — git_hard (без хуков и GIT_* окна), конфиг с чужими
 командами (outside.unsafe_config) или с подменой адреса (git_origin) — отказ. Полный адрес origin запоминается при
-первом сохранении: сменился — ни коммита, ни push, тревога (в базе личное); pull и push называют origin и ветку явно.
+первом сохранении: сменился — ни коммита, ни push, тревога (в базе личное); fetch и push называют origin и ветку явно.
 Вложенный репозиторий git проверял бы по его собственному конфигу, поэтому в add он не попадает; подмодуль в индексе —
 отказ. Сам код в папку .git ничего не пишет. Сбой базы код
 `pantheon commit` не меняет: тревога — одна на состояние, сеть — только если копии на GitHub нет дольше суток.
 P — модуль pantheon, его ставит pantheon._attach.
 """
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -22,13 +23,16 @@ __all__ = ["knowledge_save"]
 SAVE_EVERY = 30 * 60
 LOCK_OLD = 3600                 # index.lock старше — не идущий git, а след прерванного
 OFFLINE_ALERT = 24 * 3600
+NET_TIMEOUT = 45                # на fetch и на push: у задачи commit общий срок 180 с, обрыв по нему не дал бы записать состояние
 MAX_BYTES = 20 * 1024 * 1024    # новый файл больше — не в git (GitHub не примет больше 100 МБ, история не чистится)
 WHO = "pantheon-commit"
 IN_PROGRESS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")
 
 
 def _last(text):
-    return ((text or "").strip().splitlines() or [""])[-1][:200]
+    """Причина из вывода git: строка fatal/error (или её перевод), иначе последняя не подсказка."""
+    lines = [x for x in (text or "").strip().splitlines() if not re.match(r"(hint|подсказка):", x)] or [""]
+    return next((x for x in lines if re.match(r"(fatal|error|[а-я ]*ошибка):", x)), lines[-1])[:200]
 
 
 def _trouble(kind, text):
@@ -45,8 +49,10 @@ def _skip(root, git):
     for d, dirs, files in os.walk(root):
         if d != root and any(x.lower() == ".git" for x in dirs + files):
             rel = os.path.relpath(d, root)
-            out.append(rel)
             dirs[:] = []
+            if git("check-ignore", "-q", "--", rel).returncode == 0:
+                continue    # под .gitignore: git его и так не берёт, а на исключение такого пути add отвечает ошибкой
+            out.append(rel)
             P.alert_once("knowledge-nested:" + rel, 1, f"~/ai/knowledge: {rel} — вложенный репозиторий, в копию базы не "
                          "идёт. Нужны его файлы — уберите из папки .git", WHO)
         elif d == root:
@@ -86,24 +92,32 @@ def _blocked(dot, origin, st, t):
 
 
 def _sync(git, st, t):
-    """pull без rebase и push текущей ветки в origin → вид сбоя или None."""
+    """fetch, слияние без rebase и push текущей ветки в origin → вид сбоя, "busy" или None. fetch и слияние отдельно:
+    срок обрывает только сеть, а не запись файлов базы."""
     ref = git("symbolic-ref", "-q", "HEAD").stdout.strip()
     if not ref.startswith("refs/heads/"):
         return _trouble("detached", "база не на ветке (detached HEAD): коммит есть, на GitHub не уходит")
-    pull = git("pull", "--no-recurse-submodules", "--no-rebase", "--no-edit", "-q", "origin", ref)
-    if pull.returncode != 0 and git("rev-parse", "-q", "--verify", "MERGE_HEAD").returncode == 0:
-        theirs = git("rev-parse", "MERGE_HEAD").stdout.strip()
-        git("merge", "--abort")
-        return _trouble("conflict:" + theirs, "конфликт слияния с GitHub; ваш коммит цел, слияние отменено")
-    res = pull
-    if pull.returncode == 0:
+    theirs = "refs/remotes/origin/" + ref[len("refs/heads/"):]
+
+    def merging():
+        return git("rev-parse", "-q", "--verify", "MERGE_HEAD").stdout.strip()
+
+    res = git("fetch", "--no-recurse-submodules", "-q", "origin", f"+{ref}:{theirs}", timeout=NET_TIMEOUT)
+    if res.returncode == 0:
+        if merging():
+            return "busy"       # слияние начал obsidian-git — отменять его не нам
+        res = git("merge", "--no-edit", "-q", theirs)
+        if res.returncode != 0 and merging():
+            sha = merging()
+            git("merge", "--abort")
+            return _trouble("conflict:" + sha, "конфликт слияния с GitHub; ваш коммит цел, слияние отменено")
+    if res.returncode == 0:
         res = git("-c", f"http.postBuffer={P.PUSH_POST_BUFFER}", "push", "--no-recurse-submodules", "--no-verify", "-q",
-                  "origin", f"HEAD:{ref}")
+                  "origin", f"HEAD:{ref}", timeout=NET_TIMEOUT)
     if res.returncode == 0:
         st["pushed"] = t
         P.clear_once("knowledge-save")
         return None
-    st.setdefault("pushed", t)      # первого push ещё не было: сутки считаем отсюда
     if t - st["pushed"] > OFFLINE_ALERT:
         return _trouble("push", f"копии на GitHub нет больше суток: {_last(res.stderr)}")
     print(f"knowledge: коммит есть, на GitHub не ушёл: {_last(res.stderr)}", file=sys.stderr)
@@ -111,7 +125,12 @@ def _sync(git, st, t):
 
 
 def _commit(root, git, t):
-    """add и commit → вид сбоя или None."""
+    """add и commit → вид сбоя, "busy" или None."""
+    def failed(step, r):
+        if os.path.lexists(os.path.join(root, ".git", "index.lock")):
+            return "busy"       # obsidian-git начал после проверки — следующий проход
+        return _trouble("commit", f"git {step}: {_last(r.stderr or r.stdout)}")
+
     index = git("ls-files", "-s", "-z")
     if index.returncode != 0:
         return _trouble("index", _last(index.stderr))
@@ -119,11 +138,11 @@ def _commit(root, git, t):
         return _trouble("submodule", "в базе подмодуль — уберите его: git rm --cached <папка>")
     add = git("add", "-A", "--", ".", *_skip(root, git))
     if add.returncode != 0:
-        return _trouble("commit", f"git add: {_last(add.stderr)}")
+        return failed("add", add)
     if git("diff", "--cached", "--quiet", "--ignore-submodules=all").returncode == 0:
         return None
     r = git("commit", "-q", "-m", f"vault: автосохранение {P.stamp(t)}")
-    return _trouble("commit", f"git commit: {_last(r.stderr or r.stdout)}") if r.returncode != 0 else None
+    return failed("commit", r) if r.returncode != 0 else None
 
 
 def _save(root, t, f, st):
@@ -133,10 +152,15 @@ def _save(root, t, f, st):
     if why:
         return why[0] if why[1] is None else _trouble(*why)
 
-    def git(*args):
-        return P.git_hard(root, ["-c", "diff.ignoreSubmodules=all", *args], check=False)
+    def git(*args, timeout=None):
+        try:
+            return P.git_hard(root, ["-c", "diff.ignoreSubmodules=all", *args], check=False, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(args, 124, "", f"error: git не ответил за {timeout} с")
 
     st["origin"] = origin
+    st.setdefault("pushed", t)      # push ещё не было: сутки без копии считаем отсюда
+    P.write_json(f, st)
     try:
         return _commit(root, git, t) or _sync(git, st, t)
     finally:

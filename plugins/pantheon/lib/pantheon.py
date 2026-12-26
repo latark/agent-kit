@@ -10483,9 +10483,10 @@ def main(argv):
     if cmd == "view":
         return view(quiet="--quiet" in rest)
     if cmd == "commit":
-        rc = commit()
-        knowledge_save()  # ~/ai/knowledge: код выхода — от ~/ai/pantheon, у базы своя тревога (metis-1113)
-        return rc
+        try:
+            return commit()
+        finally:
+            knowledge_save()  # ~/ai/knowledge, и когда commit() упал; код выхода — от ~/ai/pantheon (metis-1113)
     if cmd == "board" and rest[:1] == ["archive"]:
         return board_archive(rest[1:])
     if cmd == "board":

@@ -293,7 +293,7 @@ def git_origin(repo):
     return urls[0], None
 
 
-def git_hard(repo, args, check=True):
+def git_hard(repo, args, check=True, timeout=None):
     """git в основной копии repo без хуков и env окна; папка .git — настоящий каталог, не ссылка и без commondir."""
     dotgit = os.path.join(repo, ".git")
     if os.path.islink(dotgit) or not os.path.isdir(dotgit) or os.path.lexists(os.path.join(dotgit, "commondir")):
@@ -302,4 +302,5 @@ def git_hard(repo, args, check=True):
             raise subprocess.CalledProcessError(2, args, r.stdout, r.stderr)
         return r
     cmd = ["git", "--no-replace-objects", f"--git-dir={dotgit}", f"--work-tree={repo}", *HARD, *args]
-    return subprocess.run(cmd, cwd=repo, capture_output=True, text=True, check=check, env=_env(system=True))
+    return subprocess.run(cmd, cwd=repo, capture_output=True, text=True, check=check, env=_env(system=True),
+                          timeout=timeout)
