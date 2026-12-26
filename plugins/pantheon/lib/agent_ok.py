@@ -50,6 +50,10 @@ COMMAND_TOOLS = {"Bash", "Monitor"}   # Monitor запускает команд�
 WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 NET_TOOLS = {"WebFetch", "WebSearch"}
 AGENT_TOOLS = {"Agent", "Task"}
+# ключи, которые инструментов роли не добавляют (code.claude.com/docs/en/sub-agents, 27.12), — точное написание. memory
+# добавляет Read, Write и Edit; skills и остальные — «не знаю»
+QUIET_KEYS = {"name", "description", "tools", "model", "color", "effort", "maxTurns"}   # их вопрос не показывает
+KNOWN_KEYS = QUIET_KEYS | {"disallowedTools", "permissionMode", "background", "autoCompactWindow", "memory"}
 READ_TOOLS = {"Read", "Grep", "Glob", "LS", "NotebookRead", "TodoWrite"}
 _GUARD = []
 
@@ -72,7 +76,7 @@ def load_guard():
             raise O.Refuse(f"код guard не загрузился ({type(e).__name__}: {e}) — текст агента не проверить") from None
         finally:
             sys.path[:] = saved
-        if not hasattr(mod.protect_config, "agent_key"):
+        if not hasattr(mod.protect_config, "unclosed_key"):
             break
         _GUARD.append(mod)
         return mod
@@ -88,16 +92,10 @@ def _norm(key):
     return re.sub(r"[-_]", "", key.lower())
 
 
-def _quoted_end(s, i):
-    """Позиция за закрывающей кавычкой строки YAML, открытой в s[i]; не закрыта — None."""
-    m = re.compile(r'"(?:[^"\\]|\\.)*"' if s[i] == '"' else r"'(?:[^']|'')*'", re.DOTALL).match(s, i)
-    return m and m.end()
-
-
 def has_ref(first, rest):
     """Есть ли в значении ключа (first — в строке ключа, rest — строки с отступом ниже) якорь &a, алиас *a, «<<» или тег:
     YAML подставил бы вместо них текст, которого вопрос не покажет. Смотрим только начало узла YAML, поэтому «*» и «&»
-    внутри обычного текста, строки в кавычках и блока |, > — не в счёт. Кавычка не закрыта — считаем, что есть."""
+    внутри обычного текста, строки в кавычках и блока |, > — не в счёт. Кавычка или скобка не закрыта — считаем, что есть."""
     first = "" if first.startswith("#") else first
     if first and first[0] not in "[{":
         return first[0] in "&*!"   # простой текст, строка в кавычках или блок: узлов внутри нет
@@ -110,7 +108,7 @@ def has_ref(first, rest):
         elif c == "#" and spaced:
             i = s.find("\n", i)
             if i < 0:
-                return False
+                return depth > 0
             continue
         elif c in "[{" and (start or depth):
             depth, start = depth + 1, True
@@ -122,7 +120,7 @@ def has_ref(first, rest):
             if c in "&*!" or re.match(r"""(["']?)<<\1\s*:""", s[i:]):
                 return True
             if c in "\"'":
-                i = _quoted_end(s, i)
+                i = load_guard().protect_config.quoted_end(s, i)
                 if i is None:
                     return True
                 start = s[i:i + 1] == ":"   # ключ в кавычках: значение — новый узел и без пробела
@@ -132,7 +130,7 @@ def has_ref(first, rest):
         elif c == ":" and (not nxt or nxt.isspace() or depth and nxt in ",[]{}"):
             start = True
         i += 1
-    return False
+    return depth > 0
 
 
 def parse(text):
@@ -141,6 +139,10 @@ def parse(text):
     pc = load_guard().protect_config
     parses = []
     for lines in pc._frontmatters(text):
+        key = pc.unclosed_key(lines)
+        if key:
+            raise O.Refuse(f"ключ «{key}»: кавычка или скобка не закрыта в его строках или после неё лишний текст — YAML "
+                           "прочёл бы следующие ключи иначе, чем их увидит владелец")
         rows = []
         for ln in lines:
             m = pc.FM_LINE.fullmatch(ln)
@@ -198,10 +200,9 @@ def tool_names(rows):
 
 
 def extras(rows):
-    """[(ключ, значение дословно)] ключей вне списка разрешённых, кроме name и tools: их вопрос показывает целиком."""
-    safe = load_guard().protect_config.SAFE_KEYS["agents"]
+    """[(ключ, значение дословно)] ключей вне QUIET_KEYS: их вопрос показывает целиком."""
     return [(k, " ".join([first, *(ln.strip() for ln in rest)]).strip()) for k, first, rest in rows
-            if k not in ("name", "tools") and _norm(k) not in safe]
+            if k not in QUIET_KEYS]
 
 
 def role_name(rows):
@@ -272,24 +273,28 @@ def new_text(old, agent, task):
                           for r in rows)
 
 
-def rights(tools):
-    """Права словами по списку tool_names. «нет» — только если каждое имя известно и такого права не даёт: MCP и
-    незнакомый инструмент могут всё, а Agent и Task запускают агентов со своими правами."""
+def rights(rows):
+    """Права словами по строкам parse. «нет» — только если каждый инструмент и каждый ключ известен и такого права не
+    даёт: MCP, незнакомый инструмент и незнакомый ключ могут всё, Agent и Task запускают агентов со своими правами, а
+    memory даёт роли запись и без Write в tools."""
+    tools, keys = tool_names(rows), {k for k, *_ in rows}
     names = {n for _, n in tools or ()}
     every = tools is None or "*" in names   # без tools роль берёт все инструменты сессии
     commands, agents = every or names & COMMAND_TOOLS, every or names & AGENT_TOOLS
     known = COMMAND_TOOLS | WRITE_TOOLS | NET_TOOLS | AGENT_TOOLS | READ_TOOLS
     mcp = {n for n in names if n.startswith("mcp__")}
     strange = [] if every else sorted(names - known - mcp)
+    odd = [] if every else sorted(keys - KNOWN_KEYS)
 
     def word(own, shell=True):
         return ("да" if own else "командами" if commands and shell else "через агентов" if agents
-                else "не знаю" if mcp or strange else "нет")
-    return (f"Команды — {word(commands)}, запись — {word(every or names & WRITE_TOOLS)}, сеть — "
+                else "не знаю" if mcp or strange or odd else "нет")
+    return (f"Команды — {word(commands)}, запись — {word(every or names & WRITE_TOOLS or "memory" in keys)}, сеть — "
             f"{word(every or names & NET_TOOLS)}, MCP — {word(every or mcp, False)}, "
             f"запуск других агентов — {word(agents, False)}"
             + (f". Незнакомые инструменты ({', '.join(strange)}): не знаю, могут дать команды, запись, сеть"
-               if strange else ""))
+               if strange else "")
+            + (f". Незнакомые ключи ({', '.join(odd)}): не знаю, что дают" if odd else ""))
 
 
 def question(req, fix):
@@ -309,7 +314,7 @@ def question(req, fix):
     why = f". Пояснение роли: {show(req['why'])}" if req.get("why") else ""
     return (f"[{req['id']}] Одобрить агента {show(role_name(rows))} ({a['direction']})? Инструменты: "
             f"{'все (строки tools нет)' if tools is None else show(', '.join(x for x, _ in tools))}. "
-            f"{show(rights(tools))}" + (f". Другие ключи: {show(rest)}" if rest else "")
+            f"{show(rights(rows))}" + (f". Другие ключи: {show(rest)}" if rest else "")
             + f". {where}, sha256 {O.sha(a['text'])[:O.SHORT]}{why}")
 
 

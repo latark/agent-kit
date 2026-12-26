@@ -461,6 +461,32 @@ def main():
         check(f"разбор CC: «---» + U+{cp:04X} — граница", bool(m) and m.group(1) == "k: v\n")
     check("разбор CC: «---» + U+0085 — не граница (не JS \\s)",
           pc.CC_FRONTMATTER.match("---" + chr(0x85) + "\nk: v\n---") is None)
+    # PR #634: кавычка или скобка, не закрытая в строках ключа, прячет от YAML следующие ключи («tools: Read» — текст)
+    for value, want in (
+            ('"x', "k"), ("'x", "k"), ("[x", "k"), ("{x: 1", "k"), ('"x\\"', "k"), ("'it''s", "k"), ('"x" y', "k"),
+            ("[a] b", "k"), ('"x"#c', "k"), ("[a, 'b]", "k"), ("[a}", "k"), ("{a: [1}", "k"), ("[a # ]", "k"),
+            ('"x\n# "', "k"), ('"x"\n  y', "k"), ('[a, "b" c]', "k"),
+            ('\n  a: "x', "k"), ("\n  - 'x", "k"), ("\n  - a: [x", "k"), ('\n  "a": {x', "k"), ('\n  a: &b "x', "k"), ('\n  &b a: "x', "k"),
+            ('\n  - a: |\n      т\n    b: "x', "k"), ('# c\n  - "x', "k"),
+            ('"x"', None), ('"x \\" y"  # c', None), ("'it''s: ok'", None), ('"x\n  y"', None), ("[a, 'b']", None),
+            ("[a,\n  b]  # c", None), ("{a: [1, {b: '}'}], \"c\":\"]\"}", None), ("[don't, a#b]", None), ("[a, # ]\n  b]", None),
+            ("|\n  \"текст\n  [ещё", None), (">-\n  'текст", None), ('правит "x', None), ("don't", None), ("", None),
+            ('\n  a: "x"\n  - [b]\n  c: don\'t', None), ('\n  - a: |\n      "т\n    b: 1', None),
+            ('\n  - |\n    "т\n  - b', None), ('"x"\n\n# заметка', None)):
+        text = f"k:{'' if value.startswith(chr(10)) else ' '}{value}\ntools: Read"
+        got = pc.unclosed_key(text.split("\n"))
+        check(f"закрыто ли значение {value!r} → {want}", got == want, repr(got))
+    for a, b in (('"', '"'), ("'", "'"), ("[", "]"), ("{", "}")):
+        text = f"---\nname: x\ndescription: {a}x\ntools: Read\ncolor: {b}\n---\nт\n"
+        for approved in (False, True):
+            why = pc._text_risk(text, {"agents"}, "r.md", approved=approved) or ""
+            check(f"agents: tools: Read внутри {a}…{b}, approved={approved} — отказ", "«description»" in why, why)
+    text = '---\nname: x\ndescription: "роль: читает [всё"\ntools: Read\n---\nт\n'
+    check("agents: описание в кавычках — можно", pc._text_risk(text, {"agents"}, "r.md") is None)
+    text = '---\nname: x\ndescription: |\n  "роль\n  [читает\ntools: Read\n---\nт\n'
+    check("agents: описание блоком | — можно", pc._text_risk(text, {"agents"}, "r.md") is None)
+    check("commands: argument-hint: [файл] [текст] — можно, как раньше",
+          pc._text_risk("---\nargument-hint: [файл] [текст]\n---\nт\n", {"commands"}, "x.md") is None)
     fm = pc._frontmatters(chr(0xFEFF) + "---\nk: v\n---\n")
     check("разбор CC: ведущий BOM снят — оба разбора CC и построчный", len(fm) == 3, repr(fm))
     fm = pc._frontmatters(chr(0xFEFF) * 2 + "---\nk: v\n---\n")

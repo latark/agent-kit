@@ -1490,7 +1490,7 @@ AOK = OE.agent_mod()
 
 
 def told(value):
-    return AOK.rights(AOK.tool_names(AOK.parse(f"---\nname: x\ntools:{value}\n---\nт\n")))
+    return AOK.rights(AOK.parse(f"---\nname: x\ntools:{value}\n---\nт\n"))
 
 
 ALL_NO = "Команды — нет, запись — нет, сеть — нет, MCP — нет, запуск других агентов — нет"
@@ -1505,7 +1505,12 @@ for value, want in (
         (" Read, bash", "Незнакомые инструменты (bash)"),
         (' "*"', "Команды — да, запись — да, сеть — да, MCP — да"),
         (" [\"Read\", 'Grep']", ALL_NO), (" Read,\n  Glob", ALL_NO),
-        (" Bash(git log *), Read", "Команды — да")):
+        (" Bash(git log *), Read", "Команды — да"),
+        (" Read\nmemory: project", "Команды — нет, запись — да, сеть — нет, MCP — нет, запуск других агентов — нет"),
+        (" Read\nskills: [x]", "Команды — не знаю, запись — не знаю, сеть — не знаю, MCP — не знаю, запуск других агентов — "
+                               "не знаю. Незнакомые ключи (skills): не знаю, что дают"),
+        (" Read\nColor: red", "Незнакомые ключи (Color)"),
+        (" Read\ndisallowedTools: Bash\npermissionMode: plan\nbackground: true\nmaxTurns: 5\neffort: high", ALL_NO)):
     check(f"права tools:{value!r}", want in told(value), told(value))
 for value in ("", " null", " ~", " [Read, null]", " Read, Bash # только чтение", ' ["B\\x61sh"]', " Read Bash", " [Read",
               ' "Read", "Bash"', " Read,", " []", "\n  - Read, Bash", " {Read: Bash}", " Вash", " |\n  Bash"):
@@ -1519,7 +1524,8 @@ for first, rest, want in (
         ("[don't, &a x, 'y']", [], True), ("['it''s', *a]", [], True), ("&a high", [], True),
         ("правит *.md & README, *важно*", [], False), ('"a, &b *c: *d"', [], False), ("['*a', \"&b\"]", [], False),
         ("[a*b, c&d]", [], False), ("|", ["  *жирно* & прочее", "  - &a"], False), ("[a] # &b", [], False),
-        ("", ["  - a & b", "  - '*'"], False), ("текст", ["  *продолжение*"], False), ("", [], False)):
+        ("[Read", [], True), ("{a: 1 # c", [], True), ("[Read, # c", ["  Bash"], True), ("[Read, # c", ["  Bash]"], False),
+        ("", ["  - [a"], True), ("", ["  - a & b", "  - '*'"], False), ("текст", ["  *продолжение*"], False), ("", [], False)):
     check(f"has_ref {first!r} {rest!r} → {want}", AOK.has_ref(first, rest) is want)
 
 # отказы: причина последней строкой, заявки нет
@@ -1535,6 +1541,11 @@ for name, text, path, why in (
         ("права длиннее вопроса", PROBE_TEXT.replace("Bash", "Bash" * 400), PROBE, "целиком не показать"),
         ("Bash в tools через алиас из color", PROBE_TEXT.replace(
             "tools: Read, Grep, Glob, Bash, WebFetch", "color: [&a Bash]\ntools: [Read, *a]"), PROBE, "«color»: якорь"),
+        *[(f"tools внутри незакрытого значения {a}…{b}", PROBE_TEXT.replace("description: d", f"description: {a}x").replace(
+            "permissionMode: acceptEdits", f"color: {b}"), PROBE, "«description» кавычка или скобка не закрыта")
+          for a, b in (('"', '"'), ("'", "'"), ("[", "]"), ("{", "}"))],
+        ("tools внутри незакрытого вложенного значения", PROBE_TEXT.replace("description: d", 'metadata:\n  a: "x').replace(
+            "permissionMode: acceptEdits", 'color: "'), PROBE, "«metadata» кавычка или скобка не закрыта"),
         ("hooks через алиас", PROBE_TEXT.replace(
             "description: d", "effort: [&a {Stop: []}]\nhooks: {x: *a}"), PROBE, "«effort»: якорь"),
         ("mcpServers через алиас вложенной строкой", PROBE_TEXT.replace(

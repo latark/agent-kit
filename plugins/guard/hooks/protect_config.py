@@ -369,6 +369,131 @@ def _frontmatters(text):
     return out
 
 
+QUOTED = {'"': re.compile(r'"(?:[^"\\]|\\.)*"', re.DOTALL), "'": re.compile(r"'(?:[^']|'')*'")}
+FLOW_PAIR = {"[": "]", "{": "}"}
+NODE_TAG = re.compile(r"[&!][^\s,\[\]{}]*[ \t]+")   # якорь или тег перед значением
+VALUE_TAIL = re.compile(r"[ \t]*(?:\n|\Z)|[ \t]+#[^\n]*(?:\n|\Z)")   # после значения — пробелы и комментарий
+NESTED_PREFIX = re.compile(r"[ \t]*(?:[-?][ \t]+)*")
+PLAIN_KEY = re.compile(r"""[^\s"'\[{#|>&!][^\n]*?:(?:[ \t]+|(?=\n|\Z))""")
+
+
+def quoted_end(s, i):
+    """Позиция за закрывающей кавычкой строки YAML, открытой в s[i]; не закрыта — None."""
+    m = QUOTED[s[i]].match(s, i)
+    return m and m.end()
+
+
+def _flow_end(s, i):
+    """Позиция за скобкой, закрывающей вложение YAML из s[i] («[» или «{»); не закрыто, скобки не парные или после строки
+    в кавычках лишнее — None."""
+    stack, start = [], True   # start — здесь начинается узел: кавычка в середине слова («don't») строку не открывает
+    while i < len(s):
+        c, nxt = s[i], s[i + 1:i + 2]
+        if c == "#" and s[i - 1:i].isspace():
+            i = s.find("\n", i)
+            if i < 0:
+                return None
+        elif c in FLOW_PAIR and start:
+            stack.append(FLOW_PAIR[c])
+        elif c in "[{":
+            return None
+        elif c in "]}":
+            if c != stack.pop():
+                return None
+            if not stack:
+                return i + 1
+            start = False
+        elif c == ",":
+            start = True
+        elif c == ":" and (not nxt or nxt.isspace() or nxt in ",[]{}"):
+            start = True
+        elif start and c in QUOTED:
+            i = quoted_end(s, i)
+            m = i and re.compile(r"\s*([,\]}:]|#)").match(s, i)
+            if not m:
+                return None
+            start = s[i:i + 1] == ":"   # ключ в кавычках: значение — и без пробела после «:»
+            i += start
+            continue
+        elif start and (m := NODE_TAG.match(s, i)):
+            i = m.end()
+            continue
+        elif not c.isspace():
+            start = start and c in "-?" and (not nxt or nxt.isspace())
+        i += 1
+    return None
+
+
+def _value_end(s, i):
+    """Значение с кавычки или скобки в s[i] → начало строки за ним; не закрыто или после него не комментарий — None."""
+    end = quoted_end(s, i) if s[i] in QUOTED else _flow_end(s, i)
+    m = VALUE_TAIL.match(s, end) if end else None
+    return m and m.end()
+
+
+def _next_line(s, i):
+    return (s.find("\n", i) + 1) or len(s)
+
+
+def _nested_closed(s):
+    """Все вложенные значения строк под ключом с пустым значением закрыты."""
+    i = 0
+    while i < len(s):
+        at = NESTED_PREFIX.match(s, i).end()   # отступ, «- » и «? »
+        parent = at - i
+        dash = s[i:at].rstrip()
+        while m := NODE_TAG.match(s, at):
+            at = m.end()
+        if s[at:at + 1] in QUOTED:
+            end = quoted_end(s, at)
+            key = end and re.compile(r"[ \t]*:(?:[ \t]+|(?=\n|\Z))").match(s, end)
+        else:
+            key = PLAIN_KEY.match(s, at)
+        if key:
+            at = key.end()
+        elif dash:
+            parent = len(dash) - 1   # «- |»: текст блока глубже дефиса
+        while m := NODE_TAG.match(s, at):
+            at = m.end()
+        c = s[at:at + 1]
+        if c and (c in QUOTED or c in FLOW_PAIR):
+            i = _value_end(s, at)
+            if i is None:
+                return False
+            continue
+        i = _next_line(s, i)
+        while c and c in "|>" and i < len(s):   # блок: его строки — текст
+            line = s[i:_next_line(s, i)]
+            if line.strip() and len(line) - len(line.lstrip(" ")) <= parent:
+                break
+            i += len(line)
+    return True
+
+
+def unclosed_key(lines):
+    """Первый ключ frontmatter, у которого значение (или вложенное в него) начинается с кавычки или скобки и не закрыто в
+    строках этого ключа, либо после него не только комментарий; иначе None. Незакрытая кавычка прячет от YAML следующие
+    строки: «tools: Read» внутри неё — текст, и роль берёт все инструменты."""
+    rows = []
+    for line in lines:
+        m = FM_LINE.fullmatch(line)
+        if m:
+            rows.append((m.group(1), [(m.group(2) or "").strip()]))
+        elif rows:
+            # строка у левого края — комментарий (остальное отказало выше): закрыть значение она не может
+            rows[-1][1].append(line if line.startswith(" ") else "")
+    for key, value in rows:
+        first = value[0]
+        if first[:1] in ('"', "'", "[", "{"):
+            s = "\n".join(value)
+            end = _value_end(s, 0)
+            if end is None or any(x.strip() and not x.lstrip().startswith("#") for x in s[end:].split("\n")):
+                return key
+        elif (not first or first.startswith("#")) and not _nested_closed("\n".join(value[1:])):
+            return key
+    return None
+
+
 def _text_risk(text, kinds, path="", approved=False):
     """Что в тексте даёт права, запускает код или подменяет роль Пантеона; иначе None.
     Динамическая команда (DYN_COMMAND) — в любом месте текста. Frontmatter — см. _frontmatters; каждая его строка —
@@ -423,6 +548,10 @@ def _lines_risk(lines, safe, agent, approved=False):
             if _pantheon_role(m.group(2)):
                 return f"name роли «{m.group(2)}» — роль Пантеона: роль проекта подменила бы её"
         top = value
+    key = unclosed_key(lines) if agent else None   # у навыков и команд «[файл] [текст]» — обычная подсказка
+    if key:
+        return (f"во frontmatter у ключа «{key}» кавычка или скобка не закрыта в его строках или после неё лишний текст: "
+                "YAML прочтёт следующие ключи иначе")
     return None
 
 
