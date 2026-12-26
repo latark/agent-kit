@@ -3151,7 +3151,7 @@ def stuck_one(repo, pr, sha, accepted, past):
     hint = decision_hint(repo, pr, sha, view) if state == "fail" else None
     if hint and hint in why:
         why, tail = why.replace(hint, "").rstrip(" ;:"), f"; {hint}"
-    P.alert_daily(f"merge-stuck-{repo}-{pr}-{sha}",
+    P.alert_daily(f"merge-stuck-{repo}-{pr}",
                   f"PR {repo}#{pr} ({sha[:7]}) не слит {int((t - accepted) // 3600)} ч после «принять» argus: "
                   f"{short_why(why)}; очередь координатора {MERGE_DIRECTION}{tail}", "pantheon-merge")
     return "стоит"

@@ -56,7 +56,7 @@ EXEMPT_NAMES = {
     PANTHEON_PY: {
         "HOME": _PATHS, "AI_HOME": _PATHS, "CURRENT": _PATHS, "STATE": _PATHS, "PANTHEON": _PATHS, "LIB": _PATHS,
         "PLUGIN": _PATHS, "MANAGED": _PATHS, "path": _PATHS, "now": _PATHS, "stamp": _PATHS, "idle_sec": _PATHS,
-        "lock": _IO, "alert": _IO, "alert_once": _IO, "read_json": _IO, "write_json": _IO,
+        "lock": _IO, "alert": _IO, "alert_once": _IO, "alert_daily": _IO, "read_json": _IO, "write_json": _IO,
         "_notifier": _NOTIFY, "notify_offscreen": _NOTIFY,
         "installed_dir": _MANAGED, "verified_record": _MANAGED,
         "tasks_mod": _TASKS,
