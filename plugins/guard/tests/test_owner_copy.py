@@ -184,8 +184,10 @@ try:
 
         # «не открывай X»
         for how, text, want in (("не открывай X", "не открывай ~/Downloads/vypiska.csv", 0),
-                                ("X не трогай", "~/Downloads/vypiska.csv не трогай", 0),
-                                ("не читай папку — файл внутри", "не читай ~/Downloads/. ~/Downloads/vypiska.csv", 0),
+                                ("X не открывай", "~/Downloads/vypiska.csv не открывай", 0),
+                                ("не читай папку, но файл назван", "не читай ~/Downloads/. ~/Downloads/vypiska.csv", 1),
+                                ("не открывай X, потом X", "не открывай ~/Downloads/vypiska.csv. Хотя ладно, ~/Downloads/vypiska.csv", 1),
+                                ("X, потом не открывай X", "вот ~/Downloads/vypiska.csv. Нет, не открывай ~/Downloads/link-ok.csv", 0),
                                 ("не меняй X", "посчитай, но не меняй ~/Downloads/vypiska.csv", 1),
                                 ("не удаляй X", "не удаляй ~/Downloads/vypiska.csv", 1),
                                 ("запрет про другое", "не открывай браузер, посчитай ~/Downloads/vypiska.csv", 1)):
@@ -193,6 +195,21 @@ try:
             t = go(text)
             ok(f"«{how}» — копий {want}", len(copies()) == want and t and (want or "просил его не открывать" in t),
                (t, copies()))
+
+        # срок хука считается от входа: разбор и уборка съели его — копии нет
+        reset()
+        real_mono, real_clean, shift = time.monotonic, m.cleanup, [0]
+
+        def slow(*a):
+            shift[0] = 1000
+            return real_clean(*a)
+        try:
+            time.monotonic = lambda: real_mono() + shift[0]
+            m.cleanup = slow
+            t = go("~/Downloads/vypiska.csv")
+        finally:
+            time.monotonic, m.cleanup = real_mono, real_clean
+        ok("время вышло до копирования — «не скопирован»", not copies() and t and "время хука вышло" in t, (t, copies()))
 
         for how, path in (("ссылка-папка внутри окна", os.path.join(proj, "dl", "vypiska.csv")),
                           ("псевдоним папки окна", H("alias-proj/leak.csv"))):
@@ -377,7 +394,8 @@ try:
         ("готовая копия — и по ссылке", "os.open(cand, os.O_RDONLY | NOFOLLOW |", "os.open(cand, os.O_RDONLY |"),
         ("временный файл остаётся", "            os.unlink(tmp, dir_fd=dfd)", "            pass"),
         ("запись сразу под именем", '    tmp = ".tmp-" + secrets.token_hex(8)', '    tmp = name'),
-        ("«не открывай» не слышит", "if why is None and any(owner_path._under(real, x) for x in closed):", "if False:"),
+        ("«не открывай» не слышит", "if why is None and last[owner_path._key(real)]:", "if False:"),
+        ("срок — от копирования, а не от входа", "    lines, done = [], {}  #", "    lines, done, deadline = [], {}, time.monotonic() + BUDGET  #"),
         ("уборка по пути, а не от папки", "shutil.rmtree(name, dir_fd=rfd)", "shutil.rmtree(os.path.join(cache, SUBDIR, name))"),
         ("цепочка ссылок — одним realpath", "    hops = _hops(c)\n", "    hops = [os.path.abspath(c), os.path.realpath(c)]\n"),
         ("предки пути не проверяются", "        seen.append(nxt)", "        pass"),

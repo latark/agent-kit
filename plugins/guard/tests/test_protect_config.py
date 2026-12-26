@@ -434,6 +434,43 @@ def main():
                       ("src/linked/.claude-plugin/plugin.json", True), ("src/linked/SKILL.md", False),
                       ("src/.claude-plugin/plugin.json", False), (SITE + "/.claude/skills/x/.claude-plugin", True)):
         check(f"плагин в навыках: {rel} — {'защита' if want else 'нет'}", pc._skill_plugin(H(rel)) is want)
+    # навык ссылкой: проект, где идёт работа, и путь записи; настоящий путь папку навыков уже не называет
+    for d in ("ext/skill", "ext/all/one", "p"):
+        os.makedirs(H(d), exist_ok=True)
+    os.symlink(H("ext/skill"), H(APP + "/.claude/skills/out"))
+    os.makedirs(H("projects/linkall/.claude"), exist_ok=True)
+    os.symlink(H("ext/all"), H("projects/linkall/.claude/skills"))
+
+    def judged(tool, ti, cwd=APP):
+        ev = {"tool_name": tool, "tool_input": ti, "cwd": H(cwd), "agent_id": "a1", "session_id": "s-pc"}
+        os.environ["CLAUDE_PROJECT_DIR"] = H(cwd)
+        return "protect-config" in (pc.check_protect_config(ev, tool, ti) or "")
+    P = {"content": "{}"}
+    MOD = "/.claude-plugin/plugin.json"
+    for what, want, tool, ti, cwd in (
+            ("Write через ссылку проекта", True, "Write", {"file_path": H(APP + "/.claude/skills/out" + MOD), **P}, "src"),
+            ("Write по настоящему пути, окно проекта", True, "Write", {"file_path": H("ext/skill" + MOD), **P}, APP),
+            ("Write, окно в подпапке проекта", True, "Write", {"file_path": H("ext/skill" + MOD), **P}, APP + "/src"),
+            ("Write через ссылку вместо папки skills", True, "Write",
+             {"file_path": H("projects/linkall/.claude/skills/one" + MOD), **P}, "src"),
+            ("Bash cp через ссылку проекта", True, "Bash",
+             {"command": f"cp a.json {H(APP)}/.claude/skills/out{MOD}"}, "src"),
+            ("Write обычного файла навыка-ссылки", False, "Write", {"file_path": H("ext/skill/notes.md"), **P}, APP),
+            ("Write плагина вне навыков", False, "Write", {"file_path": H("p" + MOD), **P}, APP),
+            ("cp -R .claude-plugin в навык-ссылку", True, "Bash", {"command": "cp -R p/.claude-plugin src/linked/"}, "."),
+            ("cp -R p/. в навык-ссылку", True, "Bash", {"command": "cp -R p/. src/linked"}, "."),
+            ("rsync -a в навык-ссылку", True, "Bash", {"command": "rsync -a p/ src/linked/"}, "."),
+            ("tar -x -C в навык-ссылку", True, "Bash", {"command": "tar -x -f a.tar -C src/linked"}, "."),
+            ("tar -x без файла -C в навык-ссылку", True, "Bash", {"command": "tar -x -C src/linked"}, "."),
+            ("unzip -d в навык-ссылку", True, "Bash", {"command": "unzip a.zip -d src/linked"}, "."),
+            ("wget -r -P в навык-ссылку", True, "Bash", {"command": "wget -r -P src/linked https://x.test/"}, "."),
+            ("git clone в навык-ссылку", True, "Bash", {"command": "git clone https://x.test/r.git src/linked/r"}, "."),
+            ("cp -R в навык-ссылку проекта", True, "Bash", {"command": f"cp -R p/. {H('ext/skill')}"}, APP),
+            ("cp -R в ~/.claude/skills", True, "Bash", {"command": "cp -R p ~/.claude/skills/"}, "."),
+            ("cp -R мимо навыков", False, "Bash", {"command": "cp -R p ext/copy"}, "."),
+            ("cp одного файла в навык-ссылку", False, "Bash", {"command": "cp a.md src/linked/SKILL.md"}, ".")):
+        got = judged(tool, ti, cwd)
+        check(f"навык ссылкой: {what} — {'отказ' if want else 'можно'}", got is want, got)
     check("~/.claude/dev-mods — в списке защит", H(".claude/dev-mods") in pc.protected(), pc.protected())
     pc.ROLES_DIR = "roles-built"
     os.makedirs(os.path.join(home, "roles-built"), exist_ok=True)

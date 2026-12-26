@@ -30,8 +30,9 @@ sandbox.filesystem.allowWrite этого файла и лежит прямо в 
 содержимым — агенту называется она. Сверяется само содержимое: оригинал изменился или окно правило копию — новая
 копия с суффиксом «-2», «-3»…, прежняя остаётся как есть.
 
-«Не открывай ~/x» (owner_path.forbidden: и «не читай», «не смотри», «не трогай», «не копируй» рядом с путём) — не
-копируется, строкой «не скопирован»; запрет на папку — на всё внутри неё. «Не меняй» и «не удаляй» копии не мешают.
+«Не открывай ~/x» (узкая форма — owner_path.bans) — не копируется, строкой «не скопирован». Решает последнее упоминание
+файла в сообщении; назван сам файл — запрет на его папку в том же сообщении слабее. Прежние записи хук не смотрит:
+новое сообщение с путём файла и есть более позднее слово.
 
 Уборка: при каждом срабатывании папки дней owner-files старше 7 суток удаляются — относительно открытых без перехода
 по ссылкам папок (кэш → owner-files → день), так что подмена папки ссылкой посреди уборки наружу не уводит; ссылка
@@ -60,7 +61,7 @@ import owner_path  # noqa: E402
 MAX_SIZE = 100 * 1024 * 1024   # байт на файл
 MAX_FILES = 5                  # копий на сообщение
 KEEP_DAYS = 7                  # папки дней старше — уборка
-BUDGET = 20                    # с на копирование: таймаут хука 30 с
+BUDGET = 20                    # с от входа в handle: разбор, уборка и копии; таймаут хука 30 с
 CHUNK = 1 << 20
 SUBDIR = "owner-files"
 CACHES = ("Library", "Caches", "pantheon-sandbox")
@@ -317,17 +318,17 @@ def judge(c, real, home, allow, private, guard_check, deny=()):
     return None
 
 
-def copy_files(cands, cache, now, verdict):
+def copy_files(cands, cache, now, deadline, verdict):
     """Копии названных файлов → строки для агента; verdict(путь, настоящий путь) — ответ judge."""
-    lines, done, deadline = [], {}, time.monotonic() + BUDGET  # done: настоящий путь → копия
-    closed = [os.path.realpath(c) for c, _, no in cands if no]
-    for c, _, _ in cands:
+    lines, done = [], {}  # done: настоящий путь → копия
+    last = {owner_path._key(os.path.realpath(c)): no for c, _, no in cands}  # решает последнее упоминание файла
+    for c in dict.fromkeys(c for c, _, _ in cands):
         real = os.path.realpath(c)
         why = verdict(c, real)
         if why == "":
             continue
         dst = done.get(owner_path._key(real))
-        if why is None and any(owner_path._under(real, x) for x in closed):
+        if why is None and last[owner_path._key(real)]:
             why = "владелец просил его не открывать"
         if why is None and dst is None and len(done) >= MAX_FILES:
             why = f"больше {MAX_FILES} файлов в сообщении"
@@ -349,6 +350,7 @@ def handle(event, environ, home, state_dir, now=None, private=(), guard_check=No
         return None
     if not (owner or _owner)(event):
         return None
+    deadline = time.monotonic() + BUDGET
     now = time.time() if now is None else now
     cands = owner_path.mentioned(event.get("prompt") or "", home)
     try:
@@ -363,8 +365,8 @@ def handle(event, environ, home, state_dir, now=None, private=(), guard_check=No
     else:
         lines_head = []
     guard_check = guard_check or (lambda p: None)
-    lines = lines_head + copy_files(cands, cache, now, lambda c, real: judge(c, real, home, allow, private,
-                                                                           guard_check, deny))
+    lines = lines_head + copy_files(cands, cache, now, deadline,
+                                    lambda c, real: judge(c, real, home, allow, private, guard_check, deny))
     if not lines:
         return None
     return ("Файлы из сообщения владельца (хук guard owner-copy): песочница Bash читает копию, а не оригинал.\n"

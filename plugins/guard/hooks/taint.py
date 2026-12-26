@@ -105,9 +105,12 @@ WRAPPERS = {"sudo", "env", "command", "builtin", "nohup", "time", "nice", "timeo
 NO_FILE_REDIR_RX = r">>?(?:&?\s*/dev/null|&(?:\d+-?|-))(?=$|[\s;&|()<>])"
 BASH_WRITE_RX = (r">|\btee\b|\b(?:cp|mv|install|ln|rsync|ditto|dd|touch|truncate|rm|unlink|patch)\b|"
                  r"\b(?:sed|gsed|perl)\s+(?:-\w+\s+)*-\w*i")
+# папки ~/.claude, которые потом читают или запускают другие сессии: общий список для путей (durable_path) и команд
+DURABLE_DIRS = ("tools", "skills", "agents", "commands", "hooks", "rules", "output-styles", "dev-mods", "plugins")
 DURABLE_TEXT_RX = (
     r"(?i)agent-memory(?:/|\b)|\.claude/projects/[^\s/]+/memory(?:/|\b)|(?<![\w-])(?:CLAUDE(?:\.local)?|AGENTS)\.md\b|"
-    r"\.claude/(?:tools|skills|agents|commands|hooks|rules|output-styles)(?:/|\b)|\.claude/settings[\w.-]*\.json|"
+    rf"\.claude/(?:{'|'.join(DURABLE_DIRS)})(?:/|\b)|"
+    r"\.claude/settings[\w.-]*\.json|"
     r"(?<![\w-])sync\.sh\b|/ai/knowledge(?:/|\b)|\.local/state/tg-taint")
 # те же обёртки, что NOT_OWNER в pantheon ctx.py (журнал owner-log), и ещё канал и сообщение команды; меняется там —
 # поменять и здесь
@@ -455,7 +458,7 @@ def _mcp_reason(tool):
 
 
 def durable_path(path):
-    """Долговременное место: память ролей и проектов, CLAUDE.md/AGENTS.md, ~/.claude/tools и настройки, sync.sh,
+    """Долговременное место: память ролей и проектов, CLAUDE.md/AGENTS.md, папки ~/.claude (DURABLE_DIRS) и настройки, sync.sh,
     ~/ai/knowledge, сам флаг tg-taint."""
     if not isinstance(path, str) or not path:
         return False
@@ -463,7 +466,7 @@ def durable_path(path):
     if os.path.basename(p0).casefold() in ("claude.md", "claude.local.md", "agents.md", "sync.sh"):
         return True
     for q in {p0, os.path.realpath(p0)}:
-        for d in ("agent-memory", "tools", "skills", "agents", "commands", "hooks", "rules", "output-styles"):
+        for d in ("agent-memory", *DURABLE_DIRS):
             if _under(q, os.path.join(CLAUDE, d)):
                 return True
         if _under(q, os.path.join(AI_HOME, "knowledge")) or _under(q, STATE):
