@@ -371,6 +371,17 @@ try:
             rc, out, err = run(P.wake_hestia, ["hestia", "--task", "metis-0001"])
             check("1066 wake hestia в окне hq без вашего слова → код 2, тревога, заявки нет",
                   rc == 2 and "отклонён" in alerts_text()[a0:] and not os.path.exists(hreq), (rc, out, err))
+            real_alert = P.alert
+
+            def closed_alert(*_a, **_k):  # песочница окна hq: alerts.md не пишется
+                raise PermissionError(1, "Operation not permitted", "alerts.md")
+            P.alert = closed_alert
+            try:
+                rc, out, err = run(P.wake_hestia, ["hestia", "--task", "metis-0001"])
+            finally:
+                P.alert = real_alert
+            check("1466 alerts.md закрыт песочницей → тот же отказ «без вашего слова», а не сбой записи",
+                  rc == 2 and "без вашего слова" in err and not os.path.exists(hreq), (rc, out, err))
             word(60)
             rc, out, err = run(P.wake_hestia, ["hestia", "--task", "metis-0001"])
             data = [json.loads(x) for x in open(hreq).read().splitlines()] if os.path.exists(hreq) else []

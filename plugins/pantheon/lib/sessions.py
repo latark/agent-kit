@@ -787,8 +787,10 @@ def hestia_request(tid):
     (denyRead) — тогда заявка ложится без этой проверки: слово сверяют плановый проход (_req_word_problem) и start_gate.
     → 0, START_REFUSED, 1 (не записана)."""
     if _owner_log_readable("zeus") and not owner_spoke_recently("zeus", OWNER_WORD_WINDOW):
-        P.alert(f"pantheon wake hestia --task {tid} из окна Пританея отклонён: нет вашего слова", "pantheon-start")
         print(f"pantheon wake hestia: отказ — {NO_WORD_WHY}", file=sys.stderr)
+        # metis-1466: окну hq песочница закрывает alerts.md — сбой тревоги не подменяет собой причину отказа
+        with contextlib.suppress(OSError):
+            P.alert(f"pantheon wake hestia --task {tid} из окна Пританея отклонён: нет вашего слова", "pantheon-start")
         return START_REFUSED
     if (os.environ.get("PANTHEON_ROLE") or "") == "hq":
         line = json.dumps({"target": HESTIA, "time": P.stamp(P.now()), "by": "zeus", "task": tid}, ensure_ascii=False)
