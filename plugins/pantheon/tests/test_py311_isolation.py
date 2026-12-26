@@ -290,6 +290,7 @@ def test_sweep_py311_mirrors_only_abandoned_own_dirs_1309():
     mk(f"{MIRROR_RE}{os.getpid()}-live")
     mk(f"{MIRROR_RE}{os.getpid()}-live-old", old)
     mk(f"{MIRROR_RE}nopid1", old)
+    mk(f"{MIRROR_RE}{'9' * 30}-huge")  # metis-1314: os.kill бросает OverflowError, раннер падал на старте
     mk(f"{MIRROR_RE}nopid2")
     mk("other-dir")
     mk(f"{MIRROR_RE}file", kind="file")
@@ -301,8 +302,8 @@ def test_sweep_py311_mirrors_only_abandoned_own_dirs_1309():
     left = sorted(os.listdir(tmp))
     want = sorted([f"{MIRROR_RE}{os.getpid()}-live", f"{MIRROR_RE}nopid2", "other-dir", f"{MIRROR_RE}file"]
                   + [x for x in left if x.endswith("-link")])
-    check(left == want and n == 3 and os.path.exists(os.path.join(target, "keep")),
-          f"1309: чистка — осталось {left}, убрано {n}, ждали {want} и 3")
+    check(left == want and n == 4 and os.path.exists(os.path.join(target, "keep")),
+          f"1309: чистка — осталось {left}, убрано {n}, ждали {want} и 4")
 
 
 def test_run_tests_start_sweeps_killed_mirror_1309():

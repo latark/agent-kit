@@ -113,8 +113,19 @@ def read_text(path):
         return None
 
 
+class Unreadable(Broken):
+    """Файл есть, но не читается (нет прав, папка вместо файла, не UTF-8): что в нём, неизвестно (metis-1360)."""
+
+
+def read_loud(path):
+    try:
+        return read_text(path)
+    except (OSError, ValueError) as e:
+        raise Unreadable(f"{short(path)}: не читается ({getattr(e, 'strerror', None) or type(e).__name__})")
+
+
 def read_json(path):
-    text = read_text(path)
+    text = read_loud(path)
     if text is None or not text.strip():
         return {}
     try:
@@ -309,10 +320,13 @@ def installed_plugins():
     return set((data.get("plugins") if isinstance(data.get("plugins"), dict) else data).keys())
 
 
-def read_json_quiet(path):
+def read_json_quiet(path, unreadable=False):
+    """Битый или нечитаемый файл — {}; unreadable — нечитаемый поднимает Unreadable."""
     try:
         return read_json(path)
-    except Broken:
+    except Broken as e:
+        if unreadable and isinstance(e, Unreadable):
+            raise
         return {}
 
 
@@ -419,6 +433,7 @@ class Plan:
         self.root, self.is_git = root, is_git
         self.stacks, self.wanted = [], {}
         self.changes, self.notes, self.missing, self.drift, self.unrecorded = [], [], [], [], []
+        self.unread = None  # Unreadable файла пользователя при tolerant: подмену серверов сверить нельзя
         self.writes = {}  # путь → новое содержимое (текст)
         self.originals = {}  # путь → содержимое при чтении: apply не пишет, если файл успели изменить
         self.fingerprints = {}  # одобренный сервер → отпечаток записи, который apply запомнит
@@ -484,13 +499,20 @@ def make_plan(root, is_git, update=(), accept=(), tolerant=False):
     servers = mcp_doc.get("mcpServers") if isinstance(mcp_doc.get("mcpServers"), dict) else {}
     shared = read_json(p.path(".claude", "settings.json"))
     local = read_json(p.path(".claude", "settings.local.json"))
-    user = read_json_quiet(os.path.join(HOME, ".claude", "settings.json"))
+    try:
+        user = read_json_quiet(os.path.join(HOME, ".claude", "settings.json"), unreadable=True)
+    except Unreadable as e:  # в нём ваши отказы от серверов: без них apply одобрил бы отклонённое
+        if not tolerant:
+            raise
+        user, p.unread = {}, e
     try:
         cj = read_json(os.path.join(HOME, ".claude.json"))
-    except Broken:
+    except Broken as e:
         if not tolerant:
             raise
         cj = {}
+        if isinstance(e, Unreadable):
+            p.unread = e
     user_servers = cj.get("mcpServers") or {}
     proj = (cj.get("projects") or {}).get(root) or {}
     local_servers = proj.get("mcpServers") or {}
@@ -650,7 +672,7 @@ def make_plan(root, is_git, update=(), accept=(), tolerant=False):
     # Codex: тот же набор серверов из карты, своим блоком
     if os.path.isdir(p.path(".codex")) or shutil.which("codex"):
         cpath = p.path(".codex", "config.toml")
-        old = read_text(cpath) or ""
+        old = read_loud(cpath) or ""
         rest = strip_codex_block(old).strip("\n")
         try:
             theirs = (tomllib.loads(rest).get("mcp_servers") or {}) if rest else {}
@@ -1055,6 +1077,9 @@ def cmd_hint(_args):
         except Broken as e:
             if os.path.lexists(os.path.join(root, ".mcp.json")):
                 hint_warning(e)
+            return 0
+        if p.unread and os.path.lexists(os.path.join(root, ".mcp.json")):
+            hint_warning(p.unread)
             return 0
         if not (p.missing or p.drift or p.changes or p.unrecorded):
             return 0
