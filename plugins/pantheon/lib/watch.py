@@ -3868,7 +3868,8 @@ def _word_do(verb, name, qid, ts, ans, agents, registry):
         return f"не исполняю: {cap}"
     asked = word_answer_ghosts(name, agents, qid, ts)
     if asked:  # замечание к #535: «Да — запустить» поднимает окно, но на его вопрос не отвечает — окно должно это знать
-        born = {str(a.get("id") or ""): float(a["startedAt"]) / 1000 for a in agents if a.get("startedAt")}
+        ids = {aid for aid, _ in asked}  # startedAt у отмеченных уже проверен в word_answer_ghosts
+        born = {str(a.get("id")): float(a["startedAt"]) / 1000 for a in agents if str(a.get("id")) in ids}
         T = P.tasks_mod()  # metis-1453: ответ, который уже есть, окно не переспрашивает
         text += T._deferral.asks_text(P, T, name, verb, asked, born)
     if verb == "перезапустить":

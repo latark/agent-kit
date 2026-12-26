@@ -131,7 +131,7 @@ def hold(T, pantheon, t, tasks, cards, log_path, registry, primary, policy, aler
 # на это нет, задай вопрос снова» ответов не искала. Здесь — поиск ответа и предел повторов одного вопроса.
 ASK_REPEAT_MAX = 2
 ASK_REPEAT_DAYS = 14
-_ASK_ID = re.compile(r"\[([a-z0-9][a-z0-9-]{0,40})\]|\b([a-z]+-\d{4}(?:-[a-z0-9]+)*)\b")
+_LEAD_ID = re.compile(r"\s*\[([a-z0-9][a-z0-9-]{0,40})\]\s*")
 _LAUNCH_ASK = re.compile(r"(?:запустить|перезапустить|вернуть)\s+[a-z][a-z0-9-]*\?$", re.I)
 ASK_TEXT_MIN = 30  # вопрос без [id] сверяется по тексту, только если общая часть не короче
 
@@ -144,50 +144,63 @@ def _read(path):
         return ""
 
 
-def ask_answer(q, since, log_text, decisions_text="", heads=None, today=""):
-    """Где уже есть ответ на вопрос q окна, начатого в since → строка для текста запуска или None. По порядку: запись
-    ответа в owner-log после since (тот же [id], у вопроса без id — тот же текст), строка decisions.md с [id] того же
-    дня или позже, карточка waiting с due впереди. Ответы на вопросы запуска окон («Запустить X?») не в счёт. Строка —
-    подсказка, где читать, а не согласие: его по-прежнему подтверждает только owner-log."""
+def ask_answer(q, since, log_text, decisions_text="", heads=None, today="", name=""):
+    """Что уже известно по вопросу q окна name, начатого в since → (вид, строка) или None.
+    "answer" — в owner-log после since есть ответ на этот же вопрос: совпал текст, а если у обоих есть [id], то и он.
+    "maybe" — запись по тому же [id], но вопрос другой, или строка decisions.md: окно сверяет само и, если она о другом,
+    спрашивает снова. "later" — карточка waiting с due впереди: ответа нет, окно ждёт. [id] — только ведущий у вопроса;
+    ответ по нему показываем, лишь если карточка — этого направления (чужие ответы в текст окна не идут). Ответы на
+    вопросы запуска окон не в счёт. Это подсказка, где читать, а не согласие: его подтверждает только owner-log."""
     q = _qkey(q)
-    ids = {a or b for a, b in _ASK_ID.findall(q)}
-    found = None
+    lead = _LEAD_ID.match(q)
+    qid = lead.group(1) if lead else ""
+    bare = _qkey(q[lead.end():] if lead else q)
+    base = re.match(r"[a-z]+-\d{4}", qid)
+    card = (heads or {}).get(qid) or (heads or {}).get(base.group(0) if base else "") or {}
+    mine = bool(qid) and name in (card.get("direction"), card.get("owner"))
+    same = near = None
     marks = list(WINDOW_ANSWER_RE.finditer(log_text))
     for k, m in enumerate(marks):
         stamp = m.group(0)[3:22]
         block = log_text[m.end():marks[k + 1].start() if k + 1 < len(marks) else len(log_text)]
         rq = re.match(r"\s*вопрос: ([^\n]*)", block)
         ans = re.search(r"^ответ: (.+)$", block, re.M)
-        if not (rq and ans) or time.mktime(time.strptime(stamp, "%Y-%m-%d %H:%M:%S")) < since:
+        if not (rq and ans) or _when(stamp) < since:
             continue
-        rid = re.match(r"\[([a-z0-9][a-z0-9-]{0,40})\]\s*", rq.group(1))
+        rid = _LEAD_ID.match(rq.group(1))
         text = _qkey(rq.group(1)[rid.end():] if rid else rq.group(1))
-        if _LAUNCH_ASK.match(text):
+        if _LAUNCH_ASK.match(text) or (rid and qid and rid.group(1) != qid):
             continue
-        bare = _qkey(re.sub(r"^\[[^\]]*\]\s*", "", q))
         n = min(len(bare), len(text))
-        if (rid and rid.group(1) in ids) or (not ids and n >= ASK_TEXT_MIN and bare[:n] == text[:n]):
-            found = f"владелец ответил {stamp[:16]}: «{_qkey(ans.group(1))[:160]}»"
-    if found:
-        return found
+        if n and bare[:n] == text[:n] and (n >= ASK_TEXT_MIN or (rid and qid and bare == text)):
+            same = f"владелец ответил {stamp[:16]}: «{_qkey(ans.group(1))[:160]}»"
+        elif rid and mine and rid.group(1) == qid:
+            near = f"{stamp[:16]} владелец отвечал по [{qid}] на вопрос «{text[:120]}»: «{_qkey(ans.group(1))[:160]}»"
+    if same:
+        return "answer", same
+    if near:
+        return "maybe", near
     day = time.strftime("%Y-%m-%d", time.localtime(since))
     for ln in decisions_text.splitlines():
         d = re.match(r"- (\d\d)\.(\d\d) ", ln)
-        if d and any(f"[{i}]" in ln for i in ids):
+        if d and mine and f"[{qid}]" in ln:
             # года в строке нет: берётся ближайший к началу сессии день, не раньше него — не дальше полугода
             y = int(day[:4])
-            near = [f"{yy}-{d.group(2)}-{d.group(1)}" for yy in (y, y + 1)]
-            near = [x for x in near if x >= day and _days(day, x) <= 183]
-            if near:
-                found = f"решение записано в decisions.md, строка {d.group(1)}.{d.group(2)}"
-    if found:
-        return found
-    for i in sorted(ids):
-        h = (heads or {}).get(i) or {}
-        due = str(h.get("due") or "")[:10]
-        if h.get("status") == "waiting" and re.fullmatch(r"\d{4}-\d\d-\d\d", due) and due > today:
-            return f"задача {i} отложена до {due}"
+            if any(0 <= _days(day, f"{yy}-{d.group(2)}-{d.group(1)}") <= 183 for yy in (y, y + 1)):
+                near = f"в decisions.md есть строка по [{qid}] от {d.group(1)}.{d.group(2)}"
+    if near:
+        return "maybe", near
+    due = str(card.get("due") or "")[:10]
+    if mine and card.get("status") == "waiting" and re.fullmatch(r"\d{4}-\d\d-\d\d", due) and due > today:
+        return "later", f"карточка {card.get('id') or qid} ждёт до {due}"
     return None
+
+
+def _when(stamp):
+    try:
+        return time.mktime(time.strptime(stamp, "%Y-%m-%d %H:%M:%S"))
+    except (ValueError, OverflowError):
+        return float("-inf")
 
 
 def _days(a, b):
@@ -209,13 +222,13 @@ def asks_text(P, T, name, verb, asked, since):
     p = P.path("asks-repeat.json")
     st = P.read_json(p, {})
     st = {k: v for k, v in (st if isinstance(st, dict) else {}).items()
-          if isinstance(v, list) and len(v) == 2 and t - v[1] < ASK_REPEAT_DAYS * 86400}
-    done, again, stop = [], [], []
+          if isinstance(v, list) and len(v) == 2 and all(type(x) in (int, float) for x in v) and t - v[1] < ASK_REPEAT_DAYS * 86400}
+    done, maybe, later, again, stop = [], [], [], [], []
     for aid, q in asked:
-        got = ask_answer(q, since.get(aid, t), log, dec, heads, time.strftime("%Y-%m-%d", time.localtime(t)))
+        got = ask_answer(q, since.get(aid, t), log, dec, heads, time.strftime("%Y-%m-%d", time.localtime(t)), name)
         key = f"{name}|{_qkey(q)[:160]}"
         if got:
-            done.append(f"«{q[:160]}» — {got}")
+            {"answer": done, "maybe": maybe, "later": later}[got[0]].append(f"«{q[:160]}» — {got[1]}")
             st.pop(key, None)
             continue
         n = st.get(key, [0, 0])[0] + 1
@@ -227,8 +240,15 @@ def asks_text(P, T, name, verb, asked, since):
     P.write_json(p, st)
     out = ""
     if done:
-        out += (" Перед смертью окно спрашивало владельца, и ответ, похоже, уже есть: " + "; ".join(done)
-                + ". Прочитай его (decisions.md, карточка задачи) и действуй по нему; тот же вопрос снова не задавай.")
+        out += (" Перед смертью окно спрашивало владельца, и ответ уже есть: " + "; ".join(done)
+                + ". Тот же вопрос снова не задавай.")
+    if maybe:
+        out += (" Перед смертью окно спрашивало владельца, есть похожая запись: " + "; ".join(maybe)
+                + ". Прочитай её: отвечает на твой вопрос — не переспрашивай; она о другом — задай вопрос снова один раз. "
+                "По догадке не продолжай.")
+    if later:
+        out += (" Перед смертью окно спрашивало владельца: " + "; ".join(later) + ". Ответа ещё нет: до этого срока не "
+                "переспрашивай и по догадке не продолжай, бери другую работу.")
     if again:
         out += (" Перед смертью окно спрашивало владельца: " + "; ".join(again) + " — ответа на это нет (ответ «Да — "
                 + verb + "» только поднял окно): не продолжай по догадке, задай вопрос снова один раз. Вопрос задан — "

@@ -619,10 +619,13 @@ def test_ghost_question_already_answered_1453():
     for label, setup, want in (
             ("owner-log", lambda e: _zeus_answer(e, t + 20, q, "Б — не подавать"), "«Б — не подавать»"),
             ("decisions.md", lambda e: open(os.path.join(e.pantheon, "decisions.md"), "w").write(
-                f"- {day} 10:1x [zz-0001] владелец: не подавать\n"), "decisions.md, строка"),
+                f"- {day} 10:1x [zz-0001] владелец: не подавать\n"), "она о другом — задай вопрос снова"),
             ("карточка", lambda e: e.task("zz-0001", "zz-ga", status="waiting",
                                                 extra="next: ждём\nwaiting_on: human\ndue: 2099-01-01\n"),
-             "отложена до 2099-01-01"),
+             "ждёт до 2099-01-01. Ответа ещё нет"),
+            ("тот же id, другой вопрос", lambda e: _zeus_answer(e, t + 20, "[zz-0001] Какой статус оператора?", "Б — ИП"),
+             "она о другом — задай вопрос снова"),
+            ("чужой id", lambda e: _zeus_answer(e, t + 20, "[yy-0009] Какой статус оператора?", "Б — тайна"), None),
             ("ответ до сессии", lambda e: _zeus_answer(e, T0 - 90000, q, "Б — старый ответ"), None)):
         e = _ghost_env("zz-ga", updated=T0 - 1000)
         e.task("zz-0001", "zz-ga", status="doing")
@@ -634,9 +637,9 @@ def test_ghost_question_already_answered_1453():
         e.run("watch", t=t + 60)
         sent = _sent_1453(e)
         if want:
-            check(want in sent and "задай вопрос снова" not in sent, f"1453 ({label}): велено переспросить: {sent[-500:]}")
+            check(want in sent and "ответа на это нет" not in sent, f"1453 ({label}): велено переспросить: {sent[-500:]}")
         else:
-            check("задай вопрос снова" in sent and "старый ответ" not in sent, f"1453 ({label}): {sent[-500:]}")
+            check("задай вопрос снова" in sent and "старый ответ" not in sent and "тайна" not in sent, f"1453 ({label}): {sent[-500:]}")
 
 
 def test_ghost_question_repeat_limit_1453():
