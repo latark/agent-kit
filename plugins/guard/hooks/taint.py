@@ -21,7 +21,8 @@
       этот режим отключает запросы разрешения, а вопрос хука в списке исключений не назван. Отказ guard.py (deny)
       важнее: Claude Code сводит решения всех хуков PreToolUse как deny > defer > ask > allow.
   UserPromptSubmit — снимает флаг на вашем сообщении. Уведомление фоновой задачи («<task-notification>»), сообщение
-      другой сессии («Another Claude session sent a message:»), сообщение канала («<channel») флаг не снимают.
+      другой сессии («Another Claude session sent a message»), поручение Пантеона («[Пантеон: …]»), сообщение канала
+      («<channel»), субагент, claude -p и SDK (CLAUDE_CODE_ENTRYPOINT sdk…), пустой промпт флаг не снимают.
       Поле source события (Claude Code 2.1.29x): снимает только "user" или его отсутствие; system, sdk, loop_wakeup,
       schedule_wakeup, poll_event (пробуждение, /loop, задача по времени, SDK) не снимают — как журнал owner-log
       pantheon. Поля origin.kind и promptSource, если Claude Code начнёт передавать их хуку, учитываются тоже.
@@ -44,6 +45,7 @@ import shlex
 import signal
 import sys
 import time
+import unicodedata
 
 
 
@@ -107,8 +109,11 @@ DURABLE_TEXT_RX = (
     r"(?i)agent-memory(?:/|\b)|\.claude/projects/[^\s/]+/memory(?:/|\b)|(?<![\w-])(?:CLAUDE(?:\.local)?|AGENTS)\.md\b|"
     r"\.claude/(?:tools|skills|agents|commands|hooks|rules|output-styles)(?:/|\b)|\.claude/settings[\w.-]*\.json|"
     r"(?<![\w-])sync\.sh\b|/ai/knowledge(?:/|\b)|\.local/state/tg-taint")
-NOT_OWNER_RX = (r"\s*(?:<task-notification>|<channel[\s>]|<cross-session|<teammate-message|"
-                r"Another Claude session sent a message:)")
+# те же обёртки, что NOT_OWNER в pantheon ctx.py (журнал owner-log), и ещё канал и сообщение команды; меняется там —
+# поменять и здесь
+NOT_OWNER_RX = (r"(?:<task-notification|<channel[\s>]|<cross-session|<teammate-message|<agent-message|<local-command-|"
+                r"<command-name>|\[Cross-session|(?:/goal )?\[Пантеон:|Another Claude session sent a message|"
+                r"Your claude\.ai usage limit has reset)")
 
 
 class TaintFailure(Exception):
@@ -511,18 +516,35 @@ def ask_reason(event):
 
 # --- снятие -----------------------------------------------------------------------------------------------------
 
+def _lead_text(text):
+    """Без ведущих пробелов и невидимых знаков формата (Cf: ZWSP, BOM): с ними обёртка прошла бы отсев (как в ctx.py)."""
+    i = 0
+    while i < len(text) and (text[i].isspace() or unicodedata.category(text[i]) == "Cf"):
+        i += 1
+    return text[i:]
+
+
 def owner_prompt(event):
-    """UserPromptSubmit от вас, а не уведомление задачи, сообщение другой сессии, расписание или SDK."""
+    """UserPromptSubmit от вас, а не уведомление задачи, сообщение другой сессии, расписание или SDK. Отсев — тот же, что
+    у журнала owner-log (pantheon ctx.py, cmd_owner_log), кроме сверки с транскриптом: запись ввода Claude Code пишет
+    с задержкой, и синхронный хук ждать её не может."""
+    if event.get("agent_id") or os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk"):
+        return False  # субагент; claude -p и SDK: промпт никто не набирал руками
+    if event.get("isMeta") or event.get("verifiedSlackHumanTurn"):
+        return False  # вставка Claude Code, пересылка из Slack (если поля придут)
     src = event.get("source")
     if src is not None and src != "user":
         return False  # system, sdk, loop_wakeup, schedule_wakeup, poll_event: текст пишет не владелец (как owner-log)
     origin = event.get("origin")
     if isinstance(origin, dict) and origin.get("kind") not in (None, "human"):
         return False
-    if event.get("promptSource") == "system":
+    if event.get("promptSource") in ("system", "sdk"):
         return False
     prompt = event.get("prompt")
-    return not (isinstance(prompt, str) and re.match(NOT_OWNER_RX, prompt))
+    if not isinstance(prompt, str):
+        return False
+    text = _lead_text(prompt)
+    return bool(text) and not re.match(NOT_OWNER_RX, text)
 
 
 # --- вход хука --------------------------------------------------------------------------------------------------

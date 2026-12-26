@@ -33,14 +33,16 @@ G = None  # модуль guard_rules.py: присваивает он сам пр
 
 CLAUDE_ITEMS = ("hooks", "agents", "plugins", "pantheon", "settings.json", "settings.local.json", "sync.sh",
                 "statusline.sh", "bootstrap.sh", ".sync-held", ".sync-incoming", ".git", "tools", "CLAUDE.md", "rules",
-                "commands", "output-styles")
+                "commands", "output-styles",
+                # mods, которые пишет Claude: в режиме auto грузятся в этой же сессии без вопроса, код — вне песочницы
+                "dev-mods")
 HOME_ITEMS = (".zshrc", ".zprofile", ".zshenv", ".zlogin", ".bashrc", ".bash_profile", ".profile", ".gitconfig",
               ".config/git", ".ssh", ".claude.json", ".local/share/pantheon", ".local/bin", "Library/LaunchAgents",
               # демон хуков guard (metis-0330): сокет и собранный клиент; plist pantheon.svc.hookd — в Library/LaunchAgents
               ".cache/pantheon/hookd")
 SETTINGS_NAMES = {"settings.json", "settings.local.json"}
 # <репо>/.claude/<x> в любом репозитории, кроме ~/.claude: как agents (metis-0177). У ~/.claude свой список
-# CLAUDE_ITEMS: hooks и commands в нём есть, skills нет — ~/.claude/skills это правило не закрывает
+# CLAUDE_ITEMS: hooks и commands в нём есть, skills нет — в ~/.claude/skills закрыты только плагины (_skill_plugin)
 PROJECT_ITEMS = {"hooks", "skills", "commands"}
 
 # metis-0841 («да» владельца 05.11 16:04 и 16:09): координатор и лид направления правят навыки, команды и роли
@@ -389,12 +391,34 @@ def protected():
             [os.path.realpath(os.path.join(home, x)) for x in HOME_ITEMS])
 
 
+def _skill_plugin(p):
+    """Плагин в папке навыков: <…>/.claude/skills/<имя> с .claude-plugin/ Claude Code грузит как плагин — его хуки и
+    mods (JS) идут вне песочницы и мимо PreToolUse. Закрыты сама .claude-plugin и любой файл папки, где она уже есть.
+    Навык ~/.claude/skills/<имя> ссылкой — тоже: p уже настоящий путь, поэтому корни — и цели этих ссылок."""
+    key, parts = G._key, p.split("/")
+    starts = [i + 2 for i, x in enumerate(parts[:-1]) if key(x) == ".claude" and key(parts[i + 1]) == "skills"]
+    top = os.path.join(G.HOME, ".claude", "skills")
+    try:
+        links = [os.path.realpath(e.path) for e in os.scandir(top) if e.is_symlink()]
+    except OSError:
+        links = []
+    starts += [len(r.split("/")) for r in links if G._inside(p, [r])]
+    if not starts:
+        return False
+    first = min(starts)
+    return any(key(x) == ".claude-plugin" for x in parts[first:]) or any(
+        os.path.lexists(os.path.join("/".join(parts[:n]), ".claude-plugin")) for n in range(first, len(parts) + 1))
+
+
 def _settings_file(p, mkdir_only=False, own=()):
     """Настройки, которые меняют разрешения, хуки или запускают код в любом репозитории: .claude/settings*.json,
     .claude/agents/ (роли проекта), сама папка .claude (цель записи, чьё последнее звено — .claude), .mcp.json,
     .git/hooks/… и .git/config. Внутри .claude остальное (worktrees/…) не защищено этим правилом.
     own — папки своего направления (metis-0841, own_folders): в них .claude/skills, commands и agents проекта не
-    считаются защитой — их текст судит own_text_problem; .claude/hooks, settings и всё прочее — как без own."""
+    считаются защитой — их текст судит own_text_problem; .claude/hooks, settings и всё прочее — как без own.
+    Плагин в папке навыков (_skill_plugin) закрыт везде, и в своём направлении."""
+    if _skill_plugin(p):
+        return True
     key = G._key
     parent, base = os.path.split(p)
     # tar -x -C, unzip -d, wget -P дают цель «новый файл в папке» (ANY_FILE): смотрим саму папку

@@ -390,7 +390,18 @@ def main():
          W(APP + "/.claude/skills/x/.claude/hooks/a.sh", "echo")),
         ("свой проект: Bash в .claude/hooks — отказ", "deny", APP, COORD,
          B("cat > .claude/hooks/a.sh <<'EOF'\necho\nEOF")),
+        # --- mods Claude Code: плагин в папке навыков и dev-mods грузятся вне песочницы, без вопроса ---
+        *[(f"{r[0]}: .claude/skills/x/{f} — отказ (плагин в навыках)", "deny", APP, r, W(d + "/.claude/skills/x/" + f, "{}"))
+          for r, d in ((COORD, APP), (LEAD, APP), (("dev-sonnet", True), APP + "/.claude/worktrees/w"))
+          for f in (".claude-plugin/plugin.json", "sub/.claude-plugin/plugin.json")],
+        ("свой проект: папка навыка уже плагин — и hooks/hooks.json, и SKILL.md отказ", "deny", APP, COORD,
+         W(APP + "/.claude/skills/mod/hooks/hooks.json", "{}")),
+        ("свой проект: hooks/register.js обычного навыка (не плагин, не грузится) — можно", "allow", APP, COORD,
+         W(APP + "/.claude/skills/x/hooks/register.js", "x")),
+        ("~/.claude/dev-mods — отказ (любым правилом guard)", "deny", APP, COORD,
+         W(".claude/dev-mods/s1/m/hooks/register.js", "x")),
     ]
+    os.makedirs(H(APP + "/.claude/skills/mod/.claude-plugin"), exist_ok=True)
     for case in cases:
         name, want, pdir, who, (tool, ti) = case[:5]
         got, why = run(home, pdir, who, tool, ti, *case[5:])
@@ -415,6 +426,15 @@ def main():
     g = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(g)
     pc = sys.modules["protect_config"]
+    # ~/.claude/skills раньше protect-config режут другие правила — его ответ смотрим в процессе
+    os.makedirs(H(".claude/skills/own"), exist_ok=True)
+    os.makedirs(H("src/linked"), exist_ok=True)
+    os.symlink(H("src/linked"), H(".claude/skills/linked"))
+    for rel, want in ((".claude/skills/own/.claude-plugin/plugin.json", True), (".claude/skills/own/SKILL.md", False),
+                      ("src/linked/.claude-plugin/plugin.json", True), ("src/linked/SKILL.md", False),
+                      ("src/.claude-plugin/plugin.json", False), (SITE + "/.claude/skills/x/.claude-plugin", True)):
+        check(f"плагин в навыках: {rel} — {'защита' if want else 'нет'}", pc._skill_plugin(H(rel)) is want)
+    check("~/.claude/dev-mods — в списке защит", H(".claude/dev-mods") in pc.protected(), pc.protected())
     pc.ROLES_DIR = "roles-built"
     os.makedirs(os.path.join(home, "roles-built"), exist_ok=True)
     charon = "---\nname: Charon\ndescription: d\n---\nт\n"
