@@ -5839,7 +5839,7 @@ def _browser_hits(tool_input, cwd, web, opened, folders, priv):
                 if SPECIAL_PATH.search(p) or not _inside(both[1], folders) or closed(both):
                     hits.append(both[1])
             elif key in ("function", "initScript", "args"):
-                if re.search(r"(?<![\w$])file:(?=[/\\'\"`+%])", x, re.I):  # {file: x} — поле объекта, а не адрес
+                if re.search(r"(?<![\w$])file:(?=[/\\'\"`+%$])", x, re.I):  # {file: x} — поле объекта, а не адрес
                     hits.append("file: в коде страницы")
             elif "path" in key.lower():
                 both = _browser_paths(x, cwd)
