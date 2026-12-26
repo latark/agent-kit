@@ -32,6 +32,9 @@ tempfile.tempdir = TMP
 spec = importlib.util.spec_from_file_location("pantheon_bench", os.path.join(LIB, "bench.py"))
 B = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(B)
+spec = importlib.util.spec_from_file_location("pantheon_for_bench", os.path.join(LIB, "pantheon.py"))
+P = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(P)
 
 results = []
 
@@ -135,7 +138,7 @@ def bench(*args, mode=None, fresh=True):
         write(MODE, mode)
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        rc = B.main(list(args), STATE)
+        rc = B.main(list(args), STATE, launch=P.bench_launch)
     return rc, out.getvalue(), err.getvalue(), lines(os.path.join(STATE, "bench", "results.jsonl")), lines(LOG)
 
 

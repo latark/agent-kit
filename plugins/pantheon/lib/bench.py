@@ -21,7 +21,7 @@ limit — лимит подписки, budget — кончился --max-usd, er
 Код выхода: 0 — все прогоны дали вердикт, 1 — прогон неполный или эталон не сошёлся, 2 — ошибка в команде.
 
 Сам ничего не запускается: ни планового прохода, ни расписания. Настройки Claude Code не читает и не меняет.
-Модуль самостоятельный (без pantheon.py): STATE и папку рабочей копии передаёт вызывающий.
+Модуль самостоятельный (без pantheon.py): STATE, папку рабочей копии и команду claude передаёт вызывающий.
 """
 import contextlib
 import io
@@ -43,7 +43,6 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 TASKS = os.path.join(os.path.dirname(HERE), "bench", "tasks.toml")
 FIELDS = {"id": str, "title": str, "pr": int, "base": str, "head": str, "prompt": str, "test": str, "files": list,
           "timeout": int}
-TOOLS = "Read,Edit,Write,Grep,Glob"
 TEST_TIMEOUT = 180
 VERDICTS = ("passed", "failed")
 LIMIT_RE = re.compile(r"(usage|session|weekly|5-hour|rate|opus|sonnet) limit|hit your .{0,30}limit|limit reached", re.I)
@@ -262,13 +261,6 @@ def check(tasks, repo):
 
 # --- run ---
 
-def claude_cmd(exe, model, budget):
-    cmd = [exe, "-p", "--model", model, "--output-format", "json", "--restricted", "--safe-mode",
-           "--strict-mcp-config", "--setting-sources", "", "--tools", TOOLS, "--permission-mode", "acceptEdits",
-           "--permission-prompts", "none", "--no-session-persistence"]
-    return cmd + (["--max-budget-usd", f"{budget:.4f}"] if budget is not None else [])
-
-
 def parse_answer(out):
     """JSON ответа claude (объект или список событий) → dict или {}."""
     try:
@@ -307,7 +299,7 @@ def usage_of(ans):
             "cache_write": _num(u.get("cache_creation_input_tokens"), int), "usd": _num(ans.get("total_cost_usd"))}
 
 
-def run_one(task, repo, exe, model, budget):
+def run_one(task, repo, exe, model, budget, launch):
     """Один прогон задачи моделью → запись results.jsonl."""
     rec = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "model": model, "task": task["id"]}
     test = {"code": None, "ok": None, "total": None}
@@ -315,7 +307,7 @@ def run_one(task, repo, exe, model, budget):
         tree = os.path.join(tmp, "repo")
         snapshot(repo, task["base"], tree)
         try:
-            code, out, err, sec = execute(claude_cmd(exe, model, budget), tree, clean_env(), task["timeout"], task["prompt"])
+            code, out, err, sec = execute(launch(exe, model, budget), tree, clean_env(), task["timeout"], task["prompt"])
         except OSError as e:
             raise BenchError(f"claude не запустился: {e}") from None
         outcome, why, ans = judge(code, out, err)
@@ -339,7 +331,7 @@ def save(state, rec):
         fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
-def run(tasks, repo, state, model, runs=1, max_usd=None):
+def run(tasks, repo, state, model, launch, runs=1, max_usd=None):
     """Прогоны набора → причина, почему прогон неполный, или ""."""
     exe = shutil.which("claude") or os.path.expanduser("~/.local/bin/claude")
     if not os.access(exe, os.X_OK):
@@ -349,7 +341,7 @@ def run(tasks, repo, state, model, runs=1, max_usd=None):
     for i, t in enumerate(plan):
         if left is not None and left < 0.0001:   # меньше — --max-budget-usd округлился бы до нуля
             return f"остановлено перед {t['id']}: расход дошёл до --max-usd {max_usd:g}; сделано {i} из {len(plan)}"
-        rec = run_one(t, repo, exe, model, left)
+        rec = run_one(t, repo, exe, model, left, launch)
         save(state, rec)
         print(f"{rec['outcome']:<8} {t['id']}: случаев {_frac(rec['cases_ok'], rec['cases_total'])}, {rec['seconds']} с, "
               f"токены вход {_n(rec['input'])} выход {_n(rec['output'])} кэш {_n(rec['cache_read'])}, {_usd(rec['usd'])}",
@@ -467,7 +459,7 @@ def positive(opts, flag, kind, default):
     return x
 
 
-def command(rest, state, fallback):
+def command(rest, state, fallback, launch):
     sub, opts = parse(rest)
     if sub == "report":
         rows = read_results(state)
@@ -496,15 +488,16 @@ def command(rest, state, fallback):
         bad = check(tasks, repo)
         why = f"эталон не сошёлся: {bad} из {len(tasks)}" if bad else ""
     else:
-        why = run(tasks, repo, state, opts["--model"], runs, cap)
+        why = run(tasks, repo, state, opts["--model"], launch, runs, cap)
     if why:
         raise BenchError(why)
     return 0
 
 
-def main(rest, state, fallback=""):
+def main(rest, state, fallback="", launch=None):
+    """launch(exe, model, budget) → команда claude: флаги запуска собирает только pantheon.py (bench_launch)."""
     try:
-        return command(rest, state, fallback)
+        return command(rest, state, fallback, launch)
     except BenchError as e:
         sys.stdout.flush()
         print(f"pantheon bench: {e}", file=sys.stderr)

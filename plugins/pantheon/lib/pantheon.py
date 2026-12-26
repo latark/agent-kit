@@ -8432,6 +8432,15 @@ def browser_mod():
 _MMV = None
 
 
+def bench_launch(exe, model, budget):
+    """Команда claude для прогона `pantheon bench` (lib/bench.py): правка файлов в копии, без Bash, веба, MCP, плагинов
+    и настроек пользователя. budget — предел расхода в $ или None."""
+    cmd = [exe, "-p", "--model", model, "--output-format", "json", "--restricted", "--safe-mode",
+           "--strict-mcp-config", "--setting-sources", "", "--tools", "Read,Edit,Write,Grep,Glob",
+           "--permission-mode", "acceptEdits", "--permission-prompts", "none", "--no-session-persistence"]
+    return cmd + (["--max-budget-usd", f"{budget:.4f}"] if budget is not None else [])
+
+
 def mmv_mod():
     """lib/mmv.py — замер минут владельца (metis-0169); самостоятельный модуль, STATE передаётся при вызове."""
     global _MMV
@@ -10604,7 +10613,7 @@ def main(argv):
     if cmd == "mmv":
         return mmv_mod().main(rest, STATE, now())
     if cmd == "bench":
-        return _plugin_map_mod("bench").main(rest, STATE, AGENT_KIT_DIR)
+        return _plugin_map_mod("bench").main(rest, STATE, AGENT_KIT_DIR, bench_launch)
     if cmd == "qmd":
         return qmd_mod().main(rest)
     if cmd == "plugins":
