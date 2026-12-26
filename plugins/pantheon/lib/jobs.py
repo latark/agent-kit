@@ -121,7 +121,8 @@ def run_job(name):
             P.save_job_state(name, st)
             if heavy:
                 P.write_json(P.path("heavy.json"), {"last_end": P.now()})
-            if rc not in (0, P.TEMPFAIL, P.ALERTED, P.BUDGET_CUT) and st["fails"] in (1, 5, 20):
+            if rc not in (0, P.TEMPFAIL, P.ALERTED, P.BUDGET_CUT) and st["fails"] in (1, 5, 20) \
+                    and not lone_timeout(name, rc, st["fails"]):
                 tail = (out or "").strip().splitlines()[-1:] or [""]
                 route = P.alert(f"задача {name} упала (код {rc}, подряд {st['fails']}): {tail[0][:200]} — журнал "
                                 f"{log.replace(P.HOME, '~')}", "pantheon-tick")
@@ -169,6 +170,16 @@ def run_direction_job(name, job):
 # 52–60 с и обрывался по timeout = 60 из schedule.toml (код 124, тревога). Читает он много (задачи, inbox, журналы), а не
 # зависает, поэтому срок поднят полом здесь: schedule.toml лежит у владельца, а пол действует при любом его значении.
 TIMEOUT_FLOOR = {"check": 180}
+# metis-1025: эти задачи идут каждые 1–10 мин и под нагрузкой Mac изредка не укладываются в срок (24–27.12 — около 40 строк
+# «подряд 1», следующий проход каждый раз удачен). Одиночный таймаут — только в журнале задачи и в pantheon jobs; пятый
+# подряд и любой другой код — тревога, как раньше.
+LOAD_JOBS = frozenset({"view", "commit", "domains", "check", "agents", "autoclose-fetch"})
+
+
+def lone_timeout(name, rc, fails):
+    return rc == 124 and fails == 1 and name in LOAD_JOBS
+
+
 TEMPFAIL_DEFAULT = "нет сети или GitHub недоступен"
 
 
