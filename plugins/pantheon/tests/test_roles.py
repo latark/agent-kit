@@ -1095,6 +1095,11 @@ def main():
               and "Есть `ci:` — см. выше; перед концом только команда строки `ci:`" in text
               and "`pantheon outside test --wait 590` — только если Actions не запустились" in text
               and "«тесты — в CI»" in text)
+        check(f"{f[:-5]}: вместо раздела writing — одна строка об отчёте",
+              "Отчёт: главное — первой строкой, числа; время — только из «Сейчас:» или `date`." in text
+              and "Как писать владельцу" not in text)
+        if f.startswith("dev-opus"):
+            check("dev-opus: Skill закрыт — навыки проекта читает файлами", "`.claude/skills/*/SKILL.md` проекта" in text)
         # Д4 argus #430: мутант — встроенный в тест (CI сам мутанты не гоняет), полный набор при ci: — Actions
         check(f"{f[:-5]}: при строке `ci:` мутант встроен в тест, а не «проверяет CI»; пункт 6 — GitHub Actions",
               "откат проверяет сам тест" in text and "мутант внутри теста (подмена исходника, check краснеет" in text
