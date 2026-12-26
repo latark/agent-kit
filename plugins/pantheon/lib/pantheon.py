@@ -129,6 +129,8 @@ hosts = "primary" идут только на главном Mac (primary_host).
   pantheon traces [--markers ФАЙЛ] | install-hook   личные следы до push (lib/traces.py, metis-0414): та же проверка, что CI
                                         check-traces; маркеры — файл вне репозитория; нет файла — отказ, код 2; install-hook ставит pre-push
   pantheon mmv [--days N]               минуты владельца на систему по дням (по меткам owner-log) → STATE/mmv.jsonl
+  pantheon bench list | check | run --model <id> [--task ID] [--runs N] [--max-usd X] | report [--json]   замер модели
+                                        на задачах из слитых PR agent-kit (lib/bench.py): тест, время, токены, $
   pantheon sync-answers                 ваш ответ на доске по карантину ~/.claude — применить сразу (sync.sh), без новой сессии
   pantheon check [файл…] [--quiet]      проверить шапки задач по схеме v1 (schema.md) и правила metis-0308: задача пачки без mode,
                                         закрытая по слиянию без release/actual, review больше суток без PR, нет приёмки; done
@@ -8430,6 +8432,15 @@ def browser_mod():
 _MMV = None
 
 
+def bench_launch(exe, model, budget):
+    """Команда claude для прогона `pantheon bench` (lib/bench.py): правка файлов в копии, без Bash, веба, MCP, плагинов
+    и настроек пользователя. budget — предел расхода в $ или None."""
+    cmd = [exe, "-p", "--model", model, "--output-format", "json", "--restricted", "--safe-mode",
+           "--strict-mcp-config", "--setting-sources", "", "--tools", "Read,Edit,Write,Grep,Glob",
+           "--permission-mode", "acceptEdits", "--permission-prompts", "none", "--no-session-persistence"]
+    return cmd + (["--max-budget-usd", f"{budget:.4f}"] if budget is not None else [])
+
+
 def mmv_mod():
     """lib/mmv.py — замер минут владельца (metis-0169); самостоятельный модуль, STATE передаётся при вызове."""
     global _MMV
@@ -10601,6 +10612,8 @@ def main(argv):
         return traces_mod().main(rest)
     if cmd == "mmv":
         return mmv_mod().main(rest, STATE, now())
+    if cmd == "bench":
+        return _plugin_map_mod("bench").main(rest, STATE, AGENT_KIT_DIR, bench_launch)
     if cmd == "qmd":
         return qmd_mod().main(rest)
     if cmd == "plugins":
