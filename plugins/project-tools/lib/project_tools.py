@@ -114,7 +114,10 @@ def read_text(path):
 
 
 def read_json(path):
-    text = read_text(path)
+    try:
+        text = read_text(path)
+    except (OSError, ValueError) as e:  # нет прав, папка вместо файла, не UTF-8
+        raise Broken(f"{short(path)}: не читается ({getattr(e, 'strerror', None) or type(e).__name__})")
     if text is None or not text.strip():
         return {}
     try:

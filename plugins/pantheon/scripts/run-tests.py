@@ -108,8 +108,8 @@ K>0; «FAIL 0» и «не прошло: 0» — чисто, metis-0556), или 
 (режим fail) — код 1 и его причина последней строкой после итога; сбой самого храповика (таймаут, трассировка) в warn не
 красит, код 0 и «предупреждение»; нет ruff закреплённой версии (код 2) — строка «skip lint_ratchet · пропущено» и код
 тестов; папка не в репозитории с храповиком (временные плагины тестов раннера) — без строки. При старте раннер убирает
-брошенные папки `py311-path-<pid>-*` в TMPDIR (sweep_py311_mirrors, metis-1309): тест, убитый SIGKILL по таймауту, их не
-убрал. Свои (uid, не ссылка), создатель мёртв или папка старше суток. Только stdlib.
+брошенные папки `py311-path-<pid>-*` в TMPDIR (sweep_py311_mirrors, metis-1309): их оставил тест,
+запущенный напрямую и убитый SIGKILL. Свои (uid, не ссылка), создатель мёртв или папка старше суток. Только stdlib.
 """
 import hashlib, importlib.util, json, os, posixpath, re, shutil, signal, socket, stat, subprocess, sys, tempfile, time  # noqa: E401
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))  # рядом quarantine_ttl.py: раннер идёт с -I
@@ -280,7 +280,7 @@ MIRROR_MAX_AGE = 24 * 3600  # с; дольше — папка брошена, д
 def _pid_alive(pid):
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
+    except (ProcessLookupError, OverflowError, ValueError):  # число из имени папки не влезает в pid — процесса нет
         return False
     except OSError:  # EPERM: процесс есть, только чужой — не трогаем
         return True
@@ -289,7 +289,8 @@ def _pid_alive(pid):
 
 def sweep_py311_mirrors(tmp=None, now=None, alive=_pid_alive):
     """Убирает брошенные папки зеркал PATH `py311-path-*` в TMPDIR → сколько убрано (metis-1309). Процесс теста,
-    убитый SIGKILL (таймаут раннера), atexit не отрабатывает, и папка остаётся. Только свои: папка (не ссылка),
+    убитый SIGKILL, atexit не отрабатывает, и папка остаётся — при прямом запуске файла: под раннером у файла свой
+    TMPDIR, его раннер удаляет сам и после таймаута. Только свои: папка (не ссылка),
     владелец — этот uid. Моложе MIRROR_MAX_AGE и процесс-создатель из имени жив (или pid в имени нет) — не трогается."""
     tmp = tmp or tempfile.gettempdir()
     now = time.time() if now is None else now

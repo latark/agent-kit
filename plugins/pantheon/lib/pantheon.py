@@ -9258,7 +9258,7 @@ def autoclose_actual(T, tid):
 def autoclose_repo_dirs():
     """{репозиторий: {направления}} из [merge_repos]: задачу закрывает только PR из репозитория её направления."""
     out = {}
-    for d, repos in metrics_ctx().repos.items():
+    for d, repos in (metrics_ctx().repos or {}).items():  # None — policy.toml не читается (metis-1264)
         for r in repos if isinstance(repos, list) else []:
             out.setdefault(r, set()).add(d)
     return out

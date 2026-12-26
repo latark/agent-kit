@@ -412,6 +412,20 @@ r = run(home, "apply", "--dir", ro)
 os.chmod(os.path.join(ro, ".claude"), 0o755)
 check("сбой записи посередине: код 2 и список уже записанного",
       r.returncode == 2 and "уже записано" in r.stderr and ".mcp.json" in r.stderr and "Ничего не записано" not in r.stderr)
+# metis-1360: нечитаемый ~/.claude.json — не трассировка: check идёт дальше, apply — код 2 с причиной
+nr = project(home, "noread", {"package.json": pkg(next="16.0.0")})
+cj_path = os.path.join(home, ".claude.json")
+with open(cj_path, "w") as fh:
+    fh.write("{}")
+os.chmod(cj_path, 0)
+r = run(home, "check", "--dir", nr, "--json")
+check("1360 check --json при нечитаемом ~/.claude.json: без трассировки, вывод — JSON",
+      "Traceback" not in r.stderr and r.stdout.strip().startswith("{"), (r.returncode, r.stdout[-200:], r.stderr[-300:]))
+r = run(home, "apply", "--dir", nr)
+check("1360 apply при нечитаемом ~/.claude.json: код 2 и причина",
+      r.returncode == 2 and "не читается" in r.stderr and "Traceback" not in r.stderr, (r.returncode, r.stderr[-300:]))
+os.chmod(cj_path, 0o600)
+os.remove(cj_path)
 old_py = "/usr/bin/python3"
 # ловушки окружения: PYTHONINSPECT и PYTHONHOME на время блока старого Python. env_for их убирает; вызов без env
 # унаследует их и не выполнит проверку (счёт 0 → FAIL)
