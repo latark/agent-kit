@@ -128,10 +128,8 @@ def check_plan10(texts, flat, callers):
          "Со второго круга (повторный круг, узкий повтор, круг 3+) новые Д и С PR не возвращают (Р1, план 1.0, "
          "12.11): «вернуть» по коду — только при Б. Новые Д — в список «Долг», С — строкой в отчёт; вердикт по ним "
          "не меняется."),
-        ("тесты — затронутые (--affected), на повторе база — прошлый head",
-         "прогони через `heavy` затронутые тесты проекта, а не все (план 1.0, 12.11)"),
-        ("на повторе база --affected — прошлый head", "На повторном круге и узком повторе в agent-kit база — прошлый "
-         "head: `--affected --base <прошлый head>`."))
+        ("тесты — затронутые, локально — только в репозитории без ci:",
+         "репозиторий без `ci:` — прогони через `heavy` затронутые тесты проекта, а не все:"))
     for label, rule in argus_rules:
         check(f"argus.md: {label}", rule in flat.get("argus.md", ""))
     # metis-0784: старого «в ядре повторный круг всегда полный» и дельты через merge-tree B, T в повторном круге нет
@@ -214,15 +212,14 @@ def check_plan10(texts, flat, callers):
             ("в ядре дельта — только у того же вызова, замена — полный",
              "В ядре дельта-круг — только у того же вызова, что вернул: позвали новым argus вместо вернувшего — круг "
              "в ядре полный."),
-            ("тесты — строка dev: .pantheon-verify, в agent-kit run-tests.py --affected от origin/main",
-             "строка `dev:` файла `.pantheon-verify` (в agent-kit — `run-tests.py --affected`, база `origin/main`), "
-             "без неё — первая строка или `heavy pnpm test`."),
+            ("тесты — строка dev: .pantheon-verify, без неё — первая строка",
+             "строка `dev:` файла `.pantheon-verify`, без неё — первая строка или `heavy pnpm test`."),
             ("accept с кодом 1 — «head не готов», лиду — подать тесты на head",
              "Тогда в отчёте — «head не готов: <причина из вывода>», лиду — подать тесты на head; «принять» без "
              "записи не считается."),
             ("outside test --affected — только при run-tests.py в .pantheon-verify",
-             "Нужен порт или сокет — `pantheon outside test --wait 590`; `--affected` к нему добавляй, только если "
-             "проверка в `.pantheon-verify` — `run-tests.py`: с другой командой заявка с `--affected` откажет.")):
+             "Нужен порт или сокет — `pantheon outside test --wait 590`; `--affected` к нему — только если "
+             "проверка в `.pantheon-verify` — `run-tests.py`, иначе заявка откажет;")):
         check(f"argus.md: {label}", rule in a)
     check("argus.md: нет `pantheon outside test --affected` без условия", "outside test --affected --wait" not in a)
     lead = ("Команда не ответила (сбой gh, команды ещё нет) — круг полный. В ядре дельта-круг ведёт только тот же "
@@ -1094,17 +1091,19 @@ def main():
               "Есть строка `dev:`" in text and "Строки `dev:` нет" in text)
         # metis-1115: строка ci: — тесты agent-kit в CI, локально только её команда, outside test — запасной путь
         check(f"{f[:-5]}: строка `ci:` — тесты в CI, локально только ruff, outside test — когда Actions не запустились",
-              "Есть строка `ci:` в `.pantheon-verify` (agent-kit) — тесты идут в CI" in text
+              "Есть строка `ci:` (agent-kit) — тесты идут только в GitHub Actions" in text
+              and "Есть `ci:` — см. выше; перед концом только команда строки `ci:`" in text
               and "`pantheon outside test --wait 590` — только если Actions не запустились" in text
               and "«тесты — в CI»" in text)
         # Д4 argus #430: мутант — встроенный в тест (CI сам мутанты не гоняет), полный набор при ci: — Actions
         check(f"{f[:-5]}: при строке `ci:` мутант встроен в тест, а не «проверяет CI»; пункт 6 — GitHub Actions",
-              "Откат проверяет сам тест: он подменяет исходник и ждёт, что check упадёт — мутант убит" in text
+              "откат проверяет сам тест" in text and "мутант внутри теста (подмена исходника, check краснеет" in text
               and "проверяет CI на PR" not in text
               and "«не проверял: полный набор — его делает GitHub Actions»" in text)
     argus_md = " ".join(read(os.path.join(out_real, "argus.md")).split())
     check("argus: при строке `ci:` мутант встроен в тест, полный набор — GitHub Actions (Д4 argus #430)",
-          "мутант — встроенный в тест (подмена исходника, check краснеет" in argus_md
+          "встроенный в тест мутант (подмена исходника, check краснеет) идёт в CI сам" in argus_md
+          and "`outside test` — только если Actions не запустились" in argus_md
           and "его делает плановый проход или лид, а при строке `ci:` — GitHub Actions" in argus_md)
     for f in ("domain-coordinator.md", "hephaestus-demo.md", "apollo-demo.md"):
         check(f"{f}: запись тестов при строке ci: — review test с ruff, outside test — только без Actions (metis-1115)",

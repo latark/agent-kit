@@ -343,6 +343,11 @@ for role, entry in real["role"].items():
 check("прежние запреты ролей остались (dev-sonnet: Agent, SendMessage; hestia: Edit, Write)",
       {"Agent", "SendMessage"} <= set(head(built["dev-sonnet"], "disallowedTools"))
       and {"Edit", "Write"} <= set(head(built["hestia"], "disallowedTools")))
+no_art = [n for n, t in built.items() if "mcp__claude-artifacts" not in (head(t, "disallowedTools") or [])]
+check("claude-artifacts закрыт у каждой собранной роли", built and not no_art, no_art)
+check("Skill закрыт у dev-opus и talos, открыт у dev-sonnet и argus (их зовут с навыком)",
+      all("Skill" in head(built[n], "disallowedTools") for n in ("dev-opus", "talos"))
+      and not any("Skill" in head(built[n], "disallowedTools") for n in ("dev-sonnet", "argus")))
 check("momus: Docs не закрыт целиком (нужен роли), qmd закрыт; hestia: qmd и context7 закрыты",
       "mcp__claude_ai_Claude_Docs" not in head(built["momus"], "disallowedTools")
       and "mcp__qmd" in head(built["momus"], "disallowedTools")
