@@ -17,6 +17,13 @@
 неделю не входит (metis-1075); старый pct ниже pre от настоящего не отличить — он держит неделю, как раньше. Новая
 отметка — max заново;
 отметка другого окна не действует. Из окна роли — отказ (код 2).
+Досрочный сброс плановый проход признаёт и сам (план 23.12, В2 п. 7): пробный запрос (ниже) вернул недельный расход
+ниже известного на RESET_DROP_PP и больше при том же resets_at — та же отметка (mark_write) с полями auto, max (расход
+по пробе) и refuted, и одна строка владельцу. Признаёт только проба: строки статуса простаивающих окон отстают. После
+такой отметки замер строки статуса выше max больше чем на MARK_JUMP_PP не подтверждён: в неделю он не входит, пока
+его не подтвердит проба, а опровергнутый ею pct (refuted) больше не проверяется.
+Контрольная проба (probe_control): неделя уже держит (жёлтая или красная зона, потолок владельца) или держал бы
+неподтверждённый замер — не чаще PROBE_GAP; в жёлтой зоне без признака сброса — раз в PROBE_CALM.
 Снимок старше snapshot_ok_min или его нет — лимит неизвестен, новое не запускается; старше snapshot_max_min — ещё и
 строка в тревогах (её Зевс несёт в сводку). Пробный запрос (metis-0459): снимок старше snapshot_max_min (или его нет), а
 ночь одобрена («да», не пропущена, не закрыта) и идёт с start минус 30 мин до end — проход раз в 30 мин зовёт
@@ -68,7 +75,8 @@ answer_at, answers_seen, pack_jobs, spent, last_used, resets_at, closed, last_ni
 Метрики (STATE/metrics): новые строки week-usage дописываются в week-usage.log (только дописывание, без повторов —
 по последнему скопированному now); смена resets_at — строка в weeks.jsonl: итог прошлой недели и её ночи.
 
-Пороги — schedule.toml, без раздела или ключа — значения по умолчанию:
+Пороги — schedule.toml, без раздела или ключа — значения по умолчанию. Кривое значение (не число, nan, inf, время не
+«ЧЧ:ММ») — тоже по умолчанию, причина — в `pantheon night status` и одной тревогой в watch:
 
   [limits]
   warn_pp = 2              # запас над линией выше — жёлтая зона (запуск идёт, строка журнала раз в день)
@@ -209,8 +217,26 @@ ZONES = {"green": "зелёная", "yellow": "жёлтая", "red": "красн
 
 # --- настройки ---------------------------------------------------------------------------------------------------
 
+def _finite(v):
+    """Конечное число (не bool): nan и inf из TOML сравнения порогов молча выключают."""
+    try:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    except OverflowError:  # целое TOML больше float
+        return False
+
+
 def config():
     """(limits, night, ask) из schedule.toml поверх значений по умолчанию; кривое значение — по умолчанию."""
+    return _settings()[0]
+
+
+def config_notes():
+    """Кривые значения порогов: что не разобрано и какое значение действует вместо него."""
+    return _settings()[1]
+
+
+def _settings():
+    """((limits, night, ask), пометки о кривых значениях)."""
     try:
         sched = P.load_schedule()
     except Exception:  # noqa: BLE001 — нет или битый schedule.toml: пороги по умолчанию, лимит всё равно считается
@@ -219,16 +245,24 @@ def config():
     nl = lim.get("night") if isinstance(lim.get("night"), dict) else {}
     ask = sched.get("night") if isinstance(sched.get("night"), dict) else {}
 
-    def merge(base, got):
+    notes = []
+
+    def merge(base, got, sect):
         out = dict(base)
         for k, v in base.items():
             g = got.get(k)
-            if isinstance(v, float) and isinstance(g, (int, float)) and not isinstance(g, bool):
+            if g is None:
+                continue
+            if isinstance(v, float) and _finite(g):
                 out[k] = float(g)
             elif isinstance(v, str) and isinstance(g, str) and HM.fullmatch(g):
                 out[k] = g
+            else:
+                want = "не конечное число" if isinstance(v, float) else "не время «ЧЧ:ММ»"
+                notes.append(f"запись [{sect}] не разобрана: {k} = {str(g)[:20]} — {want}, действует "
+                             + (f"{v:g}" if isinstance(v, float) else v))
         return out
-    return merge(LIMITS, lim), merge(NIGHT, nl), merge(ASK, ask)
+    return (merge(LIMITS, lim, "limits"), merge(NIGHT, nl, "limits.night"), merge(ASK, ask, "night")), notes
 
 
 def _cap_moment(v):
@@ -261,7 +295,7 @@ def cap_read(t, m=None):
     if not isinstance(c, dict):
         return None, "запись [limits.owner_cap] не разобрана: не таблица"
     pct = c.get("pct")
-    if isinstance(pct, bool) or not isinstance(pct, (int, float)) or not math.isfinite(pct) or not 0 < pct <= 100:
+    if not _finite(pct) or not 0 < pct <= 100:
         return None, "запись [limits.owner_cap] не разобрана: pct — не число от 0 до 100"
     cap = {"pct": float(pct), "decision": " ".join(str(c.get("decision") or "").split())[:80], "scope": "каждую неделю"}
     try:
@@ -310,7 +344,7 @@ def allow_read(t):
     if not isinstance(c, dict):
         return None, "запись [limits.allow] не разобрана: не таблица"
     pct = c.get("pct")
-    if isinstance(pct, bool) or not isinstance(pct, (int, float)) or not math.isfinite(pct) or not 0 < pct <= 100:
+    if not _finite(pct) or not 0 < pct <= 100:
         return None, "запись [limits.allow] не разобрана: pct — не число от 0 до 100"
     if c.get("until") is None:
         return None, "запись [limits.allow] не разобрана: нет until"
@@ -492,7 +526,7 @@ def _nums(line):
         vals = [float(x) for x in parts[:3]]
     except ValueError:
         return None
-    return vals if len(vals) == 3 else None
+    return vals if len(vals) == 3 and all(map(math.isfinite, vals)) else None
 
 
 def statusline_dir():
@@ -515,9 +549,10 @@ def reset_mark_path():
 
 def _num_or_none(d, key):
     try:
-        return float(d[key])
+        x = float(d[key])
     except (KeyError, TypeError, ValueError):
         return None
+    return x if math.isfinite(x) else None
 
 
 def reset_mark():
@@ -553,6 +588,42 @@ def mark_max_save(mark, pct):
         P.write_json(reset_mark_path(), d)
 
 
+def mark_write(t, rows, last, **extra):
+    """Записать отметку досрочного сброса окна last (момент t) — ручную (limit reset-mark) или по пробе (probe_accept):
+    pre — максимум окна по всем замерам до отметки (metis-1075), его старый pct snapshot не берёт. OSError — наверх."""
+    pre = max(r[0] for r in rows if abs(r[1] - last[1]) <= 3600)
+    P.write_json(reset_mark_path(), {"at": t, "resets_at": last[1], "pre": pre, "stamp": P.stamp(t),
+                                     "week_end": P.stamp(last[1]), **extra})
+
+
+# После отметки по пробе расход известен точно, и замер строки статуса выше известного больше чем на столько п. п. —
+# скорее старый pct простаивающего окна: проход мерит раз в 5 мин, за это время неделя растёт на единицы п. п.
+MARK_JUMP_PP = 5.0
+
+
+def mark_refuted():
+    """Опровергнутые пробой pct (refuted) отметки, поставленной по пробе (auto); отметка ручная или её нет — None."""
+    d = P.read_json(reset_mark_path(), {})
+    if not isinstance(d, dict) or d.get("auto") is not True:
+        return None
+    got = d.get("refuted")
+    return [float(x) for x in got if _finite(x)] if isinstance(got, list) else []
+
+
+def mark_split(pcts, top, refuted):
+    """Замеры после отметки по пробе → (принятые, наибольший неподтверждённый или None). Принят замер не выше top
+    больше чем на MARK_JUMP_PP; выше — старый pct или большой расход мимо замеров, решает проба (probe_control).
+    Опровергнутый ею (допуск 0,5) неподтверждённым не считается: второй пробы не нужно."""
+    ok, left = [], []
+    for p in sorted(pcts):
+        if p <= top + MARK_JUMP_PP:
+            ok.append(p)
+            top = max(top, p)
+        elif not any(abs(p - x) <= 0.5 for x in refuted):
+            left.append(p)
+    return ok, max(left, default=None)
+
+
 def week_rows():
     """Замеры недели [(pct, resets, now)] по week-usage и seven-day и самый свежий из них (или None)."""
     sd = _nums(_text(os.path.join(statusline_dir(), "seven-day")).strip())
@@ -565,7 +636,8 @@ def week_rows():
 
 
 def snapshot():
-    """{"five": (pct, resets, at)|None, "week": (pct, resets, at)|None, "at": время замера|None}.
+    """{"five": (pct, resets, at)|None, "week": (pct, resets, at)|None, "at": время замера|None, "jump": наибольший
+    неподтверждённый замер после отметки по пробе|None (mark_split; в week не входит)}.
     Неделя не убывает в пределах окна сброса: pct — максимум по seven-day и строкам week-usage с тем же resets_at
     (допуск 1 ч), resets и at — от самого свежего замера (простаивающее окно пишет старый pct позже других).
     Досрочный сброс с тем же resets_at (metis-1067) отмечает владелец (`pantheon limit reset-mark`): при отметке
@@ -576,7 +648,7 @@ def snapshot():
     max заново; отметка другого окна не действует. По падению pct сброс не угадывается (ревью argus #417)."""
     five = _nums(_text(P.LIMIT_SNAPSHOT).strip())
     rows, last = week_rows()
-    week = mark_at = None
+    week = mark_at = jump = None
     if rows:
         pcts = [r[0] for r in rows if abs(r[1] - last[1]) <= 3600]
         mark = reset_mark()
@@ -584,22 +656,27 @@ def snapshot():
             mark_at = mark[0]  # время отметки этого окна — сброс для ночи (week_reset, metis-1498)
             seen = [r[0] for r in rows if abs(r[1] - last[1]) <= 3600 and r[2] >= mark[0]
                     and not stale_after_mark(r[0], mark[3])]
+            refuted = mark_refuted()
+            if refuted is not None and mark[2] is not None:
+                seen, jump = mark_split(seen, mark[2], refuted)
             if seen and (mark[2] is None or max(seen) > mark[2]):
                 mark_max_save(mark, max(seen))
             pcts = seen + ([mark[2]] if mark[2] is not None else [])
         if pcts:
             week = (max(pcts), last[1], last[2])
     ats = [x[2] for x in (five, week) if x]
-    return {"five": tuple(five) if five else None, "week": week, "at": max(ats) if ats else None, "mark_at": mark_at}
+    return {"five": tuple(five) if five else None, "week": week, "at": max(ats) if ats else None, "mark_at": mark_at,
+            "jump": jump}
 
 
 def measure(t, cfg=None, target=None):
     """Состояние недели на момент t: known (можно ли решать по снимку), why (почему нет), stale (строка в тревоги),
-    age_min, used, resets, line, over, zone, red_pct (порог красной зоны); mark_at — время отметки досрочного сброса этого окна или None."""
+    age_min, used, resets, line, over, zone, red_pct (порог красной зоны); mark_at — время отметки досрочного сброса этого окна или None;
+    jump — неподтверждённый замер выше used (snapshot) или None."""
     lim = (cfg or config())[0]
     s = snapshot()
     m = {"known": False, "stale": False, "age_min": None, "used": None, "resets": None, "line": None, "over": None,
-         "zone": None, "red_pct": None, "why": "", "mark_at": s.get("mark_at")}
+         "zone": None, "red_pct": None, "why": "", "mark_at": s.get("mark_at"), "jump": s.get("jump")}
     if s["at"] is None:
         m.update(stale=True, why="лимит неизвестен (снимка нет)")
         return m
@@ -866,8 +943,9 @@ def gate(kind, t, agents=None, registry=None, heavy=None, target=None, owner=Fal
     cfg = config()
     m = measure(t, cfg, target)
     d = night_of(t, cfg)
-    # недельный потолок владельца (metis-0403) — первым и для всех трёх видов, днём и ночью: только сужает, поэтому
-    # ниже зоны и ночь проверяются как без него. Старый снимок годится: расход недели не убывает
+    # недельный потолок владельца (metis-0403) — первым и для всех трёх видов, днём и ночью. До него дальше идут все
+    # прежние проверки: ночь — как без потолка, зоны — с порогом красной не выше pct − RED_CAP_GAP (red_pct). Старый
+    # снимок годится: расход недели убывает только при досрочном сбросе, а его признаёт отметка (snapshot)
     cap = owner_cap(t, m, target)
     if cap_hit(m, cap, t):
         cap_notice(t, m, cap)
@@ -923,20 +1001,42 @@ def red_why(m):
 
 # Заметка окна «красная зона … очередь не беру» (28.11 — 435 карточек): одна строка журнала в день на направление
 # вместо строки в каждой карточке (план трения 13.12, п. 1 / решение владельца 14.12). Заметка — красная зона недели
-# или лимита (не памяти) и «очередь», «не беру» или «без слова владельца»
-PARK_NOTE = re.compile(r"(?=.*?(недел|лимит))красн\w*\s+зон\w*.*?(очеред|не\s+бер|без\s+слова\s+владельца)", re.I | re.S)
+# или лимита (не памяти) и «очередь стоит», «не беру» или «без слова владельца»
+PARK_NOTE = re.compile(r"(?=.*?(недел|лимит))красн\w*\s+зон\w*.*?(очеред\w*\s+(\w+\s+)?(сто[ия]т|жд[её]т|не\s)|"
+                       r"не\s+бер|без\s+слова\s+владельца)", re.I | re.S)
+# Вторая форма той же заметки: «ждёт решения (сброса, слова) … (красная зона недели …)» и «красная зона недели (69 %) …;
+# ждёт сброса …». Только вся заметка целиком: дело после «;» или новой фразы — уже не стоянка, её место в карточке
+_PARK_DATE = r"\s*(\d\d\.\d\d(\s+\d\d:\d[\dxх])?:?\s+)?"
+_PARK_WAIT = r"жд[её]т\s+(того\s+же\s+)?(решени|сброс|слов|ответ)"
+PARK_WAIT = re.compile(
+    r"(?=.*(недел|лимит))" + _PARK_DATE + r"(" + _PARK_WAIT + r"[^;()]{0,90}\([^()]*красн\w*\s+зон\w*[^()]*\)"
+    r"(\s*[—–-]\s*[\w-]+)?|красн\w*\s+зон\w*\s+(недел|лимит)\w*(\s+недел\w*)?(\s*\([^()]*\))?"
+    r"(,\s*потолок\s+\d+\s*%)?(\s*[—–-]\s*только\s+под\s+[\w-]+(\s*\([^()]*\))?)?\s*[;,—–-]\s*" + _PARK_WAIT
+    + r"[^;()]{0,90}(\([^()]*\))?)[\s.]*", re.I | re.S)
+# Стоянка кончилась — событие, а не повтор: «красная зона снята — очередь беру снова» идёт в карточку
+PARK_OVER = re.compile(r"красн\w*\s+зон\w*[^.;]{0,40}?(?<!не\s)\b(снят|снял|кончил|закончил|прошла\b|ушла\b|больше\s+нет)|"
+                       r"(вышл\w*|выш[её]л)\s+из\s+красн|(?<!не\s)\bбер(у|[её]м|[её]т)\s+(снова|опять)|"
+                       r"(снова|опять)\s+бер(у|[её]м|[её]т)|очеред\w*\s+(снова|опять)\s+(ид[её]т|пошл)", re.I)
 
 
-def park_note(tid, note, t=None):
+def is_park(note):
+    """Заметка — только о стоянке очереди в красной зоне недели или лимита."""
+    return bool(PARK_NOTE.search(note) or PARK_WAIT.fullmatch(note)) and not PARK_OVER.search(note)
+
+
+def park_note(tid, note, t=None, write=True):
     """`pantheon task set <id> --note` с заметкой о стоянке очереди в красной зоне (PARK_NOTE): в карточку она не идёт,
     вместо неё — строка «очередь <направление> стоит: …» в alerts.md (вид журнала, notify.JOURNAL_KINDS), одна в день
-    на направление. → True — заметка забрана; False — не такая заметка или задачи нет (пусть task_set скажет)."""
-    if not note or not PARK_NOTE.search(note):
+    на направление. → True — заметка забрана; False — не такая заметка или задачи нет (пусть task_set скажет).
+    write=False — только ответ, без строки: журнал пишется после удачной правки остальных полей (taskcli)."""
+    if not note or not is_park(note):
         return False
     T = P.tasks_mod()
     got = T.load_tasks(P.PANTHEON, T.WORK_TYPES).get(tid)
     if not got:
         return False
+    if not write:
+        return True
     d = str(got[1].get("direction") or "inbox")
     t = P.now() if t is None else t
     P.alert_once(f"limit-park-{d}", datetime.fromtimestamp(t).strftime("%Y-%m-%d"),
@@ -959,6 +1059,7 @@ def morning(t, d, cfg):
 # --- проход дежурного ----------------------------------------------------------------------------------------------
 
 PROBE_GAP = 1800  # пробный запрос не чаще раза в 30 мин
+PROBE_CALM = 4 * PROBE_GAP  # контрольная проба в жёлтой зоне без признака сброса: запуски там идут, спешить некуда
 PROBE_TIMEOUT = 120
 
 
@@ -969,7 +1070,8 @@ def probe_run():
     import shutil
     import subprocess
     exe = shutil.which("claude", path=P.claude_env().get("PATH"))
-    if os.environ.get("PANTHEON_DRYRUN") == "1" or not exe:
+    # тест или проба (PANTHEON_TEST, ненастоящая папка состояния) лимит владельца не тратит
+    if os.environ.get("PANTHEON_DRYRUN") == "1" or P.notify_offscreen() or not exe:
         return 127, ""
     try:
         r = subprocess.run([exe, "-p", "ok", "--model", "haiku", "--no-session-persistence", "--output-format",
@@ -1001,8 +1103,7 @@ def probe_parse(out):
         if not isinstance(w, dict):
             continue
         u, r = w.get("utilization"), w.get("resetsAt")
-        if (isinstance(u, (int, float)) and not isinstance(u, bool) and 0 <= u <= 1
-                and isinstance(r, (int, float)) and not isinstance(r, bool) and r > 0):
+        if _finite(u) and 0 <= u <= 1 and _finite(r) and r > 0:
             got[name] = (int(round(u * 10000)) / 100, int(r))  # как pct2 строки статуса: сотые доли процента
     return got
 
@@ -1034,21 +1135,98 @@ def probe_due(d, m, t, cfg):
     return at(d, cfg[1]["start"], cfg) - 1800 <= t < at(d, cfg[1]["end"], cfg)
 
 
-def probe(d, m, t, cfg):
-    """Пробный запрос при старом снимке (не чаще PROBE_GAP). → новое измерение недели."""
-    if not probe_due(d, m, t, cfg):
-        return m
+def probe_accept(got, rc, t):
+    """Недельный расход пробы против известного (snapshot, до probe_save), то же окно недели (допуск 1 ч, как у
+    mark_unseen). Ниже на RESET_DROP_PP и больше — досрочный сброс: отметка, как у `pantheon limit reset-mark`, и одна
+    строка владельцу; ночь учтёт её как ручную (mark_new, один перенос базы), а следующая проба сравнивает уже с новым
+    расходом — второй отметки на тот же сброс нет. Иначе, если действует отметка по пробе, — её max и refuted
+    (mark_split). Проба с ошибкой, без недели, со сбросом другой недели или в прошлом ничего не меняет. → True —
+    отметка поставлена."""
+    w, s = got.get("seven_day"), snapshot()
+    known = s["week"]
+    if rc != 0 or not w or not known or min(w[1], known[1]) <= t or abs(w[1] - known[1]) > 3600:
+        return False
+    if known[0] - w[0] < RESET_DROP_PP - 1e-9:
+        if mark_refuted() is not None and s["mark_at"] is not None:
+            mark_confirm(w[0], s["jump"])
+        return False
+    rows, last = week_rows()
+    mark_write(t, rows, last, auto=True, max=w[0], refuted=[])
+    text = (f"неделю лимита сбросили досрочно: проба показала {num(w[0])} % вместо {num(known[0])} % (срок прежний — "
+            f"{when(known[1])}). Отметка сброса поставлена сама, старые замеры не учитываются")
+    P.alert_once("limit-reset-auto", f"{round(known[1] / 3600)}-{t:.0f}", text, "night", note=text)
+    return True
+
+
+def mark_confirm(pct, jump):
+    """Проба после отметки по пробе: расход pct — в max отметки (не опускать); неподтверждённый замер jump выше него
+    больше чем на MARK_JUMP_PP — в refuted (последние 20)."""
+    d = P.read_json(reset_mark_path(), {})
+    new = {**d, "max": max(pct, _num_or_none(d, "max") or 0.0)}
+    if jump is not None and jump > new["max"] + MARK_JUMP_PP:
+        new["refuted"] = ((mark_refuted() or []) + [jump])[-20:]
+    if new != d:
+        P.write_json(reset_mark_path(), new)
+
+
+def probe_go(t, gap):
+    """Один пробный запрос, если с прошлого (любого — вечернего или контрольного) прошло не меньше gap: признание
+    сброса, затем снимок. → код выхода пробы; None — рано."""
     path = os.path.join(P.STATE, "night", "probe.json")
     last = 0.0
     with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
         last = float(json.load(open(path, encoding="utf-8")).get("at") or 0)
-    if 0 <= t - last < PROBE_GAP:
-        return m
+    if 0 <= t - last < gap:
+        return None
     os.makedirs(os.path.dirname(path), exist_ok=True)
     P.write_json(path, {"at": t})  # до запуска: упавший или зависший зонд не повторяется чаще PROBE_GAP
     rc, out = probe_run()
+    got = probe_parse(out)
+    try:
+        probe_accept(got, rc, t)
+    except OSError as e:  # отметка не записана: неделя прежняя, повтор — следующей пробой
+        P.alert_daily("limit-reset-auto-fail", f"отметку досрочного сброса недели не записать: {str(e)[:120]}", "night")
     with contextlib.suppress(OSError):
-        probe_save(probe_parse(out), t)
+        probe_save(got, t)
+    return rc
+
+
+def control_gap(m, t):
+    """Пауза контрольной пробы или None — не нужна. Снимок бывает свежим, но завышенным: после досрочного сброса его
+    обновляют простаивающие окна старым pct, и probe_due такой не проверяет. Нужна, только если число держит:
+    потолок владельца, красная зона или неподтверждённый замер (snapshot), который держал бы, — PROBE_GAP; жёлтая
+    зона — PROBE_CALM, а с признаком сброса (последний замер строки статуса ниже недели на RESET_DROP_PP) — PROBE_GAP.
+    Неделя ниже RESET_DROP_PP на столько упасть не может — без неподтверждённого замера проба ничего не даст."""
+    if m["used"] is None or not m["resets"] or m["resets"] <= t:
+        return None
+    cap = owner_cap(t, m)
+    j = m["jump"]
+    if j is not None and m["known"] and (j - m["line"] > config()[0]["warn_pp"] or j >= m["red_pct"]
+                                         or cap_hit({**m, "used": j}, cap, t)):
+        return PROBE_GAP
+    if m["used"] < RESET_DROP_PP:
+        return None
+    if m["zone"] == "red" or cap_hit(m, cap, t):
+        return PROBE_GAP
+    if m["zone"] == "yellow":
+        last = week_rows()[1]
+        return PROBE_GAP if last and m["used"] - last[0] >= RESET_DROP_PP else PROBE_CALM
+    return None
+
+
+def probe_control(m, t, cfg):
+    """Контрольная проба завышенного, но свежего снимка (control_gap). → измерение недели, новое — если проба была."""
+    gap = control_gap(m, t)
+    return m if gap is None or probe_go(t, gap) is None else measure(t, cfg)
+
+
+def probe(d, m, t, cfg):
+    """Пробный запрос при старом снимке (не чаще PROBE_GAP). → новое измерение недели."""
+    if not probe_due(d, m, t, cfg):
+        return m
+    rc = probe_go(t, PROBE_GAP)
+    if rc is None:
+        return m
     m2 = measure(t, cfg)
     if m2["stale"]:
         P.alert_once("night-probe", d.isoformat(), f"зонд не освежил снимок недельного лимита (код {rc}, снимок "
@@ -1071,6 +1249,7 @@ def watch(agents=None, registry=None, doms=None, t=None):
     d0 = evening(t, cfg)
     if d0 is not None:
         m = probe(d0, m, t, cfg)
+    m = probe_control(m, t, cfg)
     if m["stale"]:
         P.alert_once("limit-snapshot", day, "снимок недельного лимита "
                      + (f"не обновлялся {m['age_min']:.0f} мин" if m["age_min"] is not None else "не найден")
@@ -1083,6 +1262,10 @@ def watch(agents=None, registry=None, doms=None, t=None):
         text = (f"Недельный лимит: {num(m['used'])} % при пороге красной {num(m['red_pct'])} % (линия "
                 f"{num(m['line'])} %) — зона красная: новых фоновых запусков нет, идущие работают")
         P.alert_once("limit-zone-red", day, text, "night", note=text)
+    if note := "; ".join(config_notes()):  # кривой порог не должен молча замениться умолчанием
+        P.alert_once("limits-note", note, f"порог лимита не действует: {note}", "night", note=note)
+    else:
+        P.clear_once("limits-note")
     cap, note = cap_read(t, m)
     if note.startswith(("запись [limits.owner_cap] не разобрана", "истёк")):  # решение владельца не должно пропасть молча
         P.alert_once("owner-cap-note", note, f"потолок владельца не действует: {note}", "night", note=note)
@@ -1605,7 +1788,7 @@ def status_lines(t=None):
     d = evening(t, cfg)
     night = night_line(load(d), d, t, cfg) if d else NIGHT_CLOSED
     return ([week_line(m), "Ночь: " + night, snap_line(m, cfg), cap_line(t, m)] + allow_lines(t, m)
-            + [f"Разовый запуск {x}" for x in oneshot_lines(t)])
+            + [f"Порог не действует: {x}" for x in config_notes()] + [f"Разовый запуск {x}" for x in oneshot_lines(t)])
 
 
 def cap_line(t, m):
@@ -1769,11 +1952,8 @@ def limit_main(rest):
         print("pantheon limit reset-mark: окно недели неизвестно или уже сброшено — отметка не записана; нужен свежий "
               "снимок строки статуса", file=P.sys.stderr)
         return 1
-    # pre — максимум окна по всем замерам до отметки (metis-1075): его старый pct простаивающего окна snapshot не берёт
-    pre = max(r[0] for r in rows if abs(r[1] - last[1]) <= 3600)
     try:
-        P.write_json(reset_mark_path(), {"at": t, "resets_at": last[1], "pre": pre, "stamp": P.stamp(t),
-                                         "week_end": P.stamp(last[1])})
+        mark_write(t, rows, last)
     except OSError as e:
         print(f"pantheon limit reset-mark: отметка не записана ({e})", file=P.sys.stderr)
         return 1
