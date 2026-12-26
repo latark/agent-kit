@@ -129,6 +129,8 @@ hosts = "primary" идут только на главном Mac (primary_host).
   pantheon traces [--markers ФАЙЛ] | install-hook   личные следы до push (lib/traces.py, metis-0414): та же проверка, что CI
                                         check-traces; маркеры — файл вне репозитория; нет файла — отказ, код 2; install-hook ставит pre-push
   pantheon mmv [--days N]               минуты владельца на систему по дням (по меткам owner-log) → STATE/mmv.jsonl
+  pantheon bench list | check | run --model <id> [--task ID] [--runs N] [--max-usd X] | report [--json]   замер модели
+                                        на задачах из слитых PR agent-kit (lib/bench.py): тест, время, токены, $
   pantheon sync-answers                 ваш ответ на доске по карантину ~/.claude — применить сразу (sync.sh), без новой сессии
   pantheon check [файл…] [--quiet]      проверить шапки задач по схеме v1 (schema.md) и правила metis-0308: задача пачки без mode,
                                         закрытая по слиянию без release/actual, review больше суток без PR, нет приёмки; done
@@ -10590,6 +10592,8 @@ def main(argv):
         return traces_mod().main(rest)
     if cmd == "mmv":
         return mmv_mod().main(rest, STATE, now())
+    if cmd == "bench":
+        return _plugin_map_mod("bench").main(rest, STATE, AGENT_KIT_DIR)
     if cmd == "qmd":
         return qmd_mod().main(rest)
     if cmd == "plugins":
