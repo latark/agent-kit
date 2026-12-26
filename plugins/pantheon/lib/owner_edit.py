@@ -782,9 +782,25 @@ def question(req, plain=False):
             + why)
 
 
+def agent_facts(req, cur):
+    """agents.toml: новый текст проход собирает сам из текста агента в заявке на нынешнем файле — не из req["new"], поэтому
+    вторая заявка подряд не теряется от первой. Вопрос показывает агента, а не дифф, и от этого не меняется."""
+    try:
+        old = cur.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Refuse(f"~/{AGENTS_REL}: не UTF-8") from None
+    new = agent_mod().new_text(old, req["agent"], req["task"])
+    check_text(AGENTS_REL, new)
+    before, after, diff = sha(cur), sha(new), make_diff(AGENTS_REL, old, new)
+    req.update(new=new, before=before, after=after, diff=diff, diff_sha=diff_sha(AGENTS_REL, before, after, diff))
+
+
 def facts(req):
     """Сверка заявки с файлом сейчас: sha до тот же, дифф и sha диффа сходятся. → байты файла; иначе Refuse."""
     cur = read_target(req["file"])
+    if req["file"] == AGENTS_REL:
+        agent_facts(req, cur)
+        return cur
     if sha(cur) != req["before"]:
         raise Refuse(f"~/{req['file']} изменился после заявки (sha {sha(cur)[:12]}, в заявке {req['before'][:12]}) — "
                      "новая заявка от нового текста")
@@ -794,10 +810,7 @@ def facts(req):
     diff = make_diff(req["file"], old, req["new"])
     if after != req["after"] or diff != req["diff"] or diff_sha(req["file"], req["before"], after, diff) != req["diff_sha"]:
         raise Refuse("заявка не сходится с файлом и новым текстом (дифф или sha диффа) — не применяю")
-    if req["file"] == AGENTS_REL:   # новый текст — ровно тот, что даёт текст агента из заявки
-        if agent_mod().new_text(old, req.get("agent"), req["task"]) != req["new"]:
-            raise Refuse("запись одобрения не сходится с текстом агента в заявке — не применяю")
-    elif req["file"].endswith(".toml"):
+    if req["file"].endswith(".toml"):
         toml_keys(req["file"], old, req["new"], diff)   # и у заявки, положенной в очередь мимо propose (R2 Б1)
     if req["file"] == SETTINGS_REL:
         settings_env_only(old, req["new"])
@@ -1062,7 +1075,7 @@ def _propose(rel, new, task, why, prog, cur=None, agent=None):
           + ("Или Touch ID: плановый проход покажет окно с этой правкой, когда владелец у Mac.\n" if touch else
              ("Окно Touch ID правку целиком не покажет — только «да» в окне вопросов.\n" if plain_ok(req) else
               "Окно Touch ID правку целиком не покажет — только «да» на вопрос в чате.\n"))
-          + f"Применит плановый проход, если ~/{rel} до того не изменится. Итог — pantheon owner-edit status {req['id']}")
+          + f"Применит плановый проход, если {agent['source'] if agent else '~/' + rel} до того не изменится. Итог — pantheon owner-edit status {req['id']}")
     return 0
 
 

@@ -1,7 +1,7 @@
 """Одобрение агента проекта владельцем — один раз на текст файла (решение владельца 27.12).
 
 guard не пропускает файл `<проект>/.claude/agents/<имя>.md`, у которого во frontmatter есть `tools` не только для
-чтения, hooks, mcpServers, permissionMode и прочие ключи вне списка (guard/hooks/protect_config.py). Одобренный текст —
+чтения, permissionMode и прочие ключи вне списка (guard/hooks/protect_config.py). Одобренный текст —
 пропускает: запись [[agent]] в ~/.claude/pantheon/agents.toml — направление, путь от HOME без .claude/worktrees/<имя> и
 sha256 всего файла. Любая правка файла меняет sha256, и одобрение нужно снова.
 
@@ -10,10 +10,14 @@ sha256 всего файла. Любая правка файла меняет sh
         owner-edit (lib/owner_edit.py): вопрос Зевсу «[id] …» или Touch ID, пишет плановый проход. Роль agents.toml не
         пишет: ~/.claude/pantheon закрыт ей guard и песочницей.
 
-Текст агента лежит в заявке целиком, и проход верит только ему: сам считает sha256, сам собирает новый agents.toml и сам
-составляет вопрос (инструменты, Bash, запись, сеть, MCP, hooks, прочие ключи дословно). Своё описание или хеш роль
-подставить не может. Судит текст код guard (load_guard) — тот же, что в хуке: имя роли Пантеона, динамическая команда и
-форма YAML мимо простой одобрению не подлежат.
+Текст агента лежит в заявке целиком, и проход верит только ему: сам считает sha256, сам собирает новый agents.toml на
+нынешнем его тексте (две заявки подряд применяются обе) и сам составляет вопрос: инструменты, права словами, прочие ключи
+дословно, сколько строк текста не показано и где он лежит. По этому пути (source) лежит ровно текст заявки — проход
+сверяет байты, сменились — отказ. Своё описание или хеш роль подставить не может.
+Судит текст код guard (load_guard) — тот же, что в хуке: имя роли Пантеона, динамическая команда и форма YAML мимо
+простой одобрению не подлежат. Сверх него отказ, если вопрос показал бы не то, что возьмёт Claude Code: якорь, алиас или
+«<<» в любом ключе, другое написание или повтор name и ключей прав, tools не простым списком. hooks и mcpServers
+одобрением не выдаются: их команды ссылаются на скрипты, которые sha256 файла не закрывает.
 """
 import json
 import os
@@ -38,8 +42,15 @@ HEAD = ("# Агенты проектов, одобренные владельц�
         "# запись действует для этого пути и ровно этого sha256. Снять одобрение — удалить запись [[agent]].\n")
 PATH_RE = re.compile(r"~/(?:[^/\n]+/)*\.claude/agents/(?:[^/\n]+/)*[^/\n]+\.md")
 FIELDS = ("direction", "path", "sha256", "task")
-WRITE_TOOLS = {"write", "edit", "multiedit", "notebookedit"}
-NET_TOOLS = {"webfetch", "websearch"}
+RIGHTS = ("name", "tools", "disallowedTools", "permissionMode", "mcpServers", "hooks")   # только это написание, один раз
+SPELLED = {**{k.lower(): k for k in RIGHTS}, "allowedtools": "tools"}   # без регистра, «-» и «_» → верное написание
+# имя инструмента: «Read», «mcp__x__y», «Bash(git *)»; в скобках — без запятых, кавычек и скобок YAML
+TOOL_RE = re.compile(r"""\*|([A-Za-z_][\w-]*)(?:\([^()\[\]{},"']*\))?""", re.ASCII)
+COMMAND_TOOLS = {"Bash", "Monitor"}   # Monitor запускает команду, как Bash
+WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
+NET_TOOLS = {"WebFetch", "WebSearch"}
+AGENT_TOOLS = {"Agent", "Task"}
+READ_TOOLS = {"Read", "Grep", "Glob", "LS", "NotebookRead", "TodoWrite"}
 _GUARD = []
 
 
@@ -69,32 +80,145 @@ def load_guard():
 
 
 def valid(agent):
-    return isinstance(agent, dict) and set(agent) == {"direction", "path", "text"} \
+    return isinstance(agent, dict) and set(agent) == {"direction", "path", "source", "text"} \
         and all(isinstance(v, str) for v in agent.values()) and len(agent["text"].encode("utf-8", "replace")) <= TEXT_MAX
-
-
-def extras(text):
-    """[(ключ, значение дословно)] ключей frontmatter вне списка разрешённых и name — по всем разборам guard."""
-    pc = load_guard().protect_config
-    out = []
-    for lines in pc._frontmatters(text):
-        rows = []
-        for ln in lines:
-            m = pc.FM_LINE.fullmatch(ln)
-            if m:
-                rows.append([m.group(1), (m.group(2) or "").strip()])
-            elif rows and ln.startswith(" "):
-                rows[-1][1] = f"{rows[-1][1]} {ln.strip()}".strip()
-        out += [tuple(r) for r in rows if tuple(r) not in out]
-    return [(k, v) for k, v in out if (n := _norm(k)) == "name" or n not in pc.SAFE_KEYS["agents"]]
 
 
 def _norm(key):
     return re.sub(r"[-_]", "", key.lower())
 
 
+def _quoted_end(s, i):
+    """Позиция за закрывающей кавычкой строки YAML, открытой в s[i]; не закрыта — None."""
+    m = re.compile(r'"(?:[^"\\]|\\.)*"' if s[i] == '"' else r"'(?:[^']|'')*'", re.DOTALL).match(s, i)
+    return m and m.end()
+
+
+def has_ref(first, rest):
+    """Есть ли в значении ключа (first — в строке ключа, rest — строки с отступом ниже) якорь &a, алиас *a, «<<» или тег:
+    YAML подставил бы вместо них текст, которого вопрос не покажет. Смотрим только начало узла YAML, поэтому «*» и «&»
+    внутри обычного текста, строки в кавычках и блока |, > — не в счёт. Кавычка не закрыта — считаем, что есть."""
+    first = "" if first.startswith("#") else first
+    if first and first[0] not in "[{":
+        return first[0] in "&*!"   # простой текст, строка в кавычках или блок: узлов внутри нет
+    s, i, depth, start, block = "\n".join([first, *rest]), 0, 0, True, not first
+    while i < len(s):
+        c, spaced = s[i], i == 0 or s[i - 1].isspace()
+        nxt = s[i + 1:i + 2]
+        if c == "\n":
+            start = start or (block and not depth)
+        elif c == "#" and spaced:
+            i = s.find("\n", i)
+            if i < 0:
+                return False
+            continue
+        elif c in "[{" and (start or depth):
+            depth, start = depth + 1, True
+        elif c in "]}" and depth:
+            depth, start = depth - 1, False
+        elif c == "," and depth:
+            start = True
+        elif start and not c.isspace():
+            if c in "&*!" or re.match(r"""(["']?)<<\1\s*:""", s[i:]):
+                return True
+            if c in "\"'":
+                i = _quoted_end(s, i)
+                if i is None:
+                    return True
+                start = s[i:i + 1] == ":"   # ключ в кавычках: значение — новый узел и без пробела
+                i += start
+                continue
+            start = c in "-?" and (not nxt or nxt.isspace())
+        elif c == ":" and (not nxt or nxt.isspace() or depth and nxt in ",[]{}"):
+            start = True
+        i += 1
+    return False
+
+
+def parse(text):
+    """Frontmatter → [(ключ, значение в строке ключа, [строки с отступом под ним])]. Отказ, если разборы guard дают разное,
+    в значении есть ссылка YAML, ключ прав написан иначе или повторён."""
+    pc = load_guard().protect_config
+    parses = []
+    for lines in pc._frontmatters(text):
+        rows = []
+        for ln in lines:
+            m = pc.FM_LINE.fullmatch(ln)
+            if m:
+                rows.append((m.group(1), (m.group(2) or "").strip(), []))
+            elif rows and ln.startswith(" "):
+                rows[-1][2].append(ln)
+        parses.append(rows)
+    # два разбора — как у Claude Code, третий — построчный (_frontmatters)
+    if len(parses) != 3 or any(p != parses[0] for p in parses):
+        raise O.Refuse("frontmatter не разобрать однозначно: первая строка файла — «---», закрывает его строка «---», "
+                       "внутри него «---» нет")
+    seen = set()
+    for key, first, rest in parses[0]:
+        want = SPELLED.get(_norm(key))
+        if want and key != want:
+            raise O.Refuse(f"ключ «{key}»: верное написание — «{want}», другое Claude Code не поймёт")
+        if want and key in seen:
+            raise O.Refuse(f"ключ «{key}» повторён — какой возьмёт Claude Code, владелец не увидит")
+        seen.add(key)
+        if has_ref(first, rest):
+            raise O.Refuse(f"ключ «{key}»: якорь, алиас, тег или «<<» YAML — владелец увидел бы не то, что возьмёт "
+                           "Claude Code; напиши значение прямо")
+    for key in ("hooks", "mcpServers"):
+        if key in seen:
+            raise O.Refuse(f"ключ «{key}»: такие права одобрением файла не выдаются — их команды ссылаются на скрипты, "
+                           "которые sha256 файла не закрывает. Пусть агент обойдётся без них или файл правит сам владелец")
+    return parses[0]
+
+
+def tool_names(rows):
+    """Инструменты из tools — [(как написан, имя)]; None — ключа нет. Форма — «A, B», «[A, B]» или строки «- A»; кавычки —
+    у целого имени. Иначе Refuse."""
+    row = next((r for r in rows if r[0] == "tools"), None)
+    if row is None:
+        return None
+    first, rest = row[1], [ln.strip() for ln in row[2] if ln.strip()]
+    whole = " ".join([first, *rest]).strip()
+    if first.startswith("["):
+        items = whole[1:-1].split(",") if whole.endswith("]") else [""]
+    elif not first and rest and all(ln.startswith("- ") for ln in rest):
+        items = [ln[2:] for ln in rest]
+    else:
+        items = whole.split(",")
+        if len(items) > 1 and re.search("[\"']", whole):
+            items = [""]   # «"A", "B"» без скобок — не YAML
+    out = []
+    for it in (re.sub(r"""^(["'])(.*)\1$""", r"\2", x.strip()) for x in items):
+        m = TOOL_RE.fullmatch(it)
+        if not m or it.casefold() == "null" or re.search(r"[#\\]|:(\s|$)", whole):
+            raise O.Refuse("tools: нужен простой список имён — через запятую, в [..] или строками «- имя», без «#», «\\», "
+                           "null и пустых мест")
+        out.append((it, m.group(1) or "*"))
+    return out
+
+
+def extras(rows):
+    """[(ключ, значение дословно)] ключей вне списка разрешённых, кроме name и tools: их вопрос показывает целиком."""
+    safe = load_guard().protect_config.SAFE_KEYS["agents"]
+    return [(k, " ".join([first, *(ln.strip() for ln in rest)]).strip()) for k, first, rest in rows
+            if k not in ("name", "tools") and _norm(k) not in safe]
+
+
+def role_name(rows):
+    """Имя роли из name — как его берёт guard (ROLE_NAME), без комментария и кавычек; нет или не разобрать — Refuse."""
+    _, value, rest = next((r for r in rows if r[0] == "name"), ("name", "", []))
+    m = load_guard().protect_config.ROLE_NAME.fullmatch(value)
+    if not m or any(ln.strip() for ln in rest):   # строка с отступом продолжила бы имя
+        raise O.Refuse("нет простого имени в name — такого агента Claude Code не возьмёт")
+    return m.group(2)
+
+
+def full_path(p):
+    return os.path.join(os.path.realpath(P.HOME), p[2:]) if p.startswith("~/") else p
+
+
 def check(agent):
-    """Текст и путь агента годятся для одобрения; иначе Refuse. → [(ключ, значение)] (extras)."""
+    """Текст, путь и место полного текста годятся для одобрения; иначе Refuse."""
     G = load_guard()
     pc, text, path = G.protect_config, agent["text"], agent["path"]
     full = os.path.join(os.path.realpath(P.HOME), path[2:])
@@ -112,12 +236,19 @@ def check(agent):
     why = pc._text_risk(text, {"agents"}, full, approved=True)
     if why:
         raise O.Refuse(f"{path}: одобрить нельзя — {why}")
-    rows = extras(text)
-    if any(_norm(k) == "tools" and "\\" in v for k, v in rows):
-        raise O.Refuse(f"{path}: в tools знак «\\» — имя инструмента записано кодом, владелец его не увидит")
-    if sum(len(k) + len(v) for k, v in rows) > EXTRA_MAX:
+    try:
+        rows = parse(text)
+        role_name(rows)
+        tools = tool_names(rows) or []
+    except O.Refuse as e:
+        raise O.Refuse(f"{path}: {e}") from None
+    if sum(map(len, [x for x, _ in tools] + [x for kv in extras(rows) for x in kv])) > EXTRA_MAX:
         raise O.Refuse(f"{path}: ключи с правами длиннее {EXTRA_MAX} знаков — в вопросе их целиком не показать")
-    return rows
+    # вопрос отсылает владельца к этому файлу: там ровно текст заявки
+    src = agent["source"]
+    if not os.path.isabs(full_path(src)) or O.hidden_at(src, "") \
+            or O.read_file(full_path(src), TEXT_MAX) != text.encode("utf-8"):
+        raise O.Refuse(f"{src}: там уже не тот текст, что в заявке, — нужна новая заявка")
 
 
 def rows_of(old):
@@ -141,33 +272,45 @@ def new_text(old, agent, task):
                           for r in rows)
 
 
-def rights(rows):
-    """Права словами: Bash, запись, сеть, MCP, hooks — по ключам tools, mcpServers, hooks."""
-    keys = {_norm(k) for k, _ in rows}
-    names = {t.casefold() for k, v in rows if _norm(k) == "tools"
-             for t in re.findall(r"[^\s,\[\]\"'()]+", v)}
-    every = "tools" not in keys or not names or "*" in names   # без tools роль берёт все инструменты сессии
-    bash = every or "bash" in names
+def rights(tools):
+    """Права словами по списку tool_names. «нет» — только если каждое имя известно и такого права не даёт: MCP и
+    незнакомый инструмент могут всё, а Agent и Task запускают агентов со своими правами."""
+    names = {n for _, n in tools or ()}
+    every = tools is None or "*" in names   # без tools роль берёт все инструменты сессии
+    commands, agents = every or names & COMMAND_TOOLS, every or names & AGENT_TOOLS
+    known = COMMAND_TOOLS | WRITE_TOOLS | NET_TOOLS | AGENT_TOOLS | READ_TOOLS
+    mcp = {n for n in names if n.startswith("mcp__")}
+    strange = [] if every else sorted(names - known - mcp)
 
-    def word(own):
-        return "да" if own else "только командами Bash" if bash else "нет"
-    return (f"Bash — {'да' if bash else 'нет'}, запись файлов — {word(every or names & WRITE_TOOLS)}, сеть — "
-            f"{word(every or names & NET_TOOLS)}, MCP — "
-            f"{'да' if every or 'mcpservers' in keys or any(n.startswith('mcp__') for n in names) else 'нет'}, "
-            f"hooks — {'да' if 'hooks' in keys else 'нет'}")
+    def word(own, shell=True):
+        return ("да" if own else "командами" if commands and shell else "через агентов" if agents
+                else "не знаю" if mcp or strange else "нет")
+    return (f"Команды — {word(commands)}, запись — {word(every or names & WRITE_TOOLS)}, сеть — "
+            f"{word(every or names & NET_TOOLS)}, MCP — {word(every or mcp, False)}, "
+            f"запуск других агентов — {word(agents, False)}"
+            + (f". Незнакомые инструменты ({', '.join(strange)}): не знаю, могут дать команды, запись, сеть"
+               if strange else ""))
 
 
 def question(req, fix):
-    """Вопрос владельцу (и текст окна Touch ID, fix=str) — по тексту агента из заявки. Ключи с правами — дословно."""
+    """Вопрос владельцу (и текст окна Touch ID, fix=str) — по тексту агента из заявки. Ключи с правами — дословно; текста
+    агента в вопросе нет, и это сказано: сколько строк и где лежит (source, байты сверяет check)."""
     a = req["agent"]
-    rows = extras(a["text"])
-    name = next((v for k, v in rows if _norm(k) == "name"), "") or os.path.basename(a["path"])[:-3]
-    tools = "; ".join(v for k, v in rows if _norm(k) == "tools") or "все (строки tools нет)"
-    rest = "; ".join(f"{k}: {v}" for k, v in rows if _norm(k) not in ("name", "tools"))
-    why = f". Пояснение роли: {fix(O.mark(req['why']))}" if req.get("why") else ""
-    return (f"[{req['id']}] Одобрить агента {fix(O.mark(name))} ({a['direction']})? Инструменты: {fix(O.mark(tools))}. "
-            f"{rights(rows)}" + (f". Другие ключи: {fix(O.mark(rest))}" if rest else "")
-            + f". Файл {fix(O.mark(a['path']))}, sha256 {O.sha(a['text'])[:O.SHORT]}; изменится — спрошу снова{why}")
+    rows = parse(a["text"])
+    tools = tool_names(rows)
+
+    def show(x):
+        return fix(O.mark(x))
+    rest = "; ".join(f"{k}: {v}" for k, v in extras(rows))
+    n, src = len(a["text"].splitlines()), a["source"]
+    own = load_guard().protect_config.agent_key(full_path(src)) == a["path"]   # сам файл агента, в main или в worktree
+    where = (f"Текст агента ({n} строк) здесь не показан, он в {show(src)}" if own else
+             f"Новый текст агента ({n} строк) здесь не показан, он в {show(src)}; ляжет в {show(a['path'])}")
+    why = f". Пояснение роли: {show(req['why'])}" if req.get("why") else ""
+    return (f"[{req['id']}] Одобрить агента {show(role_name(rows))} ({a['direction']})? Инструменты: "
+            f"{'все (строки tools нет)' if tools is None else show(', '.join(x for x, _ in tools))}. "
+            f"{show(rights(tools))}" + (f". Другие ключи: {show(rest)}" if rest else "")
+            + f". {where}, sha256 {O.sha(a['text'])[:O.SHORT]}{why}")
 
 
 def cmd_approve(args):
@@ -189,7 +332,8 @@ def cmd_approve(args):
             full = home + full[len(P.HOME):]
         if os.path.realpath(full) != full:
             raise O.Refuse(f"{pos[0]}: в пути ссылка — одобряется только сам файл")
-        raw = O.read_file(kv.get("--from", full), TEXT_MAX)
+        src = os.path.abspath(kv["--from"]) if "--from" in kv else full
+        raw = O.read_file(src, TEXT_MAX)
         if raw is None:
             raise O.Refuse(f"{kv.get('--from', pos[0])}: не читается, ссылка или больше {TEXT_MAX // 1024} КБ")
         try:
@@ -197,7 +341,8 @@ def cmd_approve(args):
         except UnicodeDecodeError:
             raise O.Refuse(f"{pos[0]}: не UTF-8") from None
         agent = {"direction": G.direction_of(G.load_domains(), full)[0] or "",
-                 "path": G.protect_config.agent_key(full) or full, "text": text}
+                 "path": G.protect_config.agent_key(full) or full, "text": text,
+                 "source": "~" + src[len(home):] if src.startswith(home + "/") else src}
         check(agent)
         if not G.protect_config._text_risk(text, {"agents"}, full):
             raise O.Refuse(f"{agent['path']}: одобрение не нужно — guard такой текст и так пропускает")

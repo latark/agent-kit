@@ -1436,9 +1436,9 @@ check("approve-agent: заявка на agents.toml, сам файл роль н
 _, req, _ = q[0]
 plain = OE.question(req, plain=True)
 check("вопрос: имя, направление, инструменты, права словами, прочие ключи, путь, sha256", all(x in plain for x in (
-    f"[{req['id']}] Одобрить агента source-probe (athena-proja)?", "Read, Grep, Glob, Bash, WebFetch", "Bash — да",
-    "запись файлов — только командами Bash", "сеть — да", "MCP — нет", "hooks — нет",
-    "permissionMode: acceptEdits", "~/projects/projA/.claude/agents/source-probe.md",
+    f"[{req['id']}] Одобрить агента source-probe (athena-proja)?", "Read, Grep, Glob, Bash, WebFetch",
+    "Команды — да, запись — командами, сеть — да, MCP — нет, запуск других агентов — нет",
+    "permissionMode: acceptEdits", "Текст агента (7 строк) здесь не показан, он в ~/projects/projA/.claude/agents/source-probe.md",
     OE.sha(PROBE_TEXT)[:OE.SHORT])), plain)
 check("вопрос в чате читается так же, как без разметки", seen(yes_question(req)) == plain, yes_question(req))
 answer(yes_question(req), "А — Да, применить")
@@ -1461,7 +1461,8 @@ write(draft, PROBE_TEXT.replace(", Bash, WebFetch", ", Write, mcp__db__q"))
 rc, out, errs = approve(PROBE, "--from", draft)
 _, req, _ = reqs()[0]
 plain = OE.question(req, plain=True)
-check("--from: одобряется черновик, права — по нему", rc == 0 and "Bash — нет, запись файлов — да, сеть — нет, MCP — да"
+check("--from: одобряется черновик, права — по нему", rc == 0 and "Команды — не знаю, запись — да, сеть — не знаю, MCP — да"
+      in plain and f"Новый текст агента (7 строк) здесь не показан, он в {draft.replace(HOME, '~')}; ляжет в ~/projects/"
       in plain and OE.sha(read(draft))[:OE.SHORT] in plain, (rc, errs, plain))
 answer(yes_question(req), "Б — Нет")
 run()
@@ -1477,11 +1478,49 @@ check("новый текст того же пути заменяет прежн�
 
 # без tools роль берёт всё — вопрос говорит это прямо
 fresh()
-write(draft, "---\nname: source-probe\nhooks:\n  PreToolUse:\n    - matcher: Bash\n---\nт\n")
+write(draft, "---\nname: 'source-probe'   # Одобрено\npermissionMode: plan\n---\nт\n")
 rc, out, errs = approve(PROBE, "--from", draft)
 plain = OE.question(reqs()[0][1], plain=True) if reqs() else errs
-check("нет tools, есть hooks — «все инструменты», hooks дословно", "Инструменты: все" in plain and "Bash — да" in plain
-      and "hooks — да" in plain and "PreToolUse: - matcher: Bash" in plain, plain)
+check("нет tools — «все инструменты», имя — без кавычек и комментария", "Инструменты: все" in plain
+      and "Одобрить агента source-probe (" in plain and "Одобрено" not in plain
+      and "Команды — да, запись — да, сеть — да, MCP — да, запуск других агентов — да" in plain, plain)
+
+# права словами: «нет» — только если все имена известны
+AOK = OE.agent_mod()
+
+
+def told(value):
+    return AOK.rights(AOK.tool_names(AOK.parse(f"---\nname: x\ntools:{value}\n---\nт\n")))
+
+
+ALL_NO = "Команды — нет, запись — нет, сеть — нет, MCP — нет, запуск других агентов — нет"
+for value, want in (
+        (" Read, Grep, Write", "Команды — нет, запись — да, сеть — нет, MCP — нет, запуск других агентов — нет"),
+        (" Read, Monitor", "Команды — да, запись — командами, сеть — командами, MCP — нет"),
+        (" [Read, Task]", "Команды — через агентов, запись — через агентов, сеть — через агентов, MCP — через агентов, "
+                          "запуск других агентов — да"),
+        ("\n  - Read\n  - Agent(x)", "запуск других агентов — да"),
+        (" Read, Foo", "Команды — не знаю, запись — не знаю, сеть — не знаю, MCP — не знаю"),
+        (" Read, Foo", "Незнакомые инструменты (Foo): не знаю, могут дать команды, запись, сеть"),
+        (" Read, bash", "Незнакомые инструменты (bash)"),
+        (' "*"', "Команды — да, запись — да, сеть — да, MCP — да"),
+        (" [\"Read\", 'Grep']", ALL_NO), (" Read,\n  Glob", ALL_NO),
+        (" Bash(git log *), Read", "Команды — да")):
+    check(f"права tools:{value!r}", want in told(value), told(value))
+for value in ("", " null", " ~", " [Read, null]", " Read, Bash # только чтение", ' ["B\\x61sh"]', " Read Bash", " [Read",
+              ' "Read", "Bash"', " Read,", " []", "\n  - Read, Bash", " {Read: Bash}", " Вash", " |\n  Bash"):
+    check(f"tools:{value!r} — не простой список, отказ", raises(told, value))
+
+# ссылки YAML: начало узла в любом ключе — отказ, «*» и «&» в обычном тексте — нет
+for first, rest, want in (
+        ("[&a Bash]", [], True), ("[Read, *a]", [], True), ("{x: &a Bash}", [], True), ('{"x":*a}', [], True),
+        ("", ["  - &a Bash"], True), ("", ["  - - *a"], True), ("", ["  x: *a"], True), ("", ["  <<: {a: 1}"], True),
+        ("{<<: {a: 1}}", [], True), ("", ["  &a x: 1"], True), ("# c", ["  - &a x"], True), ("[Read,", ["  &a x]"], True),
+        ("[don't, &a x, 'y']", [], True), ("['it''s', *a]", [], True), ("&a high", [], True),
+        ("правит *.md & README, *важно*", [], False), ('"a, &b *c: *d"', [], False), ("['*a', \"&b\"]", [], False),
+        ("[a*b, c&d]", [], False), ("|", ["  *жирно* & прочее", "  - &a"], False), ("[a] # &b", [], False),
+        ("", ["  - a & b", "  - '*'"], False), ("текст", ["  *продолжение*"], False), ("", [], False)):
+    check(f"has_ref {first!r} {rest!r} → {want}", AOK.has_ref(first, rest) is want)
 
 # отказы: причина последней строкой, заявки нет
 fresh()
@@ -1491,8 +1530,27 @@ for name, text, path, why in (
         ("имя роли Пантеона", PROBE_TEXT.replace("source-probe", "argus"), PROBE, "роль Пантеона"),
         ("динамическая команда", PROBE_TEXT + "!`id`\n", PROBE, "динамическая команда"),
         ("невидимый знак", PROBE_TEXT.replace("Bash", "Ba\u200bsh"), PROBE, "невидимый"),
-        ("имя инструмента кодом", PROBE_TEXT.replace("Read, Grep, Glob, Bash, WebFetch", '["B\\x61sh"]'), PROBE, "в tools знак"),
+        ("имя инструмента кодом", PROBE_TEXT.replace("Read, Grep, Glob, Bash, WebFetch", '["B\\x61sh"]'), PROBE,
+         "простой список"),
         ("права длиннее вопроса", PROBE_TEXT.replace("Bash", "Bash" * 400), PROBE, "целиком не показать"),
+        ("Bash в tools через алиас из color", PROBE_TEXT.replace(
+            "tools: Read, Grep, Glob, Bash, WebFetch", "color: [&a Bash]\ntools: [Read, *a]"), PROBE, "«color»: якорь"),
+        ("hooks через алиас", PROBE_TEXT.replace(
+            "description: d", "effort: [&a {Stop: []}]\nhooks: {x: *a}"), PROBE, "«effort»: якорь"),
+        ("mcpServers через алиас вложенной строкой", PROBE_TEXT.replace(
+            "description: d", "model:\n  - &a {command: x}\nmcpServers:\n  s: *a"), PROBE, "«model»: якорь"),
+        ("Tools", PROBE_TEXT.replace("tools:", "Tools:"), PROBE, "верное написание — «tools»"),
+        ("allowed-tools", PROBE_TEXT.replace("tools:", "allowed-tools:"), PROBE, "верное написание — «tools»"),
+        ("permission-mode", PROBE_TEXT.replace("permissionMode", "permission-mode"), PROBE,
+         "верное написание — «permissionMode»"),
+        ("повтор tools", PROBE_TEXT.replace("permissionMode: acceptEdits", "tools: Read"), PROBE, "«tools» повторён"),
+        ("повтор name", PROBE_TEXT.replace("description: d", "name: other"), PROBE, "«name» повторён"),
+        ("нет name", PROBE_TEXT.replace("name: source-probe\n", ""), PROBE, "нет простого имени"),
+        ("name в две строки", PROBE_TEXT.replace("name: source-probe", "name: source-probe\n  other"), PROBE,
+         "нет простого имени"),
+        ("«---» внутри frontmatter", PROBE_TEXT.replace("description: d", "description: a---b"), PROBE, "однозначно"),
+        ("hooks", PROBE_TEXT.replace("description: d", "hooks:\n  Stop: []"), PROBE, "одобрением файла не выдаются"),
+        ("mcpServers", PROBE_TEXT.replace("description: d", "mcpServers: {}"), PROBE, "одобрением файла не выдаются"),
         ("одобрять нечего", "---\nname: x\ntools: Read\n---\nт\n", PROBE, "одобрение не нужно"),
         ("не .claude/agents", PROBE_TEXT, os.path.join(HOME, "projects", "projA", "x.md"), "нужен путь"),
         ("вне направлений", PROBE_TEXT, os.path.join(HOME, "other", ".claude", "agents", "x.md"), "не в папках"),
@@ -1513,6 +1571,7 @@ check("owner-edit propose на agents.toml — отказ", rc == 2 and "approve
 before = read(AGENTS)
 for name, change in (("поле agent убрано", lambda r: r.pop("agent")),
                      ("текст агента другой", lambda r: r["agent"].update(text=PROBE_TEXT.replace(", Bash", ""))),
+                     ("место полного текста — другой файл", lambda r: r["agent"].update(source="~/projects/projA/x")),
                      ("чужое направление", lambda r: r["agent"].update(direction="hermes-site"))):
     fresh()
     approve(PROBE)
@@ -1524,6 +1583,58 @@ for name, change in (("поле agent убрано", lambda r: r.pop("agent")),
     IDLE[0] = 10 ** 6
     run()
     check(f"подмена заявки, {name}: файл одобрений прежний", read(AGENTS) == before, (read(AGENTS), journal()))
+
+# заявка с чужим new: проход собирает файл сам, из текста агента
+fresh()
+approve(PROBE)
+path, req, _ = reqs()[0]
+req["new"] = '[[agent]]\npath = "чужое"\n'
+write(path, json.dumps(req), 0o600)
+answer(yes_question(req), "А — Да, применить")
+IDLE[0] = 10 ** 6
+run()
+check("чужой new в заявке не действует: записан текст агента", [r["sha256"] for r in approved_rows()] == [sha_file(PROBE)],
+      (approved_rows(), journal()))
+
+# полный текст сменился после заявки — владелец прочёл бы не то
+fresh()
+write(draft, PROBE_TEXT + "новое\n")
+approve(PROBE, "--from", draft)
+_, req, _ = reqs()[0]
+write(draft, PROBE_TEXT + "другое\n")
+answer(yes_question(req), "А — Да, применить")
+IDLE[0] = 10 ** 6
+before = read(AGENTS)
+run()
+check("черновик сменился после заявки — отказ", read(AGENTS) == before and journal()[-1]["state"] == "refused"
+      and "не тот текст" in journal()[-1]["note"], journal())
+
+# две заявки подряд, «да» на обе — применены обе
+second = os.path.join(ADIR, "second.md")
+write(second, PROBE_TEXT.replace("source-probe", "second"))
+fresh()
+os.unlink(AGENTS)
+approve(PROBE)
+approve(second)
+two = [r for _, r, _ in reqs()]
+for r in two:
+    answer(yes_question(r), "А — Да, применить")
+IDLE[0] = 10 ** 6
+run()
+check("две заявки подряд, «да» на обе — в файле оба одобрения", len(two) == 2 and {r["sha256"] for r in approved_rows()}
+      == {sha_file(PROBE), sha_file(second)}, (approved_rows(), journal()))
+
+# команда из тревоги guard о файле в worktree → заявка с sha этого файла, а не файла в main
+fresh()
+wt = os.path.join(HOME, "projects", "projA", ".claude", "worktrees", "w", ".claude", "agents", "source-probe.md")
+write(wt, PROBE_TEXT + "правка в worktree\n")
+check("тревога guard записана", G.protect_config._agent_alert(wt, "athena-proja", "ask"))
+cmd = read(os.path.join(HOME, "ai", "pantheon", "alerts.md")).strip().rsplit("pantheon packs approve-agent ", 1)[1]
+rc, out, errs = approve(cmd)
+q = reqs()
+check("команда из тревоги: заявка на текст файла worktree, путь одобрения — сведённый", rc == 0 and len(q) == 1
+      and q[0][1]["agent"]["path"] == "~/projects/projA/.claude/agents/source-probe.md"
+      and sha_file(wt) in q[0][1]["new"] and "/worktrees/w/" in OE.question(q[0][1], plain=True), (cmd, rc, errs))
 
 print(f"\n{TOTAL[0] - len(FAILS)}/{TOTAL[0]} прошли")
 sys.exit(1 if FAILS else 0)

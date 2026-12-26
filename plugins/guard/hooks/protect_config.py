@@ -72,12 +72,16 @@ def _readonly_tools(value):
     return bool(m) and all(t.strip() in READONLY_TOOLS for t in m.group(2).split(","))
 
 
-# Одобренные агенты проектов (решение владельца 27.12): роль с другим `tools`, hooks, mcpServers, permissionMode… guard
+# Одобренные агенты проектов (решение владельца 27.12): роль с другим `tools`, permissionMode… guard
 # пропускает, если владелец одобрил ровно эти байты: запись [[agent]] с направлением, путём от HOME (часть
 # .claude/worktrees/<имя> снята — файл один во всех worktree) и sha256 всего файла. Файл пишет только плановый проход
 # по «да» владельца (pantheon packs approve-agent, lib/agent_ok.py); ролям ~/.claude/pantheon закрыт (CLAUDE_ITEMS).
 # Одобрение снимает только отказ «ключ не из разрешённых»: форма YAML мимо простой, динамическая команда и имя роли
-# Пантеона остаются отказом. Файл изменился — sha256 другой, одобрения нет
+# Пантеона остаются отказом. Файл изменился — sha256 другой, одобрения нет. hooks и mcpServers одобрением не выдаются:
+# их команды ссылаются на скрипты, которые sha256 файла не закрывает
+NOT_GRANTED = {"hooks", "mcpservers"}
+NOT_GRANTED_TEXT = ("hooks и mcpServers одобрением файла не выдаются: пусть агент обойдётся без них или файл правит сам "
+                    "владелец")
 AGENTS_OK = os.path.join(".claude", "pantheon", "agents.toml")  # от HOME
 AGENTS_OK_LIMIT = 256 * 1024
 WORKTREE_PART = re.compile(r"/\.claude/worktrees/[^/]+(?=/)")
@@ -87,6 +91,17 @@ def agent_key(p):
     """Путь файла роли проекта для записи одобрения: «~/…» без .claude/worktrees/<имя>; не в HOME — None."""
     home = os.path.realpath(G.HOME)
     return "~" + WORKTREE_PART.sub("", p[len(home):]) if p.startswith(home + "/") else None
+
+
+def _tilde(p):
+    """Путь для показа и команды: домашняя папка — «~»."""
+    return next(("~" + p[len(h):] for h in (G.HOME, os.path.realpath(G.HOME)) if p.startswith(h + "/")), p)
+
+
+def _not_granted(text):
+    """Во frontmatter есть ключ, который одобрением не выдаётся."""
+    keys = (FM_LINE.fullmatch(ln) for lines in _frontmatters(text) for ln in lines)
+    return any(m and re.sub(r"[-_]", "", m.group(1).lower()) in NOT_GRANTED for m in keys)
 
 
 def _sha(data):
@@ -429,10 +444,12 @@ def own_text_problem(event, tool, tool_input, paths, own):
         kinds = _own_kinds(p, own) or OWN_ITEMS
         why = text is not None and _text_risk(text, kinds, p)
         if why and kinds == {"agents"} and not _text_risk(text, kinds, p, approved=True):
-            if agent_approved(p, text.encode("utf-8", "replace"), direction):
+            granted = not _not_granted(text)
+            if granted and agent_approved(p, text.encode("utf-8", "replace"), direction):
                 continue
-            why += (". Такого агента одобряет владелец, один раз на текст: положи текст черновиком и запусти "
-                    f"`pantheon packs approve-agent {p.replace(G.HOME, '~')} --from <черновик>`, после «да» запись "
+            why += ". " + NOT_GRANTED_TEXT if not granted else (
+                    ". Такого агента одобряет владелец, один раз на текст: положи текст черновиком и запусти "
+                    f"`pantheon packs approve-agent {_tilde(p)} --from <черновик>`, после «да» запись "
                     "того же текста пройдёт")
         if why:
             return p, why
@@ -835,8 +852,8 @@ def check_protect_config(event, tool, tool_input):
 # их держит проверка до хода. Находка — решение block с причиной агенту (команда уже выполнена) и строка в
 # logs/guard-agents.log. Одобренный владельцем файл (agent_approved) — не находка. Повторы (27.12: 1 651 отказ на два
 # файла — отметка стояла, и каждая команда Bash каждого субагента сессии получала тот же отказ): неодобренный, но
-# годный к одобрению текст называется агенту один раз за сессию, в журнал и alerts.md — один раз на (путь, sha256),
-# STATE/guard-agents/seen. Что одобрить нельзя (имя роли Пантеона, форма YAML), — отказ после каждой команды, пока
+# годный к одобрению текст называется агенту один раз за сессию (все новые находки команды — сразу), в журнал и
+# alerts.md — один раз на (путь, sha256), STATE/guard-agents/seen. Что одобрить нельзя (имя роли Пантеона, форма YAML), — отказ после каждой команды, пока
 # не исправлено, но запись и тревога — тоже одна. Файл, байт в байт равный тому же пути в слитой ветке origin (_as_merged, metis-1444), —
 # не правка: так приходят роли из git в новую worktree. Это защита от ошибки, а не от намеренного обхода (README guard).
 AFTER_FIRST = 600  # с: окно первой проверки сессии, когда метки ещё нет
@@ -922,43 +939,113 @@ def _as_merged(p):
     return False
 
 
-def _agent_seen(key, digest, sid):
-    """Отметить (путь, sha256) находки: (первая ли вообще, первая ли в сессии sid)."""
-    d = os.path.join(G.STATE_DIR, "guard-agents", "seen")
-    os.makedirs(d, mode=0o700, exist_ok=True)
-    p = os.path.join(d, _sha(f"{key}\0{digest}".encode("utf-8", "replace")))
-    flags = os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW
+def _seen_path(key, digest):
+    return os.path.join(G.STATE_DIR, "guard-agents", "seen", _sha(f"{key}\0{digest}".encode("utf-8", "replace")))
+
+
+def _agent_seen(key, digest):
+    """Что уже сделано по находке (путь, sha256): «log» — строка журнала, «alert» — тревога, session_id — названа ей."""
     try:
-        fd, first = os.open(p, flags | os.O_CREAT | os.O_EXCL, 0o600), True
-    except FileExistsError:
-        fd, first = os.open(p, flags), False
-    with os.fdopen(fd, "r+b", buffering=0) as fh:
-        known = sid.encode() in fh.read().split(b"\n")
-        if not known:
-            fh.write(sid.encode() + b"\n")
-    return first, not known
+        with open(_seen_path(key, digest), encoding="utf-8") as fh:
+            return set(fh.read().split())
+    except (OSError, ValueError):
+        return set()
 
 
-def _agent_alert(key, direction, hard):
-    """Одна строка в alerts.md о неодобренном агенте проекта. Текста файла в ней нет (данные проекта, Markdown), знаки
-    пути вне простых — «?». Папки Пантеона нет или не записалась — журнал сбоев: команда уже выполнена."""
-    shown = re.sub(r"[^\w.~/ -]", "?", key)
-    text = ("одобрить такой нельзя, причина — в logs/guard-agents.log" if hard else
-            f"нужен — владелец одобряет один раз: pantheon packs approve-agent {shown}")
+def _agent_mark(key, digest, marks):
+    """Дописать отметки — после самих записей: сбой записи не должен заглушить находку."""
+    p = _seen_path(key, digest)
+    try:
+        os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
+        fd = os.open(p, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "ab") as fh:
+            fh.write("".join(f"{m}\n" for m in sorted(marks)).encode())
+    except OSError as e:
+        G.log_failure("agent_mark", e)
+
+
+def _agent_log(sid, role, p, why):
+    """Строка в logs/guard-agents.log → записана ли."""
+    log = os.path.join(G.STATE_DIR, "logs", "guard-agents.log")
+    try:
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')}\t{sid}\t{role or '-'}\t{p}\t{why}\n")
+        return True
+    except OSError as e:
+        G.log_failure("agent_log", e)
+        return False
+
+
+def _agent_alert(p, direction, state):
+    """Одна строка в alerts.md о неодобренном агенте проекта → записана ли. Подпись — путь без worktree, в команде —
+    настоящий путь файла: в main его может не быть или текст там другой. Текста файла в строке нет (данные проекта,
+    Markdown), знаки пути вне простых — «?», и тогда команды нет. Сбой — в журнал сбоев: команда уже выполнена."""
+    path, key = _tilde(p), re.sub(r"[^\w.~/ -]", "?", agent_key(p) or p)
+    text = ("одобрить такой нельзя, причина — в logs/guard-agents.log" if state == "hard" else
+            NOT_GRANTED_TEXT if state == "refused" else
+            f"владелец одобряет один раз: pantheon packs approve-agent {path}" if re.fullmatch(r"[\w.~/-]+", path) else
+            "владелец одобряет один раз: pantheon packs approve-agent <файл>, путь — в logs/guard-agents.log")
     try:
         fd = os.open(os.path.join(G.PANTHEON, "alerts.md"), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW,
                      0o644)
         with os.fdopen(fd, "ab") as fh:
-            fh.write(f"{time.strftime('%Y-%m-%d %H:%M')} · guard · {direction}: агент проекта {shown} не одобрен — "
+            fh.write(f"{time.strftime('%Y-%m-%d %H:%M')} · guard · {direction}: агент проекта {key} не одобрен — "
                      f"{text}\n".encode("utf-8"))
+        return True
     except OSError as e:
         G.log_failure("agent_alert", e)
+        return False
+
+
+def _agent_problems(own, since, direction):
+    """[(путь, причина, вид, sha256)] изменённых файлов ролей проекта, которые _text_risk не пропускает, а владелец не
+    одобрял. Вид: hard — одобрить нельзя, исправить сейчас; refused — hooks или mcpServers; ask — можно одобрить."""
+    bad = []
+    for p in _changed_agents(own, since):
+        data = _read_bytes(p)
+        text = None if data is None else data.decode("utf-8", "replace")
+        why = "текст не прочесть" if text is None else _text_risk(text, {"agents"}, p)
+        if not why:
+            continue
+        # ссылку вместо файла не одобряют: её цель сменится мимо проверки
+        if text is None or os.path.islink(p) or _text_risk(text, {"agents"}, p, approved=True):
+            state = "hard"
+        else:
+            state = "refused" if _not_granted(text) else "ask"
+        if (state == "ask" and agent_approved(p, data, direction)) or _as_merged(p):
+            continue
+        bad.append((p, why, state, _sha(data) if data is not None else "-"))
+    return bad
+
+
+def _agent_named(bad, direction, sid, role):
+    """Записать находки в журнал и тревоги и отобрать те, что называем агенту: [(путь, причина, вид, есть ли тревога)].
+    Копии одного текста в разных worktree — одна находка; hard называется каждый раз и каждым файлом."""
+    named, done = [], set()
+    for p, why, state, digest in bad:
+        key = agent_key(p) or p
+        copy = (key, digest) in done
+        if copy and state != "hard":
+            continue
+        done.add((key, digest))
+        seen = _agent_seen(key, digest)
+        have = set(seen)
+        if "log" in seen or _agent_log(sid, role, p, why):
+            have.add("log")
+        if "alert" in seen or (not copy and _agent_alert(p, direction, state)):
+            have.add("alert")
+        if state == "hard" or sid not in seen:
+            named.append((p, why, state, "alert" in have))
+            have.add(sid)
+        if have - seen:
+            _agent_mark(key, digest, have - seen)
+    return named
 
 
 def agents_after(event):
-    """PostToolUse Bash: находка (путь, причина, нельзя ли одобрить) среди изменённых файлов ролей проекта или None.
-    Находка — текст, который _text_risk не пропускает, а владелец не одобрял. Метка сессии сдвигается на начало этой
-    проверки, если не осталось того, что одобрить нельзя. Повторы — _agent_seen."""
+    """PostToolUse Bash: находки [(путь, причина, вид, есть ли тревога)] среди изменённых файлов ролей проекта — все новые
+    сразу — или None. Метка сессии сдвигается на начало этой проверки, если не осталось того, что одобрить нельзя."""
     role, sub, pdir = G.who(event)
     sid = event.get("session_id")
     if not (G.is_pantheon_role(role) or sub) or not (isinstance(sid, str) and AFTER_SID.fullmatch(sid)):
@@ -975,49 +1062,39 @@ def agents_after(event):
     except OSError:
         since = now - AFTER_FIRST
     direction = G.direction_of(G.load_domains(), pdir)[0]
-    bad = []
-    for p in _changed_agents(own, since):
-        data = _read_bytes(p)
-        text = None if data is None else data.decode("utf-8", "replace")
-        why = "текст не прочесть" if text is None else _text_risk(text, {"agents"}, p)
-        if not why:
-            continue
-        # ссылку вместо файла не одобряют: её цель сменится мимо проверки
-        hard = text is None or os.path.islink(p) or bool(_text_risk(text, {"agents"}, p, approved=True))
-        if (not hard and agent_approved(p, data, direction)) or _as_merged(p):
-            continue
-        bad.append((p, why, hard, _sha(data) if data is not None else "-"))
-    found = None
-    for p, why, hard, digest in bad:
-        key = agent_key(p) or p
-        first, new = _agent_seen(key, digest, sid)
-        if first:
-            log = os.path.join(G.STATE_DIR, "logs", "guard-agents.log")
-            os.makedirs(os.path.dirname(log), exist_ok=True)
-            with open(log, "a", encoding="utf-8") as fh:
-                fh.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')}\t{sid}\t{role or '-'}\t{p}\t{why}\n")
-            _agent_alert(key, direction, hard)
-        if (new or hard) and (found is None or hard and not found[2]):
-            found = (p, why, hard)
+    bad = _agent_problems(own, since, direction)
+    named = _agent_named(bad, direction, sid, role)
     # то, что одобрить нельзя, метку не двигает: пока файл не исправлен, каждая следующая команда Bash получает отказ
-    t = since if any(b[2] for b in bad) else now
-    os.makedirs(os.path.dirname(mark), mode=0o700, exist_ok=True)
-    os.close(os.open(mark, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600))
-    os.utime(mark, (t, t), follow_symlinks=False)
-    return found
+    t = since if any(b[2] == "hard" for b in bad) else now
+    try:
+        os.makedirs(os.path.dirname(mark), mode=0o700, exist_ok=True)
+        os.close(os.open(mark, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600))
+        os.utime(mark, (t, t), follow_symlinks=False)
+    except OSError as e:   # находки всё равно называем
+        G.log_failure("agents_after_mark", e)
+    return named or None
 
 
 def agents_after_reason(found):
-    """Причина для агента по находке agents_after."""
-    p, why, hard = found
-    if not hard:
-        shown = p.replace(G.HOME, "~")
-        return (f"Правило protect-config (после хода, metis-0883): агент проекта {shown} не одобрен владельцем — {why}. "
-                "Команда выполнена, результат верный; об этом тексте в этой сессии больше не напомню. Файл пришёл из "
-                "git (новая worktree, checkout) — ничего с ним не делай, работай дальше: тревога координатору уже есть. "
-                "Его изменила твоя команда — верни прежний текст или, если правка нужна, передай лиду команду одобрения: "
-                f"`pantheon packs approve-agent {shown}`.")
-    return (f"Правило protect-config (после хода, metis-0883): команда изменила роль проекта "
-            f"{p.replace(G.HOME, '~')} — {why}. Такую роль правит только metis-pantheon после «да» владельца. Убери "
-            "файл или верни прежний текст через Write/Edit (их проверяют до записи) и не пиши в .claude/agents "
-            "скриптом или git; нужна правка — опиши её файлом в ~/ai/pantheon/directions/metis-pantheon/inbox/.")
+    """Причина для агента по находкам agents_after."""
+    out = ["Правило protect-config (после хода, metis-0883)."]
+    hard = [f for f in found if f[2] == "hard"]
+    soft = [f for f in found if f[2] != "hard"]
+    if hard:
+        out.append("Команда изменила роль проекта: " + "; ".join(f"{_tilde(p)} — {why}" for p, why, *_ in hard)
+                   + ". Такую роль правит только metis-pantheon после «да» владельца. Убери файл или верни прежний текст "
+                   "через Write/Edit (их проверяют до записи) и не пиши в .claude/agents скриптом или git; нужна правка — "
+                   "опиши её файлом в ~/ai/pantheon/directions/metis-pantheon/inbox/.")
+    if soft:
+        out.append("Агент проекта не одобрен владельцем: " + "; ".join(
+            f"{_tilde(p)} — {why}, " + (NOT_GRANTED_TEXT if state == "refused" else
+                                        f"команда одобрения — `pantheon packs approve-agent {_tilde(p)}`")
+            for p, why, state, _ in soft) + ".")
+        out.append("Команда выполнена, результат верный; об этом тексте в этой сессии больше не напомню. Файл пришёл из "
+                   "git (новая worktree, checkout) — ничего с ним не делай, работай дальше. Его изменила твоя команда — "
+                   "верни прежний текст или, если правка нужна, передай это координатору или Зевсу.")
+        if all(alerted for *_, alerted in soft):
+            out.append("Строка для Зевса в alerts.md записана.")
+        else:
+            out.append("Строку в alerts.md записать не удалось — скажи об агенте координатору или Зевсу в отчёте.")
+    return " ".join(out)

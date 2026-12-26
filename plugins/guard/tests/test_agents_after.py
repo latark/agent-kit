@@ -282,6 +282,53 @@ try:
         put(h, rel, text)
         rc, dec, why = post(h, APP, COORD)
         check(label, rc == 0 and dec == want and bool(lines_of(h, LOG)) == bool(want), (rc, dec, why))
+    # две находки одной командой — названы обе; отметка сессии — у каждой, вторая команда молчит
+    other = APP + "/.claude/agents/other.md"
+    h = fresh()
+    put(h, main, probe)
+    put(h, other, probe.replace("source-probe", "other"))
+    rc, dec, why = post(h, APP, COORD)
+    check("два неодобренных файла одной командой — названы оба, две тревоги", dec == "block"
+          and "source-probe.md" in why and "other.md" in why and len(lines_of(h, ALERTS)) == 2
+          and "Строка для Зевса в alerts.md записана" in why and "лиду" not in why, (why, lines_of(h, ALERTS)))
+    check("…вторая команда той же сессии молчит", post(h, APP, COORD)[1] is None)
+    h = fresh()
+    put(h, main, probe)
+    put(h, APP + "/.claude/agents/argus.md", CLEAN)
+    why = post(h, APP, COORD)[2]
+    check("«нельзя» и «можно» одной командой — названы оба", "argus.md" in why and "source-probe.md" in why
+          and "approve-agent ~/" + main in why, why)
+    why = post(h, APP, COORD)[2]
+    check("…следующая команда: «нельзя» повторён, «можно» — нет", "argus.md" in why and "source-probe.md" not in why, why)
+    h = fresh()
+    put(h, copy, probe)
+    post(h, APP, COORD)
+    al = lines_of(h, ALERTS)
+    check("файл только в worktree: команда тревоги — с его настоящим путём, подпись — сведённая", len(al) == 1
+          and al[0].endswith("approve-agent ~/" + copy) and f"агент проекта ~/{main} не одобрен" in al[0]
+          and "нужен" not in al[0], al)
+    # запись не удалась — находка всё равно названа, про тревогу не врём
+    h = fresh()
+    os.makedirs(os.path.join(h, LOG))
+    os.makedirs(os.path.join(h, ALERTS))
+    put(h, main, probe)
+    rc, dec, why = post(h, APP, COORD)
+    check("журнал и alerts.md не пишутся — находка названа, «записана» не сказано", rc == 0 and dec == "block"
+          and "записать не удалось" in why and "Зевса в alerts.md записана" not in why, (rc, dec, why))
+    os.rmdir(os.path.join(h, LOG))
+    os.rmdir(os.path.join(h, ALERTS))
+    post(h, APP, COORD, "s-after-0013")
+    check("…запись снова работает — журнал и тревога дописаны", len(lines_of(h, LOG)) == 1
+          and len(lines_of(h, ALERTS)) == 1, (lines_of(h, LOG), lines_of(h, ALERTS)))
+    for key in ("hooks:\n  Stop: []", "mcpServers: {}"):
+        text = probe.replace("description: d", key)
+        h = fresh()
+        approve(h, main, text)
+        put(h, main, text)
+        got = [post(h, APP, COORD) for _ in range(2)]
+        check(f"{key.split(':')[0]}: запись в agents.toml не действует, команды одобрения нет, без повторов",
+              [g[1] for g in got] == ["block", None] and "не выдаются" in got[0][2] and "approve-agent" not in got[0][2]
+              and "approve-agent" not in lines_of(h, ALERTS)[0], (got, lines_of(h, ALERTS)))
     h = fresh()
     approve(h, main, probe)
     os.makedirs(os.path.join(h, APP, ".claude/agents"))
