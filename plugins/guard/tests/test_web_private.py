@@ -50,6 +50,7 @@ for rel in ("ai/life/finances/a.csv", "ai/life/finances/b.csv", "ai/life/health/
             "ai/pantheon/STATUS.md", "ai/workshop/visa/n.md"):
     touch(rel)
 os.symlink(H("ai/life/health"), H("projects/shop/link"))
+os.symlink(H("projects/shop/src"), H("ai/life/finances/out"))
 for role, head in {
         "prometheus": "disallowedTools: Agent, mcp__x", "dev-opus": "disallowedTools: Agent", "workshop": "model: x",
         "momus": "tools: Read, Grep, WebSearch\ndisallowedTools: Bash", "hq": "disallowedTools: WebFetch, WebSearch",
@@ -166,6 +167,16 @@ try:
     case("upload_file личного — отказ", True, "dev-opus", (CD + "upload_file", {"uid": "1", "filePath": FULL}), SHOP)
     case("upload_file рабочего — открыт", False, "dev-opus",
          (CD + "upload_file", {"uid": "1", "filePath": H("Downloads/d.csv")}), SHOP)
+    # браузер не раскрывает $HOME и схлопывает «..» до перехода по ссылке
+    case("браузер: $HOME в адресе — не переменная", True, "dev-opus",
+         U("file://" + H("projects/shop/$HOME/../../../ai/life/health/h.md")), SHOP)
+    case("браузер: «ссылка/..» — по тексту", True, "dev-opus",
+         U("file://" + H("ai/life/finances/out/../../health/h.md")), FIN, pdir="ai/life/finances")
+    case("upload_file с $HOME и «..» — отказ", True, "dev-opus",
+         (CD + "upload_file", {"uid": "1", "filePath": H("projects/$HOME/../../ai/life/health/h.md")}), SHOP)
+    case("upload_file дневника (private paths) — отказ", True, "dev-opus",
+         (CD + "upload_file", {"uid": "1", "filePath": H("ai/knowledge/me/x.md")}), SHOP)
+    case("браузер у роли без WebFetch — тоже веб", True, "tg-reader", U("file://" + FULL), SHOP)
     case("evaluate_script с file:// — отказ", True, "dev-opus",
          (CD + "evaluate_script", {"function": "() => { location = 'file:///x' }"}), SHOP)
     case("initScript с file: — отказ", True, "dev-opus",

@@ -5813,9 +5813,20 @@ def _file_url(url):
     return "/" + unquote(re.split(r"[?#]", path, maxsplit=1)[0]).lstrip("/")
 
 
-def _browser_hits(tool_input, cwd, web, opened, folders):
-    """Что личного задевает вызов chrome-devtools: file: вне папок окна, файл из личного, file: в коде страницы."""
+def _browser_paths(path, cwd):
+    """Путь, как его откроет браузер: $HOME — не переменная, «..» схлопывается по тексту до перехода по ссылкам.
+    Два вида — по тексту и настоящий."""
+    text = os.path.normpath(os.path.join(cwd, os.path.expanduser(path)))
+    return text, os.path.realpath(text)
+
+
+def _browser_hits(tool_input, cwd, web, opened, folders, priv):
+    """Что личного задевает вызов chrome-devtools: file: вне папок окна, файл из личного (web, а [private] paths — priv —
+    и при открытой папке), file: в коде страницы."""
     hits = []
+
+    def closed(both):
+        return any(_inside(p, priv) or (_inside(p, web) and not _inside(both[1], opened)) for p in both)
     for key, val in tool_input.items():
         for x in val if isinstance(val, list) else [val]:
             if not isinstance(x, str) or not x:
@@ -5824,17 +5835,16 @@ def _browser_hits(tool_input, cwd, web, opened, folders):
                 p = _file_url(x)
                 if p is None:
                     continue
-                full = _expand(p, cwd)
-                if SPECIAL_PATH.search(p) or not _inside(full, folders) or (
-                        _inside(full, web) and not _inside(full, opened)):
-                    hits.append(full)
+                both = _browser_paths(p, cwd)
+                if SPECIAL_PATH.search(p) or not _inside(both[1], folders) or closed(both):
+                    hits.append(both[1])
             elif key in ("function", "initScript", "args"):
                 if re.search(r"(?<![\w$])file:(?=[/\\'\"`+%])", x, re.I):  # {file: x} — поле объекта, а не адрес
                     hits.append("file: в коде страницы")
             elif "path" in key.lower():
-                full = _expand(x, cwd)
-                if SPECIAL_PATH.search(x) or (_inside(full, web) and not _inside(full, opened)):
-                    hits.append(full)
+                both = _browser_paths(x, cwd)
+                if SPECIAL_PATH.search(x) or closed(both):
+                    hits.append(both[1])
     return hits
 
 
@@ -5883,7 +5893,7 @@ def check_web_private(event, tool, tool_input):
     if not (hits or special or browser):
         return None
     role = agent or ("" if sub else win_role)
-    if not role_has_web(role, pdir):
+    if not browser and not role_has_web(role, pdir):  # браузер — сам по себе веб
         return None
     win = os.environ.get("PANTHEON_WINDOW") or ("hq" if win_role == "hq" else "")
     domains = load_domains()
@@ -5892,7 +5902,11 @@ def check_web_private(event, tool, tool_input):
     opened = _both_volumes(own + granted)
     if browser:
         mine = [p for p in own + granted + [pdir, cwd, _git_top(cwd)] if p and not _inside(HOME, [p])]
-        hits = _browser_hits(tool_input, cwd, web, opened, _both_volumes(mine))
+        policy = load_policy()
+        priv = _norm(private_conf(policy)["paths"])
+        if private_ok(policy, role, sub, pdir):  # как в check_private: ключ git-crypt закрыт и тем, кому личное открыто
+            priv = [p for p in priv if "/.git/git-crypt" in p + "/"]
+        hits = _browser_hits(tool_input, cwd, web, opened, _both_volumes(mine), _both_volumes(priv))
     else:
         hits = [p for p in hits if not _inside(p, opened)]
     if not hits and not special:
