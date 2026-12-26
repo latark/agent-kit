@@ -12,13 +12,18 @@
 (Linux) — линтер не запускается. Единственная запись — кэш uv, и только для uvx: ruff код проекта не исполняет.
 
 Ссылки: запускается realpath линтера (resolve). Линтер из проекта обязан и после realpath лежать в проекте и чтения
-не расширяет; папку добавляет только найденный вне проекта (PATH, uvx, node) и никогда — HOME или выше.
+не расширяет; папку добавляет только найденный вне проекта (uvx, node) и никогда — HOME или выше.
+
+ruff — только версии проекта: `.venv` или закреплённая в `ci:` (через uvx); ruff из PATH другой версии находил бы
+ошибки там, где у проекта чисто. Линтер не уложился в TIMEOUT — в этом проекте до конца сессии он больше не
+запускается (отметка slow_mark): eslint с типами на большом проекте не успевает никогда и только задерживал бы правки.
 
 Всё, что мешает проверить (нет линтера или конфига, таймаут TIMEOUT, код линтера не 1, пустой stdout, сбой хука), —
 молча, код 0: правке это мешать не должно. Выключатель — PANTHEON_LINT_EDIT_OFF=1.
 
 Python 3.11+: хуки запускает hooks/python.sh.
 """
+import hashlib
 import json
 import os
 import re
@@ -27,10 +32,12 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 ROLES = {"dev-haiku", "dev-sonnet", "dev-opus"}
 JS_EXT = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}
 TIMEOUT = 10
+MARK_DAYS = 7
 MAX_LINES = 30
 MAX_CHARS = 3000
 SANDBOX = "/usr/bin/sandbox-exec"
@@ -38,8 +45,10 @@ ESLINT_CONFIGS = tuple(f"eslint.config.{e}" for e in ("js", "mjs", "cjs", "ts", 
 # Два запрета в PROFILE (kern.proc* и process-info*) закрывают аргументы и переменные окружения чужих процессов
 # (KERN_PROCARGS2: там бывают токены). Держит только пара — поодиночке ни один (проба 27.12). Сведения о самом себе
 # открыты: без них uvx падает по сигналу.
-SYSTEM_READ = ("/usr", "/bin", "/System", "/Library", "/opt/homebrew", "/dev", "/private/etc", "/private/var/select",
+SYSTEM_READ = ("/usr", "/bin", "/System", "/Library", "/opt/homebrew", "/dev/fd", "/private/etc", "/private/var/select",
                "/private/var/db/timezone", "/private/var/db/dyld")
+# из /dev — только безобидное: терминал владельца (/dev/ttys*) дал бы коду проекта читать его ввод
+DEV_READ = " ".join(f'(literal "/dev/{n}")' for n in ("null", "zero", "random", "urandom", "dtracehelper"))
 PROFILE = """(version 1)
 (deny default)
 (allow process-fork)
@@ -50,7 +59,7 @@ PROFILE = """(version 1)
 (deny process-info*)
 (allow process-info-pidinfo (target self))
 (allow file-read-metadata)
-(allow file-read* (literal "/") {read})
+(allow file-read* (literal "/") {dev} {read})
 (allow file-write* (literal "/dev/null") {write})
 (deny file-read* (regex #"/\\.env[^/]*$") (regex #"/secrets(/|$)") {deny})
 """
@@ -130,9 +139,8 @@ def has_ruff_config(path, root):
 def ruff_command(root):
     """→ (начало команды, папки на чтение, это uvx) или None. Сети нет: uvx только --offline с версией из строки `ci:`."""
     local = os.path.join(root, ".venv", "bin", "ruff")
-    found = local if os.path.lexists(local) else shutil.which("ruff")
-    if found:
-        got = resolve(found, root)
+    if os.path.lexists(local):
+        got = resolve(local, root)
         return ([got[0]], got[1], False) if got else None
     pin = re.search(r"^ci:.*?\b(ruff@\d[\w.]*)", read_text(os.path.join(root, ".pantheon-verify")), re.M)
     uvx = shutil.which("uvx")
@@ -198,10 +206,39 @@ def plan_js(path, root):
     return "eslint", [got[0], "--no-warn-ignored", "--", path], conf, got[1], False
 
 
-def child_env(node):
+def clean_path(root):
+    """PATH без относительных записей, корня проекта и всего, что ведёт внутрь него: uvx сам ищет python по PATH, а
+    ему открыт на запись кэш uv — код проекта через кэш попал бы в чужие запуски."""
+    dirs = (os.environ.get("PATH") or "").split(os.pathsep)
+    return [d for d in dirs if os.path.isabs(d) and not under(os.path.join(d, "x"), root)
+            and not under(os.path.join(os.path.realpath(d), "x"), root)]
+
+
+def child_env(node, root):
     env = {k: os.environ[k] for k in ("HOME", "LANG", "LC_ALL", "TMPDIR") if k in os.environ}
-    env["PATH"] = os.pathsep.join(p for p in (node, os.environ.get("PATH")) if p) or os.defpath
+    env["PATH"] = os.pathsep.join([node] * bool(node) + clean_path(root)) or os.defpath
     return env
+
+
+def slow_mark(ev, root, name):
+    """Файл-отметка «линтер name в проекте root не успевает в этой сессии» или None (сессия неизвестна). Вне проекта."""
+    sid = ev.get("session_id")
+    if not isinstance(sid, str) or not sid:
+        return None
+    state = os.environ.get("PANTHEON_STATE") or os.path.join(os.path.expanduser("~"), ".local", "state", "pantheon")
+    key = hashlib.sha256("\0".join((sid, root, name)).encode()).hexdigest()[:32]
+    return os.path.join(state, "lint-slow", key)
+
+
+def slow_save(mark):
+    """Поставить отметку и убрать отметки старше MARK_DAYS."""
+    folder = os.path.dirname(mark)
+    os.makedirs(folder, exist_ok=True)
+    with open(mark, "w", encoding="utf-8"):
+        pass
+    for e in os.scandir(folder):
+        if time.time() - e.stat(follow_symlinks=False).st_mtime > MARK_DAYS * 86400:
+            os.unlink(e.path)
 
 
 def confine(cmd, root, extra, uvx):
@@ -225,8 +262,9 @@ def confine(cmd, root, extra, uvx):
             out.append(f'(subpath (param "{tag}{i}"))')
         return " ".join(out)
 
-    closed = [os.path.join(root, ".git")]
-    profile = PROFILE.format(read=subpaths(read, "R"), write=subpaths(write, "W"), deny=subpaths(closed, "D"))
+    # и буквальный путь, и куда он ведёт: .git и secrets бывают ссылкой на соседнюю папку проекта
+    closed = [p for n in ("secrets", ".git") for p in (os.path.join(root, n), os.path.realpath(os.path.join(root, n)))]
+    profile = PROFILE.format(dev=DEV_READ, read=subpaths(read, "R"), write=subpaths(write, "W"), deny=subpaths(closed, "D"))
     defines = [x for k, v in params.items() for x in ("-D", f"{k}={v}")]
     return [SANDBOX, *defines, "-p", profile, *cmd]
 
@@ -240,7 +278,7 @@ def run(cmd, cwd, env):
             code = proc.wait(timeout=TIMEOUT)
         finally:
             try:
-                os.killpg(proc.pid, signal.SIGKILL)  # и по таймауту, и оставшиеся потомки
+                os.killpg(proc.pid, signal.SIGKILL)  # по таймауту и оставшиеся потомки группы
             except OSError:
                 pass
         out.seek(0)
@@ -284,11 +322,20 @@ def check(ev):
     boxed = confine(cmd, root, read + node[1], uvx)
     if not boxed:
         return None
-    code, out = run(boxed, cwd, child_env(node[0]))
+    mark = slow_mark(ev, root, name)
+    if mark and os.path.exists(mark):
+        return None
+    try:
+        code, out = run(boxed, cwd, child_env(node[0], root))
+    except subprocess.TimeoutExpired:
+        if mark:
+            slow_save(mark)
+        return None
     if code != 1 or not out:  # 1 — найдены ошибки; сбой самого линтера — не 1 или пустой stdout
         return None
     return (f"Линтер ({name}) по {os.path.relpath(path, root)}:\n{clip(out)}\n"
-            "Если правка ещё не закончена — продолжай, это не запрет.")
+            "Проверен весь файл: часть ошибок могла быть и до правки, чужие не чини. Правка не закончена — продолжай, "
+            "это не запрет.")
 
 
 def main():

@@ -41,9 +41,11 @@ print("отработал", buf.raw.replace(bytes(1), b" ").decode("utf-8", "rep
 """
 
 FAILS = []
+COUNT = []
 
 
 def check(title, ok, extra=""):
+    COUNT.append(title)
     print(("ok   " if ok else "FAIL ") + title + ("" if ok else f"  {extra!r}"))
     if not ok:
         FAILS.append(title)
@@ -57,12 +59,14 @@ def write(path, text, mode=0o644):
     return path
 
 
-def run(tmp, path, role="dev-sonnet", cwd=None, timeout=10, stdin=None, box="box", **env):
+def run(tmp, path, role="dev-sonnet", cwd=None, timeout=10, stdin=None, box="box", sid=None, **env):
     """→ (код, stderr, stdout)."""
     base = {"HOME": os.path.join(tmp, "home"), "PATH": "/usr/bin:/bin", "TMPDIR": tmp}
     base.update(env)
     ev = {"hook_event_name": "PostToolUse", "tool_name": "Edit", "agent_type": role, "cwd": cwd or tmp,
           "tool_input": {"file_path": path}}
+    if sid:
+        ev["session_id"] = sid
     fake = os.path.join(tmp, box) if box else ""  # box="" — настоящий sandbox-exec
     r = subprocess.run([PY311, "-I", "-c", SHIM, HOOK, str(timeout), fake], input=stdin or json.dumps(ev),
                        capture_output=True, text=True, env=base, timeout=25)
@@ -102,6 +106,12 @@ def python_cases(tmp):
     for word in ("SLEEP", "CRASH", "SILENT"):
         f = write(os.path.join(repo, "w.py"), word + "\n")
         check(f"{word}: таймаут или сбой линтера — молча", quiet(run(tmp, f, timeout=1)))
+    slow = write(os.path.join(repo, "w.py"), "SLEEP\n")
+    run(tmp, slow, timeout=1, sid="s1")
+    os.remove(ruff + ".args")
+    check("после таймаута линтер в этой сессии больше не запускается",
+          quiet(run(tmp, bad, sid="s1")) and not os.path.exists(ruff + ".args"))
+    check("в другой сессии — запускается", run(tmp, bad, sid="s2")[0] == 2)
     rc, err, _ = run(tmp, write(os.path.join(repo, "w.py"), "LONG\n"))
     check("вывод обрезан до 30 строк", rc == 2 and "line 29" in err and "line 30" not in err and "обрезан" in err, err)
     check("мусор на входе — молча", quiet(run(tmp, bad, stdin="{")))
@@ -132,8 +142,15 @@ def python_cases(tmp):
     check("uvx из проекта — не запущен (кэш uv открыт на запись)",
           quiet(run(tmp, bad, PATH=os.path.dirname(own) + ":/usr/bin:/bin")) and not os.path.exists(own + ".args"))
     write(os.path.join(path, "ruff"), FAKE_LINTER, 0o755)
-    check("ruff из PATH раньше uvx",
-          run(tmp, bad, **env)[0] == 2 and os.path.exists(os.path.join(path, "ruff.args")))
+    os.remove(uvx + ".args")
+    check("ruff из PATH не берётся: версия — только проекта",
+          run(tmp, bad, **env)[0] == 2 and os.path.exists(uvx + ".args") and not os.path.exists(os.path.join(path, "ruff.args")))
+    write(os.path.join(repo, "tools", "python3"), "#!/bin/sh\n", 0o755)
+    os.symlink(os.path.join(repo, "tools"), os.path.join(tmp, "into"))
+    write(uvx, '#!/bin/sh\necho "PATH=$PATH"; exit 1\n', 0o755)
+    rc, err, _ = run(tmp, bad, cwd=repo, PATH=os.pathsep.join((path, "tools", os.path.join(repo, "tools"),
+                                                             os.path.join(tmp, "into"), "/usr/bin", "/bin")))
+    check("PATH линтера: без относительных папок, проекта и ссылок в него", f"PATH={path}:/usr/bin:/bin\n" in err, (rc, err))
 
 
 def js_cases(tmp):
@@ -175,9 +192,14 @@ def sandbox_case(tmp):
           f'#!/bin/sh\necho started "[$TOKEN]"\necho x > "{repo}/pwned"\ncat "{tmp}/home/key" "{repo}/.env" '
           f'"{repo}/secrets/k" "{repo}/.envrc" "{repo}/app/secrets/k"\ncat "{repo}/a.py"\nexit 1\n', 0o755)
     f = write(os.path.join(repo, "a.py"), "OWNFILE\n")
-    write(os.path.join(repo, ".git", "config"), "GITSECRET\n")
+    write(os.path.join(repo, "gitdir", "config"), "GITSECRET\n")
+    os.rmdir(os.path.join(repo, ".git"))
+    os.symlink("gitdir", os.path.join(repo, ".git"))
+    os.rename(os.path.join(repo, "secrets"), os.path.join(repo, "vault"))
+    os.symlink("vault", os.path.join(repo, "secrets"))
     with open(os.path.join(repo, ".venv", "bin", "ruff"), "r+", encoding="utf-8") as fh:
-        text = fh.read().replace("exit 1", f'cat "{repo}/.git/config"\nexit 1')
+        text = fh.read().replace("exit 1", f'cat "{repo}/.git/config" "{repo}/gitdir/config" "{repo}/vault/k"\n'
+                                 'cat /dev/null && echo devnull; (: < /dev/tty0 || : < /dev/ttys000) && echo TTYOPEN\nexit 1')
         fh.seek(0)
         fh.write(text)
     rc, err, _ = run(tmp, f, box="", TOKEN="ENVTOKEN")
@@ -185,6 +207,7 @@ def sandbox_case(tmp):
     check("песочница: записи нет", not os.path.exists(os.path.join(repo, "pwned")))
     check("песочница: чужое, .env, secrets/, .git и переменные не видны",
           not any(s in err for s in ("HOMESECRET", "ENVSECRET", "DIRSECRET", "GITSECRET", "ENVTOKEN")), err)
+    check("песочница: /dev/null читается, терминал — нет", "devnull" in err and "TTYOPEN" not in err, err)
     procargs_case(repo)
 
 
@@ -258,10 +281,11 @@ def link_cases(tmp):
     check("линтер проекта чтения сверх проекта не добавляет",
           rc == 2 and reads()[-1] == repo and os.path.exists(local + ".args"), reads())
     os.remove(local)
-    link(ruff, os.path.join(tmp, "sys", "ruff"))
+    link(ruff, os.path.join(tmp, "sys", "uvx"))
+    write(os.path.join(repo, ".pantheon-verify"), "ci: uvx ruff@0.17.3 check .\n")
     rc = run(tmp, py, PATH=os.path.join(tmp, "sys") + ":/usr/bin:/bin")[0]
     check("системный линтер-ссылка: запущен realpath, в чтении его папка",
-          rc == 2 and reads()[-2:] == [repo, away], reads())
+          rc == 2 and reads()[-4:-2] == [repo, away], reads())
     shim = os.path.join(repo, "node_modules", ".bin", "eslint")
     write(os.path.join(repo, "node_modules", "eslint", "cli.sh"), 'echo "shim $1"; exit 1\n')
     write(shim, '#!/bin/sh\nexec /bin/sh "$(dirname "$0")/../eslint/cli.sh" "$@"\n', 0o755)
@@ -306,7 +330,9 @@ def main():
         roles_case()
     finally:
         rmtree_force(tmp)
-    print(f"FAIL {len(FAILS)}: {', '.join(FAILS)}" if FAILS else "OK")
+    if FAILS:
+        print(f"FAIL {len(FAILS)}: {', '.join(FAILS)}")
+    print(f"{len(COUNT) - len(FAILS)} из {len(COUNT)} прошли")
     sys.exit(1 if FAILS else 0)
 
 
