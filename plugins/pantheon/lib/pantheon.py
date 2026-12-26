@@ -181,7 +181,8 @@ hosts = "primary" идут только на главном Mac (primary_host).
   pantheon task show ID
   pantheon task cost ID                 стоимость задачи по транскриптам (lib/taskcost.py): токены по видам и моделям и $ —
                     эквивалент цен API, а не списание; точная связь — поручение субагента, ветка или папка с id, оценка —
-                    время окна от взятия до следующей смены статуса; связи нет — числа нет, код 1. При done — строка в журнал
+                    время окна от взятия до следующей смены статуса; связи нет — числа нет, код 1. Закрытым — строка в журнал
+                    плановым проходом учёта
   pantheon task cost --week             весь расход за 7 дней по направлениям
   pantheon task goal ID [ID …]   строка цели окна по задаче на эту минуту (metis-0725, metis-0738): «<id>: снята с цели
                     окна — почему» (закрыта, во входящих, ведёт другая сессия — owner не окно PANTHEON_SESSION и не его
@@ -9344,9 +9345,9 @@ def metrics_pass(T):
             fh.write(f"{os.getpid()}\n")
     M, tasks = metrics_mod(), T.load_tasks(PANTHEON, T.WORK_TYPES)
     ctx = metrics_ctx()
-    rows = M.sync(ctx, tasks)
+    M.sync(ctx, tasks)
     M.publish(ctx, tasks)
-    cost_pass(T, [r["id"] for r in rows if r.get("status") == "done"])
+    cost_pass(T)
 
 
 def trim_log(log_path, limit=400_000, keep=200_000):

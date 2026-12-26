@@ -2987,27 +2987,35 @@ def owner_answers_all(log_path):
 
 # План трения 1.5: вопрос владельцу уходит сразу, а не утренней сводкой, только по признаку срочности — priority 0
 # («срочно») или слияние, Touch ID или оплата в названии и вопросе, если они ещё впереди: «слияние уже сделано» и
-# «Touch ID не нужен» — не признак. Срок близко политика уведомлений проверяет сама (urgent_hours). То же — в шапке notify.py.
+# «Touch ID не нужен» — не признак; «без оплаты отключат», «не слить ли», «слияние прошло с ошибкой» — признак: при
+# сомнении — срочно. Срок близко политика уведомлений проверяет сама (urgent_hours). То же — в шапке notify.py.
 URGENT_Q_RE = re.compile(r"\bслить|\bслия[нт]|Touch ID|\bоплат|\bплатёж|\bплатеж", re.I)
-_URGENT_NOT = r"не\s+(?:нуж|треб|надо)\w*"
+_URGENT_NOT = r"не\s+(?:нуж|треб|надо)\w*(?!\w|\s+ли\b)"
 _URGENT_GAP = r"^\w*(?:\s+(?!не\b)[^\s.,;:!?—]+){0,2}?\s+"  # до двух слов той же фразы; «не» — не пропускается
-URGENT_BEFORE_RE = re.compile(r"(?:\bбез|\bне|\b" + _URGENT_NOT + r")\s+$", re.I)
+URGENT_BEFORE_RE = re.compile(r"\b" + _URGENT_NOT + r"\s+$", re.I)
 URGENT_AFTER_RE = re.compile(_URGENT_GAP + _URGENT_NOT, re.I)
 # сделанное — только у существительного («слияние прошло»): «слить сделанное» — ещё впереди
 URGENT_DONE_RE = re.compile(_URGENT_GAP + r"(?:сделан|прошл|прош[её]л|заверш[её]н|выполнен)[оаы]?\b", re.I)
 
+# сделанное, но со сбоем или новым действием — срочно
+URGENT_TROUBLE_RE = re.compile(
+    r"\b(?:ошиб|сбо[йяею]|упал|падает|слома|лежит|провал|конфликт|дважды|два раза|повторно|частич|снова|заново|ещё раз|"
+    r"еще раз|откат|верн[уёе]|возвра[тщ]|отмен|исправ|почин|чинить|восстан|продл|срочно|сейчас|сегодня|немедленно|"
+    r"(?:но|однако)\b|не (?:вс[еёя]|т[аоу]|туда|дош|приш|зачис|работ|сработ|выш|вид))", re.I)
+
 
 def question_urgent(h):
     """Вопрос владельцу (waiting_on: human) срочный: priority 0 или слияние, Touch ID, оплата в title и question —
-    хоть одно упоминание без отрицания и не о сделанном."""
+    хоть одно упоминание, кроме «не нужно» и сделанного без сбоя и нового действия."""
     if h.get("priority") == 0:
         return True
     text = f"{h.get('title') or ''} . {h.get('question') or ''}"
+    trouble = URGENT_TROUBLE_RE.search(text)
     for m in URGENT_Q_RE.finditer(text):
         rest = text[m.end():]
         verb = re.match(r"\w*", m.group(0)[-2:] + rest).group(0).lower().endswith("ть")
         if not (URGENT_BEFORE_RE.search(text[:m.start()]) or URGENT_AFTER_RE.match(rest)
-                or (not verb and URGENT_DONE_RE.match(rest))):
+                or (not verb and not trouble and URGENT_DONE_RE.match(rest))):
             return True
     return False
 

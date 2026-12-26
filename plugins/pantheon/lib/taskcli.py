@@ -14,7 +14,7 @@ import time
 __all__ = [
     "TASK_NEW_VALUE_FLAGS", "TASK_NEW_BOOL_FLAGS", "TASK_SPLIT_VALUE_FLAGS", "TASK_SET_VALUE_FLAGS",
     "TASK_REPEATABLE_FLAGS", "TASK_FLAG_ALIASES", "task_repeat_error", "task_flag_error", "task_body_arg",
-    "_read_or_empty", "READ_SUBS", "_cards_fp", "_task_cmd", "cost_mod", "cost_cmd", "cost_on_close", "cost_late", "cost_pass", "task_new_notify", "goal_line", "overlap_open_prs", "no_parent_hint", "ready_overlap_lines", "overlap_lines", "batch_suggest_cmd", "task_cmd",
+    "_read_or_empty", "READ_SUBS", "_cards_fp", "_task_cmd", "cost_mod", "cost_cmd", "cost_pass", "task_new_notify", "goal_line", "overlap_open_prs", "no_parent_hint", "ready_overlap_lines", "overlap_lines", "batch_suggest_cmd", "task_cmd",
 ]
 
 
@@ -352,44 +352,30 @@ def cost_cmd(T, args):
     return 0 if r["sum"].models else 1
 
 
-def cost_on_close(T, tid, limit=None):
-    """Строка стоимости в журнал закрытой задачи, одна. Нет связи или сбой — строки нет: статус уже записан, закрытие
-    это не меняет. Без limit (закрытие в окне) — предел CLOSE_LIMIT; не успели — считает плановый проход (cost_pass)."""
+def cost_pass(T, limit=600, days=2):
+    """Плановый проход учёта: строка стоимости в журнал задач, закрытых за последние days дней, кем бы они ни были закрыты
+    (при самом закрытии стоимость не считается: окну транскрипты закрыты, а чтение идёт около минуты). Транскрипты
+    читаются один раз на всю пачку. Попытка у закрытия одна — STATE/cost-tried.json; нет связи или не успели за limit
+    секунд — строки нет, полный подсчёт — pantheon task cost ID."""
     if os.environ.get("PANTHEON_METRICS") == "0":
         return
+    C, tasks, ctx = cost_mod(), T.load_tasks(P.PANTHEON, T.WORK_TYPES), P.metrics_ctx()
+    edge = time.strftime("%Y-%m-%d", time.localtime(ctx.t - days * 86400))
+    closed = {i: str(h["closed"]) for i, (_, h, _) in tasks.items()
+              if h.get("status") == "done" and str(h.get("closed") or "") >= edge}
+    tried = P.read_json(P.path("cost-tried.json"), {})
+    tids = [i for i, d in closed.items() if tried.get(i) != d and " — учёт: стоимость: " not in tasks[i][2]]
+    if not tids:
+        return
+    P.write_json(P.path("cost-tried.json"), closed)
     try:
-        C, tasks = cost_mod(), T.load_tasks(P.PANTHEON, T.WORK_TYPES)
-        if tasks[tid][1].get("status") != "done" or " — учёт: стоимость: " in tasks[tid][2]:
-            return
-        line = C.journal_line(C.task_cost(P.metrics_ctx(), tasks, tid, C.CLOSE_LIMIT if limit is None else limit))
+        res = C.task_costs(ctx, tasks, tids, limit)
+    except C.TooLate:
+        return
+    for tid, r in res.items():
+        line = C.journal_line(r)
         if line:
             T.task_set(P.PANTHEON, P.card_now(), tid, {}, note=line, actor="учёт", keep_updated=True)
-    except Exception as e:  # noqa: BLE001 — учёт не должен ломать закрытие; полный подсчёт — pantheon task cost ID
-        if limit is None and type(e).__name__ == "TooLate":
-            cost_late(tid)
-
-
-def cost_late(tid):
-    """Отметка «стоимость посчитает плановый проход»: пустой файл STATE/cost-late/<id>. Не записалась — строки не будет."""
-    try:
-        os.makedirs(P.path("cost-late"), exist_ok=True)
-        with open(P.path("cost-late", tid), "w"):
-            pass
-    except OSError:
-        return
-
-
-def cost_pass(T, tids, limit=180):
-    """Плановый проход учёта: строки стоимости закрытым мимо окна (tids — автозакрытие, песочница роли) и не успевшим.
-    Попытка у задачи одна; новых после limit секунд не начинает — остальные ждут следующего прохода."""
-    for tid in tids:
-        cost_late(tid)
-    end, d = time.monotonic() + limit, P.path("cost-late")
-    for tid in sorted(os.listdir(d)) if os.path.isdir(d) else []:
-        if time.monotonic() > end:
-            return
-        os.remove(os.path.join(d, tid))
-        cost_on_close(T, tid, limit=limit)
 
 
 def batch_suggest_cmd(T, args, opt):
@@ -649,8 +635,6 @@ def _task_cmd(rest):
                 _warn_overlap(T, tid)
             if changes.get("status") in ("done", "dropped"):
                 P.metrics_on_close(T, tid)
-            if changes.get("status") == "done":
-                cost_on_close(T, tid)
             for w in T.option_warns({"options": changes.get("options")}):
                 print(f"предупреждение · {w}", file=sys.stderr)
         elif sub == "show" and args:

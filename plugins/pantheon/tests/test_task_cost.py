@@ -180,6 +180,37 @@ except C.TooLate:
     late = True
 check("предел времени: TooLate, а не неполное число", late)
 
+# --- статус сменил плановый проход: команды в транскрипте нет, есть запись журнала карточки -------------------------
+def jr(minute, text):
+    return f"- {DAY0 + timedelta(minutes=minute):%Y-%m-%d %H:%M} — {text}\n"
+
+
+def note(p, *lines):
+    with open(p, "a", encoding="utf-8") as fh:
+        fh.writelines(lines)
+
+
+note(task("demo-0011"), jr(20, "плановый проход: PR #1 (o/r) открыт → review"),
+     jr(500, "плановый проход: закрыта по слиянию PR #1 (o/r) → abc, closed"))
+note(task("demo-0012"), jr(40, "агент: статус: doing → waiting"))
+note(task("demo-0013"), jr(12, "плановый проход: worktree на ветке → doing"))
+put("s11.jsonl", [*cmd(10, "pantheon task set demo-0011 status=doing"), msg(15, 100000),       # 2 $
+                  msg(25, 5000000),                                                              # после review — не в счёт
+                  *cmd(30, "pantheon task set demo-0012 status=doing"), msg(35, 100000),       # только 0012: 2 $
+                  *cmd(45, "pantheon task set demo-0013 status=doing"), msg(50, 100000)])      # 0012 уже ждёт: 0013 — 2 $
+tasks = T.load_tasks(PAN, T.WORK_TYPES)
+seen = []
+real, C.read = C.read, lambda f, p: seen.append(p) or real(f, p)
+res = C.task_costs(ctx, tasks, ["demo-0011", "demo-0012", "demo-0013"])
+C.read = real
+check("«→ review» планового прохода закрывает интервал", abs(res["demo-0011"]["sum"].dollars() - 2) < 1e-6,
+      res["demo-0011"]["sum"].usd)
+check("то же у соседней задачи: сообщения не делятся с ушедшей в review и в ожидание",
+      abs(res["demo-0012"]["sum"].dollars() - 2) < 1e-6 and abs(res["demo-0013"]["sum"].dollars() - 2) < 1e-6
+      and not res["demo-0013"]["shared"], [res[i]["sum"].usd for i in ("demo-0012", "demo-0013")])
+check("пачка задач: каждый транскрипт читается один раз", seen and len(seen) == len(set(seen)), seen)
+check("«→ doing» в журнале интервал не закрывает", C.journal_events(tasks, "demo-0013") == [])
+
 # --- закрытый транскрипт (песочница роли) ----------------------------------------------------------------------------
 shut = put("shut.jsonl", [msg(20, 1)])
 os.chmod(shut, 0)
@@ -211,37 +242,22 @@ p = pan("task", "cost", "demo-0999")
 check("task cost: нет такой задачи — код 1 и причина", p.returncode == 1 and "нет задачи" in p.stderr, p.stderr)
 f6 = task("demo-0006", status="doing")
 put("s6.jsonl", [msg(100, 100000, branch="demo-0006")])
-p = pan("task", "set", "demo-0006", "status=done")
-body = open(f6, encoding="utf-8").read()
-check("done: одна строка стоимости в журнале", p.returncode == 0 and "status: done" in body
-      and body.count("— учёт: стоимость: 100 тыс. токенов") == 1 and "≈ $2.00" in body and SECRET not in body,
-      body + p.stderr)
 f7 = task("demo-0007", status="doing")
-os.chmod(put("s7.jsonl", [msg(100, 100000, branch="demo-0007")]), 0)
-p = pan("task", "set", "demo-0007", "status=done")
-body = open(f7, encoding="utf-8").read()
-os.chmod(os.path.join(PROJ, "s7.jsonl"), 0o600)
-check("done при закрытых транскриптах: задача закрыта, строки нет", p.returncode == 0 and "status: done" in body
-      and "стоимость" not in body, body + p.stderr)
-os.remove(os.path.join(PAN, "metrics", "tasks.jsonl"))
+put("s7.jsonl", [msg(100, 200000, branch="demo-0007")])
+f8 = task("demo-0008", status="doing")  # связи нет
+closed = [pan("task", "set", i, "status=done") for i in ("demo-0006", "demo-0007", "demo-0008")]
+bodies = [open(f, encoding="utf-8").read() for f in (f6, f7, f8)]
+check("закрытие: статус записан, стоимость при нём не считается", all(p.returncode == 0 for p in closed)
+      and all("status: done" in b and "стоимость" not in b for b in bodies), [p.stderr for p in closed])
 p = pan("metrics", "run")
-body = open(f7, encoding="utf-8").read()
-check("плановый проход дописывает строку закрытой мимо окна", "— учёт: стоимость: 100 тыс." in body, body + p.stderr)
-check("и не повторяет уже написанную", open(f6, encoding="utf-8").read().count("— учёт: стоимость:") == 1)
-f8 = task("demo-0008", status="doing")
+bodies = [open(f, encoding="utf-8").read() for f in (f6, f7, f8)]
+check("проход дописал по строке каждой со связью", bodies[0].count("— учёт: стоимость: 100 тыс. токенов") == 1
+      and "≈ $2.00" in bodies[0] and bodies[1].count("— учёт: стоимость: 200 тыс. токенов") == 1
+      and SECRET not in "".join(bodies), bodies[:2] + [p.stderr])
+check("без связи — строки нет", "стоимость" not in bodies[2], bodies[2])
 put("s8.jsonl", [msg(100, 100000, branch="demo-0008")])
-with open(os.path.join(ROOT, "late.py"), "w", encoding="utf-8") as fh:  # закрытие с пределом 0 с: не успели
-    fh.write(f"import sys\nsys.path.insert(0, {os.path.join(PLUGIN, 'lib')!r})\nimport pantheon as P\n"
-             "T = P.tasks_mod()\nP.cost_mod().CLOSE_LIMIT = -1\nsys.exit(P._task_cmd(['set', 'demo-0008', 'status=done']))\n")
-env8 = {"PATH": os.environ["PATH"], "HOME": HOME, "PANTHEON_HOME": PAN, "PANTHEON_STATE": STATE, "PANTHEON_TEST": "1",
-        "PANTHEON_NO_NOTIFY": "1", "PANTHEON_BOARD": "0", "TMPDIR": ROOT, "LANG": "en_US.UTF-8"}
-p = subprocess.run([PY311, os.path.join(ROOT, "late.py")], env=env8, capture_output=True, text=True, timeout=120)
-body, mark = open(f8, encoding="utf-8").read(), os.path.join(STATE, "cost-late", "demo-0008")
-check("done не успел посчитать: задача закрыта, строки нет, отметка для прохода", p.returncode == 0
-      and "status: done" in body and "стоимость" not in body and os.path.exists(mark), body + p.stderr[-800:])
-p = pan("metrics", "run")
-check("проход дописал не успевшую и снял отметку", "— учёт: стоимость: 100 тыс." in open(f8, encoding="utf-8").read()
-      and not os.path.exists(mark), p.stderr)
+pan("metrics", "run")
+check("второй проход: ни повтора, ни новой попытки", [open(f, encoding="utf-8").read() for f in (f6, f7, f8)] == bodies)
 week = next(x for x in os.listdir(os.path.join(PAN, "metrics")) if x.startswith("week-"))
 week = open(os.path.join(PAN, "metrics", week), encoding="utf-8").read()
 check("недельная сводка: строка расхода по направлениям", "Расход закрытых задач недели по направлениям: demo — " in week,

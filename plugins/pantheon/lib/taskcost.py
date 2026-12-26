@@ -11,7 +11,8 @@ message.id оно считается один раз.
 Связь задачи с расходом:
 - точно — субагент, в поручении которого назван id (названо несколько — поровну), и записи с id в ветке или папке;
 - оценка — окно, которое взяло задачу (`pantheon task set ID status=doing`, `task claim ID`): его сообщения от взятия до
-  следующей смены статуса и его субагенты без id в поручении. Несколько задач в работе сразу — поровну между ними.
+  следующей смены статуса — командой любого окна или записью журнала карточки (review и закрытие чаще ставит плановый
+  проход) — и его субагенты без id в поручении. Несколько задач в работе сразу — поровну между ними.
   Сообщения с id другой задачи в ветке или папке сюда не идут.
 Ни той ни другой связи нет — числа нет: «связь не найдена».
 
@@ -19,8 +20,8 @@ message.id оно считается один раз.
 без долларов. Файл или папка, которые не открылись (песочница окна роли), — число неполное, об этом строка; доступ
 модуль не расширяет.
 
-Файлы — только изменённые не раньше начала задачи (для недели — за 7 дней), построчно. deadline — предел времени при
-закрытии задачи (CLOSE_LIMIT): не успел — TooLate, строки в журнале нет, задача закрыта.
+Файлы — только изменённые не раньше начала задачи (для недели — за 7 дней), построчно; на пачку задач — одно чтение.
+Строку в журнал закрытой задачи пишет плановый проход (taskcli.cost_pass); deadline — его предел времени: TooLate.
 M (metrics.py) ставит загрузчик taskcli.cost_mod.
 """
 import json
@@ -32,12 +33,13 @@ from collections import Counter, defaultdict
 
 M = None
 DAY = 86400
-CLOSE_LIMIT = 5.0  # секунд на подсчёт при `task set … status=done`
 KINDS = (("input", "вход"), ("write", "запись кэша"), ("read", "чтение кэша"), ("output", "выход"))
 OUTSIDE = "вне направлений"
 WHERE_ID_RE = re.compile(r"(?<![a-z0-9])[a-z][a-z0-9]{1,11}-\d{3,}(?!\d)")  # id в ветке и папке: worktree-metis-0294-x
 SET_RE = re.compile(r"\s*set\s+([a-z][a-z0-9]{1,11}-\d{3,})\s[^\n]*?\bstatus=[\"']?([a-z]+)")
 CLAIM_RE = re.compile(r"\s*claim\s+([a-z][a-z0-9]{1,11}-\d{3,})\b")
+
+STATUS_RE = re.compile(r"(?:→|\bстатус\w*[\s:=—]+|\bstatus[\s:=]+)\s*(inbox|todo|doing|waiting|review|done|dropped)\b")
 
 
 class TooLate(Exception):
@@ -49,7 +51,7 @@ class Files:
     файлов и папок не открылось."""
 
     def __init__(self, projects, since, deadline=None):
-        self.deadline, self.denied = deadline, 0
+        self.deadline, self.bad = deadline, set()
         self.mains, self.subs = defaultdict(list), defaultdict(list)
         U, found = M.usage_mod(), []
         for cur, _, names in os.walk(projects, onerror=self._error):
@@ -69,32 +71,36 @@ class Files:
 
     def _error(self, e):
         if not isinstance(e, FileNotFoundError):
-            self.denied += 1
+            self.bad.add(e.filename or str(e))
+
+    @property
+    def denied(self):
+        return len(self.bad)
 
     def tick(self):
         if self.deadline is not None and time.monotonic() > self.deadline:
             raise TooLate
 
-    def has(self, path, word):
-        """Есть ли word (bytes) в файле; файл не открылся — нет, и он в denied."""
+    def has(self, path, words):
+        """Есть ли в файле хоть одно из words (bytes); файл не открылся — нет, и он в denied."""
         self.tick()
         try:
             with open(path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as mm:
-                return mm.find(word) >= 0
+                return any(mm.find(w) >= 0 for w in words)
         except ValueError:  # пустой файл
             return False
         except OSError as e:
             self._error(e)
             return False
 
-    def lines(self, path, *words):
-        """Записи JSON строк, где есть все words (bytes)."""
+    def lines(self, path, *words, some=(b"",)):
+        """Записи JSON строк, где есть все words и хоть одно из some (bytes)."""
         try:
             with open(path, "rb") as fh:
                 for n, raw in enumerate(fh):
                     if n % 200 == 0:
                         self.tick()
-                    if all(w in raw for w in words):
+                    if all(w in raw for w in words) and any(w in raw for w in some):
                         try:
                             d = json.loads(raw)
                         except ValueError:
@@ -107,10 +113,15 @@ class Files:
     def usage(self, path):
         """Сообщения модели файла: (запись, message, usage)."""
         for d in self.lines(path, b'"assistant"', b'"usage"'):
-            m = d.get("message")
-            u = m.get("usage") if isinstance(m, dict) else None
-            if d.get("type") == "assistant" and isinstance(u, dict):
+            m, u = _usage(d)
+            if u is not None:
                 yield d, m, u
+
+
+def _usage(d):
+    m = d.get("message")
+    u = m.get("usage") if isinstance(m, dict) else None
+    return (m, u) if d.get("type") == "assistant" and isinstance(u, dict) else (None, None)
 
 
 class Sum:
@@ -157,24 +168,40 @@ class Sum:
 
 # --- окно, которое вело задачу -------------------------------------------------------------------------------------
 
-def status_events(files, path):
-    """Смены статуса, которые окно сделало командами Bash: [(время, id, статус)]. Команда с ошибкой не считается."""
-    found, failed = [], set()
-    for d in files.lines(path, b"pantheon task ", b'"tool_use"'):
-        t = M.epoch(d.get("timestamp"))
-        content = (d.get("message") or {}).get("content")
-        for x in content if t and isinstance(content, list) else []:
-            cmd = (x.get("input") or {}).get("command") if isinstance(x, dict) and x.get("name") == "Bash" else None
+def read(files, path):
+    """Один проход по транскрипту → (смены статуса командами Bash [(время, id, статус)], сообщения модели
+    [(время, id задач в ветке и папке, message, usage, запись)] — только числа и имена, без текста).
+    Команда с ошибкой не считается."""
+    found, failed, used, seen = [], set(), [], set()
+    for d in files.lines(path, some=(b'"usage"', b"pantheon task ", b'"is_error":true')):
+        t, (m, u) = M.epoch(d.get("timestamp")), _usage(d)
+        key = (m.get("id") or d.get("requestId")) if m else None
+        if m and key not in seen:
+            seen.add(key)
+            used.append((t, _where(d), {"id": m.get("id"), "model": m.get("model")}, u, {"requestId": d.get("requestId")}))
+        content = d["message"].get("content") if isinstance(d.get("message"), dict) else None
+        for x in content if isinstance(content, list) else []:
+            if not isinstance(x, dict):
+                continue
+            if x.get("is_error") is True:
+                failed.add(x.get("tool_use_id"))
+            cmd = (x.get("input") or {}).get("command") if t and x.get("name") == "Bash" else None
             for part in cmd.split("pantheon task ")[1:] if isinstance(cmd, str) else []:
                 s, c = SET_RE.match(part), CLAIM_RE.match(part)
                 if s or c:
                     found.append((x.get("id"), t, (s or c).group(1), s.group(2) if s else "doing"))
-    if found:
-        for d in files.lines(path, b'"is_error":true'):
-            content = (d.get("message") or {}).get("content")
-            failed |= {x.get("tool_use_id") for x in content if isinstance(x, dict) and x.get("is_error") is True} \
-                if isinstance(content, list) else set()
-    return [(t, tid, st) for i, t, tid, st in found if i not in failed]
+    return [(t, tid, st) for i, t, tid, st in found if i not in failed], used
+
+
+def journal_events(tasks, tid):
+    """Смены статуса из журнала карточки, кроме «doing» (окна в записи нет): [(время, None, статус)]. Время в журнале —
+    с точностью до минуты, берём её конец: взятие в ту же минуту не должно остаться открытым."""
+    out = []
+    for t, text in M.journal(tasks[tid][2]) if tid in tasks else []:
+        st = "done" if "закрыта по слиянию" in text else (STATUS_RE.findall(text) or ["doing"])[-1]
+        if st != "doing":
+            out.append((t + 59, None, st))
+    return out
 
 
 def intervals(events, end):
@@ -205,46 +232,55 @@ def _where(d):
     return set(WHERE_ID_RE.findall(f"{d.get('gitBranch') or ''} {d.get('cwd') or ''}"))
 
 
-def task_cost(ctx, tasks, tid, limit=None):
-    """→ {"sum": Sum, "denied": N, "windows": сколько окон в оценке, "shared": окно вело несколько задач сразу}."""
-    head, body = tasks[tid][1], tasks[tid][2]
-    start = M.task_times(head, body)[0]
-    files = Files(ctx.projects, (start or ctx.t - 30 * DAY) - DAY,
-                  None if limit is None else time.monotonic() + limit)
-    word, total, rest = tid.encode(), Sum(), defaultdict(list)
+def task_costs(ctx, tasks, tids, limit=None):
+    """→ {id: {"sum": Sum, "denied": N, "windows": сколько окон в оценке, "shared": окно вело несколько задач сразу}}.
+    Транскрипты читаются один раз на все tids. Сначала точные связи, потом окна: message.id уходит первой."""
+    starts = [M.task_times(tasks[i][1], tasks[i][2])[0] or ctx.t - 30 * DAY for i in tids]
+    files = Files(ctx.projects, min(starts, default=ctx.t) - DAY, None if limit is None else time.monotonic() + limit)
+    words, sums = [i.encode() for i in tids], {i: Sum() for i in tids}
+    events, used = defaultdict(list), defaultdict(list)  # id → [(время, сессия, статус)]; сессия → сообщения окна
+
+    def by_where(rows):
+        for _, ids, m, u, d in rows:
+            for i in ids & sums.keys():
+                sums[i].add(m, u, d, 1.0, "ветка/папка")
+
+    for sid, paths in files.mains.items():
+        if any([files.has(p, words) for p in paths]):
+            for p in paths:
+                ev, rows = read(files, p)
+                used[sid] += rows
+                for t, i, st in ev:
+                    events[i].append((t, sid, st))
+            by_where(used[sid])
+    spans = {i: intervals(ev + journal_events(tasks, i), _end(tasks, i, ctx.t)) for i, ev in list(events.items())}
+    led = {s for i in tids for s, _, _ in spans.get(i, ())}
     for sid, paths in files.subs.items():
         for p in paths:
-            ids = M._prompt_ids(p, tasks) if files.has(p, word) else []
-            if tid in ids:
-                for d, m, u in files.usage(p):
-                    total.add(m, u, d, 1 / len(ids), "поручение")
-            else:
-                rest[sid].append(p)
-    mains = [(sid, p) for sid, paths in files.mains.items() for p in paths if files.has(p, word)]
-    events = {}
-    for sid, p in mains:
-        events.setdefault(sid, []).extend(status_events(files, p))
-    spans = intervals([(t, sid, st) for sid, ev in events.items() for t, i, st in ev if i == tid],
-                      _end(tasks, tid, ctx.t))
-    for p in [p for _, p in mains] + [p for ps in rest.values() for p in ps if files.has(p, word)]:
-        for d, m, u in files.usage(p):
-            if tid in _where(d):
-                total.add(m, u, d, 1.0, "ветка/папка")
-    shared = False
-    for sid in dict.fromkeys(s for s, _, _ in spans):
-        mine = [(a, b) for s, a, b in spans if s == sid]
-        others = [(a, b) for i in {i for _, i, _ in events[sid]} - {tid}
-                  for _, a, b in intervals([(t, sid, st) for t, j, st in events[sid] if j == i], _end(tasks, i, ctx.t))]
-        paths = files.mains[sid] + [p for p in rest[sid] if not M._prompt_ids(p, tasks)]
-        for p in paths:
-            for d, m, u in files.usage(p):
-                t = M.epoch(d.get("timestamp"))
-                if t is None or not any(a <= t < b for a, b in mine) or _where(d) & set(tasks):
-                    continue
-                n = 1 + sum(a <= t < b for a, b in others)
-                shared = shared or n > 1
-                total.add(m, u, d, 1 / n, "окно")
-    return {"sum": total, "denied": files.denied, "windows": len({s for s, _, _ in spans}), "shared": shared}
+            if not files.has(p, words) and sid not in led:
+                continue
+            ids, rows = M._prompt_ids(p, tasks), read(files, p)[1]
+            for i in [i for i in ids if i in sums]:
+                for _, _, m, u, d in rows:
+                    sums[i].add(m, u, d, 1 / len(ids), "поручение")
+            by_where(rows)
+            if not ids:
+                used[sid] += rows
+    shared, known = set(), set(tasks)
+    for sid in led:
+        here = {i: [(a, b) for s, a, b in sp if s == sid] for i, sp in spans.items()}
+        for t, ids, m, u, d in used[sid]:
+            now = [i for i, sp in here.items() if any(a <= t < b for a, b in sp)] if t and not ids & known else []
+            for i in [i for i in now if i in sums]:
+                sums[i].add(m, u, d, 1 / len(now), "окно")
+                if len(now) > 1:
+                    shared.add(i)
+    return {i: {"sum": sums[i], "denied": files.denied, "windows": len({s for s, _, _ in spans.get(i, ())}),
+                "shared": i in shared} for i in tids}
+
+
+def task_cost(ctx, tasks, tid, limit=None):
+    return task_costs(ctx, tasks, [tid], limit)[tid]
 
 
 # --- вывод -----------------------------------------------------------------------------------------------------------
