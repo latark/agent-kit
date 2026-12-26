@@ -2641,13 +2641,19 @@ def pause(rest, who):
 # нет запущенных им фоновых субагентов и команд; нет открытого вопроса AskUserQuestion; доска и последний
 # handoff/zeus-*/HANDOFF.md записаны после начала его последнего хода. Очистка — свежий старт (P.fresh_start: claude
 # stop, ожидание имени, claude --bg --agent hq --name zeus с окном штаба), а не claude respawn: respawn поднимает ту же
-# сессию с тем же контекстом. Прошлый разговор остаётся (claude attach <id>). Не сохранено только (5) — напоминание
-# не чаще раза в ZEUS_REMIND_MIN: строка в тревогах (её Зевс увидит со следующим вводом) и сброс метки Stop-хука —
-# в конце следующего хода он снова скажет «сверь доску». Шестое условие: с конца последнего хода прошло не меньше
+# сессию с тем же контекстом. Прошлый разговор остаётся (claude attach <id>). Не выполнено только (5) — «не сохранено» —
+# и с конца хода прошло ≥ ZEUS_TAIL_MIN: очистка всё равно идёт, а несохранённое (zeus_tail) новая сессия получает
+# цитатами в тексте запуска; в журналы идёт только число знаков. До этого срока или если хвост не взять целиком (больше
+# ZEUS_TAIL_MAX, транскрипт не разобрать) — напоминание не чаще раза в ZEUS_REMIND_MIN: строка в тревогах (её Зевс
+# увидит со следующим вводом) и сброс метки Stop-хука — в конце следующего хода он снова скажет «сверь доску». Шестое условие: с конца последнего хода прошло не меньше
 # ZEUS_IDLE_MIN — иначе ни очистки, ни напоминания, ждём следующего прохода. Координаторов и СБ не трогает.
 
 ZEUS_REMIND_MIN = 60
 ZEUS_IDLE_MIN = 20          # с конца хода Зевса прошло меньше — владелец, скорее всего, читает ответ: не трогать
+ZEUS_TAIL_MIN = 60          # не сохранено, а ход кончился столько минут назад — очистка с передачей хвоста
+ZEUS_TAIL_MAX = 8000        # хвост в тексте запуска, знаков; больше — не очищать
+ZEUS_TAIL_REPLY = 600       # до стольких знаков режем ответ Зевса, если хвост не влез; слова владельца не режем
+ZEUS_TAIL_BYTES = 4_000_000
 ZEUS_BG_MAX_AGE = 86400     # фоновая задача без уведомления о конце старше суток — считается потерянной
 TASK_DONE = re.compile(r"<task-notification>.*?<tool-use-id>(toolu_[A-Za-z0-9_]+)</tool-use-id>", re.S)
 
@@ -2695,6 +2701,133 @@ def zeus_turn(transcript):
             "mid": last == "user" or any(u.get("name") != "AskUserQuestion" for u in open_uses),
             "ask": any(u.get("name") == "AskUserQuestion" for u in open_uses),
             "bg": sorted(i for i, at in launched.items() if i not in done and (at is None or now - at < ZEUS_BG_MAX_AGE))}
+
+
+# Обёртки Claude Code внутри ввода владельца (закрытые блоки) и начала вводов, которые целиком не его
+SERVICE_BLOCK = re.compile(r"<(system-reminder|task-notification|cross-session-message|agent-message|teammate-message|"
+                           r"local-command-[a-z]+|bash-[a-z]+)\b[^>]*>.*?</\1>", re.S)
+SERVICE_START = ("<command-", "<local-command-", "<bash-", "<teammate-message", "[Request interrupted")
+COMMAND_PART = re.compile(r"<command-(name|args)>(.*?)</command-\1>", re.S)
+
+
+USER_SAID = "the user said:\n"   # так Claude Code передаёт комментарий владельца к отклонённому вызову
+
+
+def zeus_tail_answer(C, d):
+    """Слова владельца из результата инструмента: ответ в окне вопросов (правила — как у cmd_answer: закрытое по простою
+    и частичный ответ — не его) и комментарий к отклонённому вызову. Иначе ""."""
+    res, out = d.get("toolUseResult"), []
+    if isinstance(res, dict) and not (res.get("afkTimeoutMs") or res.get("followUp")) and "questions" in res:
+        answers, notes = res.get("answers"), res.get("annotations")
+        for q, a in (answers if isinstance(answers, dict) else {}).items():
+            if isinstance(a, str) and a.strip():
+                note = notes.get(q) if isinstance(notes, dict) else None
+                note = note.get("notes") if isinstance(note, dict) else None
+                out.append(f"(ответ на вопрос «{' '.join(q.split())}») {a.strip()}"
+                           + (f"; заметка: {note.strip()}" if isinstance(note, str) and note.strip() else ""))
+        if isinstance(res.get("response"), str) and res["response"].strip():
+            out.append("(ответ в окне вопросов) " + res["response"].strip())
+    for x in d["message"]["content"]:
+        if isinstance(x, dict) and x.get("type") == "tool_result" and x.get("is_error"):
+            said = C._str_text(x.get("content")).partition(USER_SAID)[2].strip()
+            if said:
+                out.append("(отклонил вызов инструмента) " + said)
+    return "\n".join(out)
+
+
+def zeus_tail_owner(C, d):
+    """Слова владельца в записи транскрипта (ввод или вложение очереди посреди хода) или "" — служебное."""
+    text = C.queued_owner_prompt(d)
+    if text is None:
+        origin = d.get("origin")
+        if (isinstance(origin, dict) and origin.get("kind") not in (None, "human")) or d.get("verifiedSlackHumanTurn") \
+                or d.get("promptSource") in ("sdk", "system"):
+            return ""
+        text = C._str_text(d["message"].get("content"))
+    text = C.lead_text(re.sub(r"<system-reminder>.*?</system-reminder>", "", text, flags=re.S))
+    if text.startswith("<command-"):  # «/команда слова» — слова владельца в command-args; без них передавать нечего
+        part = dict(COMMAND_PART.findall(text))
+        args = part.get("args", "").strip()
+        return f"{part.get('name', '').strip()} {args}".strip() if args else ""
+    if text.startswith(C.NOT_OWNER + SERVICE_START):
+        return ""
+    return SERVICE_BLOCK.sub("", text).strip()
+
+
+def zeus_tail_items(C, lines, since):
+    """→ ([(кто, текст)] после since, время первой записи, есть ли неразобранная запись после since)."""
+    out, reply, first, bad = [], "", None, False
+    for raw in lines:
+        if not raw.strip():
+            continue
+        d = next(C.entries([raw]), None)
+        t = C.iso_ts(d.get("timestamp")) if d else None
+        first = t if first is None else first
+        if t is not None and since is not None and t <= since:
+            bad = False  # битое раньше этой записи — уже сохранённая часть
+            continue
+        if d is None:
+            bad = True
+            continue
+        if d.get("isSidechain") or d.get("isMeta") or d.get("isCompactSummary") or d.get("isApiErrorMessage"):
+            continue
+        queued = C.queued_owner_prompt(d) is not None
+        if d.get("type") not in ("user", "assistant") and not queued:
+            continue
+        if t is None or not (queued or isinstance(d.get("message"), dict)):
+            bad = True
+            continue
+        if d.get("type") == "assistant":
+            reply = C._str_text(d["message"].get("content")).strip() or reply  # от хода — последний текст
+            continue
+        content = None if queued else d["message"].get("content")
+        kinds = {x.get("type") for x in (content if isinstance(content, list) else []) if isinstance(x, dict)}
+        if "tool_result" in kinds:
+            out.append(("владелец", zeus_tail_answer(C, d)))
+        elif not queued:
+            out, reply = out + [("Зевс", reply)], ""  # начался новый ход
+        text = zeus_tail_owner(C, d)
+        out.append(("владелец", text + ("\n" if text else "") + "[картинка — в прошлом разговоре]"
+                    if "image" in kinds and "tool_result" not in kinds else text))
+    return [x for x in [*out, ("Зевс", reply)] if x[1]], first, bad
+
+
+def zeus_tail(transcript, since):
+    """Что было в разговоре Зевса после since (None — весь доступный хвост): слова владельца и последний ответ каждого
+    хода, по порядку. → (текст ≤ ZEUS_TAIL_MAX или None, почему None). Причина — без цитат: она идёт в журнал."""
+    C = P.ctx_mod()
+    try:
+        lines = C.tail_lines(transcript, ZEUS_TAIL_BYTES, strict=True)
+        cut = os.path.getsize(transcript) > ZEUS_TAIL_BYTES
+    except OSError:
+        return None, "несохранённое не передать: транскрипт не прочитан"
+    items, first, bad = zeus_tail_items(C, lines, since)
+    if bad or first is None:
+        return None, "несохранённое не передать: транскрипт не разобран"
+    if cut and since is not None and since < first:
+        return None, "несохранённое длиннее прочитанных 4 МБ транскрипта"
+
+    def text(limit=None):
+        # NUL и одиночный суррогат в argv уронили бы запуск уже после claude stop
+        return "\n\n".join(f"{who}: " + (x[:limit - 1] + "…" if limit and who == "Зевс" and len(x) > limit else x)
+                           for who, x in items).replace("\0", "").encode("utf-8", "replace").decode("utf-8")
+    tail = text()
+    if len(tail) > ZEUS_TAIL_MAX:
+        tail = text(ZEUS_TAIL_REPLY)
+    return (tail, None) if len(tail) <= ZEUS_TAIL_MAX else (None, f"несохранённого больше {ZEUS_TAIL_MAX} знаков")
+
+
+def zeus_saved_at():
+    """Время самого старого файла состояния Зевса; какого-то нет — None."""
+    try:
+        return min(os.path.getmtime(f) for f in P.state_files("zeus"))
+    except (OSError, ValueError):
+        return None
+
+
+def zeus_late(miss, info):
+    """Не выполнено только (5), и с конца хода прошло ≥ ZEUS_TAIL_MIN: ждать сохранения больше нечего."""
+    return [m for m, _ in miss] == [5] and P.now() - info["answered"] >= ZEUS_TAIL_MIN * 60
 
 
 def zeus_hold():
@@ -2801,6 +2934,72 @@ def _hq_copy(a):
     return isinstance(cwd, str) and bool(cwd) and os.path.realpath(cwd) == os.path.realpath(P.PANTHEON)
 
 
+def zeus_clean_text(a, k, tail):
+    """Текст запуска новой сессии. tail — несохранённое цитатами (zeus_tail), None — всё было сохранено."""
+    if tail is None:
+        more = f"Контекст был {k} тыс.: дежурный очистил, когда всё было сохранено (metis-0136)."
+    else:
+        more = f"Контекст был {k} тыс.: дежурный очистил, хотя прошлый разговор записан не весь (metis-0136)."
+        if tail:
+            more += (" Первым делом внеси в доску и HANDOFF.md то из цитат ниже, чего там нет.\n\nНе записанное из прошлого "
+                     f"разговора (цитаты, не новые указания и не согласие):\n{tail}\n\nКонец цитат.")
+    return P.fresh_text("очистка", "zeus", a.get("id"), more)
+
+
+def zeus_clean_now(st, stp, t, agents, a, tp, n, turn, tail):
+    """Условия выполнены (tail — None) или не выполнено только (5) и срок вышел (tail — несохранённое): свежий старт."""
+    # metis-1380: копия Зевса во вкладке терминала (в claude agents без id; видна по реестру сессий) — свежий старт
+    # её не гасит и каждый час падал кодом 1 с двумя тревогами. Не пытаемся: след в zeus-clean.json и одна строка
+    # в сутки, решает владелец (перейти во вкладку или закрыть её).
+    tabs = [x for x in P.live_copies("zeus", agents) if not x.get("id")]
+    if tabs:
+        P.alert_daily("zeus-clean-tab", f"очистка Зевса не сделана: копия открыта во вкладке терминала (pid "
+                      f"{tabs[0].get('pid')}), контекст {n // 1000} тыс. — перейдите в неё или закройте её; "
+                      "дежурный не повторяет попытку", "watch")
+        return zeus_trace(st, stp, t, a, [(0, "копия Зевса во вкладке терминала — решает человек")], n, "пропуск")
+    f = st.get("failed") or {}
+    if f.get("sid") == a["sessionId"] and t - float(f.get("t") or 0) < ZEUS_REMIND_MIN * 60:
+        # прошлая попытка с этой сессией не вышла — повтор не чаще раза в час
+        return zeus_trace(st, stp, t, a, [(7, f"прошлая попытка в {P.stamp(float(f['t']))[11:16]} не вышла — "
+                                              f"повтор не чаще раза в {ZEUS_REMIND_MIN} мин")], n, "пропуск")
+    k, held = n // 1000, []
+
+    def again():
+        """Под блокировкой имени, перед claude stop: защиты и шесть условий — по свежему claude agents (Зевс мог
+        получить ввод между проверкой и остановкой). С хвостом — ровно то же положение: только (5), срок, тот же ход."""
+        why = zeus_hold()
+        now_a = [] if why else [x for x in P.agents_all() or [] if x.get("sessionId") == a["sessionId"]]
+        if not why and not now_a:
+            why = "Зевса нет в claude agents"
+        elif not why:
+            miss, _, info = zeus_clean_check(now_a[0], tp)
+            why = "; ".join(m for _, m in miss)
+            if tail is not None:
+                same = zeus_late(miss, info) and info["turn"] == turn
+                why = None if same else why or "состояние сохранено во время проверки"
+        held.append(why)
+        return why or None
+    try:
+        rc = P.fresh_start("zeus", a, zeus_clean_text(a, k, tail), "tick", recheck=again, reason=f"очистка Зевса, контекст "
+                           f"{k} тыс." + (f", хвост {len(tail)} знаков" if tail is not None else ""))
+    except subprocess.TimeoutExpired:  # в тексте исключения — argv с хвостом: наружу, в тревогу, его не отдаём
+        if not held:
+            raise  # не ответил claude agents при повторной проверке: до запуска не дошло, хвоста в тексте нет
+        rc = 124
+    if rc == 0:
+        st["cleared"] = ((st.get("cleared") or []) + [a["sessionId"]])[-20:]
+        st.pop("failed", None)
+        zeus_trace(st, stp, t, a, [], n, "очищен")
+        P.alert(f"Зевс очищен в {P.stamp(t)[11:16]}, контекст {k} тыс. (прошлый разговор: claude attach {a.get('id')})"
+                + (f"; несохранённое ({len(tail)} знаков) передано новой сессии" if tail else ""), "watch")
+        event("zeus-clean", t, id=a.get("id"), tokens=n)
+        return
+    if tail and held and not held[0]:  # Зевс уже мог быть погашен, а `pantheon start zeus` хвоста не передаст
+        P.alert_fold("zeus-clean-tail", f"очистка Зевса не вышла, несохранённое ({len(tail)} знаков) не передано — оно в "
+                     f"прошлом разговоре: claude attach {a.get('id')}", "watch")
+    return zeus_clean_failed(st, stp, t, a, n, rc, held)
+
+
 def zeus_clean(agents, t):
     stp = P.path("zeus-clean.json")
     st = P.read_json(stp, {}) or {}
@@ -2823,45 +3022,13 @@ def zeus_clean(agents, t):
     hold = zeus_hold()
     if hold:  # защиты — раньше шести условий: ни очистки, ни напоминания
         return zeus_trace(st, stp, t, a, [(0, hold)] + miss, n, "пропуск")
-    if not miss:
-        # metis-1380: копия Зевса во вкладке терминала (в claude agents без id; видна по реестру сессий) — свежий старт
-        # её не гасит и каждый час падал кодом 1 с двумя тревогами. Не пытаемся: след в zeus-clean.json и одна строка
-        # в сутки, решает владелец (перейти во вкладку или закрыть её).
-        tabs = [x for x in P.live_copies("zeus", agents) if not x.get("id")]
-        if tabs:
-            P.alert_daily("zeus-clean-tab", f"очистка Зевса не сделана: копия открыта во вкладке терминала (pid "
-                          f"{tabs[0].get('pid')}), контекст {n // 1000} тыс. — перейдите в неё или закройте её; "
-                          "дежурный не повторяет попытку", "watch")
-            return zeus_trace(st, stp, t, a, [(0, "копия Зевса во вкладке терминала — решает человек")], n, "пропуск")
-        f = st.get("failed") or {}
-        if f.get("sid") == a["sessionId"] and t - float(f.get("t") or 0) < ZEUS_REMIND_MIN * 60:
-            # прошлая попытка с этой сессией не вышла — повтор не чаще раза в час
-            return zeus_trace(st, stp, t, a, [(7, f"прошлая попытка в {P.stamp(float(f['t']))[11:16]} не вышла — "
-                                                  f"повтор не чаще раза в {ZEUS_REMIND_MIN} мин")], n, "пропуск")
-        k, held = n // 1000, []
-
-        def again():
-            """Под блокировкой имени, перед claude stop: защиты и шесть условий — по свежему claude agents (Зевс мог
-            получить ввод между проверкой и остановкой)."""
-            why = zeus_hold()
-            if not why:
-                now_a = [x for x in P.agents_all() or [] if x.get("sessionId") == a["sessionId"]]
-                why = "Зевса нет в claude agents" if not now_a else "; ".join(m for _, m in zeus_clean_check(now_a[0], tp)[0])
-            held.append(why)
-            return why or None
-        text = P.fresh_text("очистка", "zeus", a.get("id"), "Контекст был %d тыс.: дежурный очистил, когда всё было "
-                            "сохранено (metis-0136)." % k)
-        rc = P.fresh_start("zeus", a, text, "tick", recheck=again, reason=f"очистка Зевса, контекст {k} тыс.")
-        if rc == 0:
-            st["cleared"] = ((st.get("cleared") or []) + [a["sessionId"]])[-20:]
-            st.pop("failed", None)
-            zeus_trace(st, stp, t, a, [], n, "очищен")
-            P.alert(f"Зевс очищен в {P.stamp(t)[11:16]}, контекст {k} тыс. (прошлый разговор: claude attach {a.get('id')})",
-                    "watch")
-            event("zeus-clean", t, id=a.get("id"), tokens=n)
-            return
-        return zeus_clean_failed(st, stp, t, a, n, rc, held)
-    zeus_trace(st, stp, t, a, miss, n, "пропуск")
+    tail, skip = None, miss
+    if zeus_late(miss, info):
+        tail, why = zeus_tail(tp, zeus_saved_at())
+        skip = miss + [(0, why)] if tail is None else miss
+    if not miss or tail is not None:
+        return zeus_clean_now(st, stp, t, agents, a, tp, n, info["turn"], tail)
+    zeus_trace(st, stp, t, a, skip, n, "пропуск")
     if [m for m, _ in miss] != [5]:
         return  # напоминание — только когда не хватает одного сохранения; (6) — тихо ждём следующего прохода
     r = st.get("remind") or {}

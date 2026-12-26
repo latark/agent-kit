@@ -1,38 +1,68 @@
 """Расход токенов Claude Code по локальным транскриптам: только поля usage, без текста переписки.
-Стоимость — в эквиваленте цен API (USD за 1M токенов, platform.claude.com/docs/en/about-claude/pricing, 12.10.2026)."""
-import glob, json, math, os, sys, time
+Стоимость — в эквиваленте цен API (USD за 1M токенов, platform.claude.com/docs/en/about-claude/pricing, дата — PRICE_DATE)."""
+import glob, json, math, os, re, sys, time
 from collections import defaultdict
 
-# in, cache write 5m, cache write 1h, cache read, out
+PRICE_DATE = '27.12.2026'  # когда таблица сверена со страницей цен; единственное место с ценами
+# in, cache write 5m, cache write 1h, cache read, out. Быстрый режим (speed: fast) дороже — его цен здесь нет
 PRICE = {
-    'opus-5-5': (4, 5, 8, 0.20, 20),
-    'sonnet-5-5': (2, 2.5, 4, 0.10, 10),
-    'haiku-5-5': (0.10, 0.125, 0.20, 0.01, 0.50),
-    'haiku-5-5-long': (0.50, 0.625, 1, 0.05, 2.50),
+    'fable-5-2': (8, 10, 16, 0.20, 40),
+    'mythos-5-2': (8, 10, 16, 0.20, 40),
     'fable-5-1': (10, 12.5, 20, 0.25, 50),
+    'mythos-5-1': (10, 12.5, 20, 0.25, 50),
+    'fable-5': (10, 12.5, 20, 1, 50),
+    'mythos-5': (10, 12.5, 20, 1, 50),
+    'opus-5-6': (4, 5, 8, 0.20, 20),
+    'opus-5-5': (4, 5, 8, 0.20, 20),
     'opus-5': (5, 6.25, 10, 0.50, 25),
+    'opus-4-8': (5, 6.25, 10, 0.50, 25),
+    'opus-4-7': (5, 6.25, 10, 0.50, 25),
+    'opus-4-6': (5, 6.25, 10, 0.50, 25),
+    'opus-4-5': (5, 6.25, 10, 0.50, 25),
+    'opus-4-1': (15, 18.75, 30, 1.50, 75),
+    'opus-4': (15, 18.75, 30, 1.50, 75),
+    'sonnet-5-6': (2, 2.5, 4, 0.10, 10),
+    'sonnet-5-5': (2, 2.5, 4, 0.10, 10),
     'sonnet-5': (2, 2.5, 4, 0.20, 10),
+    'sonnet-4-6': (3, 3.75, 6, 0.30, 15),
+    'sonnet-4-5': (3, 3.75, 6, 0.30, 15),
+    'sonnet-4': (3, 3.75, 6, 0.30, 15),
+    'haiku-5-5': (0.10, 0.125, 0.20, 0.01, 0.50),
+    'haiku-5-5-long': (0.50, 0.625, 1, 0.05, 2.50),  # запрос длиннее 100 тыс. токенов
+    'haiku-4-5': (1, 1.25, 2, 0.10, 5),
 }
+MODEL_RE = re.compile(r'(?:claude-)?([a-z]+-\d+(?:-\d{1,2})?)(?:-\d{8})?(?:\[1m\])?')
+
 
 def family(model):
-    m = (model or '').replace('claude-', '')
-    for k in ('opus-5-5', 'sonnet-5-5', 'haiku-5-5', 'fable-5-1', 'opus-5', 'sonnet-5'):
-        if m.startswith(k):
-            return k
-    return None
+    """Модель транскрипта → ключ PRICE; только точное имя (с датой выпуска и [1m] или без): opus-5-6 — не opus-5.
+    Нет в таблице — None, цены нет."""
+    m = MODEL_RE.fullmatch(model or '')
+    return m.group(1) if m and m.group(1) in PRICE else None
+
+
+def _cache_writes(u):
+    cc = u.get('cache_creation') or {}
+    w5, w1 = cc.get('ephemeral_5m_input_tokens', 0) or 0, cc.get('ephemeral_1h_input_tokens', 0) or 0
+    return (w5, w1) if w5 or w1 else (u.get('cache_creation_input_tokens', 0) or 0, 0)
+
+
+def tokens(u):
+    """Токены сообщения по видам — без цены, для любой модели."""
+    return {'input': u.get('input_tokens', 0) or 0, 'write': sum(_cache_writes(u)),
+            'read': u.get('cache_read_input_tokens', 0) or 0, 'output': u.get('output_tokens', 0) or 0,
+            'thinking': ((u.get('output_tokens_details') or {}).get('thinking_tokens', 0) or 0)}
+
 
 def cost(fam, u):
-    w5 = (u.get('cache_creation') or {}).get('ephemeral_5m_input_tokens', 0) or 0
-    w1 = (u.get('cache_creation') or {}).get('ephemeral_1h_input_tokens', 0) or 0
-    if not (w5 or w1):
-        w5 = u.get('cache_creation_input_tokens', 0) or 0
-    inp, rd, out = u.get('input_tokens', 0) or 0, u.get('cache_read_input_tokens', 0) or 0, u.get('output_tokens', 0) or 0
-    if fam == 'haiku-5-5' and inp + w5 + w1 + rd > 100_000:
+    (w5, w1), t = _cache_writes(u), tokens(u)
+    if fam == 'haiku-5-5' and t['input'] + t['write'] + t['read'] > 100_000:
         fam = 'haiku-5-5-long'
     p = PRICE[fam]
-    parts = {'input': inp * p[0], 'write': w5 * p[1] + w1 * p[2], 'read': rd * p[3], 'output': out * p[4]}
-    return {k: v / 1e6 for k, v in parts.items()}, {'input': inp, 'write': w5 + w1, 'read': rd, 'output': out,
-            'thinking': ((u.get('output_tokens_details') or {}).get('thinking_tokens', 0) or 0)}
+    parts = {'input': t['input'] * p[0], 'write': w5 * p[1] + w1 * p[2], 'read': t['read'] * p[3],
+             'output': t['output'] * p[4]}
+    return {k: v / 1e6 for k, v in parts.items()}, t
+
 
 def session_of(f):
     """Id сессии: основной транскрипт — его имя; субагент — папка перед /subagents/."""
