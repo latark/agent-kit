@@ -101,22 +101,128 @@ def test_red_without_fix():
         check(week() == 72 and mark() is None and not N.gate("autostart", T, heavy=0)[0], f"{name}: откат не виден: {week()}")
 
 
-def test_unconfirmed_jump_after_mark():
-    """После отметки по пробе замер выше на MARK_JUMP_PP не берётся без пробы: опроверг — больше не проверяется,
-    подтвердил — берётся."""
-    e = stuck()
-    go(e, T, event(T, 12, RESETS))
-    t = T + 2000
-    e.snap(t - 30, 66.0, RESETS)
-    check(N.snapshot()["jump"] == 66, f"неподтверждённый замер не виден: {N.snapshot()}")
-    check(go(e, t, event(t, 14, RESETS)) == 1 and week() == 14 and mark()["refuted"] == [66], f"опровергнут: {mark()}")
-    e.snap(t + 3600, 66.0, RESETS)
-    check(go(e, t + 3630, event(t, 14, RESETS)) == 0 and week() == 14, "опровергнутый pct проверяется снова")
-    t += 7200
-    e.snap(t - 30, 67.5, RESETS)
-    check(go(e, t, event(t, 67.5, RESETS)) == 1 and week() == 67.5 and N.measure(t)["zone"] == "red",
-          f"большой расход подтверждён пробой, а неделя {week()}")
+def marked(pct=12.0, sched=CAP75):
+    """Сброс только что признан пробой: неделя pct, старые 72 опровергнуты."""
+    e = stuck(sched=sched)
+    go(e, T, event(T, pct, RESETS))
+    check(week() == pct and mark()["refuted"] == [[72, T]], f"исходная отметка: {mark()}")
+    return e
+
+
+def shut(t):
+    return not N.gate("autostart", t, heavy=0)[0]
+
+
+def test_jump_holds_until_probe():
+    """Скачок считается настоящим, пока проба не ответила: 12 → 80 и проба с кодом 124 — закрыто и потолком, и ручному
+    запуску; число держится и после низкого замера; одна тревога о пробе; карточка — после JUMP_QUIET."""
+    e = marked()
+    t = T + 300
+    e.snap(t - 30, 80.0, RESETS)
+    check(shut(t) and N.launch_cap("zeus", t=t) and "ждёт пробы" in N.gate("autostart", t, heavy=0)[1],
+          f"до пробы: {N.gate('autostart', t, heavy=0)}")
+    check(not e.cards(), "карточка потолка по непроверенному скачку")
+    check("скачок до 80 % с 12 %" in N.status_lines(t)[0] and "ждёт пробы" in N.status_lines(t)[0], N.status_lines(t)[0])
+    n = []
+    for k in range(1, 5):
+        t = T + 1800 * k
+        e.snap(t - 30, 12.0 if k > 1 else 80.0, RESETS)  # простаивающее окно перезаписало 80 — скачок не забыт
+        n.append(go(e, t, "", 124))
+        check(shut(t) and N.measure(t)["used"] == 80, f"код 124, проход {k}: {N.measure(t)}")
+    check(n == [1] * 4 and e.alerts().count("контрольная проба") == 1, f"пробы {n}, {e.alerts()!r}")
+    check(len(e.cards()) == 1, f"скачок без ответа пробы дольше JUMP_QUIET — без карточки: {len(e.cards())}")
+    go(e, t + 1800, event(t, 14, RESETS))
+    check(not shut(t + 1800) and week() == 14 and [h["status"] for h in e.cards().values()] == ["dropped"],
+          f"опровергнут: {week()} {e.cards()}")
+
+
+def test_probe_error_only_raises():
+    """Код 1 и событие 100 % — принято, закрыто; код 1 и меньше известного — нет."""
+    e = marked()
+    t = T + 1800
+    e.snap(t - 30, 40.0, RESETS)
+    go(e, t, event(t, 100, RESETS), 1)
+    check(mark()["max"] == 100 and shut(t) and "контрольная проба" not in e.alerts(), f"{mark()}")
+    e = marked()
+    e.snap(t - 30, 80.0, RESETS)
+    go(e, t, event(t, 13, RESETS), 1)
+    check(week() == 80 and shut(t) and mark()["refuted"] == [[72, T]], f"меньший расход при коде 1 принят: {mark()}")
+    e = stuck(76.0)
+    os.remove(os.path.join(e.sl, "week-usage"))
+    go(e, T, event(T, 10, RESETS), 1)
+    check(week() == 76 and shut(T), f"снимок опущен пробой с кодом 1: {week()}")
+
+
+def test_green_growth_seen():
+    """Зелёная зона: 12 → 18 и дальше по 1 — расход растёт сразу, проба идёт и подтверждает."""
+    e = marked()
+    n = []
+    for k, used in enumerate(range(18, 28)):
+        t = T + 600 * (k + 1)
+        e.snap(t - 30, float(used), RESETS)
+        check(N.measure(t)["used"] == used and N.measure(t)["zone"] == "green", f"{used}: {N.measure(t)}")
+        n.append(go(e, t, event(t, used, RESETS)))
+        check(week() == used, f"после прохода {used}: {week()}")
+    check(sum(n) == 1 and n[2] == 1 and N.measure(t)["jump"] is None, f"пробы: {n} {mark()}")
+
+
+def test_refuted_expires():
+    """Старые 72 % простаивающего окна неделю не поднимают; через REFUTED_SEC — снова скачок и проба; настоящий рост
+    до того же числа тогда виден."""
+    e = marked()
+    n = []
+    for k in range(1, 24):
+        t = T + 300 * k
+        e.snap(t - 30, 72.0, RESETS)
+        n.append(go(e, t, event(t, 12, RESETS)))
+        check(N.measure(t)["used"] == 12 and not shut(t), f"старые 72 подняли неделю на {k}: {N.measure(t)}")
+    check(sum(n) == 0, f"проба по опровергнутому числу: {n}")
+    t = T + N.REFUTED_SEC
+    e.snap(t - 30, 72.0, RESETS)
+    check(N.measure(t)["jump"] == 72 and shut(t), "срок опровержения вышел, а 72 не видно")
+    check(go(e, t, event(t, 12, RESETS)) == 1 and N.measure(t)["used"] == 12, f"{mark()}")
+    t += N.REFUTED_SEC
+    e.snap(t - 30, 72.0, RESETS)
+    check(go(e, t, event(t, 72, RESETS)) == 1 and mark()["max"] == 72 and shut(t), f"рост до 72 не принят: {mark()}")
     check(e.alerts().count(SAID) == 1, "рост недели назван сбросом")
+
+
+def test_cap_card_after_reset():
+    """Автоотметка закрывает карточку потолка; новое превышение той же недели — новая карточка."""
+    e = stuck(76.0)
+    N.gate("autostart", T, heavy=0)
+    check([h["status"] for h in e.cards().values()] == ["waiting"], f"нет карточки: {e.cards()}")
+    go(e, T, event(T, 12, RESETS))
+    check([h["status"] for h in e.cards().values()] == ["dropped"], f"карточка не закрыта: {e.cards()}")
+    t = T + 1800
+    e.snap(t - 30, 80.0, RESETS)
+    go(e, t, event(t, 80, RESETS))
+    check(sorted(h["status"] for h in e.cards().values()) == ["dropped", "waiting"], f"новое превышение: {e.cards()}")
+
+
+def test_night_after_mark():
+    """Ночь после автоотметки, бюджет 5: 18 → 25 → 35 % — закрыта сразу; опровергнутый скачок её не портит."""
+    e = Env('primary_host = "mac-a"\n[limits.night]\nbudget_pct = 5\ncap_pct = 5\n')
+    TN.open_night(e)
+    resets = float(int(hm("22:00") + 3.5 * 86400))
+
+    def step(s, used, real, rc=0):
+        t = hm(s)
+        e.snap(t - 30, used, resets)
+        go(e, t, event(t, real, resets) if real is not None else "", rc)
+        return N.gate("autostart", t, heavy=0)
+
+    step("22:30", 72.0, 12)
+    check((mark() or {}).get("max") == 12, f"нет отметки: {mark()}")
+    step("23:00", 18.0, 18)
+    check(e.state_of()["start_pct"] == 18, f"ночь не открыта: {e.state_of()}")
+    check(step("23:05", 18.5, None)[0], "ночь закрыта без расхода")
+    check(not step("23:10", 60.0, None)[0] and not e.state_of().get("closed"), "скачок закрыл ночь насовсем")
+    check(step("23:30", 60.0, 18.5)[0] and e.state_of()["spent"] == 0.5, f"опровергнутый скачок: {e.state_of()}")
+    check(not step("23:35", 25.0, None)[0], "25 % при бюджете 5 — открыта")
+    check(not step("23:40", 35.0, None)[0], "35 % при бюджете 5 — открыта")
+    check(not step("00:00", 35.0, None, 124)[0], "проба без ответа открыла ночь")
+    check(not step("00:30", 35.0, 35)[0] and e.state_of().get("closed") is True, f"подтверждён: {e.state_of()}")
 
 
 def test_no_mark():
@@ -149,8 +255,17 @@ def test_control_probe_when():
     e = stuck(55.0, calm)  # ниже линии 60 — зелёная
     check(go(e, T, event(T, 5, RESETS)) == 0, "проба в зелёной зоне")
     e = stuck()
-    n = [go(e, T + k, event(T, 72, RESETS)) for k in (0, 300, N.PROBE_GAP - 1, N.PROBE_GAP)]
+
+    def at(k, out, rc=0):
+        e.snap(T + k - 30, 72.0, RESETS)
+        return go(e, T + k, out, rc)
+    n = [at(k, "", 1) for k in (0, 300, N.PROBE_GAP - 1, N.PROBE_GAP)]
     check(n == [1, 0, 0, 1], f"красная: пробы не раз в PROBE_GAP: {n}")
+    e = stuck()
+    n = [at(k, event(T + k, 72, RESETS)) for k in (0, N.PROBE_GAP, N.PROBE_CALM - 1, N.PROBE_CALM)]
+    check(n == [1, 0, 0, 1], f"проба подтвердила число — пауза не PROBE_CALM: {n}")
+    e.snap(T + N.PROBE_CALM + N.PROBE_GAP - 30, 7.0, RESETS)
+    check(go(e, T + N.PROBE_CALM + N.PROBE_GAP, "") == 1, "падение не вернуло PROBE_GAP")
     # жёлтая: 64 % при линии 60 %
     e = stuck(64.0, calm)
     n = []
@@ -196,7 +311,7 @@ def test_night_counts_reset_once():
     TN.open_night(e)
     resets = float(int(hm("22:00") + 3.5 * 86400))  # линия ~50 %
     e.snap(hm("23:00") - 30, 66.0, resets)
-    go(e, hm("23:00"), event(hm("23:00"), 66, resets))
+    go(e, hm("23:00"), "")
     st = e.state_of()
     check(st["opened_at"] == hm("23:00") and st["start_pct"] == 66, f"ночь не открыта: {st}")
     t = hm("23:40")
