@@ -4,8 +4,11 @@
 без коммита 11 дней. `pantheon commit` после ~/ai/pantheon зовёт knowledge_save(): не чаще раза в SAVE_EVERY, коммит →
 pull без rebase → push в уже настроенный origin. Obsidian открыт и сохранил сам — здесь делать нечего.
 
-git — git_hard (без хуков и GIT_* окна); конфиг с чужими командами (outside.unsafe_config) — отказ. Адрес origin
-запоминается при первом сохранении: сменился — ни коммита, ни push, тревога (в базе личное). Сбой базы код
+В базу пишут и роли, а этот код идёт мимо песочницы. Поэтому git — git_hard (без хуков и GIT_* окна), конфиг с чужими
+командами (outside.unsafe_config) или с подменой адреса (git_origin) — отказ. Полный адрес origin запоминается при
+первом сохранении: сменился — ни коммита, ни push, тревога (в базе личное); pull и push называют origin и ветку явно.
+Вложенный репозиторий git проверял бы по его собственному конфигу, поэтому в add он не попадает; подмодуль в индексе —
+отказ. Сам код в папку .git ничего не пишет. Сбой базы код
 `pantheon commit` не меняет: тревога — одна на состояние, сеть — только если копии на GitHub нет дольше суток.
 P — модуль pantheon, его ставит pantheon._attach.
 """
@@ -35,8 +38,19 @@ def _trouble(kind, text):
     return kind
 
 
-def _hide_big(root, git):
-    """Новые файлы больше MAX_BYTES — в .git/info/exclude, по тревоге на файл."""
+def _skip(root, git):
+    """Что не берём в git: вложенные репозитории и новые файлы больше MAX_BYTES — исключения для `git add`, по тревоге
+    на каждое. В .git/info/exclude не пишем: на его месте может лежать ссылка."""
+    out = []
+    for d, dirs, files in os.walk(root):
+        if d != root and any(x.lower() == ".git" for x in dirs + files):
+            rel = os.path.relpath(d, root)
+            out.append(rel)
+            dirs[:] = []
+            P.alert_once("knowledge-nested:" + rel, 1, f"~/ai/knowledge: {rel} — вложенный репозиторий, в копию базы не "
+                         "идёт. Нужны его файлы — уберите из папки .git", WHO)
+        elif d == root:
+            dirs[:] = [x for x in dirs if x.lower() != ".git"]
     for rel in filter(None, git("ls-files", "--others", "--exclude-standard", "-z").stdout.split("\0")):
         try:
             st = os.lstat(os.path.join(root, rel))
@@ -44,12 +58,10 @@ def _hide_big(root, git):
             continue
         if not stat.S_ISREG(st.st_mode) or st.st_size <= MAX_BYTES:
             continue
-        ex = os.path.join(root, ".git", "info", "exclude")
-        os.makedirs(os.path.dirname(ex), exist_ok=True)
-        with open(ex, "a", encoding="utf-8") as fh:
-            fh.write("\n" + P._ignore_line(rel) + "\n")
+        out.append(rel)
         P.alert_once("knowledge-big:" + rel, 1, f"~/ai/knowledge: {rel} ({st.st_size / 1048576:.0f} МБ) в git не идёт — "
                      "слишком большой, копии на GitHub у него нет", WHO)
+    return [f":(exclude,top,literal){rel}" for rel in out]
 
 
 def _blocked(dot, origin, st, t):
@@ -68,21 +80,25 @@ def _blocked(dot, origin, st, t):
     if bad:
         return "config", bad
     if st.get("origin") and origin != st["origin"]:
-        return "origin:" + str(origin), (f"адрес origin сменился: был {st['origin']}, стал {origin or 'не GitHub'}. Если "
-                                         f"это вы — удалите {P.tilde(P.path('knowledge-save.json'))}")
+        return "origin:" + origin, (f"адрес origin сменился: был {st['origin']}, стал {origin}. Если это вы — удалите "
+                                    f"{P.tilde(P.path('knowledge-save.json'))}")
     return None
 
 
 def _sync(git, st, t):
-    """pull без rebase и push → вид сбоя или None."""
-    pull = git("pull", "--no-rebase", "--no-edit", "-q")
+    """pull без rebase и push текущей ветки в origin → вид сбоя или None."""
+    ref = git("symbolic-ref", "-q", "HEAD").stdout.strip()
+    if not ref.startswith("refs/heads/"):
+        return _trouble("detached", "база не на ветке (detached HEAD): коммит есть, на GitHub не уходит")
+    pull = git("pull", "--no-recurse-submodules", "--no-rebase", "--no-edit", "-q", "origin", ref)
     if pull.returncode != 0 and git("rev-parse", "-q", "--verify", "MERGE_HEAD").returncode == 0:
         theirs = git("rev-parse", "MERGE_HEAD").stdout.strip()
         git("merge", "--abort")
         return _trouble("conflict:" + theirs, "конфликт слияния с GitHub; ваш коммит цел, слияние отменено")
     res = pull
     if pull.returncode == 0:
-        res = git("-c", f"http.postBuffer={P.PUSH_POST_BUFFER}", "push", "-q")
+        res = git("-c", f"http.postBuffer={P.PUSH_POST_BUFFER}", "push", "--no-recurse-submodules", "--no-verify", "-q",
+                  "origin", f"HEAD:{ref}")
     if res.returncode == 0:
         st["pushed"] = t
         P.clear_once("knowledge-save")
@@ -94,31 +110,35 @@ def _sync(git, st, t):
     return "offline"
 
 
+def _commit(root, git, t):
+    """add и commit → вид сбоя или None."""
+    index = git("ls-files", "-s", "-z")
+    if index.returncode != 0:
+        return _trouble("index", _last(index.stderr))
+    if any(x.startswith("160000 ") for x in index.stdout.split("\0")):
+        return _trouble("submodule", "в базе подмодуль — уберите его: git rm --cached <папка>")
+    add = git("add", "-A", "--", ".", *_skip(root, git))
+    if add.returncode != 0:
+        return _trouble("commit", f"git add: {_last(add.stderr)}")
+    if git("diff", "--cached", "--quiet", "--ignore-submodules=all").returncode == 0:
+        return None
+    r = git("commit", "-q", "-m", f"vault: автосохранение {P.stamp(t)}")
+    return _trouble("commit", f"git commit: {_last(r.stderr or r.stdout)}") if r.returncode != 0 else None
+
+
 def _save(root, t, f, st):
     dot = os.path.join(root, ".git")
-    origin = P.outside_mod().origin_id(dot)
-    why = _blocked(dot, origin, st, t)
+    origin, bad = P.git_origin(root)
+    why = ("config", bad) if bad else _blocked(dot, origin, st, t)
     if why:
         return why[0] if why[1] is None else _trouble(*why)
 
     def git(*args):
-        return P.git_hard(root, list(args), check=False)
+        return P.git_hard(root, ["-c", "diff.ignoreSubmodules=all", *args], check=False)
 
+    st["origin"] = origin
     try:
-        _hide_big(root, git)
-        dirty = git("status", "--porcelain")
-        if dirty.returncode != 0:
-            return _trouble("status", _last(dirty.stderr))
-        if dirty.stdout.strip():
-            for args in (("add", "-A"), ("commit", "-q", "-m", f"vault: автосохранение {P.stamp(t)}")):
-                r = git(*args)
-                if r.returncode != 0:
-                    return _trouble("commit", f"git {args[0]}: {_last(r.stderr or r.stdout)}")
-        if not origin:
-            P.clear_once("knowledge-save")
-            return None
-        st["origin"] = origin
-        return _sync(git, st, t)
+        return _commit(root, git, t) or _sync(git, st, t)
     finally:
         P.write_json(f, st)
 

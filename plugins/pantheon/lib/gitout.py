@@ -47,7 +47,7 @@ import re
 import subprocess
 import sys
 
-__all__ = ["git_cmd", "git_hard", "git_window", "hooks_inside"]
+__all__ = ["git_cmd", "git_hard", "git_origin", "git_window", "hooks_inside"]
 
 GIT_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 HARD = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.sshCommand=ssh", "-c", "core.pager=cat", "-c", "submodule.recurse=false"]
@@ -275,6 +275,22 @@ def git_window(cwd, remote="origin"):
         cmd = ["git", "--no-replace-objects", "--git-dir=" + gitdir, "--work-tree=" + wt, *HARD, *NET, *args]
         return subprocess.run(cmd, cwd=wt, env=_env(), capture_output=True, text=True)
     return run, slug, None
+
+
+def git_origin(repo):
+    """Адрес origin основной копии repo после той же проверки папки и конфига, что у `pantheon git push` (metis-1113):
+    (url, None) или (None, причина). Проверка — _check_repo: pushurl, insteadOf, чужой хост — отказ."""
+    try:
+        _repo, gitdir, common, wt = _where(repo)
+        if wt != os.path.realpath(repo) or gitdir != common:
+            raise Refuse(f"{P.tilde(repo)} — не основная копия")
+        _check_repo(common, gitdir, "origin", True, wt)
+        urls = [v for k, v in _config(common) if k == "remote.origin.url"]
+        if len(urls) != 1:
+            raise Refuse("у origin несколько адресов: push ушёл бы на каждый")
+    except (Refuse, P.WtRefuse) as e:
+        return None, str(e)
+    return urls[0], None
 
 
 def git_hard(repo, args, check=True):

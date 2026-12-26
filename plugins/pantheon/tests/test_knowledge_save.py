@@ -2,10 +2,11 @@
 """metis-1113, п. 3: ~/ai/knowledge сохраняет плановый проход (lib/knowledge_save.py), а не только открытый Obsidian.
 
 Запуск: python3 -I plugins/pantheon/tests/test_knowledge_save.py  (код выхода 0 — все прошли)
-Настоящий git во временных папках; origin — папка, а owner/repo, который видит код, подменён (origin_id).
+Настоящий git во временных папках; origin — папка: её адрес добавлен к разрешённым (URLS gitout.py), остальное — как есть.
 """
 import atexit
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,8 +29,9 @@ import pantheon as P  # noqa: E402
 results = []
 T = 1_798_000_000
 BARE = os.path.join(ROOT, "origin.git")
-ORIGIN = ["own/knowledge"]
-P.outside_mod().origin_id = lambda common: ORIGIN[0]
+EVIL = os.path.join(ROOT, "evil.git")
+G = P.git_hard.__globals__
+G["URLS"] = (*G["URLS"], re.compile(re.escape(ROOT) + r"/(?:origin|evil)\.git"))
 
 
 def check(name, ok, detail=""):
@@ -82,12 +84,13 @@ check("раньше 30 мин — не трогает", save(T + 600) is None an
 save(T + 1900)
 check("через 30 мин — сохраняет", "c.md" in remote_files())
 
-ORIGIN[0] = "evil/copy"
+subprocess.run(["git", "clone", "-q", "--bare", BARE, EVIL], check=True)
+git(KN, "remote", "set-url", "origin", EVIL)
 put("d.md", "личное\n")
 got = save(T + 4000)
 check("origin сменился — ни коммита, ни push, тревога", str(got).startswith("origin") and "d.md" not in remote_files()
       and "?? d.md" in git(KN, "status", "--porcelain") and "origin сменился" in alerts(), (got, alerts()))
-ORIGIN[0] = "own/knowledge"
+git(KN, "remote", "set-url", "origin", BARE)
 
 lock = os.path.join(KN, ".git", "index.lock")
 put(".git/index.lock", "")
@@ -99,13 +102,39 @@ os.unlink(lock)
 git(KN, "config", "filter.x.clean", "touch /tmp/never")
 check("чужая команда в конфиге — отказ", save(T + 14000) == "config" and "d.md" not in remote_files())
 git(KN, "config", "--remove-section", "filter.x")
+for i, (k, v) in enumerate({"remote.origin.pushurl": EVIL, f"url.{EVIL}.insteadOf": BARE}.items()):
+    git(KN, "config", k, v)
+    check(f"{k.split('.')[-1]} уводит push — отказ", save(T + 16000 + i * 2000) == "config"
+          and "d.md" not in remote_files(), alerts()[-300:])
+    git(KN, "config", "--unset", k)
+
+MARK = os.path.join(ROOT, "ran")
+sub = os.path.join(KN, "raw", "repo")
+subprocess.run(["git", "init", "-q", "-b", "master", sub], check=True)
+put("x.md", "x\n", sub)
+git(sub, "add", "-A")
+git(sub, "commit", "-qm", "x")
+git(sub, "config", "core.fsmonitor", f"touch {MARK}; false")
+exclude = os.path.join(KN, ".git", "info", "exclude")
+victim = os.path.join(ROOT, "victim")
+put(victim, "целый\n")
+os.path.lexists(exclude) and os.unlink(exclude)
+os.symlink(victim, exclude)
 
 M = P.knowledge_save.__globals__
 M["MAX_BYTES"] = 100
 put("big.bin", "z" * 500)
-got = save(T + 16000)
+got = save(T + 20000)
 check("большой файл — мимо git с тревогой, остальное сохранено", got is None and "d.md" in remote_files()
       and "big.bin" not in remote_files() and "big.bin" in alerts(), (got, remote_files()))
+check("вложенный репозиторий не взят, его конфиг не исполнен, тревога есть", not os.path.exists(MARK)
+      and not any(x.startswith("raw") for x in remote_files()) and "raw/repo" in alerts(), remote_files())
+check("ссылка на месте info/exclude — чужой файл цел", open(victim, encoding="utf-8").read() == "целый\n")
+
+head = git(sub, "rev-parse", "HEAD")
+git(KN, "update-index", "--add", "--cacheinfo", f"160000,{head},raw/repo")
+check("подмодуль в индексе — отказ, конфиг не исполнен", save(T + 22000) == "submodule" and not os.path.exists(MARK))
+git(KN, "update-index", "--force-remove", "raw/repo")
 
 other = os.path.join(ROOT, "other")
 subprocess.run(["git", "clone", "-q", BARE, other], check=True)
@@ -113,18 +142,18 @@ put("a.md", "там\n", other)
 git(other, "commit", "-qam", "там")
 git(other, "push", "-q")
 put("a.md", "здесь\n")
-got = save(T + 18000)
+got = save(T + 24000)
 check("конфликт — слияние отменено, свой коммит цел, тревога", str(got).startswith("conflict") and "конфликт" in alerts()
       and open(os.path.join(KN, "a.md"), encoding="utf-8").read() == "здесь\n"
       and not os.path.exists(os.path.join(KN, ".git", "MERGE_HEAD")), (got, alerts()))
 git(KN, "pull", "-q", "--no-rebase", "--no-edit", "-X", "ours")
 
-git(KN, "remote", "set-url", "origin", os.path.join(ROOT, "gone.git"))
+os.rename(BARE, BARE + ".away")
 put("e.md", "x\n")
 n = alerts().count("больше суток")
-check("нет связи — коммит есть, тревоги нет", save(T + 20000) == "offline" and not git(KN, "status", "--porcelain")
+check("нет связи — коммит есть, тревоги нет", save(T + 26000) == "offline" and "e.md" in git(KN, "ls-files")
       and alerts().count("больше суток") == n)
-check("нет связи дольше суток — тревога", save(T + 20000 + 2 * 86400) == "push" and "больше суток" in alerts(), alerts()[-400:])
+check("нет связи дольше суток — тревога", save(T + 26000 + 2 * 86400) == "push" and "больше суток" in alerts(), alerts()[-400:])
 
 print(f"\n{sum(results)}/{len(results)}")
 sys.exit(0 if all(results) else 1)
