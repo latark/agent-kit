@@ -1,18 +1,20 @@
 """Пантеон: pantheon task … — разбор флагов и подкоманды задач (new, set, show, goal, ready, claim, split, attach,
-migrate-*). Сами задачи и доска — lib/tasks.py.
+cost, migrate-*). Сами задачи и доска — lib/tasks.py.
 
 Вынесено из pantheon.py (metis-0586) без изменения поведения. P — модуль pantheon: его ставит загрузчик
 pantheon._attach до выполнения этого файла, имена из __all__ становятся именами pantheon.
 """
+import importlib.util
 import json
 import os
 import re
 import sys
+import time
 
 __all__ = [
     "TASK_NEW_VALUE_FLAGS", "TASK_NEW_BOOL_FLAGS", "TASK_SPLIT_VALUE_FLAGS", "TASK_SET_VALUE_FLAGS",
     "TASK_REPEATABLE_FLAGS", "TASK_FLAG_ALIASES", "task_repeat_error", "task_flag_error", "task_body_arg",
-    "_read_or_empty", "READ_SUBS", "_cards_fp", "_task_cmd", "task_new_notify", "goal_line", "overlap_open_prs", "no_parent_hint", "ready_overlap_lines", "overlap_lines", "batch_suggest_cmd", "task_cmd",
+    "_read_or_empty", "READ_SUBS", "_cards_fp", "_task_cmd", "cost_mod", "cost_cmd", "cost_pass", "task_new_notify", "goal_line", "overlap_open_prs", "no_parent_hint", "ready_overlap_lines", "overlap_lines", "batch_suggest_cmd", "task_cmd",
 ]
 
 
@@ -21,7 +23,7 @@ TASK_NEW_VALUE_FLAGS = {"--direction", "--title", "--project", "--text", "--body
                         "--priority", "--due", "--next", "--owner", "--release", "--wave", "--batch", "--mode", "--mode-why",
                         "--touches", "--night", "--estimate", "--actual", "--acceptance", "--waiting-on", "--question",
                         "--why", "--recommend", "--if-no-answer", "--option", "--depends-on", "--executor", "--parent",
-                        "--from", "--source", "--done-when"}
+                        "--from", "--source", "--done-when", "--goal-metric"}
 TASK_NEW_BOOL_FLAGS = {"--risky"}
 TASK_SPLIT_VALUE_FLAGS = {"--title", "--done-when", "--text", "--mode", "--mode-why"}
 TASK_SET_VALUE_FLAGS = {"--note", "--option", "--body", "--body-file", "--force"}
@@ -317,6 +319,65 @@ def ready_overlap_lines(T, rows):
     return out
 
 
+_COST = None
+
+
+def cost_mod():
+    """lib/taskcost.py — стоимость задачи по транскриптам; времена задачи и цены берёт из учёта (metrics.py)."""
+    global _COST
+    if _COST is None:
+        spec = importlib.util.spec_from_file_location("pantheon_taskcost", os.path.join(P.LIB, "taskcost.py"))
+        _COST = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_COST)
+        _COST.M = P.metrics_mod()
+    return _COST
+
+
+def cost_cmd(T, args):
+    """pantheon task cost ID | --week: только чтение."""
+    if len(args) != 1 or (args[0].startswith("-") and args[0] != "--week"):
+        print("pantheon task cost ID — стоимость задачи; pantheon task cost --week — за 7 дней по направлениям",
+              file=sys.stderr)
+        return 2
+    C, tasks, ctx = cost_mod(), T.load_tasks(P.PANTHEON, T.WORK_TYPES), P.metrics_ctx()
+    if args[0] == "--week":
+        res = C.week_cost(ctx, tasks, T.load_directions(P.PANTHEON))
+        print(C.week_text(res))
+        return 1 if res[1] and not res[0] else 0
+    if args[0] not in tasks:
+        print(f"pantheon task cost: нет задачи {args[0]}", file=sys.stderr)
+        return 1
+    r = C.task_cost(ctx, tasks, args[0])
+    print(C.task_text(args[0], r))
+    return 0 if r["sum"].models else 1
+
+
+def cost_pass(T, limit=600, days=2):
+    """Плановый проход учёта: строка стоимости в журнал задач, закрытых за последние days дней, кем бы они ни были закрыты
+    (при самом закрытии стоимость не считается: окну транскрипты закрыты, а чтение идёт около минуты). Транскрипты
+    читаются один раз на всю пачку. Попытка у закрытия одна — STATE/cost-tried.json; нет связи или не успели за limit
+    секунд — строки нет, полный подсчёт — pantheon task cost ID."""
+    if os.environ.get("PANTHEON_METRICS") == "0":
+        return
+    C, tasks, ctx = cost_mod(), T.load_tasks(P.PANTHEON, T.WORK_TYPES), P.metrics_ctx()
+    edge = time.strftime("%Y-%m-%d", time.localtime(ctx.t - days * 86400))
+    closed = {i: str(h["closed"]) for i, (_, h, _) in tasks.items()
+              if h.get("status") == "done" and str(h.get("closed") or "") >= edge}
+    tried = P.read_json(P.path("cost-tried.json"), {})
+    tids = [i for i, d in closed.items() if tried.get(i) != d and " — учёт: стоимость: " not in tasks[i][2]]
+    if not tids:
+        return
+    P.write_json(P.path("cost-tried.json"), closed)
+    try:
+        res = C.task_costs(ctx, tasks, tids, limit)
+    except C.TooLate:
+        return
+    for tid, r in res.items():
+        line = C.journal_line(r)
+        if line:
+            T.task_set(P.PANTHEON, P.card_now(), tid, {}, note=line, actor="учёт", keep_updated=True)
+
+
 def batch_suggest_cmd(T, args, opt):
     """pantheon task batch-suggest [--direction D] [--json] [--apply] (metis-0595): открытые задачи без пачки →
     «в существующую пачку», «новая пачка», «дубли». Без модели и без записи; --apply прикрепляет (parent) только
@@ -378,7 +439,7 @@ def goal_line(T, tid, head, tasks):
     return f"{tid}: {T.GOAL_OUT if out else T.GOAL_IN} — {why}"
 
 
-READ_SUBS = {"show", "goal", "ready", "overlap", "failures"}  # подкоманды без записи: отпечаток карточек не нужен
+READ_SUBS = {"show", "goal", "ready", "overlap", "failures", "cost"}  # подкоманды без записи: отпечаток карточек не нужен
 
 
 def _cards_fp(T):
@@ -416,7 +477,7 @@ def task_cmd(rest):
 def _task_cmd(rest):
     T = P.tasks_mod()
     if not rest:
-        print("pantheon task new|set|show|goal|ready|claim|overlap — справка: pantheon help", file=sys.stderr)
+        print("pantheon task new|set|show|goal|ready|claim|overlap|cost — справка: pantheon help", file=sys.stderr)
         return 2
     sub, args = rest[0], rest[1:]
 
@@ -458,7 +519,7 @@ def _task_cmd(rest):
                       "recommend": opt("--recommend"), "if_no_answer": opt("--if-no-answer"),
                       "options": opt("--option", True) or None, "depends_on": opt("--depends-on", True) or None,
                       "risky": True if "--risky" in args else None, "executor": opt("--executor"), "parent": opt("--parent"),
-                      "from": opt("--from"), "source": opt("--source")}
+                      "from": opt("--from"), "source": opt("--source"), "goal_metric": opt("--goal-metric")}
             if not opt("--direction") or not opt("--title"):
                 print("pantheon task new: нужны --direction и --title", file=sys.stderr)
                 return 2
@@ -483,7 +544,8 @@ def _task_cmd(rest):
             tid, changes, note, i, seen, force = args[0], {}, None, 1, set(), None
             # --wave — прежнее имя --release (metis-0069): выпуск строкой «pantheon 0.11.50»
             night_flags = {"--release": "release", "--wave": "release", "--batch": "batch", "--night": "night", "--estimate": "estimate",
-                           "--actual": "actual", "--acceptance": "acceptance", "--mode": "mode", "--mode-why": "mode_why"}  # ночной цикл: флаги как у --due
+                           "--actual": "actual", "--acceptance": "acceptance", "--mode": "mode", "--mode-why": "mode_why",
+                           "--goal-metric": "goal_metric"}  # ночной цикл: флаги как у --due
             j = 1  # повтор одиночного флага — отказ до чтения --body-file и до записи; шаг — как в разборе ниже
             while j < len(args):
                 if args[j] in TASK_SET_VALUE_FLAGS | set(night_flags) and j + 1 < len(args):
@@ -584,6 +646,8 @@ def _task_cmd(rest):
             if args[0] not in tasks:
                 print(f"нет задачи {args[0]}", file=sys.stderr)
                 return 1
+            if tasks[args[0]][1].get("goal_metric"):
+                print(f"Цель (было → стало): {tasks[args[0]][1]['goal_metric']}\n")
             print(open(tasks[args[0]][0], encoding="utf-8").read())
             if tasks[args[0]][1].get("type") == "story":
                 print("## Состав пачки\n\n" + T.story_text(args[0], tasks) + "\n")
@@ -689,6 +753,8 @@ def _task_cmd(rest):
             print(f"Провалы за {days} дн. по классам (строки «провал: <класс> — …» в журналах):")
             for c, ids in res.items():
                 print(f"  {c}: {len(ids)}" + (f" ({', '.join(sorted(set(ids)))})" if ids else ""))
+        elif sub == "cost":
+            return cost_cmd(T, args)
         elif sub == "batch-suggest":
             return batch_suggest_cmd(T, args, opt)
         else:
