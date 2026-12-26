@@ -118,11 +118,19 @@ git(sub, "config", "core.fsmonitor", f"touch {MARK}; false")
 put(".gitignore", "ign/\n")
 ign = os.path.join(KN, "ign", "r")
 subprocess.run(["git", "init", "-q", ign], check=True)
-exclude = os.path.join(KN, ".git", "info", "exclude")
 victim = os.path.join(ROOT, "victim")
 put(victim, "целый\n")
-os.path.lexists(exclude) and os.unlink(exclude)
-os.symlink(victim, exclude)
+for i, rel in enumerate(("COMMIT_EDITMSG", "logs/HEAD", "info/exclude")):
+    link = os.path.join(KN, ".git", rel)
+    os.path.lexists(link) and os.rename(link, link + ".old")
+    os.makedirs(os.path.dirname(link), exist_ok=True)
+    os.symlink(victim, link)
+    got = save(T + 19990 + i)
+    check(f"ссылка .git/{rel} — отказ, чужой файл цел", got == "link" and "d.md" not in remote_files()
+          and open(victim, encoding="utf-8").read() == "целый\n", got)
+    os.unlink(link)
+    os.path.lexists(link + ".old") and os.rename(link + ".old", link)
+    os.unlink(os.path.join(ROOT, "state", "knowledge-save.json"))
 
 M = P.knowledge_save.__globals__
 M["MAX_BYTES"] = 100
@@ -132,7 +140,6 @@ check("большой файл — мимо git с тревогой, остал�
       and "big.bin" not in remote_files() and "big.bin" in alerts(), (got, remote_files()))
 check("вложенный репозиторий не взят, его конфиг не исполнен, тревога есть", not os.path.exists(MARK)
       and not any(x.startswith("raw") for x in remote_files()) and "raw/repo" in alerts(), remote_files())
-check("ссылка на месте info/exclude — чужой файл цел", open(victim, encoding="utf-8").read() == "целый\n")
 
 check("репозиторий под .gitignore: сохранению не мешает, тревоги нет", ".gitignore" in remote_files()
       and "ign/r" not in alerts(), alerts()[-300:])

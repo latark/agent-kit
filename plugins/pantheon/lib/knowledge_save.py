@@ -70,6 +70,16 @@ def _skip(root, git):
     return [f":(exclude,top,literal){rel}" for rel in out]
 
 
+def _link(dot):
+    """Первая ссылка внутри .git или None. git пишет в COMMIT_EDITMSG, FETCH_HEAD, logs/ и refs/ сквозь ссылку — в чужой
+    файл; сам он ссылок там не делает (HEAD-ссылка — формат до 2005 года)."""
+    for d, dirs, files in os.walk(dot):
+        for x in dirs + files:
+            if os.path.islink(os.path.join(d, x)):
+                return os.path.join(d, x)
+    return None
+
+
 def _blocked(dot, origin, st, t):
     """Почему сохранять нельзя → (вид, текст); ("busy", None) — идёт чужой git, молча ждём; None — можно."""
     lock = os.path.join(dot, "index.lock")
@@ -82,6 +92,9 @@ def _blocked(dot, origin, st, t):
             if old > LOCK_OLD else ("busy", None)
     if any(os.path.lexists(os.path.join(dot, x)) for x in IN_PROGRESS):
         return "merge", "не закончено слияние или rebase — завершите или отмените его"
+    link = _link(dot)
+    if link:
+        return "link", f"{P.tilde(link)} — ссылка: git записал бы по ней в чужой файл; удалите её"
     bad = P.outside_mod().unsafe_config(dot)
     if bad:
         return "config", bad
