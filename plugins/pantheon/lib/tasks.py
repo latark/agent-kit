@@ -72,6 +72,8 @@ FIELDS = {
     # (metis-0069: вместо прежнего числа wave; старое wave читается как release — LEGACY_KEYS)
     "release": ("str", False), "batch": ("str", False), "night": ("date", False), "estimate": ("str", False),
     "actual": ("str", False), "acceptance": ("str", False),
+    # цель «было → стало» (идея владельца, 12.2026): измеримый итог одной строкой, до GOAL_METRIC_MAX знаков
+    "goal_metric": ("str", False),
     # режим работы и области (план metis-0248, шаг 1): mode — заявка координатора, touches — файлы или папки задачи
     "mode": ("str", False), "mode_why": ("str", False), "touches": ("list", False),
     # место задачи в пачке (metis-0069, перенос batch): меньше — раньше; без него — по зависимостям и приоритету
@@ -86,6 +88,7 @@ FIELDS = {
     # «оставить вне пачки»; check о них больше не предупреждает (pantheon.batch_outside)
     "keep_outside": ("list", False),
 }
+GOAL_METRIC_MAX = 200
 # прежние ключи шапки → нынешние: читаются при разборе, при записи уходят под новым именем
 LEGACY_KEYS = {"wave": "release"}
 # режим: сам координатор, один исполнитель на цепочку, параллельно; пусто — как single
@@ -584,6 +587,9 @@ def check_head(head):
         errs.append(f"id «{head['id']}» — нужен вид «pan-0001»")
     if head.get("from") not in (None, *FROM_VALUES):
         errs.append(f"from «{head.get('from')}» — не из {', '.join(FROM_VALUES)}")
+    gm = head.get("goal_metric")
+    if isinstance(gm, str) and ("\n" in gm or "\r" in gm or len(gm) > GOAL_METRIC_MAX):
+        errs.append(f"goal_metric — одна строка до {GOAL_METRIC_MAX} знаков («время разбора: 40 мин → 10 мин»)")
     if head.get("source") and head.get("source") == head.get("id"):
         errs.append("source ссылается на саму задачу")
     if head.get("source") and not head.get("from"):
@@ -2832,6 +2838,8 @@ def render_card(head, body, src_rel, t, conflict=None, notes=None, logged=None, 
     parts = [f"> [!{CALLOUT.get(lab, 'note')}] {STATUS_MARK.get(lab, '')} {lab} · {card['Проект']}{who}{due}"
              + (f" · {PRIORITY_MARK[prio]}" if prio in (0, 1) else "")
              + f"\n> Кому: {link(node)} · Направление: {direction}"]  # страховка: граф может не брать ссылки из свойств
+    if head.get("goal_metric"):
+        parts[-1] += f"\n> **Цель (было → стало):** {head['goal_metric']}"
     closed = head.get("status") in ("done", "dropped")
     if closed:
         if head.get("result"):  # «Дальше» у закрытой задачи — устаревший шаг, итогом его не показываем
@@ -2978,15 +2986,30 @@ def owner_answers_all(log_path):
 
 
 # План трения 1.5: вопрос владельцу уходит сразу, а не утренней сводкой, только по признаку срочности — priority 0
-# («срочно») или слияние и оплата в заголовке и вопросе; срок близко политика уведомлений проверяет сама (urgent_hours).
+# («срочно») или слияние, Touch ID или оплата в названии и вопросе, если они ещё впереди: «слияние уже сделано» и
+# «Touch ID не нужен» — не признак. Срок близко политика уведомлений проверяет сама (urgent_hours). То же — в шапке notify.py.
 URGENT_Q_RE = re.compile(r"\bслить|\bслия[нт]|Touch ID|\bоплат|\bплатёж|\bплатеж", re.I)
+_URGENT_NOT = r"не\s+(?:нуж|треб|надо)\w*"
+_URGENT_GAP = r"^\w*(?:\s+(?!не\b)[^\s.,;:!?—]+){0,2}?\s+"  # до двух слов той же фразы; «не» — не пропускается
+URGENT_BEFORE_RE = re.compile(r"(?:\bбез|\bне|\b" + _URGENT_NOT + r")\s+$", re.I)
+URGENT_AFTER_RE = re.compile(_URGENT_GAP + _URGENT_NOT, re.I)
+# сделанное — только у существительного («слияние прошло»): «слить сделанное» — ещё впереди
+URGENT_DONE_RE = re.compile(_URGENT_GAP + r"(?:сделан|прошл|прош[её]л|заверш[её]н|выполнен)[оаы]?\b", re.I)
 
 
 def question_urgent(h):
-    """Вопрос владельцу (waiting_on: human) срочный: priority 0 или слияние и оплата в title и question."""
+    """Вопрос владельцу (waiting_on: human) срочный: priority 0 или слияние, Touch ID, оплата в title и question —
+    хоть одно упоминание без отрицания и не о сделанном."""
     if h.get("priority") == 0:
         return True
-    return bool(URGENT_Q_RE.search(f"{h.get('title') or ''} {h.get('question') or ''}"))
+    text = f"{h.get('title') or ''} . {h.get('question') or ''}"
+    for m in URGENT_Q_RE.finditer(text):
+        rest = text[m.end():]
+        verb = re.match(r"\w*", m.group(0)[-2:] + rest).group(0).lower().endswith("ть")
+        if not (URGENT_BEFORE_RE.search(text[:m.start()]) or URGENT_AFTER_RE.match(rest)
+                or (not verb and URGENT_DONE_RE.match(rest))):
+            return True
+    return False
 
 
 def _question_key(text):
@@ -4140,7 +4163,8 @@ def board_sync(pantheon, board, state_path, log_path, t, alert=None, notify=None
             done_lines.append(f"{tid}: разблокирована ({w} готова)" + (", открытый PR — review" if back == "review" else ""))
     tasks = load_tasks(pantheon, WORK_TYPES)
 
-    # 5. застрявшие и просроченные — одна тревога на задачу (вам — в утренней сводке)
+    # 5. застрявшие и просроченные — по одной строке alerts.md на задачу, без уведомления macOS: застрявшая — вид журнала
+    # (notify.JOURNAL_KINDS, Зевсу числом), просроченная — строка владельцу; в утреннем дайджесте — только число просроченных
     for tid, (_, h, _) in (tasks.items() if primary else []):
         if h.get("status") == "doing" and (h.get("updated") or "") < now_iso(t - 3 * 86400):
             alert(f"stale-{tid}", h.get("updated"), f"задача застряла: {h.get('title')} ({tid}) — в работе без движения с {h.get('updated', '')[:10]}", "board")
