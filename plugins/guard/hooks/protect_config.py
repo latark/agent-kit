@@ -436,7 +436,8 @@ def _next_line(s, i):
 
 
 def _nested_closed(s):
-    """Все вложенные значения строк под ключом с пустым значением закрыты."""
+    """Все вложенные значения строк под ключом с пустым значением закрыты, и каждое — в своей строке: продолжение простого
+    текста, похожее на кавычку, иначе скрыло бы настоящую кавычку ниже."""
     i = 0
     while i < len(s):
         at = NESTED_PREFIX.match(s, i).end()   # отступ, «- » и «? »
@@ -448,7 +449,9 @@ def _nested_closed(s):
             return False   # ключ и значение отдельными «? » и «: » — не простая форма, узел за ними не разбираем
         if s[at:at + 1] in QUOTED:
             end = quoted_end(s, at)
-            key = end and re.compile(r"[ \t]*:(?:[ \t]+|(?=\n|\Z))").match(s, end)
+            if not end or end > _next_line(s, i):
+                return False
+            key = re.compile(r"[ \t]*:(?:[ \t]+|(?=\n|\Z))").match(s, end)
         else:
             key = PLAIN_KEY.match(s, at)
         if key:
@@ -459,9 +462,10 @@ def _nested_closed(s):
             at = m.end()
         c = s[at:at + 1]
         if c and (c in QUOTED or c in FLOW_PAIR):
-            i = _value_end(s, at)
-            if i is None:
+            end = _value_end(s, at)
+            if end is None or end > _next_line(s, i):
                 return False
+            i = end
             continue
         i = _next_line(s, i)
         while c and c in "|>" and i < len(s):   # блок: его строки — текст

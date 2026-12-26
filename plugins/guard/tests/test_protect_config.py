@@ -483,6 +483,8 @@ def main():
             check(f"agents: tools: Read внутри {a}…{b}, approved={approved} — отказ", "«description»" in why, why)
     for body in ('description: "a\n# "\n  b"\ntools: Read', "description:\n  - 'a\n# '\n  - b'\ntools: Read",
                  'description:\n  ? a\n  : "x\ntools: Read\ncolor: "', 'description:\n  - ? "x\ntools: Read\ncolor: "',
+                 'description:\n  - a\n    "x\n  - "\ntools: Read\ncolor: "', "description:\n  - a\n    'x\n  - '\ntools: Read\ncolor: '",
+                 'description:\n  k: a\n    [x\n  - ]\ntools: Read\ncolor: "',
                  'description:\n  ?\n    a\n  : [x\ntools: Read\ncolor: ]', 'description:\n  : "x\ntools: Read\ncolor: "'):
         for approved in (False, True):
             why = pc._text_risk(f"---\nname: x\n{body}\n---\nт\n", {"agents"}, "r.md", approved=approved) or ""
