@@ -424,8 +424,30 @@ check("1360 check --json при нечитаемом ~/.claude.json: без тр
 r = run(home, "apply", "--dir", nr)
 check("1360 apply при нечитаемом ~/.claude.json: код 2 и причина",
       r.returncode == 2 and "не читается" in r.stderr and "Traceback" not in r.stderr, (r.returncode, r.stderr[-300:]))
+run_mcp = project(home, "noread-mcp", {"package.json": pkg(next="16.0.0"), ".mcp.json": {"mcpServers": {}}})
+check("1360 подсказка при нечитаемом ~/.claude.json и .mcp.json: предупреждение, а не молчание",
+      "не проверить" in hint(run_mcp).stdout and "не читается" in hint(run_mcp).stdout, hint(run_mcp).stdout)
 os.chmod(cj_path, 0o600)
 os.remove(cj_path)
+us_path = os.path.join(home, ".claude", "settings.json")
+us_old = open(us_path, encoding="utf-8").read() if os.path.exists(us_path) else None
+with open(us_path, "w") as fh:
+    fh.write("{}")
+os.chmod(us_path, 0)
+r = run(home, "apply", "--dir", nr)
+check("1360 apply при нечитаемом ~/.claude/settings.json: код 2, в проект ничего не записано (отказы не видны)",
+      r.returncode == 2 and "не читается" in r.stderr and not os.path.exists(os.path.join(nr, ".mcp.json")),
+      (r.returncode, r.stderr[-300:]))
+os.chmod(us_path, 0o600)
+os.remove(us_path)
+if us_old is not None:
+    with open(us_path, "w", encoding="utf-8") as fh:
+        fh.write(us_old)
+codex_nr = project(home, "noread-codex", {"package.json": pkg(next="16.0.0"), ".codex/config.toml": ""})
+os.chmod(os.path.join(codex_nr, ".codex", "config.toml"), 0)
+r = run(home, "apply", "--dir", codex_nr)
+check("1360 apply при нечитаемом .codex/config.toml: код 2 без трассировки",
+      r.returncode == 2 and "не читается" in r.stderr and "Traceback" not in r.stderr, (r.returncode, r.stderr[-300:]))
 old_py = "/usr/bin/python3"
 # ловушки окружения: PYTHONINSPECT и PYTHONHOME на время блока старого Python. env_for их убирает; вызов без env
 # унаследует их и не выполнит проверку (счёт 0 → FAIL)

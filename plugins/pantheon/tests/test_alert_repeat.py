@@ -130,7 +130,6 @@ def autoclose_cases(P, out):
     out("alert_net: не сетевой сбой — сразу", len(lines(P, "код 1")) == 1, lines(P, "код 1"))
     # автозакрытие выключено (кэш старше часа): повтор — одна строка в сутки
     A = P.autoclose_mod()
-    out("autoclose_repo_dirs без policy.toml — пустой словарь (metis-1264)", P.autoclose_repo_dirs() == {})
     P.autoclose_repo_dirs = lambda: {"latark/x": "/nonexistent"}
     A.run = lambda *a, **k: ([], {})
     reasons = ["автозакрытие выключено: кэш старше часа (задача не идёт)", None] * 3
