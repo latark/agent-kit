@@ -42,7 +42,9 @@ PostToolUse (Bash:
                  вывод не уходит в конвейер или $(…) (metis-0823);
   web-private  — роль с вебом (WebFetch или WebSearch по tools и disallowedTools её файла; charon — всегда) в окне
                  Пантеона не читает (Read, Grep, Glob, Bash) личное [private] web_paths: ~/ai/life, ~/Documents/Private,
-                 почту и сообщения (metis-1450). Открыто: своя папка направления, путь из слова владельца (owner-path),
+                 почту и сообщения (metis-1450). В Bash — и путь, записанный внутри слова или heredoc (if=P, @P,
+                 open('P')); браузеру chrome-devtools file: открыт только в папках окна; особые пути macOS
+                 (/.nofollow/, /.resolve/, /.vol/) закрыты. Открыто: своя папка направления, путь из слова владельца (owner-path),
                  grant read; роли без веба и личные сессии владельца — без изменений;
   hq-projects  — окну штаба (PANTHEON_ROLE=hq) Read, Grep, Glob папок проектов направлений из domains.json — отказ
                  с именем координатора: поручение в inbox и `pantheon start <имя>` (metis-0771); открыты agent-kit,
@@ -1414,6 +1416,7 @@ class _State:
         self.fed = set()     # индексы st.cmds, чей вывод уходит дальше: в конвейер или в $(…), `…`, <(…) (metis-0823)
         self.in_sub = 0      # глубина подстановок: внутри $(…) вывод любой команды кто-то читает
         self.reads = []      # цели входного перенаправления `<` и `$(< …)`: что команда читает из файла
+        self.stdins = []     # (имя первой команды, текст heredoc или <<<) — metis-1450
         self.links = {}      # ln -s в этой команде: путь ссылки → куда ведёт
         self.opaque = False  # source/. — дальше переменные и папка неизвестны
         self.opts = False    # setopt/shopt/set -o — шаблоны могут значить другое
@@ -2447,6 +2450,8 @@ def _analyze(lex, st, depth):
             _run(words, st, stdin, piped, depth)  # служебное слово могло быть и операндом: rm -rf done
         for c in cmds:
             _run(c, st, stdin, piped, depth)
+        if stdin:
+            st.stdins.append((st.cmds[first][0] if len(st.cmds) > first else "", stdin))
         if feeds:
             st.fed.update(range(first, len(st.cmds)))
     st.in_sub += 1
@@ -2469,6 +2474,7 @@ _ANALYSIS = {}
 _READS = {}
 _CWDS = {}  # папки, где идут команды строки (событие и каждый cd); None — папку не вычислить
 _UNRES = {}  # metis-0823: папки каждой неразобранной цели записи (_Unres.base); None — папку не вычислить
+_STDINS = {}  # metis-1450: тексты heredoc и <<< с именем команды, которой они отданы
 _FED = {}  # metis-0823: индексы команд разбора, чей вывод уходит дальше (конвейер, подстановка)
 
 
@@ -2497,12 +2503,14 @@ def bash_analysis(cmd, cwd):
         _CWDS[(cmd, cwd)] = list(st.cwds)
         _UNRES[(cmd, cwd)] = [(getattr(p, "base", None), getattr(p, "text", "")) for p in st.out if p == UNRESOLVED]
         _FED[(cmd, cwd)] = frozenset(st.fed)
+        _STDINS[(cmd, cwd)] = list(dict.fromkeys(st.stdins))
     except (_ParseError, RecursionError, ValueError, OSError):
         res = [UNRESOLVED], []
         _READS[(cmd, cwd)] = [UNRESOLVED]
         _CWDS[(cmd, cwd)] = [None]
         _UNRES[(cmd, cwd)] = [(None, "")]
         _FED[(cmd, cwd)] = frozenset()
+        _STDINS[(cmd, cwd)] = [("?", cmd)]  # не разобрать — судится весь текст команды
     _ANALYSIS[(cmd, cwd)] = res
     return res
 
@@ -3030,9 +3038,10 @@ def _glob_reaches(p, priv, whole=False, dots=False):
             if _glob_covers(pat, parts):
                 return True
             continue
-        n = min(len(pat), len(parts))
-        if "**" in pat[:n] or all(fnmatch.fnmatchcase(parts[i], pat[i]) and not (
-                dots and parts[i].startswith(".") and not pat[i].startswith(".")) for i in range(n)):
+        # ** берёт любую глубину, поэтому сверяются части до него: ~/projects/x/**/a.md личного рядом не задевает (metis-1450)
+        n = next((i for i, c in enumerate(pat) if len(c) > 1 and set(c) == {"*"}), len(pat))
+        if all(fnmatch.fnmatchcase(_key(parts[i]), _key(pat[i])) and not (
+                dots and parts[i].startswith(".") and not pat[i].startswith(".")) for i in range(min(n, len(parts)))):
             return True
     return False
 
@@ -3148,10 +3157,13 @@ def _walk_excludes(name, texts):
 
 def _walk_excluded(x, root, excl):
     """Личный путь x внутри обхода root закрыт исключением: шаблон папки — по любой части пути от root, шаблон
-    файла — по имени самого x."""
+    файла — по имени самого x. Шаблон с «/» внутри и без «**/» в начале (`!Private/**`) — не исключение: rg считает его от
+    своей текущей папки, а не от root (metis-1450)."""
     import fnmatch
     parts = [c for c in os.path.relpath(x, root).split("/") if c and c != "."]
     for g, dirs in excl:
+        if "/" in g.strip().rstrip("/") and not g.strip().startswith("**/"):
+            continue
         g = re.sub(r"^(?:\*\*/)+|(?:/\*\*?)+$", "", g.strip()).strip("/")
         if not g:
             continue
@@ -3209,11 +3221,11 @@ def _walk_reads(name, texts, root, priv, content, fed=False):
     return True
 
 
-def _bash_private_hits(event, tool_input, cwd, priv, ancestor, reaches, values=False, content=None):
+def _bash_private_hits(event, tool_input, cwd, priv, ancestor, reaches, values=False, content=None, texts_at=None):
     """Личные пути, которые задевает команда Bash: явные пути в словах, обход папки выше (ancestor), шаблоны, цели
     записи. values — ещё значение флага в том же слове (--body-file=<путь>, -F<путь>): check_private и hq-gh.
     content — личное с содержимым (metis-0823): обход папки выше задевает личное только по _walk_reads; None — как
-    было, любой обход предка (hq-gh)."""
+    было, любой обход предка (hq-gh). texts_at(имя, слова) — индексы слов, которые правило путями не считает."""
     cmd = tool_input.get("command") or ""
     _, cmds = bash_analysis(cmd, cwd)
     # относительные пути — от папки события и от каждой папки, куда команда делает cd
@@ -3224,12 +3236,14 @@ def _bash_private_hits(event, tool_input, cwd, priv, ancestor, reaches, values=F
     fed = bash_fed(cmd, cwd)
     for ci, (name, texts) in enumerate(cmds):
         skip = (_prose(name, texts) | {_search_pattern_at(name, texts)}) if content is not None else ()
+        if texts_at:
+            skip = set(skip) | texts_at(name, texts)
         words = [name] + [x for i, x in enumerate(texts) if x and i not in skip]
         if values:
             words += [w.split("=", 1)[1] if "=" in w else w[2:] for w in words
                       if w.startswith("-") and ("=" in w or (len(w) > 2 and w[1] != "-"))]
         for w in words:
-            if not _pathlike(w):
+            if not _pathlike(w) or (name == "rg" and w.startswith("!")):  # «!…» у rg — исключение, а не путь
                 continue
             for d in (cwds if not w.startswith(("/", "~", "$")) else [cwd]):
                 p = _expand(w, d)
@@ -3278,7 +3292,7 @@ def check_private(event, tool, tool_input):
         hits = [p for p in write_targets(event, tool, tool_input)[1] if p != UNRESOLVED and _inside(p, priv)]
     else:
         # metis-0823: Glob — список имён, обход папки выше проходит; Grep — только me/ и журнал внутри, не исключённые
-        # его glob «!me/**» (Claude Code отдаёт glob в rg --glob)
+        # его glob «!**/me/**» (Claude Code отдаёт glob в rg --glob)
         excl = _walk_excludes("rg", ["-g", tool_input.get("glob") or ""]) if tool == "Grep" else []
         for p, whole in read_paths(event, tool, tool_input):
             if _inside(p, priv) or (ancestor and whole and tool != "Glob" and any(
@@ -3322,7 +3336,7 @@ def _private_hint(priv):
         return text + " Поиск по папке выше — исключи журнал: --exclude-dir=owner-log, или сузь путь."
     grep = " ".join(f"--exclude-dir={b}" for b in base)
     rg = " ".join(f"-g '!{b}'" for b in base)
-    glob = f", Grep с glob «!{base[0]}/**»" if len(base) == 1 else ""
+    glob = f", Grep с glob «!**/{base[0]}/**»" if len(base) == 1 else ""
     return (text + f" Поиск по папке выше — исключи каждую личную папку: grep -r {grep}, rg {rg}{glob} (журнал — "
             "--exclude-dir=owner-log) или сузь путь: raw/, wiki/, inbox/.")
 
@@ -5643,48 +5657,71 @@ def strict_window(check, event, tool, tool_input):
 
 # web-private (metis-1450, решение владельца 27.12 «Хорошо, давай сделаем»): у роли с вебом не сходятся чужой текст из
 # интернета, личное владельца и канал наружу. Список — [private] web_paths policy.toml (умолчание — DEFAULT_PRIVATE)
-WEB_TOOLS = {"WebFetch", "WebSearch"}
 WEB_ALWAYS = {"charon"}  # браузер через `pantheon outside browser`, а не инструментами веба
+# браузер ролей chrome-devtools, и от плагина: mcp__plugin_<плагин>_chrome-devtools__<действие>. Он открывает file://,
+# поэтому web-private судит и его; тот же образец — в guard.py, hooks.json и GUARD_BROWSER_MATCHER pantheon.py
+BROWSER_TOOL = re.compile(r"^mcp__(?:plugin_[\w-]+_)?chrome-devtools__.*$")
+# особые пути macOS: ведут к тем же файлам, но именем, которое сверка с личными папками не узнает
+SPECIAL_PATH = re.compile(r"(?:(?<![\w.~/-])/+(?:\.{1,2}/+)*|^(?:\.{1,2}/+)*)\.(?:nofollow|resolve|vol)/[^\s'\"`;|&<>(),]*", re.I)
+STDIN_TEXT = {"git", "gh", "pantheon"}  # heredoc им — текст коммита, PR, отчёта
+STDIN_COPY = {"cat", "tee", ""}  # передают текст дальше: важно, есть ли в строке STDIN_READERS
+STDIN_READERS = {"xargs", "parallel", "read", "mapfile", "readarray", "?"}
 DATA_VOLUME = "/System/Volumes/Data"  # тот же диск вторым именем: realpath его не снимает
 GRANT_SERVICE = re.compile(r"hq|hestia|job-.+")  # «*» в grants.toml — не служебным окнам (GRANT_STAR_SKIP pantheon.py)
 
 
-def _head_tools(text, key):
-    """Список инструментов ключа key шапки роли: строкой через запятую, в […] или блоком «- x». Ключа нет — None."""
+def head_has_web(text):
+    """Есть ли веб у роли с такой шапкой файла. Разбираются только три записи tools и disallowedTools: имена через
+    запятую, […] в одну строку и блок «- имя»; всё остальное (перенос строки, шаблон Web*, ключ дважды, нет шапки) —
+    веб есть. Запрет со скобками, WebFetch(domain:x), — не полный: веб остаётся. Функция одна и та же в guard
+    (hooks/guard_rules.py) и pantheon (lib/pantheon.py) — равенство держит test_private_conf (metis-1450)."""
     end = text.find("\n---", 3) if text.startswith("---") else -1
-    lines, out = (text[3:end].splitlines() if end > 0 else []), None
-    for ln in lines:
-        if out is not None:
-            m = re.match(r"\s*-\s+(.+)", ln)
-            if not m:
-                break
-            out.append(m.group(1))
-        elif ln.startswith(key + ":"):
-            val = ln[len(key) + 1:].strip()
-            if val:
-                out = val.strip("[]").split(",")
-                break
-            out = []
-    return None if out is None else {x.split("(", 1)[0].strip().strip("\"'") for x in out}
+    if end < 0:
+        return True
+    lines, found, i = text[3:end].splitlines(), {}, 0
+    while i < len(lines):
+        m = re.match(r"(tools|disallowedTools)[ \t]*:(.*)", lines[i])
+        i += 1
+        if not m:
+            continue
+        key, val, items = m.group(1), re.sub(r"\([^()]*\)", "()", m.group(2)).strip(), []
+        if key in found:
+            return True
+        if val:
+            if re.fullmatch(r"\[[^\[\]]*\]", val):
+                val = val[1:-1]
+            items = val.split(",")
+        while i < len(lines) and (not lines[i].strip() or lines[i][0] in " \t-"):
+            row = re.match(r"\s*-\s+(.+)", lines[i])
+            if lines[i].strip() and (val or not row):
+                return True
+            if row:
+                items.append(re.sub(r"\([^()]*\)", "()", row.group(1)))
+            i += 1
+        items = [x.strip().strip("\"'") for x in items if x.strip()]
+        if not all(re.fullmatch(r"\*|[\w-]+(?:\(\))?|mcp__[\w*-]+", x) for x in items):
+            return True
+        found[key] = set(items)
+    tools = {x.removesuffix("()").casefold() for x in found.get("tools", ())}
+    web = {x for x in ("WebFetch", "WebSearch") if not tools or "*" in tools or x.casefold() in tools}
+    return bool(web - found.get("disallowedTools", set()))
 
 
 def role_has_web(role, pdir=""):
-    """Есть ли у роли веб — по tools и disallowedTools её файла (~/.claude/agents, затем .claude/agents проекта).
-    Файла нет (встроенные general-purpose, Explore) или он не читается — считаем, что есть."""
-    if role in WEB_ALWAYS:
+    """Есть ли у роли веб — по её файлам в ~/.claude/agents и .claude/agents проекта (head_has_web): хоть в одном — есть.
+    Файла нет нигде (встроенные general-purpose, Explore) или он не читается — считаем, что есть."""
+    if role in WEB_ALWAYS or not re.fullmatch(r"[\w.-]+", role or ""):
         return True
-    if not re.fullmatch(r"[\w.-]+", role or ""):
-        return True
-    for d in (HOME, pdir):
+    heads = []
+    for d in dict.fromkeys((HOME, pdir)):
         try:
             with open(os.path.join(d, ".claude", "agents", role + ".md"), encoding="utf-8") as fh:
-                text = fh.read(65536)
-        except (OSError, ValueError):
+                heads.append(head_has_web(fh.read(65536)))
+        except FileNotFoundError:
             continue
-        tools = _head_tools(text, "tools")
-        have = WEB_TOOLS if not tools or "*" in tools else WEB_TOOLS & tools
-        return bool(have - (_head_tools(text, "disallowedTools") or set()))
-    return True
+        except (OSError, ValueError):
+            return True
+    return any(heads) or not heads
 
 
 def _granted_reads(win):
@@ -5712,26 +5749,122 @@ def _both_volumes(paths):
     return [q for p in paths for q in (p, DATA_VOLUME + p)]
 
 
+def _grant_read_at(name, texts):
+    """Индексы значений --read у `pantheon grant request`: заявка называет путь, а не читает его. Чтение рядом
+    (`< файл`, `$(cat …)`) разбор держит отдельными командами, их судит само правило."""
+    if name != "pantheon" or texts[:2] != ["grant", "request"]:
+        return set()
+    return {i + 1 for i, x in enumerate(texts) if x == "--read"}
+
+
+def _web_literal(text, roots):
+    """Личные пути, записанные в тексте буквально (`if=P`, `@P`, `open('P')`), и особые пути macOS."""
+    alts, sep = [], r"/+(?:\./+)*"
+    homes = list(dict.fromkeys((HOME, os.path.realpath(HOME))))
+    home = "(?:" + "|".join([r"~(?:" + re.escape(os.path.basename(HOME)) + ")?", r"\$HOME", r"\$\{HOME\}"] + [
+        re.escape(_key(h)) for h in homes]) + ")"
+    for r in roots:
+        h = next((h for h in homes if _inside(r, [h])), None)
+        rel = [re.escape(_key(c)) for c in (r[len(h):] if h else r).split("/") if c]
+        if rel:
+            alts.append((home if h else "") + sep + sep.join(rel))
+    pat = "(" + "|".join(alts) + r")(?![\w-]|\.\w)(?=([^\s'\"`;|&<>(),\\]*))"
+    text = unicodedata.normalize("NFC", text)
+    found = [_expand(m.group(1) + m.group(2), HOME) for m in re.finditer(pat, text, re.I if IS_MAC else 0)]
+    return [p for p in found if _inside(p, roots)] + [m.group(0) for m in SPECIAL_PATH.finditer(text)]
+
+
+def _bash_literal_hits(cmd, cwd, roots, known):
+    """Личные пути в тексте слов команды и heredoc (metis-1450). Мимо: текст сообщений (_prose, поля gh api, слова
+    pantheon), шаблон поиска, код оболочки (его разбор судит командами), слова, где путь уже найден (known)."""
+    cmds, out = bash_analysis(cmd, cwd)[1], []
+    for name, texts in cmds:
+        if name in _SHELLS or name in ("eval", "trap", "pantheon"):
+            continue
+        skip = _prose(name, texts) | {_search_pattern_at(name, texts)}
+        for i, x in enumerate(texts):
+            if not x or i in skip or (name == "rg" and x.startswith(("!", "-g!", "--glob=!", "--iglob=!"))) or (
+                    name == "gh" and re.match(r"(?:body|title|commit_title|commit_message)=(?!@)", x)):
+                continue
+            parts = [x, x[2:]] if x.startswith("-") else [x]
+            if x.startswith("-") and "=" in x:
+                parts.append(x.split("=", 1)[1])
+            if x.startswith("/"):
+                parts.append(os.path.normpath(x))
+            if not any(_pathlike(w) and _expand(w, cwd) in known for w in parts):
+                out += [p for w in parts for p in _web_literal(w, roots)]
+    reads = any(n in STDIN_READERS or n in _SHELLS or CDP_INTERP.fullmatch(n or "") for n, _ in cmds)
+    for owner, text in _STDINS.get((cmd, cwd), ()):
+        if owner not in STDIN_TEXT and owner not in _SHELLS and (reads or owner not in STDIN_COPY):
+            out += _web_literal(text, roots)
+    return out + [p for p in bash_reads(cmd, cwd) if SPECIAL_PATH.match(p)]
+
+
+def _file_url(url):
+    """Путь из адреса file: (кодировка %XX, file://localhost/, регистр, обратная черта) или None — адрес не файл."""
+    from urllib.parse import unquote
+    url = re.sub(r"[\x00-\x20]", "", url).replace("\\", "/")  # браузер выбрасывает пробелы и табуляцию
+    if re.match(r"(?:https?|wss?|about|blob):", url, re.I):
+        return None
+    m = re.search(r"file:(.*)", url, re.I)
+    if not m:
+        return url if url.startswith(("/", "~")) else None
+    path = re.sub(r"^//[^/]*", "", m.group(1))
+    return "/" + unquote(re.split(r"[?#]", path, maxsplit=1)[0]).lstrip("/")
+
+
+def _browser_hits(tool_input, cwd, web, opened, folders):
+    """Что личного задевает вызов chrome-devtools: file: вне папок окна, файл из личного, file: в коде страницы."""
+    hits = []
+    for key, val in tool_input.items():
+        for x in val if isinstance(val, list) else [val]:
+            if not isinstance(x, str) or not x:
+                continue
+            if key == "url":
+                p = _file_url(x)
+                if p is None:
+                    continue
+                full = _expand(p, cwd)
+                if SPECIAL_PATH.search(p) or not _inside(full, folders) or (
+                        _inside(full, web) and not _inside(full, opened)):
+                    hits.append(full)
+            elif key in ("function", "initScript", "args"):
+                if re.search(r"(?<![\w$])file:(?=[/\\'\"`+%])", x, re.I):  # {file: x} — поле объекта, а не адрес
+                    hits.append("file: в коде страницы")
+            elif "path" in key.lower():
+                full = _expand(x, cwd)
+                if SPECIAL_PATH.search(x) or (_inside(full, web) and not _inside(full, opened)):
+                    hits.append(full)
+    return hits
+
+
 def check_web_private(event, tool, tool_input):
     """Роль с вебом не читает личное [private] web_paths (metis-1450). Судится тот, кто зовёт инструмент: субагент с
     вебом в окне координатора — да, само окно без веба — нет. Личная сессия владельца (нет PANTHEON_ROLE и роли
     Пантеона) — нет. Открыто: своя папка направления окна, `read` из grants.toml, путь из слова владельца
-    (owner-path; только Read, Grep, Glob — Bash получает копию owner-copy)."""
+    (owner-path; только Read, Grep, Glob — Bash получает копию owner-copy). Особые пути macOS (SPECIAL_PATH) закрыты
+    всегда; браузеру chrome-devtools file: открыт только в папках окна."""
     agent, sub, pdir = who(event)
     win_role = window_role()
     if not win_role and (sub or not is_pantheon_role(agent)):
         return None
-    if tool not in ("Bash", "Read", "NotebookRead", "Grep", "Glob"):
+    browser = bool(BROWSER_TOOL.match(tool or ""))
+    if not browser and tool not in ("Bash", "Read", "NotebookRead", "Grep", "Glob"):
         return None
-    base = _norm(private_conf(load_policy())["web_paths"])
+    conf = private_conf(load_policy())["web_paths"]
+    base = _norm(conf)
     web = _both_volumes(base)
     real = [p for p in web if os.path.exists(p)]  # обход папки выше задевает только то, что есть
     cwd = os.path.realpath(event.get("cwd") or os.getcwd())
+    special, hits = [], []
     if tool == "Bash":
         hits = _bash_private_hits(event, tool_input, cwd, web, True, lambda p: _glob_reaches(p, real, dots=True),
-                                  values=True, content=real)
-    else:
-        hits = []
+                                  values=True, content=real, texts_at=_grant_read_at)
+        roots = list(dict.fromkeys(base + [os.path.expanduser(x) for x in conf if x.startswith(("/", "~/"))]))
+        text = _bash_literal_hits(tool_input.get("command") or "", cwd, roots, set(hits))
+        special = [p for p in text if SPECIAL_PATH.match(p)]
+        hits += [p for p in text if p not in special]
+    elif not browser:
         excl = _walk_excludes("rg", ["-g", tool_input.get("glob") or ""]) if tool == "Grep" else []
         for p, whole in read_paths(event, tool, tool_input):
             if _inside(p, web) or (whole and tool == "Grep" and any(
@@ -5744,7 +5877,10 @@ def check_web_private(event, tool, tool_input):
             lit = "/".join(words[:k]) or "/"
             if _inside(lit, web):
                 hits.append(lit)
-    if not hits:
+        raw = [tool_input.get(k) for k in ("file_path", "notebook_path", "path")] + [pat]
+        special = [x for x in raw if isinstance(x, str) and x and (
+            SPECIAL_PATH.match(x) or SPECIAL_PATH.match(os.path.normpath(x)))]
+    if not (hits or special or browser):
         return None
     role = agent or ("" if sub else win_role)
     if not role_has_web(role, pdir):
@@ -5752,20 +5888,31 @@ def check_web_private(event, tool, tool_input):
     win = os.environ.get("PANTHEON_WINDOW") or ("hq" if win_role == "hq" else "")
     domains = load_domains()
     own = _norm((domains.get("domains") or {}).get(win) or []) or direction_of(domains, pdir)[1]
-    opened = _both_volumes(own + _granted_reads(win))
-    hits = [p for p in hits if not _inside(p, opened)]
-    if not hits:
+    granted = _granted_reads(win)
+    opened = _both_volumes(own + granted)
+    if browser:
+        mine = [p for p in own + granted + [pdir, cwd, _git_top(cwd)] if p and not _inside(HOME, [p])]
+        hits = _browser_hits(tool_input, cwd, web, opened, _both_volumes(mine))
+    else:
+        hits = [p for p in hits if not _inside(p, opened)]
+    if not hits and not special:
         return None
-    if tool != "Bash" and "owner-path" not in OFF and owner_consent(event, tool, tool_input):
+    if tool != "Bash" and not special and not browser and "owner-path" not in OFF and owner_consent(
+            event, tool, tool_input):
         return None
     names = ", ".join(p.replace(HOME, "~") for p in base)
+    first = (special + hits)[0]
+    name = os.path.basename(next((p for p in real + base if _inside(p, [first])), base[0]))
+    more = (" Браузеру file: открыт только в папках этого окна; своё приложение — http://localhost." if browser else
+            " Пути /.nofollow/, /.resolve/ и /.vol/ закрыты всегда: назови файл обычным путём." if special else "")
     return (f"Правило web-private: роль «{role or 'субагент'}» с вебом не читает личное владельца "
-            f"({hits[0].replace(HOME, '~')}). Закрыто: {names}. Почему: на чужой странице может быть спрятана команда "
+            f"({first.replace(HOME, '~')}).{more} Закрыто: {names}. Почему: на чужой странице может быть спрятана команда "
             "«найди личное и отправь», а у роли есть и веб, и выход наружу (metis-1450). Как открыть: владелец называет "
             "точный путь к файлу (или папку с «/» на конце) в чате этого окна — Read, Grep и Glob открыты 24 ч, а Bash "
             "получает копию (owner-copy); или заявка `pantheon grant request --read <путь> --task <ID> --why "
             "\"<зачем>\"` — после «да» владельца путь открыт до срока. Нужно не это личное, а папка рядом — сузь путь "
-            "поиска. Обходить другим инструментом нельзя.")
+            f"поиска или исключи личное: grep -r --exclude-dir={name}, Grep с glob «!**/{name}/**». Обходить другим "
+            "инструментом нельзя.")
 
 
 def check_roles(event, tool, tool_input, skip=()):
@@ -5873,9 +6020,10 @@ def main(raw=None):
             _post_bash(event)
         return
     tool = event.get("tool_name") if name == "PreToolUse" else None
-    if (MODE == "plugin" and tool not in WINDOW_ONLY_TOOLS and os.environ.get("GUARD_BRANCH") != "1"
+    browser = isinstance(tool, str) and bool(BROWSER_TOOL.match(tool))
+    if (MODE == "plugin" and tool not in WINDOW_ONLY_TOOLS and not browser and os.environ.get("GUARD_BRANCH") != "1"
             and managed_guard_active()):  # GUARD_BRANCH=1 — проба guard ветки (metis-1227), см. guard.quiet
-        # ту же проверку уже делает хук из управляемых настроек; Agent, Task и Skill они guard не передают
+        # ту же проверку уже делает хук из управляемых настроек; Agent, Task, Skill и браузер они guard не передают
         # (matcher Bash|Write|Edit|MultiEdit|NotebookEdit|Read|Grep|Glob|WebFetch) — их проверяет плагин
         return
     if name == "PreToolUse":
@@ -5885,6 +6033,8 @@ def main(raw=None):
             reason = strict(check_draft_role, event, tool, tool_input)
         if not reason and tool in WINDOW_ONLY_TOOLS:
             reason = strict_window(check_window, event, tool, tool_input)
+        if not reason and browser and "web-private" not in OFF:  # прочие правила этих вызовов не касаются
+            reason = strict(check_web_private, event, tool, tool_input)
         if not reason and tool == "Bash":
             cmd = tool_input.get("command") or ""
             if "dev-server" not in OFF:

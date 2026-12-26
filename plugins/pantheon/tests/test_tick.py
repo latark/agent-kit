@@ -731,11 +731,13 @@ def main():
           and not os.path.exists(os.path.join(state, "settings", "old-direction.json")))
     # вторая запись PreToolUse у координаторов и штаба — хук субагентов окна (P0-6, test_agent_allowlist.py)
     hk = [h for g in sa.get("hooks", {}).get("PreToolUse", []) if g["matcher"] != "Agent|Task|Skill" for h in g["hooks"]]
+    browser = r"^mcp__(?:plugin_[\w-]+_)?chrome-devtools__.*$"  # вторая запись guard (metis-1450)
     gpath = os.path.realpath(os.path.join(groot, "hooks", "guard.py"))
     check("строгий guard в окне роли (SEC-29): --strict через hooks/python.sh, onFailure block, только проверенный кэш, "
           "у мастерской тоже",
-          len(hk) == 1 and hk[0]["onFailure"] == "block" and hk[0]["command"] == f"/bin/sh {os.path.join(os.path.dirname(gpath), 'python.sh')} {gpath} --strict"
-          and "projects" not in hk[0]["command"] and sw["hooks"]["PreToolUse"] == sa["hooks"]["PreToolUse"][:1]
+          len(hk) == 2 and hk[0] == hk[1] and sa["hooks"]["PreToolUse"][1]["matcher"] == browser
+          and hk[0]["onFailure"] == "block" and hk[0]["command"] == f"/bin/sh {os.path.join(os.path.dirname(gpath), 'python.sh')} {gpath} --strict"
+          and "projects" not in hk[0]["command"] and sw["hooks"]["PreToolUse"] == sa["hooks"]["PreToolUse"][:2]
           and sa["hooks"]["PreToolUse"][0]["matcher"] == "Bash|Write|Edit|MultiEdit|NotebookEdit|Read|Grep|Glob|Agent|Task|Skill|EnterWorktree")
     hq = load("hq")
     hb = hq["sandbox"]

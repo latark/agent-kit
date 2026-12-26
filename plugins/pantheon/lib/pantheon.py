@@ -3393,6 +3393,10 @@ def home_read_deny(extra=()):
 # (находка проверки безопасности 14.10). Ваших сессий без роли это не касается. Agent|Task|Skill — правила
 # hq-telegram и chiron (P0-1, P0-2): штабу — ни tg-reader, ни telegram-read; коуч с личным — только у Зевса.
 GUARD_MATCHER = "Bash|Write|Edit|MultiEdit|NotebookEdit|Read|Grep|Glob|Agent|Task|Skill|EnterWorktree"
+# Браузер chrome-devtools (и от плагина) — отдельной записью (metis-1450): с шаблоном в общей строке Claude Code считал бы
+# её всю регулярным выражением без привязки к краям, и «Read», «Task» ловили бы ReadMcpResourceTool и TaskStop.
+# Тот же образец — BROWSER_TOOL в guard и его hooks.json
+GUARD_BROWSER_MATCHER = r"^mcp__(?:plugin_[\w-]+_)?chrome-devtools__.*$"
 MARKET_GUARD = os.path.join(HOME, ".claude", "plugins", "marketplaces", "agent-kit", "plugins", "guard", "hooks", "guard.py")
 
 
@@ -3580,9 +3584,9 @@ def role_settings(folders, own_dir, extra_write, cache, ssh, deny_read, compact=
         "permissions": {"deny": secret_read_rules(secrets)},
     }
     if guard:
-        data["hooks"] = {"PreToolUse": [{"matcher": GUARD_MATCHER, "hooks": [{
+        data["hooks"] = {"PreToolUse": [{"matcher": m, "hooks": [{
             "type": "command", "command": hook_python_cmd(guard, "--strict"), "timeout": 10,
-            "onFailure": "block"}]}]}
+            "onFailure": "block"}]} for m in (GUARD_MATCHER, GUARD_BROWSER_MATCHER)]}
     if compact:
         # координатор: окно сжатия 200k (CTX-04); фоновая сессия уходит в свою worktree, и worktree работников лида
         # ответвляются от неё (HEAD ветки эпика), а не от основной ветки (по умолчанию — "fresh")
@@ -3735,27 +3739,50 @@ def private_conf(policy):
     return conf
 
 
+def head_has_web(text):
+    """Есть ли веб у роли с такой шапкой файла. Разбираются только три записи tools и disallowedTools: имена через
+    запятую, […] в одну строку и блок «- имя»; всё остальное (перенос строки, шаблон Web*, ключ дважды, нет шапки) —
+    веб есть. Запрет со скобками, WebFetch(domain:x), — не полный: веб остаётся. Функция одна и та же в guard
+    (hooks/guard_rules.py) и pantheon (lib/pantheon.py) — равенство держит test_private_conf (metis-1450)."""
+    end = text.find("\n---", 3) if text.startswith("---") else -1
+    if end < 0:
+        return True
+    lines, found, i = text[3:end].splitlines(), {}, 0
+    while i < len(lines):
+        m = re.match(r"(tools|disallowedTools)[ \t]*:(.*)", lines[i])
+        i += 1
+        if not m:
+            continue
+        key, val, items = m.group(1), re.sub(r"\([^()]*\)", "()", m.group(2)).strip(), []
+        if key in found:
+            return True
+        if val:
+            if re.fullmatch(r"\[[^\[\]]*\]", val):
+                val = val[1:-1]
+            items = val.split(",")
+        while i < len(lines) and (not lines[i].strip() or lines[i][0] in " \t-"):
+            row = re.match(r"\s*-\s+(.+)", lines[i])
+            if lines[i].strip() and (val or not row):
+                return True
+            if row:
+                items.append(re.sub(r"\([^()]*\)", "()", row.group(1)))
+            i += 1
+        items = [x.strip().strip("\"'") for x in items if x.strip()]
+        if not all(re.fullmatch(r"\*|[\w-]+(?:\(\))?|mcp__[\w*-]+", x) for x in items):
+            return True
+        found[key] = set(items)
+    tools = {x.removesuffix("()").casefold() for x in found.get("tools", ())}
+    web = {x for x in ("WebFetch", "WebSearch") if not tools or "*" in tools or x.casefold() in tools}
+    return bool(web - found.get("disallowedTools", set()))
+
+
 def role_has_web(role):
-    """Есть ли у роли веб (WebFetch, WebSearch) — по tools и disallowedTools ~/.claude/agents/<роль>.md, как считает
-    guard (role_has_web, правило web-private). Файла нет — считаем, что есть."""
+    """Есть ли у роли окна веб — по ~/.claude/agents/<роль>.md (head_has_web). Файла нет — считаем, что есть."""
     try:
         with open(os.path.join(AGENTS, role + ".md"), encoding="utf-8") as fh:
-            text = fh.read(65536)
+            return head_has_web(fh.read(65536))
     except (OSError, ValueError):
         return True
-    end = text.find("\n---", 3) if text.startswith("---") else -1
-    keys, cur = {}, None
-    for ln in text[3:end].splitlines() if end > 0 else []:
-        m = re.match(r"([A-Za-z_][\w-]*):(.*)", ln)
-        if m:
-            cur = keys.setdefault(m.group(1), [])
-            cur += m.group(2).strip().strip("[]").split(",")
-        elif cur is not None and (m := re.match(r"\s*-\s+(.+)", ln)):
-            cur.append(m.group(1))
-    tools, off = ({x.split("(", 1)[0].strip().strip("\"'") for x in keys.get(k, [])} - {""}
-                  for k in ("tools", "disallowedTools"))
-    web = {"WebFetch", "WebSearch"}
-    return bool((web if not tools or "*" in tools else web & tools) - off)
 
 
 def web_read_deny(base, paths=None):

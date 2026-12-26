@@ -113,7 +113,7 @@ def main():
         with open(os.path.join(tmp, ".claude", "pantheon", "policy.toml"), "w") as fh:
             fh.write(private_toml)
         env = {"PATH": os.environ["PATH"], "HOME": tmp, "PANTHEON_HOME": home, "PANTHEON_STATE": state,
-               "PANTHEON_NO_NOTIFY": "1"}
+               "PANTHEON_CLAUDE_TMP": os.path.join(tmp, "claude-tmp"), "PANTHEON_NO_NOTIFY": "1"}
         r = subprocess.run([py311(), "-I", RUN_PY, "domains", "build"], env=env, capture_output=True, text=True,
                            timeout=120)
         win = lambda n: json.load(open(os.path.join(state, "settings", n + ".json")))  # noqa: E731
@@ -153,14 +153,15 @@ def main():
     check("web_paths: Documents и почту закрывает белый список дома — отдельной записи нет",
           not any("Documents/Private" in x or "Library/Mail" in x for x in reads(win("workshop"))))
     for d in ("ai/life/finances", "ai/life/health/lab", "ai/life/health/food", "ai/life/career", "Documents/Private/x"):
-        os.makedirs(os.path.join(tmp, d))
+        os.makedirs(os.path.join(tmp, d), exist_ok=True)
     with open(os.path.join(tmp, ".claude", "pantheon", "grants.toml"), "w") as fh:
         fh.write('[[grant]]\nwindow = "workshop"\nuntil = "2099-01-01"\nread = ["~/ai/life/health/lab"]\n')
-    os.makedirs(os.path.join(tmp, ".claude", "agents"))
+    os.makedirs(os.path.join(tmp, ".claude", "agents"), exist_ok=True)
     with open(os.path.join(tmp, ".claude", "agents", "clio.md"), "w") as fh:
         fh.write("---\nname: clio\ndisallowedTools: WebFetch, WebSearch\n---\n")
     env = {"PATH": os.environ["PATH"], "HOME": tmp, "PANTHEON_HOME": os.path.join(tmp, "pantheon"),
-           "PANTHEON_STATE": os.path.join(tmp, "state"), "PANTHEON_NO_NOTIFY": "1"}
+           "PANTHEON_STATE": os.path.join(tmp, "state"), "PANTHEON_NO_NOTIFY": "1",
+           "PANTHEON_CLAUDE_TMP": os.path.join(tmp, "claude-tmp")}  # своя: HOME теста бывает внутри общей
     r = subprocess.run([py311(), "-I", RUN_PY, "domains", "build"], env=env, capture_output=True, text=True, timeout=120)
     ws = reads(win("workshop"))
     shut = lambda p: any(re.fullmatch(re.escape(x).replace(r"\*", "[^/]*") + "(/.*)?", p, re.I) for x in ws)  # noqa: E731
@@ -215,7 +216,28 @@ def main():
     if not os.environ.get("GUARD_PY") and not os.path.isfile(guard_py):
         print("skip DEFAULT_PRIVATE: guard_rules.py рядом нет (копия одного плагина)")
     else:
-        gdef = None
+        gdef, heads = None, []
+        for path in (LIB, guard_py):  # metis-1450: шапку роли guard и сборка окон читают одной функцией
+            with open(path, encoding="utf-8") as fh:
+                src = fh.read()
+            heads += [ast.get_source_segment(src, n) for n in ast.parse(src).body
+                      if isinstance(n, ast.FunctionDef) and n.name == "head_has_web"]
+        check("head_has_web в pantheon.py и guard_rules.py — одна и та же", len(heads) == 2 and heads[0] == heads[1])
+        ns = {"re": re}
+        exec(heads[0], ns)
+        web = {"": True, "tools: Read, Grep": False, "tools: [Read, Grep]": False, "tools:\n  - Read\n- Grep": False,
+               "tools: Bash(git *), Read": False, "tools: Read, WebFetch(domain:x)": True, "tools: \"*\"": True,
+               "tools: Read,\n  WebFetch": True, "tools: [Read,\n  Grep]": True, "tools: >\n  Read": True,
+               "tools: Read, Web*": True, "tools: Read\ntools: Grep": True, "tools:": True, "tools: Read # x": True,
+               "disallowedTools: WebFetch, WebSearch": False, "disallowedTools: 'WebFetch', \"WebSearch\"": False,
+               "disallowedTools: WebFetch": True, "disallowedTools: WebFetch(domain:x), WebSearch": True,
+               "disallowedTools: Agent(WebFetch, WebSearch)": True, "disallowedTools: webfetch, websearch": True,
+               "disallowedTools: Agent(a, b), WebFetch, WebSearch": False,
+               "tools: Read, WebSearch\ndisallowedTools: WebSearch": False,
+               "mcpServers:\n  - x:\n      tools: Read": True}
+        bad = {k for k, v in web.items() if ns["head_has_web"](f"---\nname: x\n{k}\n---\nтекст") != v}
+        check(f"head_has_web: понятные записи — по делу, остальные — «веб есть» {sorted(bad)}", not bad)
+        check("head_has_web: шапки нет — веб есть", ns["head_has_web"]("tools: Read\n"))
         with open(guard_py, encoding="utf-8") as fh:
             for node in ast.parse(fh.read()).body:
                 if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "DEFAULT_PRIVATE" for t in node.targets):

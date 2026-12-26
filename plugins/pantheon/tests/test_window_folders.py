@@ -60,7 +60,8 @@ def main():
     check("мастерская additionalDirectories не получает",
           "additionalDirectories" not in (ws.get("permissions") or {}), ws.get("permissions"))
     matchers = [g["matcher"] for g in th["hooks"]["PreToolUse"]
-                if any("guard.py" in h.get("command", "") for h in g.get("hooks") or [])]
+                if any("guard.py" in h.get("command", "") for h in g.get("hooks") or [])
+                and "chrome-devtools" not in g["matcher"]]
     check("строгий guard окна ловит EnterWorktree (worktree-own)",
           len(matchers) == 1 and "EnterWorktree" in matchers[0].split("|"), matchers)
 
