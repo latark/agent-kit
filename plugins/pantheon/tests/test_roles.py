@@ -1102,7 +1102,7 @@ def main():
               and "«не проверял: полный набор — его делает GitHub Actions»" in text)
     argus_md = " ".join(read(os.path.join(out_real, "argus.md")).split())
     check("argus: при строке `ci:` мутант встроен в тест, полный набор — GitHub Actions (Д4 argus #430)",
-          "встроенный в тест мутант (подмена исходника, check краснеет) идёт в CI сам" in argus_md
+          "встроенный в тест мутант (подмена исходника, check падает) идёт в CI сам" in argus_md
           and "`outside test` — только если Actions не запустились" in argus_md
           and "его делает плановый проход или лид, а при строке `ci:` — GitHub Actions" in argus_md)
     for f in ("domain-coordinator.md", "hephaestus-demo.md", "apollo-demo.md"):
