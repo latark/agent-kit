@@ -615,6 +615,7 @@ def test_ghost_question_already_answered_1453():
     owner-log, decisions.md и карточкой — отвеченный не велит задать снова."""
     t = T0 + 60
     q = "[zz-0001] Подаём ли уведомление 01.12?"
+    long_q = "[zz-0001] Подаём ли уведомление в Роскомнадзор до 01.12?"
     day = time.strftime("%d.%m", time.localtime(t))
     for label, setup, want in (
             ("owner-log", lambda e: _zeus_answer(e, t + 20, q, "Б — не подавать"), "«Б — не подавать»"),
@@ -625,19 +626,20 @@ def test_ghost_question_already_answered_1453():
              "ждёт до 2099-01-01. Ответа ещё нет"),
             ("тот же id, другой вопрос", lambda e: _zeus_answer(e, t + 20, "[zz-0001] Какой статус оператора?", "Б — ИП"),
              "она о другом — задай вопрос снова"),
+            ("тот же текст, но без id", lambda e: _zeus_answer(e, t + 20, long_q[10:], "Б — тайна"), "чей он — не видно"),
             ("чужой id", lambda e: _zeus_answer(e, t + 20, "[yy-0009] Какой статус оператора?", "Б — тайна"), None),
             ("ответ до сессии", lambda e: _zeus_answer(e, T0 - 90000, q, "Б — старый ответ"), None)):
         e = _ghost_env("zz-ga", updated=T0 - 1000)
         e.task("zz-0001", "zz-ga", status="doing")
         e.task("zz-0002", "zz-ga", status="doing")
-        e.agents([dict(bg("zz-ga", "blocked", "cccccccc-1"), waitingFor=q)])
+        e.agents([dict(bg("zz-ga", "blocked", "cccccccc-1"), waitingFor=long_q if "без id" in label else q)])
         e.run("watch", t=t)
         setup(e)
         _zeus_answer(e, t + 30, "[zz-0002] Запустить zz-ga?", "Да — запустить zz-ga")
         e.run("watch", t=t + 60)
         sent = _sent_1453(e)
         if want:
-            check(want in sent and "ответа на это нет" not in sent, f"1453 ({label}): велено переспросить: {sent[-500:]}")
+            check(want in sent and "ответа на это нет" not in sent and "тайна" not in sent, f"1453 ({label}): велено переспросить: {sent[-500:]}")
         else:
             check("задай вопрос снова" in sent and "старый ответ" not in sent and "тайна" not in sent, f"1453 ({label}): {sent[-500:]}")
 

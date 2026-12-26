@@ -146,9 +146,9 @@ def _read(path):
 
 def ask_answer(q, since, log_text, decisions_text="", heads=None, today="", name=""):
     """Что уже известно по вопросу q окна name, начатого в since → (вид, строка) или None.
-    "answer" — в owner-log после since есть ответ на этот же вопрос: совпал текст, а если у обоих есть [id], то и он.
-    "maybe" — запись по тому же [id], но вопрос другой, или строка decisions.md: окно сверяет само и, если она о другом,
-    спрашивает снова. "later" — карточка waiting с due впереди: ответа нет, окно ждёт. [id] — только ведущий у вопроса;
+    "answer" — в owner-log после since есть ответ на этот же вопрос: совпали и [id], и весь текст. "maybe" — запись по
+    тому же [id] с другим или обрезанным вопросом, вопрос с тем же текстом без общего [id] (его мог задать и другой —
+    ответ не цитируем) или строка decisions.md: окно сверяет само и, если она о другом, спрашивает снова. "later" — карточка waiting с due впереди: ответа нет, окно ждёт. [id] — только ведущий у вопроса;
     ответ по нему показываем, лишь если карточка — этого направления (чужие ответы в текст окна не идут). Ответы на
     вопросы запуска окон не в счёт. Это подсказка, где читать, а не согласие: его подтверждает только owner-log."""
     q = _qkey(q)
@@ -172,10 +172,13 @@ def ask_answer(q, since, log_text, decisions_text="", heads=None, today="", name
         if _LAUNCH_ASK.match(text) or (rid and qid and rid.group(1) != qid):
             continue
         n = min(len(bare), len(text))
-        if n and bare[:n] == text[:n] and (n >= ASK_TEXT_MIN or (rid and qid and bare == text)):
+        by_id = bool(rid and mine and rid.group(1) == qid)
+        if by_id and bare == text:
             same = f"владелец ответил {stamp[:16]}: «{_qkey(ans.group(1))[:160]}»"
-        elif rid and mine and rid.group(1) == qid:
+        elif by_id:
             near = f"{stamp[:16]} владелец отвечал по [{qid}] на вопрос «{text[:120]}»: «{_qkey(ans.group(1))[:160]}»"
+        elif not (rid and qid) and n >= ASK_TEXT_MIN and bare[:n] == text[:n]:
+            near = near or f"в owner-log за {stamp[:16]} есть ответ на вопрос с таким же текстом, чей он — не видно"
     if same:
         return "answer", same
     if near:
