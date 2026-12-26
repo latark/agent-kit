@@ -444,6 +444,8 @@ def _nested_closed(s):
         dash = s[i:at].rstrip()
         while m := NODE_TAG.match(s, at):
             at = m.end()
+        if "?" in dash or re.compile(r"[?:](?:\s|\Z)").match(s, at):
+            return False   # ключ и значение отдельными «? » и «: » — не простая форма, узел за ними не разбираем
         if s[at:at + 1] in QUOTED:
             end = quoted_end(s, at)
             key = end and re.compile(r"[ \t]*:(?:[ \t]+|(?=\n|\Z))").match(s, end)
@@ -472,16 +474,23 @@ def _nested_closed(s):
 
 def unclosed_key(lines):
     """Первый ключ frontmatter, у которого значение (или вложенное в него) начинается с кавычки или скобки и не закрыто в
-    строках этого ключа, либо после него не только комментарий; иначе None. Незакрытая кавычка прячет от YAML следующие
+    строках этого ключа, либо после него не только комментарий; иначе None. Сюда же — «#» у левого края посреди значения:
+    внутри кавычек это текст, а не комментарий, — и «? », «: » отдельной строкой. Незакрытая кавычка прячет от YAML следующие
     строки: «tools: Read» внутри неё — текст, и роль берёт все инструменты."""
-    rows = []
+    rows, cut = [], False   # cut — под этим ключом уже была строка «#» у левого края
     for line in lines:
         m = FM_LINE.fullmatch(line)
         if m:
             rows.append((m.group(1), [(m.group(2) or "").strip()]))
+            cut = False
+        elif rows and line.startswith(" "):
+            if cut and line.strip():
+                return rows[-1][0]
+            rows[-1][1].append(line)
         elif rows:
             # строка у левого края — комментарий (остальное отказало выше): закрыть значение она не может
-            rows[-1][1].append(line if line.startswith(" ") else "")
+            rows[-1][1].append("")
+            cut = cut or bool(line.strip())
     for key, value in rows:
         first = value[0]
         if first[:1] in ('"', "'", "[", "{"):
@@ -550,8 +559,8 @@ def _lines_risk(lines, safe, agent, approved=False):
         top = value
     key = unclosed_key(lines) if agent else None   # у навыков и команд «[файл] [текст]» — обычная подсказка
     if key:
-        return (f"во frontmatter у ключа «{key}» кавычка или скобка не закрыта в его строках или после неё лишний текст: "
-                "YAML прочтёт следующие ключи иначе")
+        return (f"во frontmatter у ключа «{key}» кавычка или скобка не закрыта в его строках, после неё лишний текст, "
+                "посреди значения «#» у левого края или «? » и «: » отдельной строкой: YAML прочтёт ключи иначе")
     return None
 
 

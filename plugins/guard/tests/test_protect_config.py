@@ -481,6 +481,16 @@ def main():
         for approved in (False, True):
             why = pc._text_risk(text, {"agents"}, "r.md", approved=approved) or ""
             check(f"agents: tools: Read внутри {a}…{b}, approved={approved} — отказ", "«description»" in why, why)
+    for body in ('description: "a\n# "\n  b"\ntools: Read', "description:\n  - 'a\n# '\n  - b'\ntools: Read",
+                 'description:\n  ? a\n  : "x\ntools: Read\ncolor: "', 'description:\n  - ? "x\ntools: Read\ncolor: "',
+                 'description:\n  ?\n    a\n  : [x\ntools: Read\ncolor: ]', 'description:\n  : "x\ntools: Read\ncolor: "'):
+        for approved in (False, True):
+            why = pc._text_risk(f"---\nname: x\n{body}\n---\nт\n", {"agents"}, "r.md", approved=approved) or ""
+            check(f"agents: {body!r}, approved={approved} — отказ", "«description»" in why, why)
+    for body in ('description: "a"\n# заметка\ntools: Read', "description:\n  кто: а\n# заметка\n\ntools: Read",
+                 "description: |\n  ? a\n  : b\ntools: Read"):
+        why = pc._text_risk(f"---\nname: x\n{body}\n---\nт\n", {"agents"}, "r.md")
+        check(f"agents: {body!r} — можно", why is None, why)
     text = '---\nname: x\ndescription: "роль: читает [всё"\ntools: Read\n---\nт\n'
     check("agents: описание в кавычках — можно", pc._text_risk(text, {"agents"}, "r.md") is None)
     text = '---\nname: x\ndescription: |\n  "роль\n  [читает\ntools: Read\n---\nт\n'
