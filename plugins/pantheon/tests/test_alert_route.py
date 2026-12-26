@@ -8,8 +8,9 @@
   источник who = guard-* — владельцу; critical — всегда; шаблон журнала в середине чужой тревоги вида не даёт
   (ревью безопасности 14.12); строка вне видов журнала — владельцу, как раньше;
 - несрочный вопрос владельцу не пингует ни «здесь», ни «нет», лежит в очереди сводки и выходит утренним дайджестом
-  «Новые вопросы: N — …» один раз; срочный (urgent: priority 0, слияние, оплата — tasks.question_urgent) — пинг
+  «Новые вопросы: N — …» один раз; срочный (urgent: priority 0, слияние, Touch ID, оплата — tasks.question_urgent) — пинг
   сразу, один; batch_questions = false — прежний пинг при «нет»;
+- просьба координатору (notify.ZEUS_KINDS) — без уведомления владельцу, но Зевсу текстом;
 - Зевс видит строки журнала числом, а не текстом (hooks/ctx.py hq_news).
 Мутанты внутри теста (подмена исходника): без пометки, защита только по тексту или только по источнику, шаблон в
 любом месте строки, P.alert без источника, пинг несрочного, без срочного, без
@@ -84,7 +85,11 @@ ROUTES = [  # (строка, critical, куда должна уйти[, исто
     ("задача guard-agents упала (код 2, подряд 1): x", False, "owner"),
     ("задача plugins-update упала (код 124, подряд 1): таймаут", False, "owner"),
     ("задача merge-window упала (код 1, подряд 1): x", False, "owner"),
-    ("копия ~/p/.claude/worktrees/x (metis) не убрана: есть изменения — координатору: разобрать и убрать вручную", False, "journal"),
+    ("копия ~/p/.claude/worktrees/x (metis) не убрана: есть изменения — координатору: разобрать и убрать вручную", False, "zeus"),
+    ("STATUS.md demo-x не обновлялся 44 дн., а задача «В работе» есть — спросить координатора, где он", False,
+     "zeus"),
+    ("tests красные: STATUS.md x не обновлялся 44 дн., а задача «В работе» есть — спросить координатора, где он", False,
+     "owner"),
     ("снова: пора пересмотреть R-x (срок 2026-10-01): …", False, "journal"),
     ("пора пересмотреть R-x (срок 2026-10-01): …", False, "owner"),
     ("кэши песочниц: убрано записей 3 (старше 7 дн., без процессов)", False, "journal"),
@@ -121,17 +126,53 @@ def route_cases(lib, out):
         out(f"маршрут «{text[:60]}» critical={crit} who={who} → {want}", got == want, got)
 
 
+URGENT = [  # (название, вопрос, срочный ли)
+    ("Слить PR #78 (CI тестов) в develop", "Слить?", True),
+    ("Счёт", "Оплатить сделанный заказ сегодня?", True),
+    ("Ядро", "Брать задачу под ваш Touch ID?", True),
+    ("Оплата", "Оплата не прошла — платить снова?", True),
+    ("Выпуск", "Слияние прошло, слить и второй PR?", True),
+    ("Нужно слияние", "Слияние PR #5 ещё не сделано. Делаем?", True),
+    ("Слитый PR", "Какой цвет выбрать?", False),
+    ("Отчёт", "Слияние уже сделано, какой отчёт нужен?", False),
+    ("Кэш", "Touch ID не нужен. Какой срок хранения?", False),
+    ("Кэш", "Делаем без Touch ID?", True),  # при сомнении — срочно
+    ("Сайт", "Без оплаты сайт отключат завтра — продлить?", True),
+    ("Выпуск", "Слияние #5 прошло с ошибкой — откатить сейчас?", True),
+    ("Счёт", "Оплата прошла дважды — вернуть деньги?", True),
+    ("Выпуск", "Без слияния PR #5 выпуск стоит. Делаем?", True),
+    ("Выпуск", "Не слить ли PR #5 сейчас?", True),
+    ("Выпуск", "Не нужно ли слияние PR #5?", True),
+    ("Счёт", "Срок оплаты прошёл, куда положить чек?", False),
+    ("Счёт", "Оплата уже прошла, куда положить чек?", False),
+    ("Выбрать цвет", "Какой?", False),
+]
+
+
+def urgent_cases(lib, out):
+    """tasks.question_urgent: слияние, Touch ID, оплата — если впереди и не отрицаются (долг ревью #624)."""
+    T = load(lib, "tasks.py", "tasks_urgent")
+    for title, q, want in URGENT:
+        out(f"срочный «{title}» / «{q}» → {want}", T.question_urgent({"title": title, "question": q}) is want)
+    out("priority 0 — срочный всегда", T.question_urgent({"title": "x", "priority": 0}))
+
+
 def alert_cases(P, out):
     """P.alert и P.alert_once в процессе: пометка в alerts.md и вызов notify_soon."""
     calls = []
     P.notify_soon = lambda key, text, **k: calls.append(("soon", key))
     P.notify_critical = lambda text, **k: calls.append(("crit", text))
-    r = P.alert("копия ~/p/wt (metis) не убрана: есть изменения — координатору: разобрать и убрать вручную", "watch")
-    ln = [x for x in alerts(P.PANTHEON) if "не убрана" in x]
+    r = P.alert("автозакрытие задач: a/b: не хватило времени прохода", "watch")
+    ln = [x for x in alerts(P.PANTHEON) if "не хватило" in x]
     out("вид журнала: строка в alerts.md с «журнал: » после «кто · »", r == "journal" and len(ln) == 1
-        and " · watch · журнал: копия ~/p/wt" in ln[0], (r, ln))
-    P.alert("журнал: копия ~/p/wt2 (x) не убрана: есть — координатору: разобрать и убрать вручную", "watch")
-    ln = [x for x in alerts(P.PANTHEON) if "wt2" in x]
+        and " · watch · журнал: автозакрытие задач" in ln[0], (r, ln))
+    P.alert_once("k0", "v", "копия ~/p/wt (metis) не убрана: есть изменения — координатору: разобрать и убрать вручную",
+                 "watch", note="копия")
+    ln = [x for x in alerts(P.PANTHEON) if "не убрана" in x]
+    out("вид с действием координатора: без пометки (Зевс видит текст) и без уведомления", len(ln) == 1
+        and " · watch · копия ~/p/wt" in ln[0] and not calls, (ln, calls))
+    P.alert("журнал: автозакрытие задач: a/c: не хватило времени прохода", "watch")
+    ln = [x for x in alerts(P.PANTHEON) if "a/c" in x]
     out("пометка не удваивается", len(ln) == 1 and "журнал: журнал:" not in ln[0], ln)
     r = P.alert("журнал: tests красные на main: test_x.py", "nightly")
     ln = [x for x in alerts(P.PANTHEON) if "test_x.py" in x]
@@ -230,6 +271,19 @@ def batch_cases(lib, out):
     out("срочный в тихие часы: ночью пинга нет (как на main)", not any(x[0] == "metis-0004" for x in sent), sent)
     tick(at(22, 9), 0, [q, u, u4])
     out("срочный ночной: утром владелец о нём узнаёт", any("Слить PR #4" in x[1] for x in sent), sent)
+    # долг ревью #624: владельца не было двое с половиной суток — вопросы этих дней выходят первым же дайджестом
+    sent.clear()
+    late = dict(q, id="metis-0005", sig="s5", since=at(22, 12), title="Выбрать шрифт")
+    tick(at(22, 12, 1), 0, [q, u, u4, late])
+    tick(at(23, 12), 3600, [q, u, u4, late])
+    tick(at(24, 12), 3600, [q, u, u4, late])
+    tick(at(25, 9), 0, [q, u, u4, late])
+    dg = [x[1] for x in sent if x[0] == "digest"]
+    out("дайджеста не было больше суток: вопрос старше суток не пропал", len(dg) == 1
+        and "Новые вопросы: 1 — Выбрать шрифт." in dg[0], sent)
+    sent.clear()
+    tick(at(26, 9), 0, [q, u, u4, late])
+    out("и на следующий день не повторён", not any("Новые вопросы" in x[1] for x in sent), sent)
     # batch_questions = false — прежнее поведение: пинг при «нет»
     os.remove(st)
     cfg = N.settings({"batch_questions": False})
@@ -247,7 +301,7 @@ def ctx_cases(out):
     d = env("ctx")
     home = os.environ["PANTHEON_HOME"]
     with open(os.path.join(home, "alerts.md"), "w", encoding="utf-8") as fh:
-        fh.write("# Тревоги\n\n2026-10-14 12:00 · watch · журнал: копия ~/p/wt (m) не убрана\n"
+        fh.write("# Тревоги\n\n2026-10-14 12:00 · watch · журнал: автозакрытие задач: a/b: не хватило времени прохода\n"
                  "2026-10-14 12:01 · watch · журнал: кэши песочниц: убрано 3\n"
                  "2026-10-14 12:02 · watch · окно athena ждёт вас\n")
     C = load(lib_dir, "ctx.py", "ctx_route")
@@ -256,7 +310,7 @@ def ctx_cases(out):
     text = text if isinstance(text, str) else "\n".join(text or [])
     out("hq_news: строка владельцу — текстом, счёт без журнала", "окно athena ждёт вас" in text
         and "Новые тревоги" in text and ": 1." in text, text)
-    out("hq_news: журнал — числом, без текста строк", "не убрана" not in text and "журнал тревог без действия владельца: 2"
+    out("hq_news: журнал — числом, без текста строк", "не хватило" not in text and "журнал тревог без действия владельца: 2"
         in text, text)
 
 
@@ -267,12 +321,13 @@ def run(lib, tag):
     def out(name, ok, detail=""):
         got.append((name, bool(ok), detail))
     route_cases(lib, out)
+    urgent_cases(lib, out)
     sys.path.insert(0, lib)
     env("p-" + tag)
     P = importlib.import_module("pantheon")
     alert_cases(P, out)
     C = load(os.environ.get("ALERT_ROUTE_HOOKS") or os.path.join(PLUGIN, "hooks"), "ctx.py", "ctx_mark")
-    marked = [x for x in alerts(P.PANTHEON) if "не убрана: есть" in x]
+    marked = [x for x in alerts(P.PANTHEON) if "не хватило" in x]
     out("пометку P.alert узнаёт ctx.py (JOURNAL_LINE) — одна строка на обоих концах",
         marked and all(C.JOURNAL_LINE.search(x) for x in marked)
         and not any(C.JOURNAL_LINE.search(x) for x in alerts(P.PANTHEON) if "athena" in x), marked)
@@ -285,7 +340,8 @@ def run(lib, tag):
 MUTANTS = {
     "без пометки журнала": ("lib/pantheon.py", "text = N.JOURNAL_MARK + text", "pass"),
     "чужая пометка не снимается": ("lib/pantheon.py", "text = text[len(N.JOURNAL_MARK):].lstrip()", "break"),
-    "срочный будит ночью": ("lib/notify.py", "                if self.quiet:  # тихие часы, как на main", "                if False:"),
+    # меняется только условие: хвост строки — комментарий, вместе с ним подмена ломала синтаксис (долг ревью #624)
+    "срочный будит ночью": ("lib/notify.py", "if self.quiet:  # тихие часы, как на main", "if False:  # тихие часы, как на main"),
     "виновники с живым — в журнал": ("lib/notify.py", "(?=.*своё живое: 0\\. )", ""),
     "источник с «·» не чистится": ("lib/pantheon.py", 'who = who.replace("·", "-")', "pass"),
     "пометка снимается один раз": ("lib/pantheon.py", "while N.journal_line(text):", "if N.journal_line(text):"),
@@ -296,13 +352,17 @@ MUTANTS = {
     "шаблон журнала в любом месте строки": ("lib/notify.py", "if rx.match(flat):", "if rx.search(flat):"),
     "P.alert не передаёт источник": ("lib/pantheon.py", "N.alert_route(text, critical, who)", "N.alert_route(text, critical)"),
     "critical глушится": ("lib/notify.py", "    if critical:\n        return \"owner\", None\n", ""),
-    "notify_soon на виде журнала": ("lib/pantheon.py", 'elif note and route != "journal":', "elif note:"),
+    "notify_soon на виде журнала": ("lib/pantheon.py", 'elif note and route == "owner":', "elif note:"),
     "run-job шлёт macOS на виде журнала": ("lib/jobs.py", 'and route != "journal":', ":"),
     "несрочный пингует": ("lib/notify.py", 'if cfg.get("batch_questions", True):  # несрочный',
                           'if False:  # несрочный'),
     "без срочного по признаку": ("lib/notify.py", 'if d.get("urgent"):  # признак', 'if False:  # признак'),
     "дайджест без новых вопросов": ("lib/notify.py", "fresh.append(d.get(\"title\") or tid)", "pass"),
-    "дайджест повторяет вопрос": ("lib/notify.py", 'c.get("since", 0) > since', "True"),
+    "дайджест повторяет вопрос": ("lib/notify.py", 'c.get("since", 0) > fresh_since', "True"),
+    "новые вопросы — только за сутки": ("lib/notify.py", 'self.st.get("fresh_t", self.st.get("digest_t")) or 0', "since"),
+    "просьба координатору — в журнал": ("lib/notify.py", 'return "zeus", name', 'return "journal", name'),
+    "сделанное слияние — срочное": ("lib/tasks.py", "or (not verb and not trouble and URGENT_DONE_RE.match(rest))", ""),
+    "отрицание — срочное": ("lib/tasks.py", "URGENT_BEFORE_RE.search(text[:m.start()]) or URGENT_AFTER_RE.match(rest)", "False"),
     "ctx.py показывает журнал текстом": ("hooks/ctx.py", "own = [ln for ln in new if not JOURNAL_LINE.search(ln)]",
                                          "own = new"),
 }

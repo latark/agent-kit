@@ -150,6 +150,7 @@ hosts = "primary" идут только на главном Mac (primary_host).
                     --project P --waiting-on W --question Q --why W --option "А — … Цена: …" --option …
                     --recommend "А — потому что …" --if-no-answer "…" --depends-on ID --executor auto|claude|codex
                     --text|--body "текст" | --body-file ПУТЬ
+                    --goal-metric "время разбора: 40 мин → 10 мин"   цель «было → стало»: одна строка до 200 знаков, по желанию
                     --from слово владельца|отчёт|ревью|остаток|план|по ходу --source ID|ПУТЬ#якорь   откуда задача (metis-0502)
                     --done-when "пункт" …]   пункты раздела «Готово, когда» (повторяемый); без него в теле — раздел с подсказкой;
                     у --type story пункт обязателен (--done-when или раздел в --body), иначе отказ (metis-0766)
@@ -178,6 +179,11 @@ hosts = "primary" идут только на главном Mac (primary_host).
                     пропущен; id в пометке — как в окне вопросов (бывает без дефиса). Пустые --option не варианты;
                     пустой --body/--body-file в task set — отказ, код 2; вопрос с текстом без --why/вариантов — предупреждение
   pantheon task show ID
+  pantheon task cost ID                 стоимость задачи по транскриптам (lib/taskcost.py): токены по видам и моделям и $ —
+                    эквивалент цен API, а не списание; точная связь — поручение субагента, ветка или папка с id, оценка —
+                    время окна от взятия до следующей смены статуса; связи нет — числа нет, код 1. Закрытым — строка в журнал
+                    плановым проходом учёта
+  pantheon task cost --week             весь расход за 7 дней по направлениям
   pantheon task goal ID [ID …]   строка цели окна по задаче на эту минуту (metis-0725, metis-0738): «<id>: снята с цели
                     окна — почему» (закрыта, во входящих, ведёт другая сессия — owner не окно PANTHEON_SESSION и не его
                     команда, «ждёт» владельца с вопросом или задачу-блокер) или «<id>: остаётся в цели окна — почему»;
@@ -825,7 +831,8 @@ def claude_env():
 
 def alert(text, who="pantheon", critical=False):
     """Строка в ~/ai/pantheon/alerts.md: время · кто · что. Файл только дописывается. Вид без действия владельца
-    (notify.alert_route, план трения 1.6) — с пометкой «журнал: », без уведомления. → "owner" | "journal"."""
+    (notify.alert_route, план трения 1.6) — с пометкой «журнал: », без уведомления; с действием
+    координатора — без пометки и без уведомления. → "owner" | "zeus" | "journal"."""
     text, who = " ".join(str(text).split()), " ".join(str(who).split()) or "pantheon"
     who = who.replace("·", "-")  # «·» делит поля строки: источник не подделает пометку журнала (ревью #624)
     route = "owner"
@@ -994,7 +1001,7 @@ def alert_once(key, value, text, who="pantheon", note=None, group=None, policy=N
     route = alert(text, who, critical=True) if critical else alert(text, who)  # тесты подменяют alert(text, who)
     if note and critical:
         notify_critical(note, group=group or key, policy=policy)
-    elif note and route != "journal":  # вид без действия владельца — только журнал (план трения 1.6)
+    elif note and route == "owner":  # вид без действия владельца — без уведомления (план трения 1.6)
         notify_soon(key, note, group=group or key, policy=policy)
     os.makedirs(path("once"), exist_ok=True)
     open(mark, "w").write(str(value))
@@ -2301,8 +2308,11 @@ def status():
     with contextlib.suppress(OSError):
         recent = [ln.strip() for ln in open(os.path.join(PANTHEON, "alerts.md"), encoding="utf-8")
                   if re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d · ", ln) and ln[:16] >= day]
-        own = [ln for ln in recent if not notify_mod().journal_line(ln.split(" · ", 2)[-1])]  # план трения 1.6
-        lines = [f"за сутки: {len(own)} вам, {len(recent) - len(own)} в журнал"] + [ln[:110] for ln in own[-3:]]
+        N = notify_mod()  # план трения 1.6: пометка журнала — в самой строке, просьбы координатору — по виду
+        jr = [ln for ln in recent if N.journal_line(ln.split(" · ", 2)[-1])]
+        zeus = [ln for ln in recent if N.alert_route(ln.split(" · ", 2)[-1])[0] == "zeus"]
+        own = [ln for ln in recent if ln not in jr and ln not in zeus]
+        lines = [f"за сутки: {len(own)} вам, {len(jr)} в журнал" + (f", {len(zeus)} Зевсу" if zeus else "")] + [ln[:110] for ln in own[-3:]]
     section("Тревоги", lines)
 
     # guard и защиты
@@ -9337,6 +9347,7 @@ def metrics_pass(T):
     ctx = metrics_ctx()
     M.sync(ctx, tasks)
     M.publish(ctx, tasks)
+    cost_pass(T)
 
 
 def trim_log(log_path, limit=400_000, keep=200_000):

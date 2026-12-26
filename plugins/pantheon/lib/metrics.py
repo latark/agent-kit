@@ -732,7 +732,7 @@ def _group(rows, merged=()):
         "rounds_avg": round(sum(rounds) / len(rounds), 2) if rounds else None,
         "tokens_per_task": int(sum(r["tokens_total"] for r in used) / len(used)) if used else None,
         "usd_per_task": round(sum(r.get("usd") or 0 for r in used) / len(used), 2) if used else None,
-        "with_usage": len(used), "usd": round(sum(r.get("usd") or 0 for r in rows), 2),
+        "with_usage": len(used), "tokens": int(sum(r["tokens_total"] for r in used)), "usd": round(sum(r.get("usd") or 0 for r in rows), 2),
         "returns": sum(r.get("returns") or 0 for r in rows),
         "post_merge": sum(1 for r in rows if r.get("post_merge")),
         "hours_median": hours[len(hours) // 2] if hours else None,
@@ -804,6 +804,18 @@ def _limit_table(weeks, base=("2026-W42", "2026-W43")):
     return "\n".join(lines)
 
 
+def spend_line(s):
+    """Строка недели: сколько стоили закрытые задачи каждого направления; расхода ни у одной нет — пусто."""
+    by = {k: g for k, g in s["week"]["by_direction"].items() if g["tokens"]}
+    if not by:
+        return []
+    cell = lambda g: f"{g['tokens'] / 1e6:.1f} млн токенов, ${g['usd']:.2f}"
+    parts = [f"{k} — {cell(g)}" for k, g in sorted(by.items(), key=lambda x: -x[1]["usd"])]
+    return ["Расход закрытых задач недели по направлениям: " + "; ".join(parts) + f". Всего {cell(s['week']['total'])}. "
+            "Это эквивалент цен API, а не списание, и только задачи, где расход нашёлся. Весь расход вместе с окнами — "
+            "pantheon task cost --week.", ""]
+
+
 def week_md(s, t):
     parts = [f"# Учёт задач: неделя {s['week_name']}", "",
              "Собрано из metrics/tasks.jsonl (pantheon metrics, metis-0294). "
@@ -823,7 +835,7 @@ def week_md(s, t):
                   "«принять» в журнале шлюза, неделя по последнему «принять». Решение о втором argus на ядре — по этим "
                   "цифрам, словом владельца. `pantheon review sample` — выборка недели.", "", misses_table(s["misses"]), ""]
     for name, label in (("week", f"Неделя {s['week_name']}"), ("all", "С начала учёта")):
-        parts += [f"## {label}", "", "### По исполнителю × модели × effort", "",
+        parts += [f"## {label}", "", *(spend_line(s) if name == "week" else []), "### По исполнителю × модели × effort", "",
                   _table(["исполнитель", "модель", "effort"], s[name]["by_executor"]), "",
                   "### По направлениям", "", _table(["направление"], s[name]["by_direction"]), ""]
     return "\n".join(parts)
