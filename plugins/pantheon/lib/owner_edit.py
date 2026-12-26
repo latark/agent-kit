@@ -21,6 +21,8 @@
 (metis-0680; нет файла — заводит первая заявка), packs/<направление>/mcp.json (metis-0949: пакет окна —
 объект JSON; команда сервера по-прежнему проходит window_rules при сборке; approved.json — нет: его одобрение
 по хешу пустило бы вне песочницы скрипт, который пишет сама роль, а текста скрипта владелец не видит),
+agents.toml (одобренные агенты проектов, lib/agent_ok.py) — только заявкой `pantheon packs approve-agent`: новый текст
+файла проход собирает сам из текста агента в заявке, свой текст роли сюда не проходит;
 packs/<направление>/hooks/hooks.json — только сужение (metis-1435, pack_hooks_narrow, и в propose, и в проходе):
 убрать событие, группу, хук или флаг --always в command; добавить хук, сменить matcher, timeout, onFailure, порядок
 или другие слова команды — отказ; и
@@ -89,7 +91,8 @@ def set_core(mod):
 SETTINGS_REL = ".claude/settings.json"   # только autoMode.environment (settings_env_only, metis-1135)
 PACK_HOOKS = re.compile(r"\.claude/pantheon/packs/[a-z0-9][a-z0-9-]{0,40}/hooks/hooks\.json")   # только сужение (metis-1435)
 ALWAYS = re.compile(r" --always(?= )")   # флаг in_repo.py: хук идёт и в окнах с cwd вне репозитория
-FILES = re.compile(r"\.claude/settings\.json|\.claude/pantheon/(?:policy|grants)\.toml|\.claude/pantheon/packs/[a-z0-9][a-z0-9-]{0,40}/(?:mcp|hooks/hooks)\.json|\.claude/agents/_parts/[a-z0-9][a-z0-9_-]{0,60}\.part")
+AGENTS_REL = ".claude/pantheon/agents.toml"   # только заявкой packs approve-agent (lib/agent_ok.py)
+FILES = re.compile(r"\.claude/settings\.json|\.claude/pantheon/(?:policy|grants|agents)\.toml|\.claude/pantheon/packs/[a-z0-9][a-z0-9-]{0,40}/(?:mcp|hooks/hooks)\.json|\.claude/agents/_parts/[a-z0-9][a-z0-9_-]{0,60}\.part")
 REQ_TTL = 24 * 3600       # заявка старше суток — снята: владелец не ответил
 RETRY_SEC = 600           # окно Touch ID закрыто без ответа — следующее не раньше
 PRESENT_SEC = 300         # владелец у Mac: простой меньше 5 минут
@@ -118,6 +121,21 @@ USAGE = ("pantheon owner-edit propose <файл> --from <новый текст> 
 
 class Refuse(Exception):
     """Заявка не годится: текст — роли и в журнал."""
+
+
+_AGENT = []
+
+
+def agent_mod():
+    """lib/agent_ok.py — одобрение агента проекта (tools, hooks, права) заявкой owner-edit."""
+    if not _AGENT:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("pantheon_agent_ok", os.path.join(P.LIB, "agent_ok.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.set_core(P, sys.modules.get(__name__) or P.owner_edit_mod())
+        _AGENT.append(mod)
+    return _AGENT[0]
 
 
 def err(text, code=2):
@@ -160,7 +178,7 @@ def read_target(rel):
     try:
         fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
-        if rel == GRANTS_REL:   # grants.toml заводит первая заявка pantheon grant request (metis-0680)
+        if rel in (GRANTS_REL, AGENTS_REL):   # заводит первая заявка: grant request (metis-0680), packs approve-agent
             return b""
         raise Refuse(f"~/{rel}: файла нет (новые файлы — не этой командой)")
     except OSError as e:
@@ -717,6 +735,9 @@ def one_line(s):
 
 def window_text(req):
     """Текст окна Touch ID — правка целиком, или None: окно её целиком не покажет (тогда только «да» в окне вопросов)."""
+    if req["file"] == AGENTS_REL:
+        text = agent_mod().question(req, str)
+        return text if P.handoff_mod().showable(text) and len(text) <= WINDOW_MAX else None
     rows = shown(req)
     text = (f"Правка ~/{req['file']} (заявка {req['id']}, {req.get('window') or 'вне окна'}, {req['task']}, sha "
             f"{req['diff_sha'][:SHORT]}), строк {len(rows)}: " + f" {SEP} ".join(rows) + keys_text(req))
@@ -752,6 +773,8 @@ def question(req, plain=False):
     metis-1252: plain=True — тот же вопрос без md, для окна вопросов: оно Markdown не рисует, и обратные слэши md там
     видны, а Зевс их опускал — «да» в окне сверка отклоняла, и он уходил в вопрос текстом в чате без кнопок."""
     fix = str if plain else md
+    if req["file"] == AGENTS_REL:   # агент проекта: инструменты и права словами, а не строки TOML
+        return agent_mod().question(req, fix)
     why = f". Пояснение роли: {fix(mark(req['why']))}" if req.get("why") else ""
     rows = [fix(r) for r in shown(req)]
     return (f"[{req['id']}] Применить правку {fix('~/' + req['file'])} (задача {req['task']}, sha диффа "
@@ -771,7 +794,10 @@ def facts(req):
     diff = make_diff(req["file"], old, req["new"])
     if after != req["after"] or diff != req["diff"] or diff_sha(req["file"], req["before"], after, diff) != req["diff_sha"]:
         raise Refuse("заявка не сходится с файлом и новым текстом (дифф или sha диффа) — не применяю")
-    if req["file"].endswith(".toml"):
+    if req["file"] == AGENTS_REL:   # новый текст — ровно тот, что даёт текст агента из заявки
+        if agent_mod().new_text(old, req.get("agent"), req["task"]) != req["new"]:
+            raise Refuse("запись одобрения не сходится с текстом агента в заявке — не применяю")
+    elif req["file"].endswith(".toml"):
         toml_keys(req["file"], old, req["new"], diff)   # и у заявки, положенной в очередь мимо propose (R2 Б1)
     if req["file"] == SETTINGS_REL:
         settings_env_only(old, req["new"])
@@ -859,7 +885,8 @@ def valid(req, name):
         and all(HEX64.fullmatch(str(req.get(k))) for k in ("before", "after", "diff_sha")) \
         and all(isinstance(req.get(k), str) for k in ("new", "diff", "task", "why")) \
         and TASK_RE.fullmatch(req["task"]) is not None and isinstance(req.get("created"), (int, float)) \
-        and why_ok(req["why"])
+        and why_ok(req["why"]) \
+        and (req["file"] != AGENTS_REL or agent_mod().valid(req.get("agent")))
 
 
 def load_req(path, dir_fd=None):
@@ -992,16 +1019,18 @@ def cmd_propose(args):
     return _propose(rel, new, kv["--task"], why, "pantheon owner-edit propose")
 
 
-def _propose(rel, new, task, why, prog, cur=None):
+def _propose(rel, new, task, why, prog, cur=None, agent=None):
     """Заявка на новый текст файла владельца (общая часть owner-edit propose и policy set) → код выхода."""
     try:
+        if rel == AGENTS_REL and agent is None:
+            raise Refuse(f"~/{rel} правит только pantheon packs approve-agent <файл агента>")
         check_text(rel, new)
         cur = read_target(rel) if cur is None else cur
         try:
             old = cur.decode("utf-8")
         except UnicodeDecodeError:
             raise Refuse(f"~/{rel}: не UTF-8")
-        if rel.endswith(".toml") and old != new:
+        if rel.endswith(".toml") and old != new and rel != AGENTS_REL:
             toml_keys(rel, old, new)
         if rel == SETTINGS_REL:
             settings_env_only(old, new)
@@ -1017,6 +1046,8 @@ def _propose(rel, new, task, why, prog, cur=None):
     req = {"id": "oe-" + datetime.fromtimestamp(P.now()).strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3),
            "file": rel, "before": before, "after": after, "diff": diff, "diff_sha": diff_sha(rel, before, after, diff),
            "new": new, "task": task, "why": why, "role": role, "created": P.now()}
+    if agent is not None:
+        req["agent"] = agent
     try:
         write_atomic(os.path.join(own_dir(), f"{req['id']}.req.json"), req)
     except OSError as e:

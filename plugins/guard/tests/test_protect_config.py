@@ -12,6 +12,7 @@ NotebookEdit). Ревью #347: Б1–Б4. Закрыто и в своём на�
 settings*.json, .mcp.json, .git/config и .git/hooks, сама .claude как цель cp -R/tar/rsync, копия дерева в skills.
 Запись в свои skills после taint (tg-taint) — вопрос, в bypassPermissions — отказ (hooks/taint.py не менялся).
 """
+import hashlib
 import importlib.util
 import json
 import os
@@ -396,6 +397,34 @@ def main():
         got, why = run(home, pdir, who, tool, ti, *case[5:])
         ok = got == want and (want == "allow" or "protect-config" in why or "любым правилом" in name and "Правило" in why)
         check(name, ok, f"{got}: {why[:300]}")
+    # --- одобрение владельца (27.12): ровно этот текст агента проекта роль записать может ---
+    agent, probe = APP + "/.claude/agents/source-probe.md", "---\nname: source-probe\ntools: Read, Bash\n---\nтело\n"
+    okfile = os.path.join(home, ".claude/pantheon/agents.toml")
+    with open(okfile, "w", encoding="utf-8") as fh:
+        for rel in (agent, APP + "/.claude/agents/argus.md", APP + "/.claude/skills/y/SKILL.md"):
+            fh.write(f'[[agent]]\ndirection = "athena-proja"\npath = "~/{rel}"\n'
+                     f'sha256 = "{hashlib.sha256(probe.encode()).hexdigest()}"\n')
+    wt = APP + "/.claude/worktrees/w/.claude/agents/source-probe.md"
+    for name, want, who, call in (
+            ("одобренный агент: Write — можно", "allow", COORD, W(agent, probe)),
+            ("одобренный агент: heredoc — можно", "allow", LEAD, B(f"cat > {H(agent)} <<'EOF'\n{probe}EOF")),
+            ("одобренный агент: копия в worktree — можно", "allow", COORD, W(wt, probe)),
+            ("одобренный агент: текст другой на знак — отказ", "deny", COORD, W(agent, probe + "x")),
+            ("одобренный текст под другим именем файла — отказ", "deny", COORD,
+             W(APP + "/.claude/agents/other.md", probe)),
+            ("одобренный агент: dev — отказ, как раньше", "deny", ("dev-sonnet", True), W(wt, probe)),
+            ("одобрение не снимает имя роли Пантеона", "deny", COORD, W(APP + "/.claude/agents/argus.md", probe)),
+            ("одобрение — только для агентов, не для навыков", "deny", COORD,
+             W(APP + "/.claude/skills/y/SKILL.md", probe)),
+            ("agents.toml: координатор проекта — отказ", "deny", COORD, W(".claude/pantheon/agents.toml", "")),
+            ("agents.toml: лид — отказ", "deny", LEAD, W(".claude/pantheon/agents.toml", "")),
+            ("agents.toml: лид через Bash — отказ", "deny", LEAD, B(f"echo x >> {okfile}")),
+            ("agents.toml: dev — отказ", "deny", ("dev-opus", True), W(".claude/pantheon/agents.toml", ""))):
+        got, why = run(home, APP, who, *call)
+        check(name, got == want, f"{got}: {why[:300]}")
+    _, why = run(home, APP, COORD, *W(agent, probe + "x"))
+    check("отказ называет команду одобрения", f"pantheon packs approve-agent ~/{agent} --from" in why, why[:400])
+    os.unlink(okfile)
     # причина отказа своего направления называет, что не так, и кто правит
     _, why = run(home, APP, COORD, *W(skill, fm("allowed-tools: Bash")))
     check("причина: ключ назван, правит metis-pantheon", "allowed-tools" in why and "metis-pantheon" in why, why[:300])

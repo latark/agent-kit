@@ -9,6 +9,7 @@ merge.TEST (clean_env). Проверяет по пунктам «Готово, �
              ответ до заявки, заявка подменена, старая — не применено;
   [Touch ID] палец → применено и строка owner-edit-approve; отказ, время вышло, владелец не у Mac, правка не влезает в
              окно, заявка или файл сменились, пока окно открыто, — не применено;
+  [agent]    pantheon packs approve-agent: заявка на одобрение агента проекта, вопрос с правами, запись по «да»;
   [проход]   из окна Claude Code — отказ; тик зовёт проход только при заявке.
 """
 import atexit
@@ -1399,6 +1400,130 @@ run()
 check("hooks.json пакета: добавлен хук, заявка мимо propose с «да» — проход отказал, файл не тронут",
       read(HK) == HK_OLD and result(req).get("state") == "refused" and "не сужение" in result(req).get("note", ""),
       (result(req), journal()))
+
+# --- [agent] pantheon packs approve-agent: агент проекта с его tools (решение владельца 27.12) ------------------------
+import tomllib  # noqa: E402
+
+AGENTS = os.path.join(HOME, ".claude", "pantheon", "agents.toml")
+ADIR = os.path.join(HOME, "projects", "projA", ".claude", "agents")
+PROBE = os.path.join(ADIR, "source-probe.md")
+PROBE_TEXT = ("---\nname: source-probe\ndescription: d\ntools: Read, Grep, Glob, Bash, WebFetch\n"
+              "permissionMode: acceptEdits\n---\nтело\n")
+write(os.path.join(STATE, "domains.json"), json.dumps({"domains": {"athena-proja": ["~/projects/projA"]}}))
+
+
+def approve(*args, window="metis-pantheon"):
+    os.makedirs(os.path.join(CACHES, window, "tmp"), exist_ok=True)
+    os.environ["PANTHEON_TMP"] = os.path.join(CACHES, window, "tmp")
+    os.environ["PANTHEON_ROLE"] = "metis-pantheon"
+    try:
+        return quiet(P.main, ["packs", "approve-agent", *args])
+    finally:
+        os.environ.pop("PANTHEON_TMP", None)
+        os.environ.pop("PANTHEON_ROLE", None)
+
+
+def approved_rows():
+    return tomllib.loads(read(AGENTS))["agent"] if os.path.exists(AGENTS) else []
+
+
+fresh()
+write(PROBE, PROBE_TEXT)
+rc, out, errs = approve(PROBE)
+q = reqs()
+check("approve-agent: заявка на agents.toml, сам файл роль не писала", rc == 0 and len(q) == 1
+      and q[0][1]["file"] == OE.AGENTS_REL and not os.path.exists(AGENTS), (rc, out, errs, q))
+_, req, _ = q[0]
+plain = OE.question(req, plain=True)
+check("вопрос: имя, направление, инструменты, права словами, прочие ключи, путь, sha256", all(x in plain for x in (
+    f"[{req['id']}] Одобрить агента source-probe (athena-proja)?", "Read, Grep, Glob, Bash, WebFetch", "Bash — да",
+    "запись файлов — только командами Bash", "сеть — да", "MCP — нет", "hooks — нет",
+    "permissionMode: acceptEdits", "~/projects/projA/.claude/agents/source-probe.md",
+    OE.sha(PROBE_TEXT)[:OE.SHORT])), plain)
+check("вопрос в чате читается так же, как без разметки", seen(yes_question(req)) == plain, yes_question(req))
+answer(yes_question(req), "А — Да, применить")
+IDLE[0] = 10 ** 6
+run()
+check("«да» — запись одобрения: направление, путь от HOME, sha256 файла", approved_rows() == [
+    {"direction": "athena-proja", "path": "~/projects/projA/.claude/agents/source-probe.md",
+     "sha256": sha_file(PROBE), "task": "metis-0883"}], (approved_rows(), journal()))
+G = OE.agent_mod().load_guard()
+check("guard видит одобрение этих байтов и только их",
+      G.protect_config.agent_approved(PROBE, PROBE_TEXT.encode(), "athena-proja")
+      and not G.protect_config.agent_approved(PROBE, PROBE_TEXT.encode() + b" ", "athena-proja"))
+fresh()
+rc, out, errs = approve(PROBE)
+check("тот же текст второй раз — уже одобрен, заявки нет", rc == 0 and "уже одобрен" in out and not reqs(),
+      (rc, out, errs))
+
+draft = os.path.join(WORK, "draft.md")
+write(draft, PROBE_TEXT.replace(", Bash, WebFetch", ", Write, mcp__db__q"))
+rc, out, errs = approve(PROBE, "--from", draft)
+_, req, _ = reqs()[0]
+plain = OE.question(req, plain=True)
+check("--from: одобряется черновик, права — по нему", rc == 0 and "Bash — нет, запись файлов — да, сеть — нет, MCP — да"
+      in plain and OE.sha(read(draft))[:OE.SHORT] in plain, (rc, errs, plain))
+answer(yes_question(req), "Б — Нет")
+run()
+check("«нет» — одобрение прежнее", [r["sha256"] for r in approved_rows()] == [sha_file(PROBE)], approved_rows())
+fresh()
+rc, out, errs = approve(PROBE, "--from", draft)
+_, req, _ = reqs()[0]
+answer(yes_question(req), "А — Да, применить")
+IDLE[0] = 10 ** 6
+run()
+check("новый текст того же пути заменяет прежнее одобрение", [r["sha256"] for r in approved_rows()] == [sha_file(draft)],
+      (approved_rows(), journal()))
+
+# без tools роль берёт всё — вопрос говорит это прямо
+fresh()
+write(draft, "---\nname: source-probe\nhooks:\n  PreToolUse:\n    - matcher: Bash\n---\nт\n")
+rc, out, errs = approve(PROBE, "--from", draft)
+plain = OE.question(reqs()[0][1], plain=True) if reqs() else errs
+check("нет tools, есть hooks — «все инструменты», hooks дословно", "Инструменты: все" in plain and "Bash — да" in plain
+      and "hooks — да" in plain and "PreToolUse: - matcher: Bash" in plain, plain)
+
+# отказы: причина последней строкой, заявки нет
+fresh()
+link = os.path.join(ADIR, "link.md")
+os.symlink(PROBE, link)
+for name, text, path, why in (
+        ("имя роли Пантеона", PROBE_TEXT.replace("source-probe", "argus"), PROBE, "роль Пантеона"),
+        ("динамическая команда", PROBE_TEXT + "!`id`\n", PROBE, "динамическая команда"),
+        ("невидимый знак", PROBE_TEXT.replace("Bash", "Ba\u200bsh"), PROBE, "невидимый"),
+        ("имя инструмента кодом", PROBE_TEXT.replace("Read, Grep, Glob, Bash, WebFetch", '["B\\x61sh"]'), PROBE, "в tools знак"),
+        ("права длиннее вопроса", PROBE_TEXT.replace("Bash", "Bash" * 400), PROBE, "целиком не показать"),
+        ("одобрять нечего", "---\nname: x\ntools: Read\n---\nт\n", PROBE, "одобрение не нужно"),
+        ("не .claude/agents", PROBE_TEXT, os.path.join(HOME, "projects", "projA", "x.md"), "нужен путь"),
+        ("вне направлений", PROBE_TEXT, os.path.join(HOME, "other", ".claude", "agents", "x.md"), "не в папках"),
+        ("роли Пантеона ~/.claude/agents", PROBE_TEXT, os.path.join(HOME, ".claude", "agents", "x.md"), "roles build"),
+        ("ссылка вместо файла", PROBE_TEXT, link, "ссылка")):
+    write(draft, text)
+    rc, out, errs = approve(path, "--from", draft)
+    check(f"approve-agent, {name}: отказ, заявки нет", rc == 2 and why in errs.strip().splitlines()[-1] and not reqs(),
+          (rc, out, errs))
+rc, out, errs = approve(os.path.join(ADIR, "нет.md"))
+check("approve-agent: файла нет — отказ", rc == 2 and "не читается" in errs and not reqs(), (rc, errs))
+rc, out, errs = approve()
+check("approve-agent без файла — вызов, код 2", rc == 2 and "approve-agent" in errs, (rc, errs))
+rc, out, errs = propose(AGENTS, '[[agent]]\npath = "x"\n')
+check("owner-edit propose на agents.toml — отказ", rc == 2 and "approve-agent" in errs and not reqs(), (rc, errs))
+
+# заявка, подменённая в очереди: описание другого текста не даёт одобрить этот
+before = read(AGENTS)
+for name, change in (("поле agent убрано", lambda r: r.pop("agent")),
+                     ("текст агента другой", lambda r: r["agent"].update(text=PROBE_TEXT.replace(", Bash", ""))),
+                     ("чужое направление", lambda r: r["agent"].update(direction="hermes-site"))):
+    fresh()
+    approve(PROBE)
+    path, req, _ = reqs()[0]
+    change(req)
+    write(path, json.dumps(req), 0o600)
+    with contextlib.suppress(Exception):   # без поля agent вопрос не составить
+        answer(yes_question(req), "А — Да, применить")
+    IDLE[0] = 10 ** 6
+    run()
+    check(f"подмена заявки, {name}: файл одобрений прежний", read(AGENTS) == before, (read(AGENTS), journal()))
 
 print(f"\n{TOTAL[0] - len(FAILS)}/{TOTAL[0]} прошли")
 sys.exit(1 if FAILS else 0)
