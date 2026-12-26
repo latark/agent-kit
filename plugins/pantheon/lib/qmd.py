@@ -116,14 +116,17 @@ def load():
 
 def private_paths():
     """Личные пути из [private] policy.toml (SEC-11) и личные папки ~/ai/knowledge (me, Self, Areas, People —
-    PERSONAL из lib/moved.py, metis-0894) — всегда, даже без policy.toml."""
+    PERSONAL из lib/moved.py, metis-0894) — всегда, даже без policy.toml. И web_paths (metis-1450): поиск видят
+    роли с вебом, которым эти папки закрыты."""
     out = {os.path.realpath(os.path.join(P.AI_HOME, "knowledge", x)) for x in P.moved_mod().PERSONAL}
+    policy = {}
     with contextlib.suppress(OSError, ValueError):
         with open(os.path.join(P.HOME, ".claude", "pantheon", "policy.toml"), "rb") as fh:
-            for x in (tomllib.load(fh).get("private") or {}).get("paths") or []:
+            policy = tomllib.load(fh)
+            for x in (policy.get("private") or {}).get("paths") or []:
                 if isinstance(x, str):
                     out.add(os.path.realpath(os.path.expanduser(x)))
-    return out
+    return out | {os.path.realpath(os.path.expanduser(x)) for x in P.private_conf(policy)["web_paths"]}
 
 
 def _excluded(rel, mask, ignore):

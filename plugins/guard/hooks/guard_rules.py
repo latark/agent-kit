@@ -40,6 +40,10 @@ PostToolUse (Bash:
                  остальным обход папки выше — отказ, только если читает me/ или журнал (grep -r без --exclude-dir=me)
                  или копирует личное (tar, rsync, cp); список имён (find, fd, rg --files, ls, Glob) — можно, если его
                  вывод не уходит в конвейер или $(…) (metis-0823);
+  web-private  — роль с вебом (WebFetch или WebSearch по tools и disallowedTools её файла; charon — всегда) в окне
+                 Пантеона не читает (Read, Grep, Glob, Bash) личное [private] web_paths: ~/ai/life, ~/Documents/Private,
+                 почту и сообщения (metis-1450). Открыто: своя папка направления, путь из слова владельца (owner-path),
+                 grant read; роли без веба и личные сессии владельца — без изменений;
   hq-projects  — окну штаба (PANTHEON_ROLE=hq) Read, Grep, Glob папок проектов направлений из domains.json — отказ
                  с именем координатора: поручение в inbox и `pantheon start <имя>` (metis-0771); открыты agent-kit,
                  направления с coordinator = false, ~/ai, README.md, AGENTS.md и .git проекта; Bash — песочница окна;
@@ -2891,7 +2895,13 @@ READ_TOOLS = {"Read", "Grep", "Glob", "NotebookRead", "WebFetch"}
 DEFAULT_PRIVATE = {"roles": ["hq", "chiron"], "coordinators": ["mnemo-brain"],
                    "paths": ["~/ai/knowledge/me", "~/ai/knowledge/Self", "~/ai/knowledge/Areas", "~/ai/knowledge/People",
                              "~/ai/knowledge/.git/git-crypt", "~/ai/pantheon/.git/git-crypt",
-                             "~/.local/state/pantheon/owner-log/zeus.md"]}
+                             "~/.local/state/pantheon/owner-log/zeus.md"],
+                   # metis-1450 (решение владельца 27.12): закрыто только ролям с вебом — правило web-private
+                   "web_paths": ["~/ai/life", "~/Documents/Private", "~/Library/Mail", "~/Library/Messages",
+                                 "~/Library/Containers/com.apple.mail", "~/Library/Containers/com.apple.MobileSMS",
+                                 "~/Library/Group Containers/group.com.apple.mail"]}
+# списки, которые пустыми не бывают: [] или одни пустые строки — умолчание
+PRIVATE_NONEMPTY = ("paths", "web_paths")
 # команды, которые обходят папку целиком: путь-предок личной папки для них — то же, что сама папка
 RECURSIVE = {"grep", "egrep", "fgrep", "rg", "ag", "ack", "find", "fd", "tar", "gtar", "zip", "rsync", "cp", "gcp",
              "ditto", "qmd"}
@@ -2969,8 +2979,8 @@ def limited(event):
 
 def private_conf(policy):
     """[private] из policy.toml (0163): не таблица — всё по умолчанию; ключа нет или значение не список — умолчание;
-    список — только его строки (strip, пустые убраны). roles и coordinators пустым списком [] — никого. paths пустым
-    списком или из одних пустых строк — умолчание: опечатка не открывает личное (ревью PR #35; так же читает шлюз
+    список — только его строки (strip, пустые убраны). roles и coordinators пустым списком [] — никого. paths и
+    web_paths пустым списком или из одних пустых строк — умолчание: опечатка не открывает личное (ревью PR #35; так же читает шлюз
     слияния)."""
     p = policy.get("private")
     if not isinstance(p, dict):
@@ -2982,7 +2992,7 @@ def private_conf(policy):
             conf[k] = v
             continue
         items = [x.strip() for x in val if isinstance(x, str) and x.strip()]
-        conf[k] = items if items or k != "paths" else v
+        conf[k] = items if items or k not in PRIVATE_NONEMPTY else v
     return conf
 
 
@@ -5631,15 +5641,143 @@ def strict_window(check, event, tool, tool_input):
                           "Повтори проще или сообщи координатору.", logged=True) from e
 
 
-def check_roles(event, tool, tool_input):
+# web-private (metis-1450, решение владельца 27.12 «Хорошо, давай сделаем»): у роли с вебом не сходятся чужой текст из
+# интернета, личное владельца и канал наружу. Список — [private] web_paths policy.toml (умолчание — DEFAULT_PRIVATE)
+WEB_TOOLS = {"WebFetch", "WebSearch"}
+WEB_ALWAYS = {"charon"}  # браузер через `pantheon outside browser`, а не инструментами веба
+DATA_VOLUME = "/System/Volumes/Data"  # тот же диск вторым именем: realpath его не снимает
+GRANT_SERVICE = re.compile(r"hq|hestia|job-.+")  # «*» в grants.toml — не служебным окнам (GRANT_STAR_SKIP pantheon.py)
+
+
+def _head_tools(text, key):
+    """Список инструментов ключа key шапки роли: строкой через запятую, в […] или блоком «- x». Ключа нет — None."""
+    end = text.find("\n---", 3) if text.startswith("---") else -1
+    lines, out = (text[3:end].splitlines() if end > 0 else []), None
+    for ln in lines:
+        if out is not None:
+            m = re.match(r"\s*-\s+(.+)", ln)
+            if not m:
+                break
+            out.append(m.group(1))
+        elif ln.startswith(key + ":"):
+            val = ln[len(key) + 1:].strip()
+            if val:
+                out = val.strip("[]").split(",")
+                break
+            out = []
+    return None if out is None else {x.split("(", 1)[0].strip().strip("\"'") for x in out}
+
+
+def role_has_web(role, pdir=""):
+    """Есть ли у роли веб — по tools и disallowedTools её файла (~/.claude/agents, затем .claude/agents проекта).
+    Файла нет (встроенные general-purpose, Explore) или он не читается — считаем, что есть."""
+    if role in WEB_ALWAYS:
+        return True
+    if not re.fullmatch(r"[\w.-]+", role or ""):
+        return True
+    for d in (HOME, pdir):
+        try:
+            with open(os.path.join(d, ".claude", "agents", role + ".md"), encoding="utf-8") as fh:
+                text = fh.read(65536)
+        except (OSError, ValueError):
+            continue
+        tools = _head_tools(text, "tools")
+        have = WEB_TOOLS if not tools or "*" in tools else WEB_TOOLS & tools
+        return bool(have - (_head_tools(text, "disallowedTools") or set()))
+    return True
+
+
+def _granted_reads(win):
+    """read действующих разрешений окна win из ~/.claude/pantheon/grants.toml — настоящими путями. Полную сверку файла
+    делает grants_load сборки окон; здесь неверная запись просто не открывает."""
+    try:
+        with open(os.path.join(HOME, ".claude", "pantheon", "grants.toml"), "rb") as fh:
+            grants = tomllib.load(fh).get("grant")
+    except (OSError, ValueError):
+        return []
+    out, today = [], time.strftime("%Y-%m-%d")
+    for g in grants if isinstance(grants, list) else []:
+        if not isinstance(g, dict) or not isinstance(g.get("read"), list):
+            continue
+        until, w = str(g.get("until") or ""), g.get("window")
+        if not re.fullmatch(r"\d{4}-\d\d-\d\d", until) or until < today or not win:
+            continue
+        if w != win and not (w == "*" and not GRANT_SERVICE.fullmatch(win)):
+            continue
+        out += [x for x in g["read"] if isinstance(x, str) and x.startswith("~/")]
+    return [p for p in _norm(out) if not _inside(HOME, [p])]
+
+
+def _both_volumes(paths):
+    return [q for p in paths for q in (p, DATA_VOLUME + p)]
+
+
+def check_web_private(event, tool, tool_input):
+    """Роль с вебом не читает личное [private] web_paths (metis-1450). Судится тот, кто зовёт инструмент: субагент с
+    вебом в окне координатора — да, само окно без веба — нет. Личная сессия владельца (нет PANTHEON_ROLE и роли
+    Пантеона) — нет. Открыто: своя папка направления окна, `read` из grants.toml, путь из слова владельца
+    (owner-path; только Read, Grep, Glob — Bash получает копию owner-copy)."""
+    agent, sub, pdir = who(event)
+    win_role = window_role()
+    if not win_role and (sub or not is_pantheon_role(agent)):
+        return None
+    if tool not in ("Bash", "Read", "NotebookRead", "Grep", "Glob"):
+        return None
+    base = _norm(private_conf(load_policy())["web_paths"])
+    web = _both_volumes(base)
+    real = [p for p in web if os.path.exists(p)]  # обход папки выше задевает только то, что есть
+    cwd = os.path.realpath(event.get("cwd") or os.getcwd())
+    if tool == "Bash":
+        hits = _bash_private_hits(event, tool_input, cwd, web, True, lambda p: _glob_reaches(p, real, dots=True),
+                                  values=True, content=real)
+    else:
+        hits = []
+        excl = _walk_excludes("rg", ["-g", tool_input.get("glob") or ""]) if tool == "Grep" else []
+        for p, whole in read_paths(event, tool, tool_input):
+            if _inside(p, web) or (whole and tool == "Grep" and any(
+                    _inside(x, [p]) and not _walk_excluded(x, p, excl) for x in real)):
+                hits.append(p)
+        pat = (tool_input.get("pattern") or "") if tool == "Glob" else ""
+        if pat:  # Glob от папки выше — список имён; шаблон, который идёт внутрь личного (life/**), — отказ
+            words = _expand(pat, _expand(tool_input.get("path") or cwd, cwd)).split("/")
+            k = next((i for i, c in enumerate(words) if set(c) & set("*?[{")), len(words))
+            lit = "/".join(words[:k]) or "/"
+            if _inside(lit, web):
+                hits.append(lit)
+    if not hits:
+        return None
+    role = agent or ("" if sub else win_role)
+    if not role_has_web(role, pdir):
+        return None
+    win = os.environ.get("PANTHEON_WINDOW") or ("hq" if win_role == "hq" else "")
+    domains = load_domains()
+    own = _norm((domains.get("domains") or {}).get(win) or []) or direction_of(domains, pdir)[1]
+    opened = _both_volumes(own + _granted_reads(win))
+    hits = [p for p in hits if not _inside(p, opened)]
+    if not hits:
+        return None
+    if tool != "Bash" and "owner-path" not in OFF and owner_consent(event, tool, tool_input):
+        return None
+    names = ", ".join(p.replace(HOME, "~") for p in base)
+    return (f"Правило web-private: роль «{role or 'субагент'}» с вебом не читает личное владельца "
+            f"({hits[0].replace(HOME, '~')}). Закрыто: {names}. Почему: на чужой странице может быть спрятана команда "
+            "«найди личное и отправь», а у роли есть и веб, и выход наружу (metis-1450). Как открыть: владелец называет "
+            "точный путь к файлу (или папку с «/» на конце) в чате этого окна — Read, Grep и Glob открыты 24 ч, а Bash "
+            "получает копию (owner-copy); или заявка `pantheon grant request --read <путь> --task <ID> --why "
+            "\"<зачем>\"` — после «да» владельца путь открыт до срока. Нужно не это личное, а папка рядом — сузь путь "
+            "поиска. Обходить другим инструментом нельзя.")
+
+
+def check_roles(event, tool, tool_input, skip=()):
     """Правила ролей по очереди: первый отказ — его текст. Иначе None или Allow — пропуск с
-    предупреждениями шлюза слияния этого события (metis-0650); отказ следующего правила их отбрасывает."""
+    предупреждениями шлюза слияния этого события (metis-0650); отказ следующего правила их отбрасывает.
+    skip — правила, которые вызов не судит (owner_copy: файл назвал владелец)."""
     notes = []
-    for rule, check in (("private", check_private), ("hq-projects", check_hq_projects), ("cdp-role", check_cdp_role),
+    for rule, check in (("private", check_private), ("web-private", check_web_private), ("hq-projects", check_hq_projects), ("cdp-role", check_cdp_role),
                         ("daemon-roster", check_daemon_roster), ("push", check_push),
                         ("terminal", check_terminal), ("corpus-role", check_corpus_role),
                         ("tg-secret", check_tg_readd), ("launchd-env", check_launchd_env), ("hestia", check_hestia)):
-        if rule not in OFF:
+        if rule not in OFF and rule not in skip:
             reason = check(event, tool, tool_input)
             if reason:
                 return reason

@@ -192,6 +192,11 @@ def test_qmd_config():
             open(os.path.join(pan, "qmd.toml"), "w").write(ok_toml)
             r = run(home, pan, state, "qmd", "config", extra=extra)
             check("коллекция над личным с исключением me/ — принята", r.returncode == 0, r.stderr)
+        # metis-1450: личное web_paths в общий поиск не попадает — его видят роли с вебом
+        os.makedirs(os.path.join(home, "ai", "life", "health"), exist_ok=True)
+        open(os.path.join(pan, "qmd.toml"), "w").write('[[collection]]\nname = "h"\npath = "~/ai/life/health"\n')
+        r = run(home, pan, state, "qmd", "config", extra=extra)
+        check("коллекция в ~/ai/life — отказ", r.returncode != 0 and "личного" in r.stdout + r.stderr, r.stdout + r.stderr)
         open(os.path.join(pan, "qmd.toml"), "w").write(QMD_TOML)
         # ссылка вместо index.yml — не пишем через неё
         os.remove(yml)

@@ -3137,7 +3137,12 @@ def grant_read_apply(data, paths):
     old = _deny_forms(home_read_deny(base))
     if not old or not set(old) <= set(dr):
         return
-    new = set(_deny_forms(home_read_deny(base + [os.path.expanduser(x) for x in paths])))
+    opened = base + [os.path.expanduser(x) for x in paths]
+    new = set(_deny_forms(home_read_deny(opened)))
+    web = _deny_forms(web_read_deny(base))  # личное, закрытое окну с вебом (metis-1450); у окна без веба его нет
+    if web and set(web) <= set(dr):
+        old += web
+        new |= set(_deny_forms(web_read_deny(opened)))
     fs["denyRead"] = [x for x in dr if x not in old or x in new] + [x for x in sorted(new) if x not in dr]
 
 
@@ -3703,13 +3708,19 @@ def pnpm_store_check(name, folders, store):
 DEFAULT_PRIVATE = {"roles": ["hq", "chiron"], "coordinators": ["mnemo-brain"],
                    "paths": ["~/ai/knowledge/me", "~/ai/knowledge/Self", "~/ai/knowledge/Areas", "~/ai/knowledge/People",
                              "~/ai/knowledge/.git/git-crypt", "~/ai/pantheon/.git/git-crypt",
-                             "~/.local/state/pantheon/owner-log/zeus.md"]}
+                             "~/.local/state/pantheon/owner-log/zeus.md"],
+                   # metis-1450 (решение владельца 27.12): закрыто только ролям с вебом — правило web-private
+                   "web_paths": ["~/ai/life", "~/Documents/Private", "~/Library/Mail", "~/Library/Messages",
+                                 "~/Library/Containers/com.apple.mail", "~/Library/Containers/com.apple.MobileSMS",
+                                 "~/Library/Group Containers/group.com.apple.mail"]}
+# списки, которые пустыми не бывают: [] или одни пустые строки — умолчание
+PRIVATE_NONEMPTY = ("paths", "web_paths")
 
 
 def private_conf(policy):
     """[private]: не таблица — всё по умолчанию; ключа нет или значение не список — умолчание; список — только его
-    строки (strip, пустые убраны). roles и coordinators: пустой список — никого; paths: пустой список или без строк —
-    умолчание."""
+    строки (strip, пустые убраны). roles и coordinators: пустой список — никого; paths и web_paths: пустой список или без
+    строк — умолчание."""
     p = policy.get("private") if isinstance(policy, dict) else None
     if not isinstance(p, dict):
         p = {}
@@ -3720,8 +3731,83 @@ def private_conf(policy):
             conf[k] = list(v)
             continue
         items = [x.strip() for x in val if isinstance(x, str) and x.strip()]
-        conf[k] = items if items or k != "paths" else list(v)
+        conf[k] = items if items or k not in PRIVATE_NONEMPTY else list(v)
     return conf
+
+
+def role_has_web(role):
+    """Есть ли у роли веб (WebFetch, WebSearch) — по tools и disallowedTools ~/.claude/agents/<роль>.md, как считает
+    guard (role_has_web, правило web-private). Файла нет — считаем, что есть."""
+    try:
+        with open(os.path.join(AGENTS, role + ".md"), encoding="utf-8") as fh:
+            text = fh.read(65536)
+    except (OSError, ValueError):
+        return True
+    end = text.find("\n---", 3) if text.startswith("---") else -1
+    keys, cur = {}, None
+    for ln in text[3:end].splitlines() if end > 0 else []:
+        m = re.match(r"([A-Za-z_][\w-]*):(.*)", ln)
+        if m:
+            cur = keys.setdefault(m.group(1), [])
+            cur += m.group(2).strip().strip("[]").split(",")
+        elif cur is not None and (m := re.match(r"\s*-\s+(.+)", ln)):
+            cur.append(m.group(1))
+    tools, off = ({x.split("(", 1)[0].strip().strip("\"'") for x in keys.get(k, [])} - {""}
+                  for k in ("tools", "disallowedTools"))
+    web = {"WebFetch", "WebSearch"}
+    return bool((web if not tools or "*" in tools else web & tools) - off)
+
+
+def web_read_deny(base, paths=None):
+    """denyRead личного [private] web_paths для Bash окна с вебом (metis-1450). Только то, что не закрыл home_read_deny
+    (Documents, Library/Mail закрыты им). base — открытые окну пути (allowWrite, grant read): путь внутри личной папки
+    оставляет открытым себя, соседи закрыты шаблонами (_others_globs), а не allowRead — он открыл бы и секреты внутри.
+    paths None — из policy.toml. Папки нет — запрет на неё ничему не мешает."""
+    if paths is None:
+        try:
+            with open(os.path.join(HOME, ".claude", "pantheon", "policy.toml"), "rb") as fh:
+                policy = tomllib.load(fh)
+        except (OSError, ValueError):
+            policy = {}
+        paths = private_conf(policy)["web_paths"]
+    real = lambda x: os.path.realpath(os.path.expanduser(x))  # noqa: E731
+    low = lambda x: x.casefold().rstrip("/") + "/"  # noqa: E731 — macOS регистр не различает
+    opened, tree, out = [real(x) for x in base], _home_read_tree(base), []
+
+    def closed_by_home(p):
+        node = tree
+        for part in p[2:].rstrip("/").split("/"):
+            if node is None:
+                return False
+            hit = next((k for k in node if k.casefold() == part.casefold()), None)
+            if hit is None:
+                return True
+            node = node[hit]
+        return node is not None
+
+    def walk(p):
+        inside = [x[len(real(p)):].strip("/").split("/")[0] for x in opened if low(x).startswith(low(real(p)))]
+        try:
+            names = os.listdir(real(p))
+        except OSError:
+            return [p]
+        globs, skipped = _others_globs(names, tuple(dict.fromkeys(inside)), fold=True)
+        if any(GLOB_META.search(n) for n in skipped):
+            print(f"песочница: в {p} имя со знаками шаблона — папка закрыта целиком, grant read в ней не действует: "
+                  f"{skipped[:3]}", file=sys.stderr)
+            return [p]
+        res = [f"{p}/{g}" for g in globs + skipped]
+        for n in dict.fromkeys(inside):
+            q = f"{p}/{n}"
+            if not any(low(real(q)).startswith(low(x)) for x in opened):
+                res += walk(q)
+        return res
+
+    for p in (x.rstrip("/") for x in paths if x.startswith("~/")):
+        if closed_by_home(p) or any(low(real(p)).startswith(low(x)) for x in opened):
+            continue
+        out += walk(p) if any(low(x).startswith(low(real(p))) for x in opened) else [p]
+    return out
 
 
 # Образцы команд слияния в обход шлюза слияния: правило allow, которому подходит любая из них, срабатывает раньше
@@ -5136,7 +5222,9 @@ def sandbox_build(domains, policy_path, stores=None, leads=None, stop_live=False
     # мастерская пишет в папку запуска (workshop_dir()/<задача>: ~/ai/workshop, до переноса старая в ~/projects) и в
     # workshop/ доски; список субагентов — вне P0-6
     # сверка согласия классификатору (metis-1135 п. 1, [auto-1135-consent] «везде») — и мастерской, Гестии и штабу
-    one("workshop", [workshop_dir()], os.path.join(PANTHEON, "workshop"), None, private_paths,
+    # роли с вебом личное [private] web_paths закрыто и в Bash (metis-1450); Read, Grep, Glob — guard web-private
+    web_deny = lambda role: web_read_deny((), private["web_paths"]) if role_has_web(role) else []  # noqa: E731
+    one("workshop", [workshop_dir()], os.path.join(PANTHEON, "workshop"), None, private_paths + web_deny("workshop"),
         auto_allow=WINDOW_RULES.consent_auto_allow())
     built.append("workshop")
     # окна задач расписания (P0-3, metis-0063): `claude -p --agent <роль>` тика (parse_command добавляет --settings).
@@ -5158,7 +5246,8 @@ def sandbox_build(domains, policy_path, stores=None, leads=None, stop_live=False
                       file=sys.stderr)
         cache = _real_dir(f"{caches}/{name}", [caches], strict=True, create=True)
         # тик запускает задачу в ~ (jobs.py, cwd=HOME): её папка в CLAUDE_TMP — «-<HOME>», без поддерева
-        job = role_settings(own, None, memory, cache, False, private_paths, None, guard, tmp_own=[HOME], secrets=secrets)
+        job = role_settings(own, None, memory, cache, False, private_paths + web_deny(role), None, guard, tmp_own=[HOME],
+                            secrets=secrets)
         job["sandbox"]["excludedCommands"] = list(JOB_EXCLUDED)
         job["sandbox"]["network"]["allowedDomains"] = []
         # окно без сети: trustd ходит наружу мимо прокси (AIA/OCSP/CRL) — канал выноса; флаг не даём (metis-1273)

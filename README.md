@@ -393,8 +393,11 @@
   `wake hestia`. Пульт пишет у проекта «Координатор: ведёт Пританей», `pantheon check` предупреждает об открытом
   координаторе у такого направления и о направлении без лида, а `coordinator` не true/false считает ошибкой.
   Раздел `[private]` в `policy.toml` (кто и какие пути считает личными) читается по правилу guard 0.5.9: умолчание
-  (roles `hq`, `chiron`; coordinators `mnemo-brain`; четыре личных пути) действует и без `policy.toml` вовсе, пустые
-  `roles` и `coordinators` означают «никого», пустой `paths` — умолчание. Тест `test_private_conf` сверяет умолчание
+  (roles `hq`, `chiron`; coordinators `mnemo-brain`; личные пути `paths` и `web_paths`) действует и без `policy.toml` вовсе, пустые
+  `roles` и `coordinators` означают «никого», пустые `paths` и `web_paths` — умолчание. `web_paths` (metis-1450) —
+  личное, закрытое только ролям с вебом: `~/ai/life`, `~/Documents/Private`, почта и сообщения. Сборка окон закрывает
+  его Bash мастерской и окон задач (`web_read_deny`), Read, Grep и Glob — guard `web-private`; `grant read` на путь
+  внутри открывает ровно его; коллекции qmd в этих папках не принимаются. Тест `test_private_conf` сверяет умолчание
   с `DEFAULT_PRIVATE` у guard.
   Задачи расписания `claude -p --agent <роль>` идут в песочнице окна задачи `settings/job-<роль>.json` (metis-0063):
   роли — только из `JOB_ROLES` (clio, prometheus, iris; iris — с `--model sonnet`), плановый проход сам добавляет `--settings`.
