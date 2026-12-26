@@ -351,6 +351,31 @@ def test_zeus_clean_tail():
                                                                   if w in logs], "переписка попала в журналы")
 
 
+def test_zeus_clean_tail_answers():
+    """Ответ в окне вопросов, комментарий к отклонённому вызову и картинка владельца — в хвосте; закрытое по простою,
+    частичный ответ и обычный вывод инструмента — нет."""
+    def res(tid, result, text="вывод", **kw):
+        return {**_result(tid, T0 - 2998, text, **kw), "toolUseResult": result}
+    ask = lambda **kw: {"questions": [{"question": "Сливать?"}], **kw}  # noqa: E731
+    refused = _result("toolu_5", T0 - 2997, "x")
+    refused["message"]["content"][0].update(is_error=True, content="Rejected. To tell you how, the user said:\nсначала покажи")
+    image = _say(T0 - 2996, "x")
+    image["message"]["content"] = [{"type": "image", "source": {}}]
+    e = _tail_env(_say(T0 - 2999, "что по выпуску?"),
+                  res("toolu_1", ask(answers={"Сливать?": "ОТВЕТ-Б"}, annotations={"Сливать?": {"notes": "после обеда"}})),
+                  res("toolu_2", ask(answers={}, response="своими словами")),
+                  res("toolu_3", ask(answers={"Сливать?": "тайный простой"}, afkTimeoutMs=60000)),
+                  res("toolu_4", ask(answers={"Сливать?": "тайная часть"}, followUp=True)),
+                  res("toolu_6", {"stdout": "тайный вывод"}, "the user said:\\nтайный вывод"),
+                  refused, image, _reply(T0 - 2995, "Принято."))
+    e.run("watch", t=LATE, extra=ZEUS_RUN)
+    text = _launch(e)
+    for want in ("владелец: (ответ на вопрос «Сливать?») ОТВЕТ-Б; заметка: после обеда", "(ответ в окне вопросов) своими словами",
+                 "(отклонил вызов инструмента) сначала покажи", "владелец: [картинка — в прошлом разговоре]"):
+        check(want in text, f"в хвосте нет «{want}»: {text!r}")
+    check("тайн" not in text, f"в хвосте чужое: {text!r}")
+
+
 def test_zeus_clean_tail_limits():
     """Предел хвоста: режутся ответы Зевса, слова владельца — никогда; не влезли, транскрипт битый или длиннее
     прочитанного — очистки нет, причина в следе."""

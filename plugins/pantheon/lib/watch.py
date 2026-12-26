@@ -2710,6 +2710,31 @@ SERVICE_START = ("<command-", "<local-command-", "<bash-", "<teammate-message", 
 COMMAND_PART = re.compile(r"<command-(name|args)>(.*?)</command-\1>", re.S)
 
 
+USER_SAID = "the user said:\n"   # так Claude Code передаёт комментарий владельца к отклонённому вызову
+
+
+def zeus_tail_answer(C, d):
+    """Слова владельца из результата инструмента: ответ в окне вопросов (правила — как у cmd_answer: закрытое по простою
+    и частичный ответ — не его) и комментарий к отклонённому вызову. Иначе ""."""
+    res, out = d.get("toolUseResult"), []
+    if isinstance(res, dict) and not (res.get("afkTimeoutMs") or res.get("followUp")) and "questions" in res:
+        answers, notes = res.get("answers"), res.get("annotations")
+        for q, a in (answers if isinstance(answers, dict) else {}).items():
+            if isinstance(a, str) and a.strip():
+                note = notes.get(q) if isinstance(notes, dict) else None
+                note = note.get("notes") if isinstance(note, dict) else None
+                out.append(f"(ответ на вопрос «{' '.join(q.split())}») {a.strip()}"
+                           + (f"; заметка: {note.strip()}" if isinstance(note, str) and note.strip() else ""))
+        if isinstance(res.get("response"), str) and res["response"].strip():
+            out.append("(ответ в окне вопросов) " + res["response"].strip())
+    for x in d["message"]["content"]:
+        if isinstance(x, dict) and x.get("type") == "tool_result" and x.get("is_error"):
+            said = C._str_text(x.get("content")).partition(USER_SAID)[2].strip()
+            if said:
+                out.append("(отклонил вызов инструмента) " + said)
+    return "\n".join(out)
+
+
 def zeus_tail_owner(C, d):
     """Слова владельца в записи транскрипта (ввод или вложение очереди посреди хода) или "" — служебное."""
     text = C.queued_owner_prompt(d)
@@ -2756,10 +2781,14 @@ def zeus_tail_items(C, lines, since):
             reply = C._str_text(d["message"].get("content")).strip() or reply  # от хода — последний текст
             continue
         content = None if queued else d["message"].get("content")
-        if not queued and not any(isinstance(x, dict) and x.get("type") == "tool_result"
-                                  for x in (content if isinstance(content, list) else [])):
+        kinds = {x.get("type") for x in (content if isinstance(content, list) else []) if isinstance(x, dict)}
+        if "tool_result" in kinds:
+            out.append(("владелец", zeus_tail_answer(C, d)))
+        elif not queued:
             out, reply = out + [("Зевс", reply)], ""  # начался новый ход
-        out.append(("владелец", zeus_tail_owner(C, d)))
+        text = zeus_tail_owner(C, d)
+        out.append(("владелец", text + ("\n" if text else "") + "[картинка — в прошлом разговоре]"
+                    if "image" in kinds and "tool_result" not in kinds else text))
     return [x for x in [*out, ("Зевс", reply)] if x[1]], first, bad
 
 
