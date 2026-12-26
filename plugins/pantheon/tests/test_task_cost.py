@@ -232,7 +232,7 @@ f8 = task("demo-0008", status="doing")
 put("s8.jsonl", [msg(100, 100000, branch="demo-0008")])
 with open(os.path.join(ROOT, "late.py"), "w", encoding="utf-8") as fh:  # закрытие с пределом 0 с: не успели
     fh.write(f"import sys\nsys.path.insert(0, {os.path.join(PLUGIN, 'lib')!r})\nimport pantheon as P\n"
-             "T = P.tasks_mod()\nP.cost_mod().CLOSE_LIMIT = -1\nsys.exit(P._task_cmd(T, ['set', 'demo-0008', 'status=done']))\n")
+             "T = P.tasks_mod()\nP.cost_mod().CLOSE_LIMIT = -1\nsys.exit(P._task_cmd(['set', 'demo-0008', 'status=done']))\n")
 env8 = {"PATH": os.environ["PATH"], "HOME": HOME, "PANTHEON_HOME": PAN, "PANTHEON_STATE": STATE, "PANTHEON_TEST": "1",
         "PANTHEON_NO_NOTIFY": "1", "PANTHEON_BOARD": "0", "TMPDIR": ROOT, "LANG": "en_US.UTF-8"}
 p = subprocess.run([PY311, os.path.join(ROOT, "late.py")], env=env8, capture_output=True, text=True, timeout=120)
