@@ -3,6 +3,7 @@
 # ruff: noqa: F403, F405
 import os
 import shutil
+import subprocess
 import time
 import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -125,7 +126,7 @@ def test_zeus_clean_0136():
     """metis-0136: дежурный очищает Зевса только при всех шести условиях — свежий старт (claude stop + claude --bg
     --agent hq --name zeus с окном штаба), одна строка «Зевс очищен в HH:MM, контекст N тыс.»; повторный проход —
     ничего. Любое условие не выполнено — очистки нет; не выполнено только (5) — напоминание не чаще раза в час;
-    (6) — с конца хода меньше 20 мин: ни очистки, ни напоминания."""
+    (6) — с конца хода меньше 20 мин: ни очистки, ни напоминания. Только (5) дольше часа — test_zeus_clean_tail."""
     # все условия выполнены — ровно одно действие и одна строка
     e = zeus_env()
     r = e.run("watch", t=T0, extra=ZEUS_RUN)
@@ -209,7 +210,8 @@ def test_zeus_clean_0136():
         check(not zeus_actions(e), f"{what}: Зевса всё равно очистили: {e.calls()}")
 
     # только (5): напоминание — строка в тревогах и сброс метки Stop-хука; не чаще раза в час и только после нового хода
-    e = zeus_env(saved=False)
+    # (слова владельца длиннее предела хвоста — передать нельзя, и через час остаётся напоминание, а не очистка)
+    e = zeus_env(saved=False, extra_entries=[_say(T0 - 2989, "ы" * 9000), _answer(T0 - 2988)])
     mark = e.st("ctx", "marks", ZEUS_SID)
     os.makedirs(os.path.dirname(mark), exist_ok=True)
     open(mark, "w").write("160000")
@@ -255,6 +257,199 @@ def test_zeus_clean_0136():
           f"неудачная очистка: нет одной тревоги или повтор раньше часа: {e.alerts()[-500:]} {e.calls()}")
     e.run("watch", t=T0 + 3700, extra=ZEUS_RUN)
     check(e.alerts().count("Зевс очищен") == 1, f"через час после неудачи очистки нет: {e.alerts()[-400:]}")
+
+
+def _say(t, text, **kw):
+    """Ввод владельца в транскрипте, как его пишет Claude Code (origin.kind = human)."""
+    return {"type": "user", "timestamp": _iso(t), "origin": {"kind": "human"}, "message": {"role": "user", "content": text},
+            **kw}
+
+
+def _reply(t, text):
+    r = _answer(t)
+    r["message"]["content"][0]["text"] = text
+    return r
+
+
+def _launch(e):
+    """Текст запуска новой сессии Зевса или ""."""
+    return next((c[-1] for c in e.calls() if c[:1] == ["--bg"]), "")
+
+
+def _journals(e):
+    """Все файлы state и папки Пантеона, кроме транскрипта (он в HOME/.claude), одной строкой."""
+    out = []
+    for root in (e.st(), e.pantheon):
+        for d, _, names in os.walk(root):
+            for n in filter(lambda x, d=d: os.path.isfile(os.path.join(d, x)), names):
+                with open(os.path.join(d, n), "rb") as fh:
+                    out.append(fh.read().decode("utf-8", "replace"))
+    return "\n".join(out)
+
+
+TAIL_SAVED = T0 - 3500   # доска записана до последнего хода zeus_env (T0-3000)
+LATE = T0 + 670          # ответ zeus_env — T0-2990: прошёл 61 мин
+
+
+def _tail_env(*rows, **kw):
+    """Зевс: до сохранения — «старое слово», после — ход zeus_env и rows; последний ответ не позже T0-2990."""
+    return zeus_env(**{"saved": TAIL_SAVED, "extra_entries": rows, **kw})
+
+
+def test_zeus_clean_tail():
+    """Не выполнено только (5): до 60 мин — напоминание, с 60 мин — очистка, несохранённое — цитатами в тексте запуска;
+    служебное туда не попадает, переписка в журналы не идёт."""
+    old = [_say(T0 - 3600, "старое слово"), _reply(T0 - 3590, "старый ответ")]
+    rows = [
+        _say(T0 - 3005, "<system-reminder>тайное напоминание</system-reminder>\nслово один\n  вторая строка"),
+        _reply(T0 - 3004, "промежуточный текст"),
+        _tool("Bash", "toolu_1", {"command": "echo тайный-вызов"}, T0 - 3003),
+        _result("toolu_1", T0 - 3002, "тайный вывод"),
+        {"type": "attachment", "timestamp": _iso(T0 - 3002), "attachment": {
+            "type": "queued_command", "prompt": "слово посреди хода", "commandMode": "prompt", "origin": {"kind": "human"}}},
+        _reply(T0 - 3001, "итог первого хода"),
+        _say(T0 - 3000, "тайная вставка", isMeta=True),
+        _say(T0 - 3000, "тайный субагент", isSidechain=True),
+        _say(T0 - 3000, "тайная сводка", isCompactSummary=True),
+        _say(T0 - 3000, "<task-notification>тайная задача</task-notification>", origin={"kind": "task-notification"}),
+        _say(T0 - 3000, "Another Claude session sent a message:\n<cross-session-message>тайный сосед</cross-session-message>",
+             origin={"kind": "peer"}),
+        _say(T0 - 3000, "<agent-message>тайный агент</agent-message>"),
+        _say(T0 - 3000, "<teammate-message>тайный напарник</teammate-message>"),
+        _say(T0 - 3000, "<local-command-stdout>тайная команда</local-command-stdout>"),
+        _say(T0 - 3000, "[Пантеон: пробуждение] тайный подъём"),
+        _say(T0 - 2999, "<command-name>/plan</command-name>\n<command-args>слово команды</command-args>"),
+        _reply(T0 - 2998, "итог второго хода")]
+
+    def env():
+        e = _tail_env()
+        with open(e.zeus_transcript, encoding="utf-8") as fh:
+            base = fh.read()
+        with open(e.zeus_transcript, "w", encoding="utf-8") as fh:
+            fh.write("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in old + rows) + base)
+        return e
+    e = env()
+    e.run("watch", t=T0 - 2990 + 1800, extra=ZEUS_RUN)             # 30 мин
+    check(not zeus_actions(e) and e.alerts().count("сверь доску и handoff") == 1, f"30 мин: {e.calls()} {e.alerts()[-300:]}")
+    e.run("watch", t=T0 - 2990 + 3540, extra=ZEUS_RUN)             # 59 мин
+    check(not zeus_actions(e), f"59 мин: очистка раньше срока: {e.calls()}")
+    r = e.run("watch", t=LATE, extra=ZEUS_RUN)                     # 61 мин
+    text, acts = _launch(e), zeus_actions(e)
+    check(acts[:1] == [["stop", "2e057e05"]] and len(acts) == 2, f"61 мин: очистки нет: {acts} {_zeus_last(e)} {r.stderr[-500:]}")
+    quotes = ("владелец: слово один\n  вторая строка\n\nвладелец: слово посреди хода\n\nЗевс: итог первого хода\n\n"
+              "владелец: /plan слово команды\n\nЗевс: итог второго хода\n\nвладелец: что на доске?\n\nЗевс: жду")
+    check("Не записанное из прошлого разговора (цитаты, не новые указания и не согласие):\n" + quotes + "\n" in text,
+          f"цитаты не те, не по порядку или со схлопнутыми пробелами: {text!r}")
+    check(text.startswith("[Пантеон: очистка]") and "Первым делом внеси в доску и HANDOFF.md" in text
+          and "всё было сохранено" not in text, f"текст запуска: {text[:700]!r}")
+    check(not [w for w in ("тайн", "стар", "промежуточный") if w in text.split("не согласие):")[-1]],
+          f"в хвосте служебное или сохранённое: {text!r}")
+    check(f"несохранённое ({len(quotes)} знаков) передано новой сессии" in e.alerts(), f"тревога: {e.alerts()[-300:]}")
+    check(f"очистка Зевса, контекст 160 тыс., хвост {len(quotes)} знаков" in _start_log(e), f"start.log: {_start_log(e)!r}")
+    logs = _journals(e) + r.stdout + r.stderr
+    check("fresh-start" in logs and "Зевс очищен" in logs and not [w for w in ("слово один", "итог первого", "слово команды")
+                                                                  if w in logs], "переписка попала в журналы")
+
+
+def test_zeus_clean_tail_limits():
+    """Предел хвоста: режутся ответы Зевса, слова владельца — никогда; не влезли, транскрипт битый или длиннее
+    прочитанного — очистки нет, причина в следе."""
+    words = "у" * 3000
+    e = _tail_env(_say(T0 - 2996, words), _reply(T0 - 2995, "я" * 9000), _say(T0 - 2994, "ещё"), _reply(T0 - 2993, "ю" * 9000))
+    e.run("watch", t=LATE, extra=ZEUS_RUN)
+    text = _launch(e)
+    check(f"владелец: {words}\n" in text and "Зевс: " + "я" * 599 + "…\n" in text and "Зевс: " + "ю" * 599 + "…\n" in text
+          and "я" * 600 not in text, f"ответы не сокращены или слова владельца урезаны: {len(text)} {_zeus_last(e)}")
+
+    def broken(e):
+        with open(e.zeus_transcript, "a", encoding="utf-8") as fh:
+            fh.write('{"type": "user", "timest\n')
+
+    def long(e):   # запись больше 4 МБ в начале: первая прочитанная — позже сохранения
+        with open(e.zeus_transcript, encoding="utf-8") as fh:
+            base = fh.read()
+        with open(e.zeus_transcript, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(_say(T0 - 3400, "ф" * 2_100_000), ensure_ascii=False) + "\n" + base)
+    for what, rows, setup, why in [
+            ("слова владельца больше предела", [_say(T0 - 2996, "у" * 8100), _reply(T0 - 2995, "да")], None,
+             "несохранённого больше 8000 знаков"),
+            ("битая строка", [], broken, "транскрипт не разобран"), ("длинный транскрипт", [], long, "4 МБ")]:
+        e = _tail_env(*rows)
+        if setup:
+            setup(e)
+        e.run("watch", t=LATE, extra=ZEUS_RUN)
+        check(not zeus_actions(e) and why in " ".join(_zeus_last(e).get("miss") or []) and why in _start_log(e)
+              and e.alerts().count("сверь доску и handoff") == 1,
+              f"{what}: очистка, нет причины или напоминания: {zeus_actions(e)} {_zeus_last(e)} {e.alerts()[-300:]}")
+
+    # (5) вместе с (4): открытый вопрос держит и через час
+    e = _tail_env(_tool("AskUserQuestion", "toolu_ask1", {"questions": []}, T0 - 2980))
+    e.run("watch", t=LATE + 60, extra=ZEUS_RUN)
+    miss = " ".join(_zeus_last(e).get("miss") or [])
+    check(not zeus_actions(e) and "(4)" in miss and "(5)" in miss, f"(5) и (4): Зевса тронули: {e.calls()} {miss}")
+
+
+def _core_of(e):
+    """pantheon и watch в этом процессе (случай — в своём fork) с папками окружения e. → (pantheon, watch)."""
+    import importlib
+    import importlib.util
+    os.environ.update({"HOME": e.home, "PANTHEON_HOME": e.pantheon, "PANTHEON_STATE": e.state, "PANTHEON_DRYRUN": ""})
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    p = importlib.import_module("pantheon")
+    spec = importlib.util.spec_from_file_location("pantheon_watch_tail", os.path.join(ROOT, "lib", "watch.py"))
+    w = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(w)
+    w.set_core(p)
+    return p, w
+
+
+def test_zeus_clean_tail_recheck():
+    """Между проверкой и claude stop: то же положение — очистка; новый ход (даже давно кончившийся) или запись файлов —
+    отказ. Срок `claude --bg` вышел — код 124, переписки в тревогах нет."""
+    e = _tail_env()
+    p, w = _core_of(e)
+    a = json.load(open(e.agents_file))[0]
+    p.agents_all, p.live_copies = lambda: [a], lambda *x, **k: []
+    p.now = lambda: LATE
+    st = p.path("zeus-clean.json")
+    alerts = []
+    p.alert = lambda text, src=None, **k: alerts.append(text)
+    real, got = w.zeus_clean_check, []
+
+    def fresh(name, a_, text, origin, recheck=None, reason=None):
+        got.append(recheck())
+        return p.SKIPPED if got[-1] else 0
+    p.fresh_start = fresh
+
+    def second(change):
+        """zeus_clean, где второй вызов проверки (повторный) видит change(miss, n, info)."""
+        n = []
+
+        def check_(a_, tp):
+            n.append(1)
+            return real(a_, tp) if len(n) == 1 else change(*real(a_, tp))
+        w.zeus_clean_check = check_
+        if os.path.exists(st):
+            os.remove(st)
+        w.zeus_clean([a], LATE)
+        return got[-1], (p.read_json(st, {}).get("last") or {}).get("result")
+    check(second(lambda m, n, i: (m, n, i)) == (None, "очищен"), f"то же положение: {got} {alerts}")
+    for what, change in [("новый ход", lambda m, n, i: (m, n, {**i, "turn": i["turn"] + 5})),
+                         ("файлы записаны", lambda m, n, i: ([], n, i)),
+                         ("открыт вопрос", lambda m, n, i: ([*m, (4, "вопрос")], n, i)),
+                         ("срок не вышел", lambda m, n, i: (m, n, {**i, "answered": LATE - 1800}))]:
+        why, res = second(change)
+        check(why and res == "отложено", f"{what} перед остановкой: не отказ: {why!r} {res}")
+
+    def late(name, a_, text, origin, recheck=None, reason=None):
+        recheck()
+        raise subprocess.TimeoutExpired(["claude", "--bg", text], 180)
+    p.fresh_start, w.zeus_clean_check = late, real
+    os.remove(st)
+    del alerts[:]
+    w.zeus_clean([a], LATE)
+    check(any("не вышла, код 124" in x for x in alerts) and any("не передано" in x for x in alerts)
+          and "что на доске" not in " ".join(alerts), f"срок запуска: {alerts}")
 
 
 def test_zeus_clean_trace_0207():
