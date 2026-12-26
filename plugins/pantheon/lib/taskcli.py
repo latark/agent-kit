@@ -607,16 +607,20 @@ def _task_cmd(rest):
             if note and T.note_stamp(note)[1]:  # metis-0868 п. 5: время записи ставит код, а не агент
                 print(f"предупреждение · время «{T.note_stamp(note)[1]}» в начале --note не записано: время строки "
                       "журнала ставит pantheon (часы системы)", file=sys.stderr)
-            if note and P.night_mod().park_note(tid, note):  # решение владельца 14.12: стоянка — строкой в день, не в карточку
+            park = None  # решение владельца 14.12: стоянка — строкой в день, не в карточку
+            if note and P.night_mod().park_note(tid, note, write=False):
+                park, note = note, None
+            if park is None or changes or new_body is not None:
+                try:
+                    p, head = T.task_set(P.PANTHEON, P.card_now(), tid, changes, note=note, body=new_body, force=force)
+                except PermissionError as e:  # папка чужого направления из окна роли — только заметка, заявкой (metis-1187)
+                    return P.task_note_foreign(T, tid, changes, note, new_body, force, e)
+            if park:  # журнал — только после удачной правки остальных полей: отказ task_set строки не оставляет
+                P.night_mod().park_note(tid, park)
                 print(f"{tid}: заметка о красной зоне в карточку не записана — строка «очередь стоит» одна в день на "
                       "направление в alerts.md (журнал)")
-                note = None
                 if not changes and new_body is None:
                     return 0
-            try:
-                p, head = T.task_set(P.PANTHEON, P.card_now(), tid, changes, note=note, body=new_body, force=force)
-            except PermissionError as e:  # папка чужого направления из окна роли — только заметка, заявкой (metis-1187)
-                return P.task_note_foreign(T, tid, changes, note, new_body, force, e)
             print(f"{tid}: {head.get('status')} · {os.path.relpath(p, P.PANTHEON)}")
             if "owner" in changes and (os.environ.get("PANTHEON_SESSION") or "").strip():
                 # metis-0725: owner сменили из окна — строка цели по нему (передал другой сессии — «снята», взял — «остаётся»)

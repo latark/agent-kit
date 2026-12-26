@@ -166,6 +166,33 @@ def route_cases(P, N, out):
                                                          False, "night")[0] == "owner")
 
 
+PARKED = (PARK, "красная зона недели — новую работу не беру", "красная зона лимита недели: очередь направления стоит",
+          "ждёт решения по пачке abc-0001 (красная зона недели, вопрос Зевсу 28.11)",
+          "ждёт решения о лимите недели (64 %, красная зона) — abc-0002",
+          "ждёт сброса недели пт 04.12 03:00 по ответу владельца А на 0003 (красная зона, 39 %)",
+          "29.11 17:5x: красная зона недели (69 %), потолок 75 % — только под abc-0004 (решение limit-x); ждёт сброса пт "
+          "04.12 03:00 вместе с abc-0005.")
+KEPT = ("красная зона недели снята — очередь беру снова", "красная зона лимита недели снята, без слова владельца беру снова",
+        "неделя сброшена: вышли из красной зоны недели, раньше очередь стояла",
+        "ждёт решения по пачке abc-0001 (красная зона недели); п. 2 (проба под нагрузкой) не выполнен — доделать",
+        "красная зона недели: очередь PR разобрана, осталось 2", "ждёт слияния; красная зона — только бета",
+        "закрыть 8–15 ч вторым исполнителем (лимит 71 %, красная зона)", "ждёт сброса недели (abc-0006)",
+        "ревизия F4 — дописать в этот разбор; красная зона в коде — вопрос владельцу задаёт Зевс",
+        "красная зона памяти (своп 5 ГБ) — новых окон не беру",
+        "ждёт слова владельца по договору аренды (красная зона недели)", "ждёт ответа банка по счёту (лимит недели)",
+        "ждёт ответа банка (красная зона, лимит недели)", "ждёт решения владельца по договору (красная зона недели)",
+        "ждёт сброса пароля в банке (красная зона недели)",
+        "красная зона недели (69 %), потолок 75 %; ждёт слова владельца по договору")
+
+
+def note_cases(N, out):
+    for x in PARKED:
+        out(f"стоянка: {x[:60]}", N.is_park(x), x)
+    for x in KEPT:
+        out(f"не стоянка: {x[:60]}", not N.is_park(x), x)
+    out("«зона ещё не снята — очередь не беру» — стоянка", N.is_park("красная зона недели не снята — очередь не беру"))
+
+
 def run_cli(lib, env, *args, t=T0):
     return subprocess.run([PY311, "-I", os.path.join(lib, "run.py"), *args], env=dict(env, PANTHEON_NOW=str(t)),
                           capture_output=True, text=True, timeout=300)
@@ -206,6 +233,14 @@ def park_cases(lib, out):
     r = run_cli(lib, env, "task", "set", ids[2], "--note", "обычная заметка о ходе работы", t=T0 + 180)
     out("обычная заметка — в карточку", r.returncode == 0 and "обычная заметка о ходе работы" in card(pan, ids[2]),
         (r.returncode, r.stderr[-300:]))
+    n = len(alerts(pan))
+    r = run_cli(lib, env, "task", "set", ids[2], "status=чушь", "--note", PARK, t=T0 + 5 * 86400)
+    out("отказ task_set: код не 0, строки журнала нет", r.returncode != 0 and len(alerts(pan)) == n,
+        (r.returncode, r.stdout[-200:], alerts(pan)[n:]))
+    r = run_cli(lib, env, "task", "set", "metis-9999", "--note", PARK, t=T0 + 5 * 86400)
+    out("задачи нет: код не 0, строки журнала нет", r.returncode != 0 and len(alerts(pan)) == n, r.returncode)
+    r = run_cli(lib, env, "task", "set", ids[2], "--note", KEPT[0], t=T0 + 200)
+    out("«зона снята — беру снова» — в карточку", r.returncode == 0 and KEPT[0] in card(pan, ids[2]), r.stderr[-300:])
     mem = "красная зона памяти (своп 5 ГБ) — новых окон не беру"
     r = run_cli(lib, env, "task", "set", ids[2], "--note", mem, t=T0 + 240)
     out("заметка о красной зоне памяти — в карточку, не стоянка", r.returncode == 0 and mem in card(pan, ids[2]),
@@ -227,6 +262,7 @@ def run(lib, tag):
     zone_cases(P, N, home, pan, out)
     watch_cases(P, N, home, pan, out)
     route_cases(P, N, out)
+    note_cases(N, out)
     if tag == "mut" and not all(ok for _, ok, _ in got):
         return got  # мутант уже убит быстрыми случаями: случаи CLI (подпроцессы) не нужны, предел файла 600 с
     park_cases(lib, out)
@@ -251,13 +287,17 @@ MUTANTS = {
                              'P.alert_once("limit-zone-yellow", str(t),'),
     "красная без уведомления": ("lib/night.py", 'P.alert_once("limit-zone-red", day, text, "night", note=text)',
                                 'P.alert_once("limit-zone-red", day, text, "night")'),
-    "заметка о стоянке — в карточку": ("lib/taskcli.py", "if note and P.night_mod().park_note(tid, note):",
+    "заметка о стоянке — в карточку": ("lib/taskcli.py", "if note and P.night_mod().park_note(tid, note, write=False):",
                                         "if False:"),
     "строка стоянки на каждую карточку": ("lib/night.py", 'P.alert_once(f"limit-park-{d}",',
                                           'P.alert_once(f"limit-park-{tid}",'),
-    "любая заметка — стоянка": ("lib/night.py", "if not note or not PARK_NOTE.search(note):", "if not note:"),
+    "любая заметка — стоянка": ("lib/night.py", "if not note or not is_park(note):", "if not note:"),
+    "снятие зоны — стоянка": ("lib/night.py", " and not PARK_OVER.search(note)", ""),
+    "«ждёт решения» не ловится": ("lib/night.py", " or PARK_WAIT.fullmatch(note)", ""),
+    "журнал раньше правки задачи": ("lib/taskcli.py", "park_note(tid, note, write=False)", "park_note(tid, note)"),
     "заметка о памяти — стоянка": ("lib/night.py", 'r"(?=.*?(недел|лимит))красн', 'r"красн'),
-    "поля теряются вместе с заметкой": ("lib/taskcli.py", "if not changes and new_body is None:", "if True:"),
+    "поля теряются вместе с заметкой": ("lib/taskcli.py", "if park is None or changes or new_body is not None:",
+                                         "if park is None:"),
 }
 
 
