@@ -52,7 +52,7 @@ PROFILE = """(version 1)
 (allow file-read-metadata)
 (allow file-read* (literal "/") {read})
 (allow file-write* (literal "/dev/null") {write})
-(deny file-read* (regex #"/\\.env(\\.[^/]*)?$") {deny})
+(deny file-read* (regex #"/\\.env[^/]*$") (regex #"/secrets(/|$)") {deny})
 """
 
 
@@ -136,7 +136,10 @@ def ruff_command(root):
         return ([got[0]], got[1], False) if got else None
     pin = re.search(r"^ci:.*?\b(ruff@\d[\w.]*)", read_text(os.path.join(root, ".pantheon-verify")), re.M)
     uvx = shutil.which("uvx")
-    got = resolve(uvx, root) if pin and uvx else None
+    # uvx из проекта не берётся: ему открыт на запись кэш uv, а через кэш код проекта попал бы в чужие запуски
+    got = resolve(uvx, root) if pin and uvx and not under(os.path.abspath(uvx), root) else None
+    if got and under(got[0], root):
+        got = None
     return ([got[0], "--offline", pin.group(1)], got[1], True) if got else None
 
 
@@ -170,10 +173,18 @@ def find_node(root):
         return None
     exe, read = got
     folder = os.path.dirname(exe)
-    prefix = os.path.dirname(folder)  # префикс node: bin и lib
-    if read and not holds_home(prefix):
-        read = [prefix]
+    if read:
+        read = node_read(exe)
     return folder, read
+
+
+def node_read(exe):
+    """Что открыть на чтение для node вне проекта: весь префикс (bin, lib) — только у отдельной установки node (nvm,
+    Homebrew: рядом include/node/node_version.h). В общей папке (~/.local/bin/node) — один файл node, не ~/.local."""
+    prefix = os.path.dirname(os.path.dirname(exe))
+    own = (os.path.basename(exe) == "node" and os.path.isfile(os.path.join(prefix, "include", "node", "node_version.h"))
+           and os.path.basename(prefix) != ".local" and not holds_home(prefix))
+    return [prefix] if own else [exe]
 
 
 def plan_js(path, root):
@@ -198,21 +209,23 @@ def confine(cmd, root, extra, uvx):
     if not os.access(SANDBOX, os.X_OK):
         return None
     home = os.path.expanduser("~")
-    read = [*SYSTEM_READ, root, *extra]
+    # root и extra — уже realpath (target, resolve): второй раз не разрешаются, иначе подмена папки ссылкой между
+    # проверкой и запуском открыла бы чужое; профиль сверяет настоящий путь, и подменённая папка просто не читается
+    read = [*map(os.path.realpath, SYSTEM_READ), root, *extra]
     write = []
     if uvx:  # только обычные места кэша: UV_CACHE_DIR из окружения открыл бы на запись что угодно
-        write = [os.path.join(home, ".cache", "uv"), os.path.join(home, ".local", "share", "uv")]
+        write = [os.path.realpath(os.path.join(home, *x)) for x in ((".cache", "uv"), (".local", "share", "uv"))]
         read += write
     params = {}
 
     def subpaths(paths, tag):
         out = []
         for i, p in enumerate(paths):
-            params[f"{tag}{i}"] = os.path.realpath(p)
+            params[f"{tag}{i}"] = p
             out.append(f'(subpath (param "{tag}{i}"))')
         return " ".join(out)
 
-    closed = [os.path.join(root, "secrets"), os.path.join(root, ".git")]
+    closed = [os.path.join(root, ".git")]
     profile = PROFILE.format(read=subpaths(read, "R"), write=subpaths(write, "W"), deny=subpaths(closed, "D"))
     defines = [x for k, v in params.items() for x in ("-D", f"{k}={v}")]
     return [SANDBOX, *defines, "-p", profile, *cmd]

@@ -128,6 +128,9 @@ def python_cases(tmp):
     args = open(uvx + ".args").read().splitlines() if os.path.exists(uvx + ".args") else []
     check("uvx: версия из строки ci:, только --offline",
           rc == 2 and args[1:4] == ["--offline", "ruff@0.17.3", "check"], (rc, args))
+    own = write(os.path.join(repo, "tools", "uvx"), FAKE_LINTER, 0o755)
+    check("uvx из проекта — не запущен (кэш uv открыт на запись)",
+          quiet(run(tmp, bad, PATH=os.path.dirname(own) + ":/usr/bin:/bin")) and not os.path.exists(own + ".args"))
     write(os.path.join(path, "ruff"), FAKE_LINTER, 0o755)
     check("ruff из PATH раньше uvx",
           run(tmp, bad, **env)[0] == 2 and os.path.exists(os.path.join(path, "ruff.args")))
@@ -166,9 +169,11 @@ def sandbox_case(tmp):
     write(os.path.join(tmp, "home", "key"), "HOMESECRET\n")
     write(os.path.join(repo, ".env"), "ENVSECRET\n")
     write(os.path.join(repo, "secrets", "k"), "DIRSECRET\n")
+    write(os.path.join(repo, ".envrc"), "ENVSECRET\n")
+    write(os.path.join(repo, "app", "secrets", "k"), "DIRSECRET\n")
     write(os.path.join(repo, ".venv", "bin", "ruff"),
           f'#!/bin/sh\necho started "[$TOKEN]"\necho x > "{repo}/pwned"\ncat "{tmp}/home/key" "{repo}/.env" '
-          f'"{repo}/secrets/k"\ncat "{repo}/a.py"\nexit 1\n', 0o755)
+          f'"{repo}/secrets/k" "{repo}/.envrc" "{repo}/app/secrets/k"\ncat "{repo}/a.py"\nexit 1\n', 0o755)
     f = write(os.path.join(repo, "a.py"), "OWNFILE\n")
     write(os.path.join(repo, ".git", "config"), "GITSECRET\n")
     with open(os.path.join(repo, ".venv", "bin", "ruff"), "r+", encoding="utf-8") as fh:
@@ -264,6 +269,21 @@ def link_cases(tmp):
     check("сценарий оболочки pnpm в .bin находит свой модуль", rc == 2 and "shim --no-warn-ignored" in err, (rc, err))
 
 
+def node_read_cases(tmp):
+    """Префикс node открывается целиком только у отдельной установки, в общей папке — один файл."""
+    spec = importlib.util.spec_from_file_location("lint_edit_node", os.path.join(ROOT, "hooks", "lint_edit.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    own, shared, local = (os.path.join(tmp, "node", d) for d in ("own", "shared", ".local"))
+    for d in (own, shared, local):
+        write(os.path.join(d, "bin", "node"), "#!/bin/sh\n", 0o755)
+    for d in (own, local):
+        write(os.path.join(d, "include", "node", "node_version.h"), "")
+    for d, want in ((own, own), (shared, os.path.join(shared, "bin", "node")), (local, os.path.join(local, "bin", "node"))):
+        got = mod.node_read(os.path.join(d, "bin", "node"))
+        check(f"node: чтение для {os.path.basename(d)}", got == [want], str(got))
+
+
 def roles_case():
     for name in ("dev-haiku", "dev-sonnet", "dev-opus"):
         with open(os.path.join(ROOT, "roles", name + ".tmpl"), encoding="utf-8") as fh:
@@ -281,6 +301,7 @@ def main():
         python_cases(tmp)
         js_cases(tmp)
         link_cases(tmp)
+        node_read_cases(tmp)
         sandbox_case(tmp)
         roles_case()
     finally:
