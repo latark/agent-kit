@@ -286,6 +286,11 @@ def owner_word_checks(home, env):
     r, _, rel = new(f"По тексту [{a}]", "--from", "слово владельца")
     check("[id] из названия задачи, без source — пометки нет", r.returncode == 0 and mark not in r.stderr + read(home, rel),
           r.stderr)
+    with open(os.path.join(log, "zeus.md"), "a", encoding="utf-8") as fh:
+        fh.write("- делай [zeus-fast-2d]\n")
+    r, _, rel = new("Номер с буквой [zeus-fast-2d]", "--from", "слово владельца")
+    check("id с буквой на конце [zeus-fast-2d]: запись в owner-log/*.md — пометки нет",
+          r.returncode == 0 and mark not in r.stderr + read(home, rel), r.stderr)
     _, b, rel = new("Потом слово")
     r = run(env, "task", "set", b, "from=слово владельца")
     check("task set from=слово владельца без записи — пометка", r.returncode == 0 and mark in read(home, rel), r.stderr)
