@@ -262,9 +262,14 @@ check("stderr: «metis-0905: неотмечено 2 — отметь пункт�
 # metis-0761: только PR из форка — свой не открыт: create, чужой не трогаем; ответ не JSON — код 1 с причиной
 open(openpr, "w").write('[{"number":99,"isCrossRepository":true}]\n')
 os.remove(ghlog)
+# create пишет в карточку пачки ссылку нового PR (x/y#9) — после случая возвращаем карточку: дальше ждут x/y#17
+story_md = os.path.join(tdir, "metis-0900.md")
+saved = open(story_md, encoding="utf-8").read()
 r = cli(wt, "batch", "pr", "metis-0900")
-check("pr: открыт только PR из форка → create, edit чужого нет",
-      r.returncode == 0 and [c[1] for c in gh_calls()] == ["list", "create"], str(gh_calls()))
+check("pr: открыт только PR из форка → create, edit чужого нет, pr пачки — созданный x/y#9",
+      r.returncode == 0 and [c[1] for c in gh_calls()] == ["list", "create"] and story_head().get("pr") == "x/y#9",
+      str(gh_calls()) + str(story_head()))
+open(story_md, "w", encoding="utf-8").write(saved)
 open(openpr, "w").write("мусор\n")
 os.remove(ghlog)
 r = cli(wt, "batch", "pr", "metis-0900")
