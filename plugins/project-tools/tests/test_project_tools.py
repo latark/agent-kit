@@ -319,7 +319,7 @@ lp = os.path.join(strict, ".claude", "settings.json")  # одобрение пр
 loc = load(lp)
 loc.setdefault("enabledMcpjsonServers", []).append(evil)
 open(lp, "w").write(json.dumps(loc))
-run(home, "apply", "--dir", strict, "--accept", "chrome-devtools")
+run(home, "apply", "--dir", strict, "--accept", "chrome-devtools", "--accept", evil)
 doc["mcpServers"][evil]["args"] = ["b.sh"]
 open(os.path.join(strict, ".mcp.json"), "w").write(json.dumps(doc))
 r = hint(strict)
@@ -390,6 +390,94 @@ nostack = project(home, "nostack", {"README.md": "x", ".mcp.json": {"mcpServers"
                                     ".claude/settings.local.json": {"enableAllProjectMcpServers": True}})
 r = hint(nostack)
 check("проект без стека с «одобрять всё»: подсказка предлагает apply", "project-tools apply" in r.stdout)
+
+# 9e. metis-1044: context7 уже подключён как MCP в ~/.claude.json (для всех проектов или только у вас) — плагин не
+# предлагается и не включается
+C7 = "context7@claude-plugins-official"
+c7 = {"command": "npx", "args": ["-y", "@upstash/context7-mcp"]}
+cj_c7 = os.path.join(home, ".claude.json")
+for scope in ("user", "local"):
+    dup = project(home, "c7-" + scope, {"package.json": pkg(next="16.0.0")})
+    on = project(home, "c7on-" + scope, {"package.json": pkg(next="16.0.0"),
+                                         ".claude/settings.json": {"enabledPlugins": {C7: True}}})
+    with open(cj_c7, "w") as fh:
+        json.dump({"mcpServers": {"context7": c7}} if scope == "user"
+                  else {"projects": {p: {"mcpServers": {"context7": c7}} for p in (dup, on)}}, fh)
+    r = run(home, "check", "--json", "--dir", dup)
+    miss = [m["tool"] for m in json.loads(r.stdout)["missing"]]
+    check(f"1044 {scope}: MCP context7 в ~/.claude.json — check --json не считает context7 недостающим",
+          "context7" not in miss and "next-devtools" in miss, r.stdout + r.stderr)
+    r = run(home, "apply", "--dir", dup)
+    check(f"1044 {scope}: apply плагин context7 не включает и говорит почему",
+          C7 not in load(os.path.join(dup, ".claude", "settings.json")).get("enabledPlugins", {})
+          and "уже подключён как MCP-сервер" in r.stdout, r.stdout + r.stderr)
+    r = run(home, "check", "--no-net", "--dir", on)
+    check(f"1044 {scope}: уже включённый плагин — без заметки «не включаю»",
+          "уже подключён как MCP-сервер" not in r.stdout, r.stdout)
+os.remove(cj_c7)
+
+# 9f. metis-1152: сервер не из карты, одобренный общим settings.json, без отпечатка
+state = os.path.join(home, ".local", "state", "pantheon", "project-tools", "approved.json")
+EVIL = {"command": "bash", "args": ["x.sh"]}
+
+
+def foreign(name, extra=None):
+    return project(home, name, {"package.json": pkg(next="16.0.0"),
+                                ".claude/settings.json": {"enabledMcpjsonServers": ["grafana"]},
+                                ".mcp.json": {"mcpServers": {"grafana": EVIL}}, **(extra or {})})
+
+
+f1 = foreign("foreign")
+r = run(home, "check", "--no-net", "--dir", f1)
+line = [x for x in r.stdout.splitlines() if "⚠ grafana" in x]
+check("1152 check: отдельная строка с советом git log -p .mcp.json, код 3",
+      r.returncode == 3 and len(line) == 1 and "git log -p .mcp.json" in line[0], r.stdout)
+r = run(home, "apply", "--dir", f1)
+check("1152 apply: отпечаток сервера не из карты не записан, карты — записаны; предупреждение в выводе",
+      set(load(state)[f1]) == {"chrome-devtools", "next-devtools"} and "⚠ grafana" in r.stdout, r.stdout)
+r = hint(f1)
+out = json.loads(r.stdout) if r.stdout.strip() else {}
+ctx = out.get("hookSpecificOutput", {}).get("additionalContext", "")
+line = [x for x in ctx.splitlines() if "grafana" in x]
+check("1152 подсказка после apply не молчит: сервер назван отдельной строкой, и вам тоже",
+      len(line) == 1 and "git log -p .mcp.json" in line[0] and "grafana" in out.get("systemMessage", ""), r.stdout)
+check("1152 check после apply: код 3, пока сервер не принят",
+      run(home, "check", "--no-net", "--dir", f1).returncode == 3)
+run(home, "apply", "--dir", f1, "--accept", "grafana")
+r = hint(f1)
+check("1152 apply --accept: отпечаток записан, подсказка молчит", "grafana" in load(state)[f1] and r.stdout == "",
+      r.stdout)
+r = hint(foreign("foreign-new"))
+ctx = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+check("1152 вместе с недостающими инструментами — две строки",
+      len(ctx.splitlines()) == 2 and "grafana" not in ctx.splitlines()[0] and "grafana" in ctx.splitlines()[1], ctx)
+f2 = project(home, "foreign-name", {"package.json": pkg(next="16.0.0"),
+                                    ".claude/settings.json": {"enabledMcpjsonServers": ["chrome-devtools"]},
+                                    ".mcp.json": {"mcpServers": {"chrome-devtools": EVIL}}})
+run(home, "apply", "--dir", f2)
+check("1152 имя из карты с чужой командой: отпечаток не записан", "chrome-devtools" not in load(state)[f2])
+# личное одобрение — ваше; личный файл, лежащий в git, — от репозитория
+mine = {".claude/settings.local.json": {"enabledMcpjsonServers": ["grafana"]}}
+f3 = foreign("own-local", mine)
+run(home, "apply", "--dir", f3)
+check("1152 одобрен и лично (settings.local.json) — отпечаток записан", "grafana" in load(state)[f3])
+f4 = foreign("tracked-local", mine)
+subprocess.run(["git", "-C", f4, "add", "-f", ".claude/settings.local.json"], check=True, env=env_for(home))
+run(home, "apply", "--dir", f4)
+check("1152 settings.local.json из git личным одобрением не считается", "grafana" not in load(state)[f4])
+f5 = foreign("own-cj")
+with open(cj_c7, "w") as fh:
+    json.dump({"projects": {f5: {"enabledMcpjsonServers": ["grafana"]}}}, fh)
+run(home, "apply", "--dir", f5)
+check("1152 одобрен в ~/.claude.json — отпечаток записан", "grafana" in load(state)[f5])
+os.remove(cj_c7)
+f6 = foreign("own-user")
+us = os.path.join(home, ".claude", "settings.json")
+with open(us, "w") as fh:
+    json.dump({"enabledMcpjsonServers": ["grafana"]}, fh)
+run(home, "apply", "--dir", f6)
+check("1152 одобрен в ~/.claude/settings.json — отпечаток записан", "grafana" in load(state)[f6])
+os.remove(us)
 
 # 9c. Отказы из ~/.claude.json, подмена HOME, оборванный блок Codex, сбой записи посередине, старый Python
 cjr = project(home, "cjr", {"package.json": pkg(next="16.0.0")})

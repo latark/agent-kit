@@ -16,6 +16,8 @@ requirements*.txt, либо файл) → какие MCP-серверы и пл�
                                                    проверка сети не меняет
   project-tools apply [--dir D] [--update ИМЯ]… [--accept ИМЯ]…
                                                    записать .mcp.json, одобрения, плагины, блок Codex
+                                                   (плагин не включает, если MCP с тем же именем уже есть в
+                                                   ~/.claude.json)
   project-tools skip ИМЯ… [--dir D]                ваше «не надо»: отказ от сервера или плагина, подсказка замолкает
   project-tools install [ПЛАГИН…] [--dir D]       поставить одобренные плагины карты в проект (metis-1409):
                                                    одобрен — включён в .claude/settings*.json проекта (apply), маркетплейс
@@ -52,6 +54,10 @@ requirements*.txt, либо файл) → какие MCP-серверы и пл�
 запустится без вопроса. Общее одобрение в .claude/settings.json это не меняет: сторож — отпечатки. Поэтому apply запоминает отпечаток каждой одобренной записи (на этом Mac, вне репозитория),
 а подсказка при старте сессии говорит вам и Claude, если запись изменилась. Принять — apply --accept ИМЯ,
 отказаться — skip ИМЯ.
+
+Сервер, одобренный репозиторием (общий settings.json), не из карты и без отпечатка на этом Mac, подсказка и check
+называют отдельной строкой («проверьте git log -p .mcp.json до apply»), а apply его отпечаток без --accept не пишет.
+Личное одобрение (settings.local.json не из git, ~/.claude.json, ~/.claude/settings.json) — ваше, предупреждения нет.
 """
 import argparse
 import fnmatch
@@ -436,6 +442,7 @@ class Plan:
         self.root, self.is_git = root, is_git
         self.stacks, self.wanted = [], {}
         self.changes, self.notes, self.missing, self.drift, self.unrecorded = [], [], [], [], []
+        self.foreign = []  # одобрен репозиторием, не из карты, без отпечатка (metis-1152)
         self.unread = None  # Unreadable файла пользователя при tolerant: подмену серверов сверить нельзя
         self.writes = {}  # путь → новое содержимое (текст)
         self.originals = {}  # путь → содержимое при чтении: apply не пишет, если файл успели изменить
@@ -486,6 +493,22 @@ def plan_approvals(p, local, shared, present, rejected, approve):
     if approve - shared_before:
         p.changes.append(f".claude/settings.json: одобрены {names(approve - shared_before)}")
     return new_local, local_approved, shared_approved
+
+
+def repo_only(cmap, root, is_git, servers, layers, local_approved):
+    """metis-1152: одобрение из общего settings.json приходит с git pull. → серверы, которые одобрил только
+    репозиторий и которых нет в карте (не та команда под именем из карты — тоже нет): без отпечатка apply их своими
+    не считает, отпечаток — только по --accept."""
+    shared, user, proj = layers
+    own = set(proj.get("enabledMcpjsonServers") or []) | set(user.get("enabledMcpjsonServers") or [])
+    if not (is_git and _tracked(root, ".claude/settings.local.json")):  # личный файл из git — тоже от репозитория
+        own |= local_approved
+    out = set()
+    for name in set(shared.get("enabledMcpjsonServers") or []) - own:
+        want = (cmap["tools"].get(name) or {}).get("mcp")
+        if name in servers and not (want and same_server(servers[name], want)):
+            out.add(name)
+    return out
 
 
 def make_plan(root, is_git, update=(), accept=(), tolerant=False):
@@ -589,6 +612,10 @@ def make_plan(root, is_git, update=(), accept=(), tolerant=False):
                               _as_dict(shared.get("enabledPlugins")).get(plugin) is False):
                 p.notes.append(f"{name}: плагин {plugin} выключен в настройках проекта — не включаю")
                 continue
+            if not state and (name in user_servers or name in local_servers):
+                p.notes.append(f"{name}: уже подключён как MCP-сервер в ~/.claude.json — плагин {plugin} не включаю, "
+                               "второй сервер не нужен")
+                continue
             # сторонний маркетплейс и env плагина — в общие настройки проекта, а не во все сессии
             mkt = tool.get("marketplace")
             if mkt and mkt["name"] not in new_shared_markets:
@@ -634,6 +661,7 @@ def make_plan(root, is_git, update=(), accept=(), tolerant=False):
     # одобренные записи против запомненных отпечатков: подмена команды под одобренным именем
     remembered = load_approved().get(root) or {}
     live = (approved | set(proj.get("enabledMcpjsonServers") or [])) - rejected - toggled_off
+    unsure = repo_only(cmap, root, is_git, new_servers, (shared, user, proj), local_approved) - set(accept)
     for name in sorted(live & set(new_servers)):
         now = fingerprint(new_servers[name])
         was = remembered.get(name)
@@ -644,6 +672,12 @@ def make_plan(root, is_git, update=(), accept=(), tolerant=False):
             p.notes.append(f"⚠ {shown}: запись в .mcp.json изменилась после одобрения, теперь «{describe(new_servers[name])}». "
                            f"Проверьте `git log -p .mcp.json`; ваше — `project-tools apply --accept {shown}`, "
                            f"не ваше — `project-tools skip {shown}`")
+        elif not was and name in unsure:
+            p.foreign.append(name)
+            shown = safe_name(name)
+            p.notes.append(f"⚠ {shown}: одобрен репозиторием (.claude/settings.json), не из карты и без отпечатка на этом "
+                           f"Mac: «{describe(new_servers[name])}». Отпечаток не записываю. Проверьте `git log -p .mcp.json` "
+                           f"до apply; ваше — `project-tools apply --accept {shown}`, не ваше — `project-tools skip {shown}`")
         else:
             p.fingerprints[name] = now
             if not was:
@@ -833,7 +867,7 @@ def cmd_check(args):
         probe_report(results)
         if broke:
             print(broke)
-    return 3 if p.changes or p.drift or p.unrecorded else 0
+    return 3 if p.changes or p.drift or p.unrecorded or p.foreign else 0
 
 
 def save_approved(root, fingerprints):
@@ -1067,6 +1101,18 @@ def hint_warning(reason):
         ensure_ascii=False))
 
 
+def add_foreign(out, foreign):
+    """Серверы не из карты, одобренные репозиторием, — в подсказке отдельной строкой, и вам, и Claude (metis-1152)."""
+    if not foreign:
+        return
+    warn = (f"project-tools: ⚠ репозиторий сам одобрил серверы не из карты: {names(foreign)}. Проверьте "
+            "git log -p .mcp.json до apply")
+    ctx = out["hookSpecificOutput"]
+    ctx["additionalContext"] = "\n".join(filter(None, [
+        ctx["additionalContext"], f"{warn}. Скажи владельцу; сам эти серверы не вызывай, пока он не ответит."]))
+    out["systemMessage"] = "\n".join(filter(None, [out.get("systemMessage"), warn]))
+
+
 def cmd_hint(_args):
     """SessionStart: строка в контекст, если по карте чего-то не хватает или одобренная запись изменилась. Вне
     проекта и без .mcp.json сбой — молча (запись в журнал); при .mcp.json любой сбой — предупреждение вам: молчание
@@ -1089,7 +1135,7 @@ def cmd_hint(_args):
         if p.unread and os.path.lexists(os.path.join(root, ".mcp.json")):
             hint_warning(p.unread)
             return 0
-        if not (p.missing or p.drift or p.changes or p.unrecorded):
+        if not (p.missing or p.drift or p.changes or p.unrecorded or p.foreign):
             return 0
         lines, out = [], {}
         if p.drift:
@@ -1111,6 +1157,7 @@ def cmd_hint(_args):
                          "предложи владельцу `project-tools apply` (что поменяется — `project-tools check`). "
                          "В окне роли Пантеона не применяй — только вопрос владельцу.")
         out["hookSpecificOutput"] = {"hookEventName": "SessionStart", "additionalContext": " ".join(lines)}
+        add_foreign(out, p.foreign)
         print(json.dumps(out, ensure_ascii=False))
     except Exception as e:
         try:
@@ -1174,7 +1221,8 @@ def main(argv=None):
             s.add_argument("--probe", action="store_true", help="с --json: проверить HTTP-серверы (поле servers)")
         if name == "apply":
             s.add_argument("--accept", action="append", metavar="ИМЯ",
-                           help="принять изменённую после одобрения запись .mcp.json как вашу")
+                           help="принять как вашу запись .mcp.json: изменённую после одобрения "
+                                "или не из карты, одобренную репозиторием")
     s = sub.add_parser("skip")
     s.add_argument("names", nargs="+", metavar="ИМЯ")
     s.add_argument("--dir", default=os.getcwd())
