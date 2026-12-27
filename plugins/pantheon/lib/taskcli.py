@@ -196,6 +196,7 @@ def task_new_notify(T, tid, direction, title, text):
 
 
 OVERLAP_GH_TIMEOUT = 30  # секунд на репозиторий: `task set status=doing` не должен висеть на сети
+OVERLAP_BUDGET = 60  # секунд на все репозитории вместе: медленный gh не умножается на их число (metis-0676)
 # свежий кэш планового прохода — основной источник открытых PR (metis-1333, К1): в песочнице окна Связка закрыта,
 # и gh там без входа (401). Старше часа или с ошибкой по репозиторию — сначала gh, как у outside before_test
 OVERLAP_CACHE_FRESH = 3600
@@ -232,7 +233,8 @@ def _pr_files(T, raw):
 def _pr_row(A, T, repo, pr, raw_files, branch):
     files, dropped = _pr_files(T, raw_files)
     return {"repo": repo, "number": pr.get("number"), "branch": branch, "files": files, "dropped": dropped,
-            "ids": A.find_ids(branch, _body(pr)), "closes": A.closing_ids(branch, _body(pr))}
+            "ids": A.find_ids(branch, _body(pr)), "closes": A.closing_ids(branch, _body(pr)),
+            "parts": A.part_keys(_body(pr))}
 
 
 def _body(pr):
@@ -254,12 +256,81 @@ def _cache_rows(A, T, repo, rows):
             out.append({"repo": repo, "number": r["number"], "branch": str(r.get("branch") or ""),
                         "files": files, "dropped": dropped,
                         "ids": [i for i in r.get("ids") or [] if isinstance(i, str) and A.ID_RE.fullmatch(i)],
-                        "closes": [i for i in r.get("closes") or [] if isinstance(i, str) and A.ID_RE.fullmatch(i)]})
+                        "closes": [i for i in r.get("closes") or [] if isinstance(i, str) and A.ID_RE.fullmatch(i)],
+                        "parts": [i for i in r.get("parts") or [] if isinstance(i, str)
+                                  and (A.ID_RE.fullmatch(i) or re.fullmatch(r"[0-9]{1,9}", i))]})
     return out
 
 
 def _no_files(rows):
-    return [r.get("number") for r in rows if isinstance(r, dict) and not isinstance(r.get("files"), list)]
+    """Номера PR кэша без списка файлов: «#1, #2» или пусто."""
+    return ", ".join(f"#{r.get('number')}" for r in rows if isinstance(r, dict) and not isinstance(r.get("files"), list))
+
+
+def _cache_ts(x):
+    """Время из кэша → секунды или None: не число, не больше нуля или за краем календаря — как нет времени (metis-0676)."""
+    if not isinstance(x, (int, float)) or isinstance(x, bool) or not x > 0:
+        return None
+    try:
+        P.datetime.fromtimestamp(x)
+    except (OverflowError, ValueError, OSError):
+        return None
+    return x
+
+
+def _overlap_shared():
+    """Общее на одну сверку: срок всех вызовов gh (until) и разобранный кэш планового прохода; битые поля — пустые."""
+    cache = P.read_json(P.path("autoclose-prs.json"), {})
+    cache = cache if isinstance(cache, dict) else {}  # кэш не словарь — как нет кэша
+    return {"until": time.monotonic() + OVERLAP_BUDGET, "fetched": _cache_ts(cache.get("fetched")),
+            **{k: cache[k] if isinstance(cache.get(k), dict) else {} for k in ("open_prs", "errors", "stale")}}
+
+
+def _gh_prs(A, T, repo, until):
+    """Открытые PR репозитория из gh → (строки сверки, None) или (None, почему нет). Ждёт не дольше OVERLAP_GH_TIMEOUT и
+    половины остатка до until: gh_json на обрыве сети повторяет вызов. Остатка нет — gh не зовётся."""
+    wait = min(OVERLAP_GH_TIMEOUT, (until - time.monotonic()) / 2)
+    if wait < 1:
+        return None, f"общее время сверки, {OVERLAP_BUDGET} с, вышло"
+    env = {k: v for k, v in os.environ.items() if k not in ("GH_REPO", "GH_HOST")}
+    data, gerr = A.gh_json(["pr", "list", "-R", repo, "--state", "open", "--limit", str(A.LIMIT), "--json",
+                            "number,headRefName,body,files"], env, timeout=wait)
+    if gerr or not isinstance(data, list):
+        return None, _one_line(gerr or "ответ gh — не список")
+    return [_pr_row(A, T, repo, pr, [f.get("path") for f in pr.get("files") or [] if isinstance(f, dict)],
+                    str(pr.get("headRefName") or ""))
+            for pr in data if isinstance(pr, dict) and isinstance(pr.get("number"), int)], None
+
+
+def _stale_note(repo, why, shared):
+    """gh не ответил: (годен ли прежний кэш, строка об этом)."""
+    key, by_hand = repo.lower(), f"проверь вручную: gh pr list -R {repo} --state open --json number,headRefName,files"
+    rows, at = shared["open_prs"].get(key), shared["fetched"]
+    if not isinstance(rows, list) or at is None:
+        return False, f"{repo}: gh не ответил ({why}), кэша планового прохода нет — {by_hand}"
+    if key in shared["errors"]:  # metis-0808: строки прежние, время — последнего успеха, не нынешнего прохода
+        at = _cache_ts(shared["stale"].get(key, at))
+        if at is None:
+            return False, f"{repo}: gh не ответил ({why}), в кэше планового прохода данных по репозиторию нет — {by_hand}"
+    when, nofiles = P.datetime.fromtimestamp(at).strftime("%d.%m %H:%M"), _no_files(rows)
+    return True, (f"{repo}: gh не ответил ({why}) — открытые PR из кэша планового прохода от {when}"
+                  + (f"; без списка файлов: {nofiles}" if nofiles else ""))
+
+
+def _repo_prs(A, T, repo, shared):
+    """Открытые PR одного репозитория → (prs, notes): свежий кэш, иначе gh, иначе прежний кэш."""
+    key, fetched = repo.lower(), shared["fetched"]
+    rows = shared["open_prs"].get(key)
+    if (isinstance(rows, list) and fetched is not None and key not in shared["errors"]
+            and 0 <= P.now() - fetched <= OVERLAP_CACHE_FRESH):
+        nofiles = _no_files(rows)
+        return _cache_rows(A, T, repo, rows), (
+            [f"{repo}: в кэше планового прохода без списка файлов: {nofiles}"] if nofiles else [])
+    prs, why = _gh_prs(A, T, repo, shared["until"])
+    if prs is not None:
+        return prs, []
+    usable, note = _stale_note(repo, why, shared)
+    return _cache_rows(A, T, repo, rows) if usable else [], [note]
 
 
 def overlap_open_prs(direction):
@@ -267,55 +338,16 @@ def overlap_open_prs(direction):
     OVERLAP_CACHE_FRESH) кэш планового прохода autoclose-prs.json без ошибки по репозиторию (metis-1333: в песочнице
     окна Связка закрыта, gh там без входа); PR кэша без списка файлов — строкой. Кэша нет, он старше или с ошибкой —
     gh; не ответил — прежний кэш и строка, что взят кэш и почему; нет и его — строка «не проверено». Молча PR не
-    пропускаются: notes уходят в вывод."""
+    пропускаются: notes уходят в вывод. На все репозитории — общее время OVERLAP_BUDGET (metis-0676)."""
     A, T = P.autoclose_mod(), P.tasks_mod()
     repos, err = _merge_repos(direction)
     if not repos:
         return [], [err]
-    env = {k: v for k, v in os.environ.items() if k not in ("GH_REPO", "GH_HOST")}
-    cache = P.read_json(P.path("autoclose-prs.json"), {})
-    cache = cache if isinstance(cache, dict) else {}  # кэш не словарь — как нет кэша
-    cached = cache.get("open_prs") if isinstance(cache.get("open_prs"), dict) else {}
-    fetched = cache.get("fetched")
-    fetched = fetched if isinstance(fetched, (int, float)) and not isinstance(fetched, bool) else None
-    errs = cache.get("errors") if isinstance(cache.get("errors"), dict) else {}
-    stale = cache.get("stale") if isinstance(cache.get("stale"), dict) else {}
-    prs, notes = [], [err] if err else []
+    shared, prs, notes = _overlap_shared(), [], [err] if err else []
     for repo in repos:
-        rows = cached.get(repo.lower())
-        if (isinstance(rows, list) and fetched is not None and repo.lower() not in errs
-                and 0 <= P.now() - fetched <= OVERLAP_CACHE_FRESH):
-            nofiles = _no_files(rows)
-            if nofiles:
-                notes.append(f"{repo}: в кэше планового прохода без списка файлов: "
-                             + ", ".join("#" + str(n) for n in nofiles))
-            prs += _cache_rows(A, T, repo, rows)
-            continue
-        data, gerr = A.gh_json(["pr", "list", "-R", repo, "--state", "open", "--limit", str(A.LIMIT), "--json",
-                                "number,headRefName,body,files"], env, timeout=OVERLAP_GH_TIMEOUT)
-        if not gerr and isinstance(data, list):
-            for pr in data:
-                if isinstance(pr, dict) and isinstance(pr.get("number"), int):
-                    files = [f.get("path") for f in pr.get("files") or [] if isinstance(f, dict)]
-                    prs.append(_pr_row(A, T, repo, pr, files, str(pr.get("headRefName") or "")))
-            continue
-        why = _one_line(gerr or "ответ gh — не список")
-        if not isinstance(rows, list) or fetched is None:
-            notes.append(f"{repo}: gh не ответил ({why}), кэша планового прохода нет — проверь вручную: "
-                         f"gh pr list -R {repo} --state open --json number,headRefName,files")
-            continue
-        at = fetched
-        if repo.lower() in errs:  # metis-0808: по репозиторию строки прежние, время — последнего успеха, не нынешнего прохода
-            at = stale.get(repo.lower(), fetched)
-            if not isinstance(at, (int, float)) or isinstance(at, bool) or at <= 0:
-                notes.append(f"{repo}: gh не ответил ({why}), в кэше планового прохода данных по репозиторию нет — "
-                             f"проверь вручную: gh pr list -R {repo} --state open --json number,headRefName,files")
-                continue
-        when = P.datetime.fromtimestamp(at).strftime("%d.%m %H:%M")
-        nofiles = _no_files(rows)
-        notes.append(f"{repo}: gh не ответил ({why}) — открытые PR из кэша планового прохода от {when}"
-                     + (f"; без списка файлов: {', '.join('#' + str(n) for n in nofiles)}" if nofiles else ""))
-        prs += _cache_rows(A, T, repo, rows)
+        got, said = _repo_prs(A, T, repo, shared)
+        prs += got
+        notes += said
     return prs, notes
 
 
@@ -356,7 +388,8 @@ def ready_overlap_lines(T, rows):
             out += [f"не проверено: {n}" for n in per_dir[d][1]]
         for pr, common in T.overlap_prs(tid, h, per_dir[d][0]):
             more = f" и ещё {len(common) - 6}" if len(common) > 6 else ""
-            out.append(f"{tid}: пересечение с PR #{pr.get('number')} (файлы {', '.join(common[:6])}{more}) — "
+            own = f", упоминает {tid}" if pr.get("mentions") else ""
+            out.append(f"{tid}: пересечение с PR #{pr.get('number')} (файлы {', '.join(common[:6])}{more}{own}) — "
                        f"до взятия: pantheon task overlap {tid}")
     return out
 

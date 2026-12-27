@@ -42,6 +42,8 @@ def check(name, ok, detail=""):
 FAKE_GH = """#!/bin/sh
 d="$FAKE_GH_DIR"; repo=""; prev=""
 echo "$@" >> "$d/calls.log"
+echo "host=$GH_HOST repo=$GH_REPO" >> "$d/env.log"
+[ -f "$d/slow" ] && exec sleep 20
 if [ -f "$d/fail" ]; then
   if [ -s "$d/fail" ]; then cat "$d/fail" >&2; else echo "error connecting to api.github.com" >&2; fi
   exit 1
@@ -149,7 +151,8 @@ def pure():
     head = tasks["metis-0001"][1]
     prs = [{"repo": "latark/agent-kit", "number": 248, "branch": "ci-billing-0655", "files": [GATE, MERGE, "README.md"],
             "ids": ["metis-0655"], "closes": ["metis-0655"]},
-           {"repo": "latark/agent-kit", "number": 249, "branch": "mine-0001", "files": [GATE], "ids": ["metis-0001"], "closes": []},
+           {"repo": "latark/agent-kit", "number": 249, "branch": "mine-0001", "files": [GATE], "ids": ["metis-0001"],
+            "closes": ["metis-0001"]},
            {"repo": "latark/agent-kit", "number": 251, "branch": "nofiles", "files": None, "ids": [], "closes": []},
            {"repo": "latark/agent-kit", "number": 252, "branch": "far", "files": ["docs/x.md"], "ids": [], "closes": []}]
     cp = T.overlap_prs("metis-0001", head, prs)
@@ -439,9 +442,102 @@ def fetch_cache():
           all(A._path_ok(x) == T.overlap_path_ok(x) for x in (GATE, "a\nb", "x" * 400, "x" * 401, "a\x7f", "a\u2029", "", None)))
 
 
+def own_or_mention():
+    """metis-0676 Д2: свой PR — id в ветке, Closes или «часть»; id просто в тексте PR не прячет. Ответ gh и кэш
+    планового прохода (A.fetch) дают одно и то же."""
+    tmp, home, state, gh, env = make()
+    put(home, "metis-pantheon", "metis-0123", touches=[GATE])
+    f = [{"path": GATE}]
+    gh_prs(gh, "latark/agent-kit", [
+        {"number": 1, "headRefName": "a", "body": "После metis-0123 чинит то же место", "files": f},
+        {"number": 2, "headRefName": "b", "body": "Closes metis-0123", "files": f},
+        {"number": 3, "headRefName": "metis-0123-x", "body": "", "files": f},
+        {"number": 4, "headRefName": "d", "body": "часть metis-0123", "files": f},
+        {"number": 5, "headRefName": "e", "body": "часть №123", "files": f},
+        {"number": 6, "headRefName": "g", "body": "Closes metis-0456\n\nчасть №1230", "files": f}])
+    c = os.path.join(tmp, "c.json")
+    A.fetch(c, os.path.join(tmp, "s.json"), T0, ["latark/agent-kit"], env=env)
+    cache = {"fetched": T0 - 600, "open_prs": json.load(open(c))["open_prs"]}
+    for src in ("gh", "кэш"):
+        if src == "кэш":
+            open(os.path.join(state, "autoclose-prs.json"), "w").write(json.dumps(cache))
+            os.remove(os.path.join(gh, "calls.log"))
+        r = pan(env, "task", "overlap", "metis-0123")
+        shown = [n for n in range(1, 7) if f"- PR #{n} " in r.stdout]
+        check(f"0676 ({src}): упоминание id PR не прячет; ветка, Closes, «часть <id>» и «часть №N» — свой PR",
+              r.returncode == 0 and shown == [1, 6], (shown, r.stdout, r.stderr))
+        check(f"0676 ({src}): пометка «упоминает metis-0123» — у #1, у чужого #6 её нет",
+              f"PR #1 latark/agent-kit (ветка a, упоминает metis-0123): {GATE}" in r.stdout
+              and f"PR #6 latark/agent-kit (ветка g, metis-0456): {GATE}" in r.stdout, r.stdout)
+        r = pan(env, "task", "ready", "--direction", "metis-pantheon")
+        check(f"0676 ({src}): task ready — та же пометка", f"PR #1 (файлы {GATE}, упоминает metis-0123)" in r.stderr
+              and f"PR #6 (файлы {GATE})" in r.stderr and "PR #2 " not in r.stderr, r.stderr)
+    check("0676: второй круг шёл из кэша, gh не звали", calls(gh) == "", calls(gh))
+
+
+def gh_env_and_case():
+    """metis-0676 Д3: GH_HOST и GH_REPO окна в gh не уходят; имя репозитория в policy.toml — в любом регистре."""
+    tmp, home, state, gh, env = make(policy='[merge_repos]\nmetis-pantheon = ["Latark/Agent-Kit"]\n')
+    put(home, "metis-pantheon", "metis-0001", status="doing", touches=[GATE])
+    gh_prs(gh, "Latark/Agent-Kit", [PR248])
+    prs, notes = open_prs(dict(env, GH_HOST="git.example.com", GH_REPO="evil/x"))
+    seen = open(os.path.join(gh, "env.log")).read()
+    check("0676: GH_HOST и GH_REPO из окружения сняты перед gh", [p["number"] for p in prs] == [248]
+          and seen == "host= repo=\n", (prs, notes, seen))
+    os.remove(os.path.join(gh, "calls.log"))
+    r = pan(env, "task", "set", "metis-0001", "priority=1")
+    check("0676: task set без status у задачи уже в doing — gh не зовётся", r.returncode == 0 and calls(gh) == "",
+          (r.stderr, calls(gh)))
+
+    def cached(**f):
+        rows = [{"number": 77, "branch": "from-cache", "files": [GATE], "ids": [], "closes": []}]
+        open(os.path.join(state, "autoclose-prs.json"), "w").write(json.dumps(
+            {"fetched": T0 - 600, "open_prs": {"latark/agent-kit": rows}, **f}))
+        return open_prs(env)
+    prs, notes = cached()
+    check("0676: «Latark/Agent-Kit» находит свежий кэш под «latark/agent-kit», gh не нужен",
+          [p["number"] for p in prs] == [77] and notes == [] and calls(gh) == "", (prs, notes, calls(gh)))
+    prs, notes = cached(errors={"latark/agent-kit": "HTTP 401"})
+    check("0676: и ошибку в кэше по нему — тогда сначала gh", [p["number"] for p in prs] == [248] and notes == [], (prs, notes))
+    open(os.path.join(gh, "fail"), "w").close()
+    from datetime import datetime as _dt
+    prs, notes = cached(errors={"latark/agent-kit": "HTTP 401"}, stale={"latark/agent-kit": T0 - 7200})
+    check("0676: и время последнего успеха (stale)", [p["number"] for p in prs] == [77] and len(notes) == 1
+          and _dt.fromtimestamp(T0 - 7200).strftime("%d.%m %H:%M") in notes[0], (prs, notes))
+    for bad in (1e18, 10 ** 400, True, "вчера"):
+        prs, notes = cached(fetched=bad)
+        check(f"0676: fetched {str(bad)[:12]} — как нет кэша, без падения", prs == [] and len(notes) == 1
+              and "кэша планового прохода нет" in notes[0], (prs, notes))
+    prs, notes = cached(errors={"latark/agent-kit": "x"}, stale={"latark/agent-kit": 1e18})
+    check("0676: stale за краем календаря — «данных по репозиторию нет», без падения", prs == [] and len(notes) == 1
+          and "данных по репозиторию нет" in notes[0], (prs, notes))
+
+
+def slow_gh():
+    """metis-0676 Д4: общее время gh на сверку: пять молчащих репозиториев не складывают свои ожидания."""
+    repos = [f"acme/r{i}" for i in range(5)]
+    tmp, home, state, gh, env = make(policy=f"[merge_repos]\nmetis-pantheon = {json.dumps(repos)}\n")
+    open(os.path.join(gh, "slow"), "w").close()
+    code = (f"import json, sys, time; sys.path.insert(0, {LIB!r}); import pantheon as P\n"
+            "P.overlap_open_prs.__globals__['OVERLAP_BUDGET'] = 8\n"
+            "t = time.monotonic(); got = P.overlap_open_prs('metis-pantheon')\n"
+            "print(json.dumps([time.monotonic() - t, got]))\n")
+    r = subprocess.run([PY311, "-I", "-c", code], env=dict(env, PANTHEON_NOW=str(T0)), capture_output=True, text=True,
+                       timeout=200)
+    spent, (prs, notes) = json.loads(r.stdout) if r.returncode == 0 else (999, ([], [r.stderr[-300:]]))
+    check("0676: медленный gh — вся сверка в пределах общего времени, gh позван дважды (по половине остатка), не пять раз",
+          spent < 16 and calls(gh).count("pr list") == 2, (spent, calls(gh)))
+    check("0676: репозитории, до которых не дошли, названы, а не пропущены", prs == [] and len(notes) == 5
+          and all(repo in n for repo, n in zip(repos, notes, strict=True))
+          and all("общее время сверки" in n for n in notes[2:]) and "общее время" not in notes[0], notes)
+
+
 def main():
     pure()
     cli()
+    own_or_mention()
+    gh_env_and_case()
+    slow_gh()
     fetch_cache()
     print(f"\n{sum(results)}/{len(results)}")
     sys.exit(0 if all(results) else 1)

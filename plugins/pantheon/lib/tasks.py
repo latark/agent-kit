@@ -1195,8 +1195,7 @@ def _task_set_locked(path, t, tid, changes, note, actor, precheck, new_body=None
     if "owner" in changes and not changes["owner"]:
         raise ValueError("owner не очищается: у задачи всегда есть «Кому» — поставьте другого исполнителя")
     old_q, was_closed = head.get("question"), head.get("status") in ("done", "dropped")
-    # dropped → done — тоже закрытие: правило критериев действует (metis-0543 Д1); done → done его не повторяет;
-    # новый текст без своих пунктов прежних неотмеченных не снимает (metis-0543 Д3)
+    # metis-0543: dropped → done — тоже закрытие, done → done — нет; новый текст без своих пунктов прежних не снимает
     if changes.get("status") == "done" and head.get("status") != "done" and actor not in CLOSE_EXEMPT_ACTORS:
         left = unchecked_criteria(head, new_body if any(not _is_stub(x) for _, x in done_criteria(new_body)) else body)
         rest = rest_ids(pantheon, tid) if left and pantheon else []
@@ -1528,17 +1527,17 @@ def overlap_path_ok(path):
 
 def overlap_prs(tid, head, prs):
     """Открытые PR с файлами в областях задачи → [(pr, [общие файлы])]. prs — [{repo, number, branch, files, ids,
-    closes}]; PR самой задачи (её id в ветке или теле), PR без списка файлов и с номером не числом пропускаются. pr в
-    ответе — копия: branch и repo не по шаблону → None, files — только годные пути, dropped — сколько отброшено."""
+    closes, parts}]; свой PR (closes — id в ветке или Closes; parts — «часть <id>»), PR без файлов и с номером не числом
+    пропускаются; id просто в теле — mentions. pr — копия: чужие branch и repo → None, files — годные, dropped — нет."""
     mine, out = head.get("touches") or [], []
     for pr in prs or []:
-        n = pr.get("number")
-        if tid in (pr.get("ids") or []) or not isinstance(pr.get("files"), list) or not isinstance(n, int) or isinstance(n, bool):
+        own = {tid, tid.rsplit("-", 1)[-1].lstrip("0")} & {*(pr.get("closes") or []), *(pr.get("parts") or [])}
+        if own or not isinstance(pr.get("files"), list) or type(pr.get("number")) is not int:
             continue
         files = [f for f in pr["files"] if overlap_path_ok(f)]
         common = sorted({_area(f) for f in files if any(paths_cross(f, m) for m in mine)})
         if common:
-            out.append((dict(pr, files=files, dropped=len(pr["files"]) - len(files) + int(pr.get("dropped") or 0),
+            out.append((dict(pr, files=files, dropped=len(pr["files"]) - len(files) + int(pr.get("dropped") or 0), mentions=tid in (pr.get("ids") or []),
                              branch=pr.get("branch") if overlap_name_ok(pr.get("branch"), OVERLAP_BRANCH_RE) else None,
                              repo=pr.get("repo") if overlap_name_ok(pr.get("repo"), OVERLAP_REPO_RE) else None), common))
     return out
@@ -1569,7 +1568,7 @@ def overlap_text(tid, head, cross_tasks, cross_prs, notes=()):
         lines.append(f"- задача {oid} ({st}{', ' + owner if owner else ''}"
                      f"{', PR ' + ', '.join('#' + str(p.get('number')) for p in prs) if prs else ', открытого PR нет'}): {_list(common)}")
     for pr, common in cross_prs:
-        ids = [i for i in pr.get("ids") or [] if i != tid]
+        ids = [i for i in pr.get("ids") or [] if i != tid] + ([f"упоминает {tid}"] if pr.get("mentions") else [])
         lines.append(f"- PR #{pr.get('number')} {pr.get('repo') or '<репозиторий>'} (ветка {pr.get('branch') or '<ветка PR>'}"
                      f"{', ' + ', '.join(ids) if ids else ''}): {_list(common)}"
                      + (f" (отброшено путей не по форме: {pr['dropped']})" if pr.get("dropped") else ""))
