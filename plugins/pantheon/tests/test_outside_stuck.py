@@ -5,7 +5,8 @@
 Проверяет: HEAD, ушедший на одну сверку, прогон не снимает, срез процессов — только в папке заявки (0925); пометка
 «заход прерван» — только если сырой журнал удалил этот вызов (1106); полный набор
 под нагрузкой: прождавший срок идёт первым, --sha ждёт до копии, ожидание убитого прохода — не живая заявка (1086);
-зависший заход снимает сторож при занятых замках обеих дорожек (1093).
+зависший заход снимает сторож при занятых замках обеих дорожек (1093);
+срок установки гасит всю её группу, срок теста — 7200 с, вышедший срок пускает следующую заявку (0582).
 Общая часть — _outside_common.py, kit — _outside_kit.py.
 """
 import os
@@ -313,6 +314,38 @@ finally:
     O.watchdog = _wd
 check("1093: сбой сторожа — событие watchdog-error, проход не падает",
       rc == 0 and any("битая запись" in e.get("why", "") for e in events(kind="watchdog-error")), rc)
+
+# --- metis-0582: срок установки и срок теста ------------------------------------------------------------------------
+check("0582: TEST_TIMEOUT — 7200 с (полный набор идёт дольше 25 мин)", O.TEST_TIMEOUT == 7200, O.TEST_TIMEOUT)
+PM_BIN = os.path.join(HOME, ".local", "bin")   # sandbox_env ставит его в PATH раньше системных
+_touch(PM_BIN, "fakepm", "#!/bin/sh\nsleep 300 &\necho \"kid $!\"\nwait\n")
+os.chmod(os.path.join(PM_BIN, "fakepm"), 0o755)
+_touch(PM_BIN, "plain-box", '#!/bin/sh\nshift 2\nexec "$@"\n')   # обёртка набора на «ci» отвечает ok сама, команду не зовёт
+os.chmod(os.path.join(PM_BIN, "plain-box"), 0o755)
+PD = tempfile.mkdtemp(dir=os.path.realpath(HOME))
+_touch(PD, "package.json", '{"name": "p"}')
+rid, _old, _box = new_id(), (O.package_manager, O.SWEEP_EVERY, O.TEST_TIMEOUT), O.SANDBOX_EXEC
+O.package_manager, O.SWEEP_EVERY = lambda d, pkg: "fakepm", 0.3
+O.SANDBOX_EXEC = os.path.join(PM_BIN, "plain-box")
+try:
+    code = O.prepare(PD, rid, heavy=False, timeout=3)
+finally:
+    O.SANDBOX_EXEC = _box
+    O.package_manager, O.SWEEP_EVERY, O.TEST_TIMEOUT = _old
+with open(O.root("runs", rid + ".log")) as fh:
+    text = fh.read()
+kid = next((int(ln.split()[1]) for ln in text.splitlines() if ln.startswith("kid ")), None)
+check("0582: установка дольше срока — код -1, внук тоже погашен", code == -1 and kid and not pid_alive(kid, 5), (code, text))
+commit(OTHER, {"package.json": json.dumps({"name": "other", "scripts": {"test": "sleep 300", "check": "echo ok"}})}, "hang")
+r_hang, r_ok = put_req(qother, OTHER, script="test"), put_req(qother, OTHER, script="check")
+O.SWEEP_EVERY, O.TEST_TIMEOUT = 0.3, 5
+try:
+    rc = O.cmd_run("quick")
+finally:
+    O.package_manager, O.SWEEP_EVERY, O.TEST_TIMEOUT = _old
+check("0582: зависшая проверка остановлена по сроку, следующая заявка той же дорожки прошла в том же заходе",
+      rc == 0 and "дольше 5 с" in result(qother, r_hang).get("why", "") and state(qother, r_ok) == "done",
+      (rc, result(qother, r_hang), result(qother, r_ok)))
 
 print(f"\n{TOTAL[0] - len(FAILS)}/{TOTAL[0]}")
 sys.exit(1 if FAILS else 0)
