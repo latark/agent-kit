@@ -466,7 +466,9 @@ def _outside_test(base=None):
 def review_ready(repo, pr, sha, M, recs, view=False):
     """Можно ли argus «принять» head sha PR repo#pr (metis-0669) → None или почему нет: на sha есть запись tests шлюза
     (любая — узкая, полная; recs — записи журнала этого репозитория) или CI на head PR зелёный (gh pr view, если view
-    не передан; M.ci_state по всем проверкам rollup). Сбой gh, PR на другом head, CI идёт или красный — причина."""
+    не передан). CI судится как в шлюзе слияния (metis-1194): обязательные (M.required_checks) — по запускам Actions
+    на head, красная из M.optional_checks — строка предупреждения, идущая необязательная не мешает. Сбой gh, PR на
+    другом head, обязательная проверка идёт или красная — причина."""
     if any(r.get("kind") == "tests" and r.get("sha") == sha for r in recs):
         return None
     view = M.pr_view(repo, pr) if view is False else view
@@ -475,8 +477,12 @@ def review_ready(repo, pr, sha, M, recs, view=False):
     head = str(view.get("headRefOid") or "").lower()
     if head != sha:
         return f"у PR head {head[:12] or '?'}, а не {sha[:12]} — ревью на старом коммите"
-    state, why, _ = M.ci_state(view.get("statusCheckRollup"))
+    required = M.required_checks(repo, view.get("baseRefName"))
+    runs = M.ci_runs_fetch(repo, pr, sha, M.ci_fork(view)) if required else None
+    state, why, notes = M.ci_state(view.get("statusCheckRollup"), required, runs, M.optional_checks(repo))
     if state == "ok":
+        for note in notes:
+            print(f"pantheon review: {note} — «принять» она не мешает, как и слиянию")
         return None
     return (f"на {sha[:12]} нет записи тестов шлюза, а CI не зелёный ({why}). argus — только после зелёного CI или "
             f"записи: `{_outside_test()}` из чистой копии на этом коммите (metis-0669)")
