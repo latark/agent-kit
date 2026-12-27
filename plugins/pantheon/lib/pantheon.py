@@ -10662,7 +10662,7 @@ def main(argv):
         return layout_cmd(rest)
     if cmd == "check":
         rc = check([a for a in rest if not a.startswith("-")] or None, quiet="--quiet" in rest)
-        return _plugin_map_mod("checkextra").run(rc, rest, PANTHEON, STATE, alert_once, clear_once, (PLUGIN_ROLES, AGENTS))
+        return _plugin_map_mod("checkextra").run(rc, rest, PANTHEON, STATE, alert_once, clear_once, (PLUGIN_ROLES, AGENTS), verified_record)
     if cmd == "task":
         return task_cmd(rest)
     if cmd == "executors":

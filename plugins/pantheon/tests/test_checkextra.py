@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Предупреждения `pantheon check` о ролях и установленных плагинах (lib/checkextra.py): личный шаблон отстал от общего
-или лишний (metis-0257), собранная роль длиннее предела или без обязательного раздела (metis-0264). Код выхода check они не меняют.
+или лишний (metis-0257), собранная роль длиннее предела или без обязательного раздела (metis-0264), чужой .pyc в проверенном
+дереве плагина (metis-0335). Код выхода check они не меняют.
 
 Запуск: python3 -I plugins/pantheon/tests/test_checkextra.py  (код выхода 0 — все прошли).
 Всё во временных папках: HOME, PANTHEON_HOME, PANTHEON_STATE, PANTHEON_VIEW и PANTHEON_PLUGIN_ROLES подменены.
 """
 import atexit
+import json
 import os
 import shutil
 import subprocess
@@ -126,10 +128,63 @@ def test_standard():
           and "предупреждение · роль" not in r.stdout, r.stdout[-600:])
 
 
-for d in (AGENTS,os.path.join(PAN, "directions"), os.path.join(PAN, "inbox", "tasks"), STATE):
+def test_pyc():
+    tree = os.path.join(HOME, ".claude", "plugins", "cache", "agent-kit", "guard", "1")
+    src, cache = os.path.join(tree, "lib", "rule.py"), os.path.join(tree, "lib", "__pycache__")
+    write(src, "X = 1\n\n\ndef f():\n    'док'\n    assert X\n    return {1, 2}\n")
+    write(os.path.join(STATE, "plugins", "verified.json"), json.dumps({"guard": {"hash": "x", "path": tree}}))
+
+    def python(code, *args):
+        """Тем же Python, каким идёт check: кэш другой версии по коду не сравнивается."""
+        return subprocess.run([PY311, "-I", "-c", code, *args], capture_output=True, text=True, check=True,
+                              timeout=60).stdout.strip()
+
+    def build(source, target, opt="0", mode="TIMESTAMP"):
+        python("import py_compile as c, sys\n_, s, t, o, m = sys.argv\nc.compile(s, cfile=t, doraise=True, "
+               "optimize=int(o), invalidation_mode=c.PycInvalidationMode[m])", source, target, opt, mode)
+
+    tag, magic = python("import importlib.util as u, sys; print(sys.implementation.cache_tag, u.MAGIC_NUMBER.hex())").split()
+    os.makedirs(cache)
+    own = os.path.join(cache, f"rule.{tag}.pyc")
+    build(src, own)
+    build(src, os.path.join(cache, f"rule.{tag}.opt-2.pyc"), "2")
+    r = run()
+    check("0335: свой кэш, и с оптимизацией, — молчит", "чужой .pyc" not in r.stdout, r.stdout[-500:])
+    base = r.returncode
+
+    evil = os.path.join(ROOT, "evil.py")
+    write(evil, "X = 2\n")
+    build(evil, own, mode="UNCHECKED_HASH")
+    r = run()
+    check("0335: код собран не из исходника рядом — назван путь, код check прежний", r.returncode == base
+          and warned(r, own, "код не из исходника рядом"), (r.returncode, r.stdout[-500:], r.stderr[-300:]))
+    run("--quiet")
+    check("0335: плановый проход — тревога", "чужой .pyc" in alerts(), alerts()[-400:])
+    build(src, own)
+    orphan = os.path.join(cache, f"gone.{tag}.pyc")
+    build(evil, orphan)
+    r = run()
+    check("0335: .pyc без исходника — назван, свой рядом — нет", warned(r, orphan, "нет исходника рядом")
+          and r.stdout.count("чужой .pyc") == 1, r.stdout[-500:])
+    os.remove(orphan)
+    other = os.path.join(cache, "rule.cpython-300.pyc")
+    write(other, b"\0\0\r\n" + (1).to_bytes(4, "little") + b"\0" * 8)
+    r = run()
+    check("0335: кэш другой версии Python, грузится без сверки — назван", warned(r, other, "без сверки"), r.stdout[-500:])
+    write(other, b"\0\0\r\n" + b"\0" * 12)
+    r = run()
+    check("0335: кэш другой версии Python с обычной сверкой — молчит", "чужой .pyc" not in r.stdout, r.stdout[-500:])
+    write(own, bytes.fromhex(magic) + b"\0" * 12)
+    r = run()
+    check("0335: битый .pyc — назван, без трассировки", warned(r, own, "не сверить с исходником")
+          and "Traceback" not in r.stderr, (r.stdout[-400:], r.stderr[-300:]))
+
+
+for d in (AGENTS, os.path.join(PAN, "directions"), os.path.join(PAN, "inbox", "tasks"), STATE):
     os.makedirs(d, exist_ok=True)
 write(os.path.join(PAN, "directions.toml"), '[[direction]]\nname = "demo-app"\nproject = "Демо"\n')
 test_templates()
 test_standard()
+test_pyc()
 print(f"{sum(results)}/{len(results)} прошли")
 sys.exit(0 if all(results) else 1)
