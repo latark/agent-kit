@@ -1565,7 +1565,7 @@ def browser_kick_safe():
 
 def tick():
     os.makedirs(STATE, exist_ok=True)
-    with lock("tick", block=False) as got:
+    with lock("tick", block=False) as got, tick_len(got):
         if not got:
             return
         t = now()
@@ -1958,27 +1958,6 @@ def _last_line(*texts):
     return ""
 
 
-def _hookd_install(inst):
-    """`hookd-install.sh --no-probe` → (код, причина). Своя группа процессов: по таймауту гасится вся (sh, cc, codesign,
-    launchctl), а не один /bin/sh — брошенная сборка дописывала бы pantheon-hookd уже после отбоя (metis-0845)."""
-    try:
-        p = subprocess.Popen(["/bin/sh", inst, "--no-probe"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                             env=_hookd_env(), stdin=subprocess.DEVNULL, start_new_session=True)
-    except OSError as e:
-        return type(e).__name__, str(e)
-    try:
-        out, err = p.communicate(timeout=HOOKD_INSTALL_TIMEOUT)
-        return p.returncode, _last_line(err, out)
-    except BaseException as e:
-        with contextlib.suppress(OSError):
-            os.killpg(p.pid, signal.SIGKILL)  # pid группы = pid sh; sh ещё не дождались — номер не переиспользован
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            p.communicate(timeout=10)
-        if not isinstance(e, subprocess.TimeoutExpired):
-            raise
-        return "timeout", f"не уложился в {HOOKD_INSTALL_TIMEOUT} с"
-
-
 def _hookd_dry(ver, code):
     """Сухой прогон: строка установки в dryrun.log и мнимое «служба загружена», как у _launchctl bootstrap."""
     with open(path("dryrun.log"), "a") as fh:
@@ -1997,17 +1976,6 @@ def _hookd_tcc(ver, inst, known, after):
                    f"pantheon-hookd {'пересобран' if known else 'поставлен впервые'}: доступ к Рабочему столу, "
                    f"Документам, Загрузкам и iCloud Drive не проверен — в терминале: /bin/sh {inst.replace(HOME, '~')} "
                    "--check", "pantheon-tick", note="Демон хуков: проверьте доступ к папкам")
-
-
-def _hookd_settled(ver, inst, st, cur):
-    """Всё совпало, ставить нечего. Прошлая установка упала уже после пересборки — тревога о доступе, которую она не
-    дала. Без сбоя метку сменил владелец своей установкой с пробой доступа — просто запомнить."""
-    if "failed_tree" in st and "sum" in st:
-        _hookd_tcc(ver, inst, st["sum"], cur)
-    new = {k: v for k, v in st.items() if not k.startswith("failed_")} | {"sum": cur}
-    if new != st:
-        write_json(path("svc-hookd.json"), new)
-    clear_once("svc-hookd")
 
 
 def _hookd_sync():
@@ -2056,7 +2024,7 @@ def _hookd_sync():
     if is_dry:
         _hookd_dry(ver, code)
     if code != 0:
-        st.update(failed_tree=tree, failed_at=now(), failed_code=code)
+        st.update(failed_tree=tree, failed_at=now(), failed_code=code, failed_pin=_hookd_pin_id())
         write_json(path("svc-hookd.json"), st)
         alert_once("svc-hookd", f"{tree} {code}", f"служба hookd: установка из guard {ver} не прошла (код {code}): "
                    f"{why or 'без вывода'}; повтор через час или руками: /bin/sh {inst.replace(HOME, '~')}",
@@ -9614,8 +9582,8 @@ def board_metrics(T):
             log = open(path("metrics-run.log"), "a")
         except OSError:
             log = subprocess.DEVNULL
-        subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "metrics", "run"], stdin=subprocess.DEVNULL,
-                         stdout=log, stderr=log, start_new_session=True, close_fds=True)
+        subprocess.Popen(background([sys.executable, "-I", os.path.abspath(__file__), "metrics", "run"]),
+                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, close_fds=True)
     except Exception as e:  # noqa: BLE001 — сбой запуска учёта не ломает доску
         alert_once("metrics", type(e).__name__, f"учёт по задачам: не запустился ({type(e).__name__}: {e})", "board")
 
@@ -10592,6 +10560,9 @@ _attach("layout")         # карта «что где» и папки вне р
 _attach("core_review")    # pantheon gate core-review off|on|status — заявкой owner-edit (metis-1445)
 _attach("notify_now")     # pantheon notify: код доставки и учёт в политике (metis-0917)
 _attach("cardcheck")      # check: задача без карточки и карточка без задачи (metis-0579)
+_attach("bgrun")          # qmd и учёт метрик под taskpolicy -b (metis-0700)
+_attach("ticklog")        # длительность планового прохода целиком (metis-1629)
+_attach("hookd_svc")      # установщик демона хуков под следящим процессом и «всё совпало» (metis-0845, 1629)
 _attach("dircheck")       # direction check: AGENTS.md проекта, project-tools, «не видно из окна» (metis-1046, 1318)
 
 

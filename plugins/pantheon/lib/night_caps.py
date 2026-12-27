@@ -56,7 +56,7 @@ def _cap_moment(v):
 
 def cap_read(t, m=None):
     """(потолок, пометка) из [limits.owner_cap] на момент t. Потолок — {"pct", "decision", "scope"} или None; пометка —
-    почему не действует ("" — раздела нет). m — замер (нужен сброс недели для until = "reset"), иначе считается."""
+    почему не действует ("" — раздела нет). Есть свой срок (date, until-дата) — ключ "ends": с этого момента потолка нет. m — замер (нужен сброс недели для until = "reset"), иначе считается."""
     try:
         lim = P.load_schedule().get("limits")
     except Exception as e:  # noqa: BLE001 — нет или битый schedule.toml: как без потолка
@@ -75,7 +75,7 @@ def cap_read(t, m=None):
             a, b = _cap_moment(c["date"])
             if not a <= t < b:
                 return None, f"потолок на {datetime.fromtimestamp(a).strftime('%d.%m')} — не сегодня"
-            cap["scope"] = f"на {datetime.fromtimestamp(a).strftime('%d.%m')}"
+            cap.update(scope=f"на {datetime.fromtimestamp(a).strftime('%d.%m')}", ends=b)
             return cap, ""
         since = _cap_moment(c["since"]) if c.get("since") is not None else None
         if since and t < since[0]:
@@ -97,7 +97,7 @@ def cap_read(t, m=None):
         a, b = _cap_moment(u)
         if t >= b:
             return None, f"истёк {datetime.fromtimestamp(b - 1).strftime('%d.%m')}"
-        cap["scope"] = f"каждую неделю по {datetime.fromtimestamp(b - 1).strftime('%d.%m')}"
+        cap.update(scope=f"каждую неделю по {datetime.fromtimestamp(b - 1).strftime('%d.%m')}", ends=b)
         return cap, ""
     except (ValueError, TypeError, OverflowError, OSError) as e:
         return None, f"запись [limits.owner_cap] не разобрана: {str(e)[:80]}"

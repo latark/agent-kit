@@ -94,6 +94,7 @@ answer_at, answers_seen, pack_jobs, spent, last_used, resets_at, closed, last_ni
   snapshot_ok_min = 30     # снимок старше — лимит неизвестен, новое не запускается
   snapshot_max_min = 180   # снимок старше — ещё и строка в тревогах
   heavy_max = 2            # тяжёлых (сессии направлений в работе и тяжёлые задачи тика) столько — новое не запускается
+  load_per_core = 2        # самозапуск ждёт: load1 выше стольких на ядро и заняты оба места heavy (lib/load_gate.py)
 
   [limits.night]
   start = "23:00"          # ночь с …
@@ -126,7 +127,8 @@ answer_at, answers_seen, pack_jobs, spent, last_used, resets_at, closed, last_ni
   [limits.allow]
   pct = 30                 # пока неделя < pct % и t < until: зона не красная и не жёлтая
                            # (линия недели, warn_pp, red_pct и hard_pct не мешают); на pct — стоп, как потолок,
-                           # до until или до сброса недели — что раньше (cap_stop)
+                           # до until или до сброса недели — что раньше (cap_stop;
+                           # так же и owner_cap со своим until или date)
   until = "2026-11-14 23:59"  # обязателен: дата (по конец суток), «ГГГГ-ММ-ДД ЧЧ:ММ» или дата-время TOML; после него
                            # правило не действует само, owner_cap не трогается
   decision = "owner-word-ref"  # строка-ссылка на слово владельца
@@ -236,7 +238,7 @@ KINDS = ("autostart", "wake", "respawn")
 CAP_ROLES = ("domain-coordinator", "workshop", "hq")  # окна, чьи новые субагенты держит потолок владельца (agent-gate)
 OVER_CAP = "--over-cap"  # ручной запуск сверх потолка — только из терминала владельца (launch_cap, metis-0444)
 LIMITS = {"warn_pp": 2.0, "red_pct": 65.0, "hard_pct": 85.0, "snapshot_ok_min": 30.0, "snapshot_max_min": 180.0,
-          "heavy_max": 2.0}
+          "heavy_max": 2.0, "load_per_core": 2.0}
 RED_CAP_GAP = 10.0  # красная зона — не выше потолка владельца минус столько п. п.: запас на окна владельца (решение 14.12)
 NIGHT = {"start": "23:00", "end": "08:00", "budget_pct": 3.0, "check_pct": 1.0, "cap_pct": 5.0, "carry_share": 0.3,
          "carry_after_pp": 5.0, "morning_after": "04:00", "morning_five_hour_max": 50.0, "last_night_pct": 10.0}
@@ -303,16 +305,14 @@ def cap_hit(m, cap, t):
 
 
 def cap_stop(m, cap):
-    """Докуда стоит стоп по cap: разрешение, кончающееся раньше сброса, — до его until (metis-1130), если после него
-    расход ниже потолка владельца; иначе и после until держит owner_cap, до сброса (metis-1629)."""
-    reset = f"до сброса недели ({when(m['resets'])})"
-    until = cap.get("until")
-    if until and until < m["resets"]:
-        own = cap_read(until, m)[0]
-        if not cap_hit(m, own, until):
-            return cap["scope"].removeprefix("разрешение ")  # «до ГГГГ-ММ-ДД ЧЧ:ММ»
-        return f"{reset}: и после {P.stamp(until)} держит потолок владельца {num(own['pct'])} %"
-    return reset
+    """Докуда стоит стоп по cap: свой срок раньше сброса (until разрешения — metis-1130, ends потолка — metis-1629) —
+    до него, если дальше расход ниже действующего потолка; иначе держит следующий — до его срока или до сброса."""
+    first = end = cap.get("until") or cap.get("ends")
+    held = None
+    while end and end < m["resets"] and cap_hit(m, nxt := owner_cap(end, m), end):
+        held, end = nxt, nxt.get("until") or nxt.get("ends")
+    stop = f"до {P.stamp(end)}" if end and end < m["resets"] else f"до сброса недели ({when(m['resets'])})"
+    return stop + (f": и после {P.stamp(first)} держит потолок владельца {num(held['pct'])} %" if held else "")
 
 
 def cap_why(m, cap):
@@ -369,7 +369,7 @@ def cap_notice(t, m, cap):
         cards = _limit_runs().cap_cards(P.read_json(sp, {}))
         if key in cards:
             return cards[key].get("card_id")
-        title = f"Решить: стоять {stop.split(' (')[0]} или поднять потолок до {num(up)} %"
+        title = f"Решить: стоять {stop.split(' (')[0].split(': ')[0]} или поднять потолок до {num(up)} %"
         stay = f"А — стоять {stop}: новых запусков и исполнителей нет, идущие доделывают шаг"
         raise_ = (f"Б — поднять потолок до {num(up)} %: потолок перестанет закрывать запуски раньше {num(up)} % недели; "
                   f"самозапуск и подъём окон при этом открыты, пока неделя ниже порога красной зоны, исполнители окон — до "
@@ -405,6 +405,7 @@ def primary():
 
 
 _SNAP = _part("night_snap")
+_part("load_gate")  # самозапуск на перегруженном Mac ждёт (metis-0700)
 _SNAP._finite = _finite
 _part("night_share").num = lambda x: num(x)  # доли недели Пантеон/проекты и потолок по доле (metis-0484)
 
@@ -727,8 +728,10 @@ def gate(kind, t, agents=None, registry=None, heavy=None, target=None, owner=Fal
     if heavy is None:
         heavy = heavy_count(agents, registry)
     hmax = cfg[0]["heavy_max"]
-    if heavy >= hmax:
-        return False, f"тяжёлых уже {heavy} из {hmax:g}"
+    busy = (f"тяжёлых уже {heavy} из {hmax:g}" if heavy >= hmax
+            else load_wait(target, t, cfg[0]["load_per_core"]) if kind == "autostart" else "")  # metis-0700
+    if busy:
+        return False, busy
     if d is not None:
         ok, why = night_new(load(d), m, cfg, t, target)
         if not ok:
