@@ -182,7 +182,11 @@ KEPT = ("красная зона недели снята — очередь бе
         "ждёт слова владельца по договору аренды (красная зона недели)", "ждёт ответа банка по счёту (лимит недели)",
         "ждёт ответа банка (красная зона, лимит недели)", "ждёт решения владельца по договору (красная зона недели)",
         "ждёт сброса пароля в банке (красная зона недели)",
-        "красная зона недели (69 %), потолок 75 %; ждёт слова владельца по договору")
+        "красная зона недели (69 %), потолок 75 %; ждёт слова владельца по договору",
+        "Готово: PR 5 слит. Красная зона недели — очередь не беру",
+        "готово, красная зона недели: очередь не беру", "красная зона недели — очередь не беру. Готово: PR 5 слит",
+        "PR 5 слит. Красная зона недели — очередь не беру", "PR 5 слит\nкрасная зона недели — очередь не беру")
+DONE = KEPT[-5]
 
 
 def note_cases(N, out):
@@ -239,6 +243,8 @@ def park_cases(lib, out):
         (r.returncode, r.stdout[-200:], alerts(pan)[n:]))
     r = run_cli(lib, env, "task", "set", "metis-9999", "--note", PARK, t=T0 + 5 * 86400)
     out("задачи нет: код не 0, строки журнала нет", r.returncode != 0 and len(alerts(pan)) == n, r.returncode)
+    r = run_cli(lib, env, "task", "set", ids[2], "--note", DONE, t=T0 + 190)
+    out("«Готово» перед красной зоной — в карточку", r.returncode == 0 and DONE in card(pan, ids[2]), r.stderr[-300:])
     r = run_cli(lib, env, "task", "set", ids[2], "--note", KEPT[0], t=T0 + 200)
     out("«зона снята — беру снова» — в карточку", r.returncode == 0 and KEPT[0] in card(pan, ids[2]), r.stderr[-300:])
     mem = "красная зона памяти (своп 5 ГБ) — новых окон не беру"
@@ -292,10 +298,13 @@ MUTANTS = {
     "строка стоянки на каждую карточку": ("lib/night.py", 'P.alert_once(f"limit-park-{d}",',
                                           'P.alert_once(f"limit-park-{tid}",'),
     "любая заметка — стоянка": ("lib/night.py", "if not note or not is_park(note):", "if not note:"),
-    "снятие зоны — стоянка": ("lib/night.py", " and not PARK_OVER.search(note)", ""),
-    "«ждёт решения» не ловится": ("lib/night.py", " or PARK_WAIT.fullmatch(note)", ""),
+    "снятие зоны — стоянка": ("lib/night_park.py", " and not PARK_OVER.search(note)", ""),
+    "«ждёт решения» не ловится": ("lib/night_park.py", " or PARK_WAIT.fullmatch(note)", ""),
     "журнал раньше правки задачи": ("lib/taskcli.py", "park_note(tid, note, write=False)", "park_note(tid, note)"),
-    "заметка о памяти — стоянка": ("lib/night.py", 'r"(?=.*?(недел|лимит))красн', 'r"красн'),
+    "заметка о памяти — стоянка": ("lib/night_park.py", 'r"(?=.*?(недел|лимит))красн', 'r"красн'),
+    "дело рядом со стоянкой теряется": ("lib/night_park.py", " and not has_more(note)", ""),
+    "«готово» не в счёт": ("lib/night_park.py", "PARK_DONE.search(note) or ", ""),
+    "фраза перед красной зоной не в счёт": ("lib/night_park.py", " or PARK_SENTENCE.search(head)", ""),
     "поля теряются вместе с заметкой": ("lib/taskcli.py", "if park is None or changes or new_body is not None:",
                                          "if park is None:"),
 }

@@ -10,6 +10,7 @@
 import json
 import os
 import sys
+import threading
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _py311  # noqa: E402, F401  — Python 3.11+ и PANTHEON_TEST=1
 
@@ -151,6 +152,46 @@ def test_probe_error_only_raises():
     os.remove(os.path.join(e.sl, "week-usage"))
     go(e, T, event(T, 10, RESETS), 1)
     check(week() == 76 and shut(T), f"снимок опущен пробой с кодом 1: {week()}")
+
+
+def test_probe_error_repeats_full():
+    """metis-1526: проба с кодом 1 повторила известные 100 % — подтверждение, а не «без ответа»: тревоги нет."""
+    e = marked()
+    for k in range(1, 4):
+        t = T + N.PROBE_CALM * k  # после подтверждения следующая проба не раньше
+        e.snap(t - 30, 100.0, RESETS)
+        n = go(e, t, event(t, 100, RESETS), 1)
+        check(n == 1 and week() == 100 and mark()["max"] == 100 and shut(t), f"проход {k}: проб {n}, {mark()}")
+    check("контрольная проба" not in e.alerts(), f"лишняя тревога: {e.alerts()!r}")
+
+
+def test_mark_written_under_lock():
+    """metis-1526: пока общий замок отметки занят, ни одна из четырёх записей отметки не проходит; после — проходит и
+    читает то, что записано держателем."""
+    path = N.reset_mark_path
+    writers = {
+        "mark_max_save": lambda: N.mark_max_save((T, RESETS, 12.0), 30.0),
+        "mark_jump_save": lambda: N.mark_jump_save((T, RESETS), (80.0, T)),
+        "mark_confirm": lambda: N.mark_confirm(30.0, 1, [], T),
+        "mark_write": lambda: N.mark_write(T + 5, [(12.0, RESETS, T)], (12.0, RESETS, T)),
+    }
+    for name, write in writers.items():
+        marked()
+        th = threading.Thread(target=write, daemon=True)
+        with P.lock("limit-mark"):
+            th.start()
+            th.join(0.5)
+            held = th.is_alive()
+            P.write_json(path(), {**mark(), "holder": name})
+        th.join(10)
+        got = mark()
+        check(held and not th.is_alive(), f"{name}: запись не ждала замка")
+        # mark_write пишет отметку заново; остальные дочитывают записанное держателем и пишут своё поверх
+        if name == "mark_write":
+            check(got.get("at") == T + 5, f"{name}: {got}")
+        else:
+            key, want = ("jump", [80.0, T]) if name == "mark_jump_save" else ("max", 30.0)
+            check(got.get("holder") == name and got.get(key) == want, f"{name}: {got}")
 
 
 def test_green_growth_seen():
