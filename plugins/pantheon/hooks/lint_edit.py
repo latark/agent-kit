@@ -12,6 +12,10 @@ biome.json); есть оба — идут оба, срок TIMEOUT у них о�
 проект (кроме .env*, secrets/ и .git) и системные папки с рантаймами; окружение — без токенов. Нет sandbox-exec
 (Linux) — линтер не запускается. Единственная запись — кэш uv, и только для uvx: ruff код проекта не исполняет.
 
+Песочница сверяет настоящий путь: ссылка с любым именем на .env или secrets/ закрыта самим шаблоном. Обратный случай —
+.env или secrets сами ссылки на файл с обычным именем — закрывает closed_links: цель такой ссылки тоже в запрете. Не
+обошла проект за SCAN — линтер не запускается. Жёсткая ссылка на .env под другим именем не закрыта: у неё свой путь.
+
 Ссылки: запускается realpath линтера (resolve). Линтер из проекта обязан и после realpath лежать в проекте и чтения
 не расширяет; папку добавляет только найденный вне проекта (uvx, node) и никогда — HOME или выше.
 
@@ -39,6 +43,8 @@ ROLES = {"dev-haiku", "dev-sonnet", "dev-opus"}
 JS_EXT = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}
 BIOME_EXT = JS_EXT | {".mts", ".cts", ".json", ".jsonc", ".css"}
 TIMEOUT = 10  # на все линтеры файла вместе
+SCAN = 3
+SCAN_SKIP = {".git", "node_modules", ".venv"}  # чужие пакеты: своих .env там не держат, а файлов — десятки тысяч
 MARK_DAYS = 7
 MAX_LINES = 30
 MAX_CHARS = 3000
@@ -268,8 +274,29 @@ def slow_save(mark):
             os.unlink(e.path)
 
 
-def confine(cmd, root, extra, uvx):
-    """Команда в песочнице или None, если песочницы нет: без неё линтер не запускается."""
+def closed_links(root, end):
+    """Куда ведут ссылки .env* и secrets в проекте: их цель шаблон PROFILE по имени не узнаёт. Не успели к end —
+    TimeoutExpired: запускать линтер с неполным запретом нельзя."""
+    found = []
+    stack = [root]
+    while stack:
+        if time.monotonic() > end:
+            raise subprocess.TimeoutExpired("closed_links", SCAN)
+        try:
+            entries = list(os.scandir(stack.pop()))
+        except OSError:  # не читается нам — не прочтёт и линтер
+            continue
+        for e in entries:
+            if e.is_symlink():
+                if e.name == "secrets" or e.name.startswith(".env"):
+                    found.append(os.path.realpath(e.path))
+            elif e.name not in SCAN_SKIP and e.is_dir(follow_symlinks=False):
+                stack.append(e.path)
+    return found
+
+
+def confine(cmd, root, extra, uvx, links=()):
+    """Команда в песочнице или None, если песочницы нет: без неё линтер не запускается. links — closed_links."""
     if not os.access(SANDBOX, os.X_OK):
         return None
     home = os.path.expanduser("~")
@@ -291,6 +318,7 @@ def confine(cmd, root, extra, uvx):
 
     # и буквальный путь, и куда он ведёт: .git и secrets бывают ссылкой на соседнюю папку проекта
     closed = [p for n in ("secrets", ".git") for p in (os.path.join(root, n), os.path.realpath(os.path.join(root, n)))]
+    closed += links
     profile = PROFILE.format(dev=DEV_READ, read=subpaths(read, "R"), write=subpaths(write, "W"), deny=subpaths(closed, "D"))
     defines = [x for k, v in params.items() for x in ("-D", f"{k}={v}")]
     return [SANDBOX, *defines, "-p", profile, *cmd]
@@ -331,13 +359,15 @@ def run_plan(ev, root, plan, end):
     """Один линтер до срока end (time.monotonic) → его ошибки или None."""
     name, cmd, cwd, read, uvx = plan
     node = ("", []) if name == "ruff" else find_node(root)
-    boxed = confine(cmd, root, read + node[1], uvx) if node else None
     mark = slow_mark(ev, root, name)
-    left = end - time.monotonic()
-    if not boxed or left <= 0 or (mark and os.path.exists(mark)):
+    if not node or end <= time.monotonic() or (mark and os.path.exists(mark)):
         return None
     try:
-        code, out = run(boxed, cwd, child_env(node[0], root), left)
+        links = closed_links(root, min(end, time.monotonic() + SCAN))
+        boxed = confine(cmd, root, read + node[1], uvx, links)
+        if not boxed:
+            return None
+        code, out = run(boxed, cwd, child_env(node[0], root), max(0, end - time.monotonic()))
     except subprocess.TimeoutExpired:
         if mark:
             slow_save(mark)
