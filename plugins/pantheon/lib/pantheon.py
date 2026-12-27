@@ -105,10 +105,11 @@ hosts = "primary" идут только на главном Mac (primary_host).
                                         терминале владельца (lib/outside_secret.py, metis-1135); его получат
                                         outside serve и login вне окна роли, в выводе только имя; ask … --task ID —
                                         заявка из окна: владелец вводит ключ в окне Touch ID со скрытым полем
-  pantheon browser health|open|read|eval|allow|click|type|submit|delete|status|run   браузер владельца для роли
+  pantheon browser health|open|read|eval|download|allow|click|type|submit|delete|status|run   браузер владельца для роли
                                         charon без пароля и порта (lib/browser.py, metis-0760, 0765): заявка из окна →
                                         проход вне окна; чтение — сайты reads.toml; действия — по поручению (allow),
                                         отправка и удаление — Touch ID или «да» на каждую; оплата и важные формы — нет
+                                        download URL --task ID — файл в inbox направления задачи (докачка Range)
   pantheon handoff route|touch|status|cancel|run   отказ роли → кто умеет (lib/handoff.py, metis-0832, 0775): route —
                                         подсказка (Харон, Гестия, outside, read, «да» через Зевса); touch — действие из
                                         белого списка (worktree-remove, deploy, cdp-restart, service-restart) → окно
