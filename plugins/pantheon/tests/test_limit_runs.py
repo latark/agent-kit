@@ -220,8 +220,9 @@ def untargeted(name, text=None):
 
 def test_target_reaches_gate_1547():
     """metis-1547 п. 3: каждый путь запуска окна называет шлюзу имя — иначе разрешение с target его не открывает. Без
-    имени — только задачи тика (окна нет) и окно лида (потолок держит его без разрешений)."""
-    lone = {"pantheon.py:job_cap_hold", "sessions.py:wake_lead"}
+    имени — только задачи тика (окна нет) и общий `pantheon wake`: он не про одно окно и при потолке отказывает целиком
+    (metis-0444), поимённый wake имя передаёт."""
+    lone = {"pantheon.py:job_cap_hold", "sessions.py:_wake"}
     got = set()
     for name in ("awake.py", "watch.py", "sessions.py", "pantheon.py"):
         got |= untargeted(name)

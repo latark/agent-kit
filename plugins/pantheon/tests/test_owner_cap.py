@@ -428,9 +428,8 @@ def test_red_zone_names_broken_allow_1454():
 
 
 def _say(e, q, a):
-    os.makedirs(os.path.join(P.STATE, "owner-log"), exist_ok=True)
-    with open(os.path.join(P.STATE, "owner-log", "zeus.md"), "a", encoding="utf-8") as fh:
-        fh.write(f"\n## {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} · окно вопросов\nвопрос: {q}\nответ: {a}\n")
+    """Ответ «сейчас» — по P.now(), как created заявки: PANTHEON_NOW из Env.watch сдвигает оба (metis-1552)."""
+    _say_at(P.now(), q, a)
 
 
 def _request(*args, role="hq"):
