@@ -6,6 +6,7 @@
 import base64
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -335,6 +336,14 @@ check("тик зовёт outside-run-env", "outside-run-env" in open(P.path("dry
 O.main(["run", "--env-pass"])
 
 # --- 8, 9: настоящая песочница -------------------------------------------------------------------------------------
+# --- 14: миграция роли только с SELECT ---
+sql = [ln.split("--")[0].strip().lower() for ln in open(os.path.join(HERE, "..", "docs", "run-env-ro-role.sql"), encoding="utf-8")]
+grants = [ln for ln in sql if ln.startswith("grant")]
+check("14. миграция: роль из RO_USER без входа и пароля, права — только usage схемы и select",
+      any(ln.startswith(f"create role {R.RO_USER} nologin noinherit") for ln in sql) and "password" not in " ".join(sql)
+      and len(grants) == 2 and all(re.match(r"grant (usage on schema|select on) ", ln) for ln in grants)
+      and all(" for select to " in ln for ln in sql if ln.startswith("create policy")), sql)
+
 if MAC:
     O.SANDBOX_EXEC, R.PNPM = "/usr/bin/sandbox-exec", "/usr/bin/true"
     hits = len(FOREIGN_HITS)
