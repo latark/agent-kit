@@ -11,9 +11,11 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
+import types
 
 _ROOT = os.path.realpath(tempfile.mkdtemp(prefix="corewin-"))
 tempfile.tempdir = _ROOT
@@ -50,6 +52,90 @@ def put(p, text=""):
 def quiet(fn, *a):
     with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
         return fn(*a)
+
+
+def swap_cases():
+    """metis-0997: папку подменили ссылкой после ранних проверок — окно не запускается ни одним из путей."""
+    g = P.start.__globals__  # имена sessions.py
+    ran, stopped = [], []
+
+    def folder(name):
+        d = os.path.join(P.HOME, "projects", "swap-" + name)
+        os.makedirs(d)
+        return d
+
+    def swap(d):
+        os.rename(d, d + "-real")
+        os.symlink(d + "-real", d)
+
+    def run(argv, **kw):
+        ran.append(argv)
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    saved_p, saved_g, saved_run = dict(vars(P)), dict(g), subprocess.run
+    subprocess.run = run
+    sid = "abcdef01-1111"
+    try:
+        P.window_launch = lambda *a, **k: ["launch"]
+        P.claude_bin = lambda: "claude"
+        P.run_settings = lambda *a, **k: "run.json"
+        P.allow_gate = lambda *a: None
+        P.rm_previous = lambda *a, **k: None
+        P.stop_copies = lambda name, live, why="": stopped.append(why)
+        P.live_copies = lambda *a: []
+        P.alert_fold_clear = lambda *a: None
+        g["agents_snapshot"] = P.agents_snapshot = lambda *a: ([], "")
+        g["start_agents"] = lambda dry: ([], 0, "")
+        g["start_gate"] = lambda *a: (0, "")
+        g["wait_name_free"] = lambda *a: None
+
+        # --resume и respawn
+        for case, hit in (("до respawn", True), ("контроль", False)):
+            d = folder("resume-" + str(int(hit)))
+            P.start_target = lambda *a, d=d: ("dir-s", "domain-coordinator", d, "dir-s", "задача")
+            P.cwd_allow_problems = lambda *a, d=d, hit=hit: swap(d) if hit else 0
+            ran.clear()
+            alerts.clear()
+            code = quiet(P._resume_session, "dir-s", {"id": "abcdef01", "sessionId": sid, "cwd": d}, "метка-" + case, "t")[0]
+            q = os.path.join(P.path("push"), sid + ".txt")
+            queued = os.path.exists(q) and "метка-" + case in open(q, encoding="utf-8").read()
+            if hit:
+                check("resume: папка подменена после cwd_allow_problems — ни respawn, ни --resume, очередь снята, тревога",
+                      code == P.SKIPPED and not ran and not queued and "cwd-moved-dir-s" in alerts, (code, ran, queued, alerts))
+            else:
+                check("resume: папка на месте — respawn", code == 0 and ran == [["claude", "respawn", "abcdef01"]] and queued,
+                      (code, ran, queued))
+
+        # свежий старт: отказ до остановки копий и повторный перед запуском
+        live = [{"name": "dir-s", "id": "abcdef02", "state": "working"}]
+        P.live_copies = lambda *a: live
+        for case in ("до остановки", "после остановки"):
+            d = folder("fresh-" + str(len(case)))
+            g["fresh_target"] = lambda *a, d=d: ("domain-coordinator", d, "run.json", "dir-s")
+            if case == "до остановки":
+                swap(d)
+                P.stop_copies = lambda name, live, why="": stopped.append(why)
+            else:
+                P.stop_copies = lambda name, live, why="", d=d: (stopped.append(why), swap(d))
+            ran.clear()
+            stopped.clear()
+            code = quiet(g["_fresh_start"], "dir-s", {"id": "abcdef02"}, "t", "t")
+            check(f"свежий старт: папка подменена {case} — запуска нет" + (", копии не гасим" if not stopped else ""),
+                  code == P.SKIPPED and not ran and bool(stopped) == (case == "после остановки"), (code, ran, stopped))
+
+        # pantheon start
+        P.live_copies = lambda *a: []
+        d = folder("start")
+        g["launch_snapshot"] = lambda *a, d=d: (swap(d), ([], ""))[1]
+        ran.clear()
+        code = quiet(g["_start_session"], "dir-s", "domain-coordinator", d, "dir-s", "задача", [], "t", False, False,
+                     "run.json")
+        check("start: папка подменена перед запуском — код 1, запуска нет", code == 1 and not ran, (code, ran))
+    finally:
+        subprocess.run = saved_run
+        g.update(saved_g)
+        for k, v in saved_p.items():
+            setattr(P, k, v)
 
 
 try:
@@ -106,10 +192,7 @@ try:
     check("launch_swapped: настоящая папка — пусто, ссылка или нет папки — причина; мастерская не судится",
           P.launch_swapped("domain-coordinator", real) == "" and P.launch_swapped("domain-coordinator", moved)
           and P.launch_swapped("domain-coordinator", real + "-x") and P.launch_swapped("workshop", moved) == "")
-    for fn, n in (("sessions.py", 2), ("pantheon.py", 1)):
-        src = open(os.path.join(LIB, fn), encoding="utf-8").read()
-        got = src.count("moved = P.launch_swapped(") + src.count("moved = launch_swapped(")
-        check(f"{fn}: перепроверка папки перед subprocess.run запуска окна", got == n, got)
+    swap_cases()
 
     # пересборка окна мастерской при старте
     built = []
@@ -170,7 +253,8 @@ try:
     check("window_excluded: программа из ~/.local/bin — сама и с аргументами; без раздела — пусто",
           P.window_excluded("m", {"excluded": {"m": [ok]}}) == [exe, exe + " *"] and P.window_excluded("m", {}) == [])
     worse = ["*", "~/.local/bin/*", "~/.local/bin/mailkeeper *", "~/.local/bin/sub/x", "~/.local/bin/python3.14",
-             "~/.local/bin/claude", "~/.local/bin/uvx", "~/bin/x", "mailkeeper", "~/.local/bin/..", 7]
+             "~/.local/bin/claude", "~/.local/bin/uvx", "~/bin/x", "mailkeeper", "~/.local/bin/..", 7,
+             *("~/.local/bin/" + t for t in ("heavy", "fish", "ksh", "tcsh", "ssh", "make", "Python3.14", "SSH", "zsh"))]
     got = quiet(P.window_excluded, "m", {"excluded": {"m": worse}})
     check("window_excluded: шаблон, аргументы, интерпретатор, чужая папка — не берутся", got == [], got)
 

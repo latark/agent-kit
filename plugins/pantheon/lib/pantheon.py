@@ -5027,8 +5027,8 @@ PLUGIN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*")
 # владельца 13.11): `<направление> = ["~/.local/bin/<программа>"]`. Только программа прямо в ~/.local/bin (туда окна не
 # пишут): шаблонов и аргументов в записи нет, оболочки, интерпретаторы и общие инструменты не берутся
 EXCLUDED_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-EXCLUDED_NEVER = re.compile(r"(ba|z|da)?sh|env|sudo|xargs|git|gh|claude|codex|pantheon|uvx?|pipx?|npm|npx|pnpm|bun|deno|"
-                            r"node|ruby|perl|osascript|python[0-9.]*")
+EXCLUDED_NEVER = re.compile(r"(ba|z|da|k|tc)?sh|fish|ssh|env|sudo|xargs|make|heavy|git|gh|claude|codex|pantheon|uvx?|pipx?|"
+                            r"npm|npx|pnpm|bun|deno|node|ruby|perl|osascript|python[0-9.]*", re.I)  # ФС без регистра
 
 
 def window_excluded(name, policy):
@@ -6246,6 +6246,7 @@ def _resume_session(name, a, text, origin):
         r = subprocess.run([claude_bin(), "respawn", a["id"]], env=claude_env(), capture_output=True, text=True, timeout=180)
         start_log(f"respawn\t{name}\t{a['id']}\t{origin}\t{r.returncode}")
         if r.returncode == 0:
+            clear_once("cwd-moved-" + name)
             rm_previous(name, "respawn", keep={a["id"]}, wait=True)
             return 0, None
         push_drop(pushed, text)  # metis-1253: только своя передача, ждущие в очереди остаются
@@ -6261,7 +6262,10 @@ def _resume_session(name, a, text, origin):
     moved = launch_swapped(got[1], cwd)
     if moved:
         start_log(f"resume-skip\t{name}\t{a.get('id')}\t{origin}\t{moved}")
+        alert_once("cwd-moved-" + name, moved, f"{name}: не поднимаю ({origin}) — {moved}. Свежий старт (pantheon start "
+                   f"{name}) пойдёт из папки запуска", "pantheon")
         return skipped(moved), None
+    clear_once("cwd-moved-" + name)
     r = subprocess.run(argv, cwd=cwd, env=claude_env(), capture_output=True, text=True, timeout=180)
     m = COPY_NOTE.search((r.stdout or "") + (r.stderr or ""))
     start_log(f"resume\t{name}\t{a.get('id')}\t{origin}\t{r.returncode}" + (f"\tcopy {m.group(1)}" if m else ""))
@@ -9808,7 +9812,7 @@ def check_coordinators(quiet):
 
 def check_excluded():
     """metis-1084: mailkeeper окна metis-pantheon стоял в коде; выпуск без записи [excluded] запустил бы его в песочнице —
-    строка с командой вместо тихой поломки. Временное: убрать, когда запись есть у всех установок."""
+    строка с командой вместо тихой поломки."""
     name, prog = "metis-pantheon", "~/.local/bin/mailkeeper"
     if name not in (read_json(path("domains.json"), {}).get("domains") or {}) \
             or not os.path.exists(os.path.join(HOME, prog[2:])):

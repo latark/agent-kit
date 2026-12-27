@@ -117,7 +117,8 @@ PROTECTED_ROOT = (".github/workflows/", ".github/scripts/", "plugins/guard/", "p
 # защищены строки диффа с этими словами
 WINDOW_FILE = "plugins/pantheon/lib/pantheon.py"
 WINDOW_WORDS = re.compile(r"autoMode|permissions|allowWrite|denyWrite|denyRead|allowRead|defaultMode|"
-                          r"sandbox_build|window_launch|excludedCommands|[A-Z]+_EXCLUDED\b|additionalDirectories|disallowedTools|"
+                          r"sandbox_build|window_launch|excludedCommands|[A-Z]+_EXCLUDED\b|EXCLUDED_|window_excluded|"
+                          r"WINDOW_KEY_COPIES|nested_over|launch_swapped|additionalDirectories|disallowedTools|"
                           r"allowedTools")
 
 

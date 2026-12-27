@@ -267,6 +267,9 @@ def _fresh_start(name, a, text, origin, reason=None, goal=None, resume=None):
         return P.window_missing(name, origin, got, "fresh")
     P.clear_once("no-window-" + name)
     role, folder, win, window = got
+    moved = P.launch_swapped(role, folder)
+    if moved:  # до остановки копий: отказ не должен оставить окно погашенным
+        return fresh_skip(name, a, origin, moved)
     if not str(text).startswith(P.START_MARK):
         text = f"{P.START_MARK} поручение от {origin}] {text}"
     if role == "domain-coordinator":
