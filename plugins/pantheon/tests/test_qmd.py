@@ -287,7 +287,7 @@ def test_embed_cleanup_time():
             clock[0] += spent
             return 0
 
-        qmd.run = fake
+        qmd.run, qmd.rebuild_vectors = fake, lambda timeout: 0  # перекладка — test_qmd_rebuild.py
         spent = qmd.EMBED_LIMIT - qmd.CLEANUP_MIN + 1
         with contextlib.redirect_stdout(io.StringIO()) as out:
             code = qmd.embed()
