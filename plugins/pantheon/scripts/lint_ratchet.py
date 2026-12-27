@@ -9,7 +9,11 @@
                   guard, опустить базу после разбиения — обычный PR; рост базы видят дифф и argus)
   --ruff "КОМАНДА"  чем звать ruff (по умолчанию ruff на PATH той версии, что в .github/ruff-requirements.txt, иначе
                   `uvx ruff@<версия>`); без ключа — из LINT_RATCHET_RUFF, если задана (тесты run-tests.py)
-  --init          записать базу впервые; есть база — отказ (поднять базу — только ручной правкой файла, она видна в диффе)
+  --init          записать базу впервые; есть база — отказ (поднять — --rebase или ручная правка файла, рост виден в диффе)
+  --rebase        пересчитать базу по нынешнему дереву одной командой (metis-1576): опускает всё, что стало меньше, и
+                  поднимает всё, что выросло, — каждый подъём строкой «поднято: …», по файлам; причину каждого пиши в PR.
+                  База конфликтует с соседним PR — сначала `git checkout origin/main -- <файл базы>`, затем --rebase:
+                  список подъёмов — против main. Ошибка `ruff check .` — отказ, база не тронута
 
 Файлы — все *.py из `git ls-files` и новые вне .gitignore. Правила (пороги — константы ниже, не в базе):
   0. Сначала обычный `ruff check .` по ruff.toml репозитория (кроме --init): ошибка — отказ. Так ruff идёт и в
@@ -582,8 +586,8 @@ def load(path):
 
 
 def save(path, data):
-    out = {"about": "База храповика (metis-0854): только опускается через --update; поднять — ручной правкой с причиной "
-                    "в PR. Пороги и правила — в plugins/pantheon/scripts/lint_ratchet.py.",
+    out = {"about": "База храповика (metis-0854): опускается через --update; пересчитать — --rebase (или ручная правка), "
+                    "причину каждого подъёма — в PR. Пороги и правила — в plugins/pantheon/scripts/lint_ratchet.py.",
            "version": 1, **data}
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
@@ -602,7 +606,7 @@ def parse_args(argv):
             if val is None:
                 raise Fatal(f"{a}: нужно значение")
             opts[a[2:]] = val
-        elif a in ("--update", "--init"):
+        elif a in ("--update", "--init", "--rebase"):
             opts["mode"] = a[2:]
         elif a in ("-h", "--help"):
             opts["mode"] = "help"
@@ -625,19 +629,42 @@ def ratchet_mode(root):
     return "fail" if word.lower() == "fail" else "warn"
 
 
+def ruff_fails(ruff, root):
+    return [f"ruff: {x}. Что делать: поправь (подробно — ruff check . версии из {RUFF_REQ}); намеренный приём — "
+            "`# noqa: КОД` с причиной" for x in run_lint(ruff, root)]
+
+
+def rebase(path, root, ruff, cur):
+    """Записать базу заново и назвать всё, что она подняла против прежней (сортировка строк — по файлам)."""
+    base = load(path)
+    lint = ruff_fails(ruff, root)
+    if lint:
+        print("\n".join(lint))
+        print(f"храповик: отказ, база не тронута — {lint[0]}")
+        return 1
+    raised = sorted(f.split(". Что делать")[0] for f in check(base, cur))
+    save(path, cur)
+    for f in raised:
+        print(f"поднято: {f}")
+    print(f"храповик: база пересчитана, поднято порогов: {len(raised)}"
+          f"{' (причину каждого — в PR)' if raised else ''} — {path}")
+    return 0
+
+
 def run(opts):
     path = opts["baseline"]
     if opts["mode"] == "init" and os.path.exists(path):
-        raise Fatal(f"база {path} уже есть: опустить — --update, поднять — только ручной правкой файла")
+        raise Fatal(f"база {path} уже есть: опустить — --update, пересчитать — --rebase")
     ruff = ruff_command(opts["root"], opts["ruff"])
     cur = scan(opts["root"], ruff)
     if opts["mode"] == "init":
         save(path, cur)
         print(f"храповик: база записана — {path}")
         return 0
+    if opts["mode"] == "rebase":
+        return rebase(path, opts["root"], ruff, cur)
     base = load(path)
-    fails = [f"ruff: {x}. Что делать: поправь (подробно — ruff check . версии из {RUFF_REQ}); намеренный приём — "
-             "`# noqa: КОД` с причиной" for x in run_lint(ruff, opts["root"])] + check(base, cur)
+    fails = ruff_fails(ruff, opts["root"]) + check(base, cur)
     for f in fails:
         print(f)
     if fails:
@@ -645,7 +672,7 @@ def run(opts):
         if opts["mode"] == "check" and ratchet_mode(opts["root"]) == "warn":
             print(f"храповик: предупреждение{more}, код 0 — режим warn ({MODE_FILE}; отказ — fail там) — {fails[0]}")
             return 0
-        print(f"храповик: отказ{more} — {fails[0]}. Поднять базу можно только ручной правкой {BASELINE} с причиной в PR")
+        print(f"храповик: отказ{more} — {fails[0]}. Поднять базу — --rebase или ручная правка {BASELINE}, с причиной в PR")
         return 1
     new = lowered(base, cur)
     diff = stale(base, new)

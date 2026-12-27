@@ -272,7 +272,7 @@ hosts = "primary" идут только на главном Mac (primary_host).
                                         (metis-0835): без вопроса и сырого git, только без живой сессии, процесса,
                                         субагента и правок моложе 10 мин в ней; ветка остаётся (detached — ветка
                                         archive/wt-<имя>), грязная — сначала патч, неотслеживаемое и игнорируемое
-                                        (.env.local) — в архив в STATE/wt-archive. В окне роли — заявка в
+                                        (.env.local) — в архив wt-archive (90 дн., 10 ГБ). Из окна роли — заявка в
                                         кэш окна, её исполняет плановый проход (раз в 5 мин); занятая копия ждёт в
                                         заявке. Код: 0 — убрана или заявка принята, 1 — нельзя (причина), 2 — не та папка
   pantheon wt plan [<папка> …]          сухой прогон уборки копий: что дежурный сделал бы с каждой копией; ничего не меняет
@@ -1775,6 +1775,8 @@ HOOKD_SVC = "hookd"
 HOOKD_INSTALL_TIMEOUT = 180  # сборка клиента cc и plutil — секунды; запас на холодный кэш компилятора
 HOOKD_RETRY = 3600           # не поставилась из того же дерева guard — повтор через час, а не на каждом проходе
 HOOKD_STATS_EVERY = 86400    # hookd-stats (F9) — раз в сутки
+HOOKD_SHARE_MAX = 0.05       # доля откатов демона хуков за сутки, выше которой — тревога (metis-0977)
+HOOKD_SHARE_CALLS = 100      # меньше вызовов за сутки — доля ничего не говорит
 
 
 def svc_socket(svc):
@@ -2040,8 +2042,9 @@ def _hookd_sync():
 def hookd_stats_tick(t):
     """Сводка демона хуков (F9) раз в сутки, пока служба стоит (есть её plist): `hookd-stats.py --json` из проверенного
     дерева guard. Код 3 — за сутки есть canary-diff (демон решил не так, как медленный путь): тревога раз в день с
-    уведомлением — в тихие часы оно ждёт утреннего итога. Другой код, таймаут, нет файла, не JSON — тревога «сводка не
-    прошла», тик не падает. Время запуска пишется до вызова: сбой не повторяется на каждом проходе."""
+    уведомлением — в тихие часы оно ждёт утреннего итога. Доля откатов выше HOOKD_SHARE_MAX — тревога раз в день
+    (metis-0977), если вызовов не меньше HOOKD_SHARE_CALLS. Другой код, таймаут, нет файла, не JSON — тревога «сводка не прошла», тик не падает. Время запуска
+    пишется до вызова: сбой не повторяется на каждом проходе."""
     if not os.path.exists(_svc_plist(HOOKD_SVC)):
         return
     st = read_json(path("hookd-stats.json"))
@@ -2071,6 +2074,14 @@ def hookd_stats_tick(t):
         if not isinstance(data, dict):
             code, data = f"{code}, вывод не JSON", None
     write_json(path("hookd-stats.json"), {"at": t, "code": code, "stats": data})
+    share = data.get("share") if data else None
+    enough = data and isinstance(data.get("calls"), int) and data["calls"] >= HOOKD_SHARE_CALLS
+    if isinstance(share, (int, float)) and share > HOOKD_SHARE_MAX and enough:
+        alert_once("hookd-share", stamp(t)[:10], f"демон хуков: откатов на медленный путь {data.get('fallbacks')} из "
+                   f"{data.get('calls')} за сутки ({share:.1%}, предел {HOOKD_SHARE_MAX:.0%}) — хуки идут медленно; "
+                   "причины: ~/.local/state/pantheon/logs/hookd-fallback.log", "pantheon-tick")
+    elif data:
+        clear_once("hookd-share")
     if code == 3:
         clear_once("hookd-stats-fail")
         alert_once("hookd-canary", stamp(t)[:10], f"демон хуков: canary-diff {data.get('canary_diff')} за сутки — "
@@ -2828,9 +2839,9 @@ def plugin_map_load(alert=True, kind="window", src=None):
         pmap = PLUGIN_MAP.load(PLUGIN_MAP_FILE, *names)
     except ValueError as e:
         print(f"plugins-by-role: {e} — карта не применена, у окон и ролей всё включено", file=sys.stderr)
-        if alert:
-            alert_once("plugin-map-bad", str(e), f"{e} — карта не применена, у окон и ролей всё включено (Метида)",
-                       "pantheon")
+        if alert:  # битая запись роли — под своим ключом: сборка окон её не отвергает и сняла бы общую метку
+            key = "plugin-map-roles-bad" if "[role." in str(e) else "plugin-map-bad"
+            alert_once(key, str(e), f"{e} — карта не применена, у окон и ролей всё включено (Метида)", "pantheon")
         return None
     try:  # личная часть: окна своих направлений (решение владельца 12.11); битая — карта плагина без неё
         if kind == "window":
@@ -2848,9 +2859,10 @@ def plugin_map_load(alert=True, kind="window", src=None):
     for err in pmap["skipped_bad"]:  # ошибка внутри пропущенной записи (metis-0611)
         print(f"plugins-by-role: пропущенная запись с ошибкой — {err}", file=sys.stderr)
     if alert:
-        clear_once("plugin-map-bad")
-        if pmap["skipped_bad"]:  # свой ключ у окон и ролей: каждая сборка разбирает свой род записей
-            bad = "; ".join(pmap["skipped_bad"])
+        clear_once("plugin-map-bad" if kind == "window" else "plugin-map-roles-bad")
+        # тревога — только о записях своего рода (о чужих её даёт их сборка), и ключ у окон и ролей свой
+        bad = "; ".join(x for x in pmap["skipped_bad"] if ("[window." if kind == "window" else "[role.") in x)
+        if bad:
             alert_once("plugin-map-entry-bad-" + kind, bad, f"plugins-by-role: пропущенная запись с ошибкой — {bad} "
                        "(Метида)", "pantheon")
         else:
@@ -3161,9 +3173,9 @@ def grant_over_own(name, g, folders):
     закрыли бы и её — .claude/agents окна направления (own_agents, metis-0841) и настройки копий .claude/worktrees/*,
     где идёт project-tools apply. Исключить поддерево из шаблона песочница не умеет, поэтому такая запись не даётся:
     своя папка и так открыта, папку рядом дают отдельной строкой write."""
-    own = [os.path.realpath(f) for f in folders]
-    bad = [x for x in g.get("write", []) if any(
-        f == r or f.startswith(r.rstrip("/") + "/") for r in [os.path.realpath(os.path.expanduser(x))] for f in own)]
+    own = [os.path.realpath(f).casefold() for f in folders]  # диск Mac регистр не различает: ~/PROJECTS — та же папка
+    bad = [x for x in g.get("write", []) if any(f == r or f.startswith(r.rstrip("/") + "/")
+                                                for r in [os.path.realpath(os.path.expanduser(x)).casefold()] for f in own)]
     if not bad:
         return g
     print(f"песочница {name}: grants.toml write на свою папку окна или выше не даётся — закрыл бы её .claude/agents и "
