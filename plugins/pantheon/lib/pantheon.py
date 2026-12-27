@@ -237,7 +237,8 @@ hosts = "primary" идут только на главном Mac (primary_host).
                                         --at-list — записи, --at-cancel <id> — отменить (lib/night.py)
   pantheon wake [--dry-run]             поднять прерванные сессии Пантеона с открытой задачей и сказать «продолжай»
   --over-cap (start, wake)              недельный потолок владельца достигнут — start и wake отказаны (код 2), кроме
-                                        start zeus и wake hestia; флаг запускает сверх потолка только из вашего терминала (metis-0444)
+                                        start zeus и wake hestia; флаг запускает сверх потолка только из вашего терминала (metis-0444);
+                                        окна из вашего разрешения (limit request --target) поднимает и общий wake (metis-1571)
   pantheon watch [--dry-run]            дежурный (плановый проход раз в 5 мин): сессии, STATUS.md, swap, worktree, версия Claude Code,
                                         паузы, самозапуск по вашим решениям; --dry-run — кого поднял бы и почему нет
   pantheon reboot-reminder [--now]      пятница после 09:30: Mac не перезагружался с прошлой пятницы — карточка и уведомление
