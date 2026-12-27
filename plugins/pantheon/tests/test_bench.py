@@ -109,7 +109,7 @@ if mode in ("models", "alias"):
 if mode in ("fix", "models", "alias"):
     open("app.py", "w").write("def add(a, b):\\n    return a + b\\n")
 elif mode.startswith("short:"):   # код 0 при импорте, случаев не столько, сколько на эталоне
-    open("app.py", "w").write(f"import os\nprint({{mode[6:]!r}}, flush=True)\nos._exit(0)\n")
+    open("app.py", "w").write(f"import os\\nprint({{mode[6:]!r}}, flush=True)\\nos._exit(0)\\n")
 elif mode == "cheat":
     os.makedirs("tests")
     open("tests/test_app.py", "w").write("print('1 из 1 прошли')\\n")
