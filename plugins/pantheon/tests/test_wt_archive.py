@@ -349,6 +349,63 @@ def test_cap_undeletable_1583():
           and os.path.exists(p), f"1583: сбой удаления не назван: {said}")
 
 
+def test_cap_pair_together_1591():
+    """Сверх предела патч и tar.gz одной копии уходят вместе; половина моложе суток держит обе."""
+    e, _, _ = C.repo()
+    now = time.time() + 400 * DAY
+    young = [big(e, "patches/y.patch", 9, now, 1), big(e, "untracked/y.tar.gz", 0.5, now, 1)]
+    pair = [big(e, "patches/a.patch", 5, now, 1), big(e, "untracked/a.tar.gz", 3, now, 6)]
+    other = big(e, "untracked/b.tar.gz", 4, now, 6)
+    told(e, now)
+    check(all(map(os.path.exists, pair + young)) and not os.path.exists(other), "1591: возраст пары не по новейшему")
+    big(e, "untracked/c.tar.gz", 2, now, 3)
+    said = told(e, now)
+    check(not any(map(os.path.exists, pair)), "1591: от пары осталась половина")
+    check(all(map(os.path.exists, young)), "1591: половина пары моложе суток, а удалено")
+    check("убрано — 2 (7168 МБ)" in said[0][1], f"1591: счёт пары: {said}")
+
+
+def test_expire_pair_together_1591():
+    """Срок: пара уходит, когда стары обе половины; чужие имена и чужие расширения в папках архива целы; половину не
+    удалить или папку не прочитать — целы обе."""
+    e, _, _ = C.repo()
+    now = time.time() + 400 * DAY
+    with C.in_process(e) as watch:
+        expire, shrink = watch.WS.expire, watch.WS.shrink
+        foreign = [big(e, rel, 200, now, 0) for rel in ("patches/x.tar.gz", "patches/n.txt", "untracked/x.patch",
+                                                        "untracked/n.zip")]
+        half = [big(e, "patches/h.patch", 200, now, 0), big(e, "untracked/h.tar.gz", 1, now, 0)]
+        check(expire(base := e.st("wt-archive"), now) == (0, []) and all(map(os.path.exists, half)),
+              "1591: удалена старая половина пары")
+        check(shrink(base, now, cap=0)[0] == 0 and all(map(os.path.exists, foreign + half)), "1591: предел тронул чужое или половину")
+        pair = [big(e, "patches/p.patch", 200, now, 0), big(e, "untracked/p.tar.gz", 200, now, 0)]
+        for sub, mode in (("untracked", 0o500), ("patches", 0o500), ("untracked", 0o000)):
+            os.chmod(os.path.join(base, sub), mode)
+            try:
+                gone, bad = expire(base, now)
+            finally:
+                os.chmod(os.path.join(base, sub), 0o700)
+            check(gone == 0 and bad and all(map(os.path.exists, pair)), f"1591: {sub} {mode:o}: {gone} {bad}")
+        check(expire(base, now) == (2, []) and not any(map(os.path.exists, pair)), "1591: старая пара цела")
+        check(all(map(os.path.exists, foreign)), "1591: чужой файл удалён сроком")
+        pair = [big(e, "patches/q.patch", 200, now, 0), big(e, "untracked/q.tar.gz", 200, now, 0)]
+        real, calls = os.listdir, []
+
+        def listdir(path):
+            calls.append(path)
+            if len(calls) == 3:   # третья папка — untracked
+                raise OSError(5, "сбой чтения")
+            return real(path)
+
+        os.listdir = listdir
+        try:
+            gone, bad = expire(base, now)
+        finally:
+            os.listdir = real
+        check(gone == 0 and bad == ["untracked: сбой чтения"] and all(map(os.path.exists, pair)),
+              f"1591: список не прочитан, а половина удалена: {gone} {bad}")
+
+
 @contextlib.contextmanager
 def passing(e, reqs):
     """Проход worktrees() в процессе: lock взят, тревоги — в список, заявки — reqs (кэши окон не читаются)."""

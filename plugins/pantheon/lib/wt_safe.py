@@ -3,6 +3,7 @@
 же тексты уборки: где в копии слишком много записей и чья заявка снята неисполненной (metis-0912); состав архива копии
 (metis-1654), срок его хранения (metis-1649) и предел места (metis-1583)."""
 import contextlib
+import errno
 import functools
 import os
 import re
@@ -143,35 +144,27 @@ ARCHIVE_FILES = (("", re.compile(r"removed-\d{4}-\d\d-\d\d\.txt")), ("patches", 
                  ("untracked", re.compile(r".+\.tar\.gz", re.S)))
 
 
-def _each_dir(base, act):
-    """act(fd, sub, names) → (итог, [что не вышло]) для base, patches и untracked, через fd папки без перехода по ссылке.
-    → ([итоги], [что не вышло]); папки нет — не сбой."""
-    out, bad = [], []
+@contextlib.contextmanager
+def _dirs(base):
+    """({sub: fd}, [что не вышло], прочитаны ли все) для base, patches и untracked: fd папки без перехода по ссылке.
+    Папки нет — не сбой; ссылка вместо папки — не наша; не открылась по правам — «не все»."""
+    fds, bad, whole = {}, [], True
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
-        top = os.open(base, flags)
-    except FileNotFoundError:
-        return [], []
-    except OSError as e:
-        return [], [f"папка архива: {e.strerror}"]
-    try:
-        for sub, names in ARCHIVE_FILES:
+        for sub, _names in ARCHIVE_FILES:
             try:
-                fd = os.open(sub or ".", flags, dir_fd=top)
+                fds[sub] = os.open(sub or ".", flags, dir_fd=fds[""]) if sub else os.open(base, flags)
             except FileNotFoundError:
-                continue
+                pass
             except OSError as e:
-                bad.append(f"{sub}: {e.strerror}")
-                continue
-            try:
-                got, more = act(fd, sub, names)
-            finally:
-                os.close(fd)
-            out.append(got)
-            bad += more
+                bad.append(f"{sub or 'папка архива'}: {e.strerror}")
+                whole = whole and e.errno not in (errno.EACCES, errno.EPERM)
+            if "" not in fds:
+                break
+        yield fds, bad, whole
     finally:
-        os.close(top)
-    return out, bad
+        for fd in fds.values():
+            os.close(fd)
 
 
 def _old(st, limit):
@@ -180,83 +173,81 @@ def _old(st, limit):
     return stat.S_ISREG(st.st_mode) and min(st.st_mtime, st.st_ctime) > 0 and max(st.st_mtime, st.st_ctime) < limit
 
 
+def _copies(fds, bad, whole):
+    """Свои обычные файлы архива группами: патч и tar.gz одной копии — одна группа, они уходят только вместе (metis-1591);
+    журнал дня — сам по себе. patches или untracked прочитаны не все — пару не собрать, их файлы не отдаются."""
+    groups = {}
+    for sub, names in ARCHIVE_FILES:
+        if sub not in fds:
+            continue
+        try:
+            for name in filter(names.fullmatch, sorted(os.listdir(fds[sub]))):
+                try:
+                    st = os.stat(name, dir_fd=fds[sub], follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISREG(st.st_mode):
+                    stem = name.removesuffix(".patch" if sub == "patches" else ".tar.gz") if sub else name
+                    groups.setdefault((not sub, stem), []).append((sub, name, st))
+        except OSError as e:
+            bad.append(f"{sub or 'wt-archive'}: {e.strerror}")
+            whole = False
+    return [rows for (journal, _), rows in groups.items() if whole or journal]
+
+
+def _remove(fds, rows):
+    """Удалить файлы одной группы → ([удалённые байты по файлу], [что не вышло]). Файл подменён после осмотра или папка
+    не даёт удалять — целы все; не удалился первый — второй не трогаем."""
+    gone = []
+    try:
+        for sub, name, st in rows:
+            now = os.stat(name, dir_fd=fds[sub], follow_symlinks=False)
+            if (now.st_ino, now.st_ctime_ns, now.st_size) != (st.st_ino, st.st_ctime_ns, st.st_size):
+                return gone, []
+            if not os.access(".", os.W_OK, dir_fd=fds[sub]):
+                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+        for sub, name, st in rows:
+            os.unlink(name, dir_fd=fds[sub])
+            gone.append(st.st_size)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        return gone, [f"{clean(os.path.join(sub, name))}: {e.strerror}"]
+    return gone, []
+
+
 def expire(base, t, days=ARCHIVE_DAYS):
     """Удалить из архива копий base файлы старше days (metis-1649) → (сколько удалено, [что не вышло]). Удаление
     необратимо, поэтому сомнение — оставить: только обычные файлы со своими именами в самом base, patches и untracked
-    (_each_dir), возраст ясен (_old)."""
-    gone, bad = _each_dir(base, lambda fd, sub, names: _expire_dir(fd, sub, names, t - days * 86400))
-    return sum(gone), bad
-
-
-def _sizes(fd, sub, names):
-    """Одна папка архива: ([(папка, имя, stat)] своих обычных файлов, [что не вышло]); журналы дней в предел не входят."""
-    rows, bad = [], []
-    try:
-        for name in filter(names.fullmatch, sorted(os.listdir(fd)) if sub else ()):
-            try:
-                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-            except FileNotFoundError:
-                continue
-            if stat.S_ISREG(st.st_mode):
-                rows.append((sub, name, st))
-    except OSError as e:
-        bad.append(f"{sub}: {e.strerror}")
-    return rows, bad
+    (_dirs, _copies), возраст ясен (_old) у всех файлов копии."""
+    gone, limit = 0, t - days * 86400
+    with _dirs(base) as (fds, bad, whole):
+        for rows in _copies(fds, bad, whole):
+            if all(_old(st, limit) for _, _, st in rows):
+                cut, more = _remove(fds, rows)
+                gone += len(cut)
+                bad += more
+    return gone, bad
 
 
 def shrink(base, t, remove=True, cap=ARCHIVE_MAX_MB * 1024 * 1024):
-    """Архив копий больше cap байт — удалить самые старые, пока не войдёт (metis-1583); моложе ARCHIVE_MIN_AGE и с неясным
-    возрастом (_old) остаются. remove=False — только посчитать. → (сколько удалено, байт удалено, байт осталось,
-    [что не вышло])."""
-    parts, bad = _each_dir(base, _sizes)
-    rows = sorted((r for part in parts for r in part), key=lambda r: max(r[2].st_mtime, r[2].st_ctime))
-    total = left = sum(st.st_size for _, _, st in rows)
-    pick = {}
-    for sub, name, st in rows if remove else ():
-        if left <= cap:
-            break
-        if _old(st, t - ARCHIVE_MIN_AGE):
-            pick[sub, name] = st
-            left -= st.st_size
-    if not pick:
-        return 0, 0, total, bad
-
-    def cut(fd, sub, _names):
-        gone, more = [], []
-        for name, st in ((n, st) for (s, n), st in pick.items() if s == sub):
-            try:
-                now = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                if (now.st_ino, now.st_ctime_ns, now.st_size) == (st.st_ino, st.st_ctime_ns, st.st_size):
-                    os.unlink(name, dir_fd=fd)
-                    gone.append(st.st_size)
-            except FileNotFoundError:
-                continue
-            except OSError as e:
-                more.append(f"{clean(os.path.join(sub, name))}: {e.strerror}")
-        return gone, more
-    parts, more = _each_dir(base, cut)
-    sizes = [n for part in parts for n in part]
-    return len(sizes), sum(sizes), total - sum(sizes), list(dict.fromkeys(bad + more))
-
-
-def _expire_dir(fd, sub, names, limit):
-    """Одна папка архива (fd): снять свои обычные файлы не новее limit → (сколько, [что не вышло])."""
-    gone, bad = 0, []
-    try:
-        found = sorted(os.listdir(fd))
-    except OSError as e:
-        return 0, [f"{sub or 'wt-archive'}: {e.strerror}"]
-    for name in filter(names.fullmatch, found):
-        try:
-            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-            if _old(st, limit):
-                os.unlink(name, dir_fd=fd)
-                gone += 1
-        except FileNotFoundError:
-            continue
-        except OSError as e:
-            bad.append(f"{clean(os.path.join(sub, name))}: {e.strerror}")
-    return gone, bad
+    """Архив копий больше cap байт — удалить самые старые копии, пока не войдёт (metis-1583): патч и tar.gz вместе,
+    журналы дней в предел не входят; моложе ARCHIVE_MIN_AGE и с неясным возрастом (_old) остаются. remove=False — только
+    посчитать. → (сколько удалено, байт удалено, байт осталось, [что не вышло])."""
+    sizes = []
+    with _dirs(base) as (fds, bad, whole):
+        copies = [rows for rows in _copies(fds, bad, whole) if rows[0][0]]
+        copies.sort(key=lambda rows: max(max(st.st_mtime, st.st_ctime) for _, _, st in rows))
+        total = left = sum(st.st_size for rows in copies for _, _, st in rows)
+        for rows in copies if remove else ():
+            if left <= cap:
+                break
+            if all(_old(st, t - ARCHIVE_MIN_AGE) for _, _, st in rows):
+                left -= sum(st.st_size for _, _, st in rows)
+                cut, more = _remove(fds, rows)
+                sizes += cut
+                bad += more
+    return len(sizes), sum(sizes), total - sum(sizes), bad
 
 
 def clock_steady(t, core):
