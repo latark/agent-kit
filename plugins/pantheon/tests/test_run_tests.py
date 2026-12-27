@@ -66,8 +66,12 @@ def alive(pid):
         return False
     except PermissionError:
         return True
-    # зомби — не живой: ps видит его со state Z
-    st = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], stdout=subprocess.PIPE, text=True).stdout.strip()
+    # зомби — не живой: ps видит его со state Z. Песочница окна не даёт запустить ps (metis-0555) — kill 0 прошёл,
+    # считаем живым: ложно-красное, а не ложно-зелёное
+    try:
+        st = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], stdout=subprocess.PIPE, text=True).stdout.strip()
+    except PermissionError:
+        return True
     return bool(st) and not st.startswith("Z")
 
 
@@ -90,6 +94,24 @@ def load_runner():
 
 R = load_runner()
 OK2 = "print('ok   один')\nprint('ok   два')\nprint('2 из 2 прошли')\n"
+
+
+def alive_without_ps():
+    """alive() своего pid, когда ps запустить нельзя (metis-0555) → ответ или текст исключения."""
+    def deny(*a, **kw):
+        raise PermissionError(1, "Operation not permitted: 'ps'")
+
+    saved, subprocess.run = subprocess.run, deny
+    try:
+        return alive(os.getpid())
+    except PermissionError as e:
+        return repr(e)
+    finally:
+        subprocess.run = saved
+
+
+check("alive: ps запрещён песочницей — живой pid живой, без PermissionError", alive_without_ps() is True,
+      alive_without_ps())
 
 # --- зелёный прогон: два плагина, сумма проверок из итогов ---
 a = mkplugin({"test_a.py": OK2, "test_b.py": "print('тестов: 5, все прошли')\n"}, "alpha")
