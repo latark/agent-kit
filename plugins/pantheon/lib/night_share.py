@@ -29,7 +29,7 @@ SIDES = {"pantheon": "Пантеон", "projects": "проекты"}
 # сам Пантеон: направление, Пританей (его задачи — без направления, inbox) и служебные окна
 PANTHEON_SIDE = ("metis-pantheon", "inbox", "zeus", "hestia")
 
-__all__ = ["week_shares", "share_caps", "share_hold", "share_lines"]
+__all__ = ["week_shares", "share_caps", "share_hold", "share_notes", "share_lines"]
 
 
 def set_core(mod):
@@ -85,7 +85,7 @@ def share_caps():
     except FileNotFoundError:
         return {}, ""
     except OSError as e:
-        return {}, f"policy.toml не читается ({type(e).__name__})"
+        return {}, f"policy.toml не читается ({type(e).__name__}) — потолок, если он там задан, не действует"
     try:
         sec = tomllib.loads(raw.decode("utf-8")).get(SECTION)
     except ValueError:  # не TOML или не UTF-8
@@ -131,6 +131,12 @@ def share_hold(t, m, target):
     return not why, why + (" — новых ночных заходов этой доли нет" if why else "")
 
 
+def share_notes():
+    """Непорядок с потолком по доле в policy.toml — строка для status и ежедневной сводки; порядок — пусто."""
+    note = share_caps()[1]
+    return [f"Потолок по доле: {note}"] if note else []
+
+
 def share_lines(t, m):
     """Строки `pantheon night status`: доли недели и, если потолок по доле задан, он сам."""
     s = week_shares(t, m)
@@ -144,10 +150,8 @@ def share_lines(t, m):
         out = [f"Доли недели (оценка по закрытым задачам): {word('pantheon')} · {word('projects')}"
                + (f" ({names})" if names else "")
                + (f" · без записи расхода задач: {s['blind']}" if s["blind"] else "")]
-    caps, note = share_caps()
-    if note:
-        out.append(f"Потолок по доле: {note}")
-    for side, cap in caps.items():
+    out += share_notes()
+    for side, cap in share_caps()[0].items():
         why = _side_why(side, cap, m, s)
         out.append(f"Потолок по доле: {why} — новых ночных заходов этой доли нет" if why else
                    f"Потолок по доле: {SIDES[side]} — {num(cap)} % недели, не достигнут")

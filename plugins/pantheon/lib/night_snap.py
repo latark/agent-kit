@@ -9,8 +9,8 @@ P = None  # модуль pantheon (lib/pantheon.py) — ставит night.set_c
 _finite = None  # night_caps._finite — ставит night
 
 __all__ = ["_text", "_nums", "statusline_dir", "week_lines", "reset_mark_path", "_num_or_none", "reset_mark",
-    "stale_after_mark", "NEAR_REPEAT_SEC", "near_repeated", "mark_lock", "mark_max_save", "mark_write", "MARK_JUMP_PP",
-    "REFUTED_SEC", "mark_auto", "_pair", "mark_split", "mark_jump_save", "week_rows", "snapshot"]
+    "stale_after_mark", "NEAR_REPEAT_SEC", "NEAR_RISE_PP", "near_repeated", "mark_lock", "mark_max_save", "mark_write",
+    "MARK_JUMP_PP", "REFUTED_SEC", "mark_auto", "_pair", "mark_split", "mark_jump_save", "week_rows", "snapshot"]
 
 
 def set_core(mod):
@@ -85,20 +85,24 @@ def stale_after_mark(pct, pre):
 
 
 NEAR_REPEAT_SEC = 1800  # замер около pre держится столько — настоящий рост, а не строка статуса простаивавшего окна
+NEAR_RISE_PP = 5.0  # и только если неделя после отметки уже подошла к pre на столько п. п.
 
 
 def near_repeated(mark, got):
     """Настоящий рост недели до значения около pre после ручной отметки (metis-1079). got — [(pct, now)] замеры после
     отметки; → pct замеров около pre (stale_after_mark), которым можно верить, или [].
-    Верим, если всё сразу: 1) неделя после отметки уже известна (max) — рост идёт через меньшие значения, и замер около
-    pre первым после сброса — старый; 2) есть замер с временем не меньше чем на NEAR_REPEAT_SEC позже первого такого
+    Верим, если всё сразу: 1) неделя после отметки (max) уже не дальше NEAR_RISE_PP от pre — рост идёт через меньшие
+    значения; при далёком max или без него это простаивающее окно: оно пишет старый pct со свежим now часами; 2) есть замер с временем не меньше чем на NEAR_REPEAT_SEC позже первого такого
     (один и тот же снимок, прочитанный много раз, — один замер); 3) между ними не было замера ниже полосы pre ± 0,5:
     работающее окно, которое видит меньше, значит, что около pre — старое, и счёт идёт заново.
     seven-day хранит один замер, поэтому время первого — в отметке (поле near); новая отметка начинает счёт заново,
     кривое поле — как нет. STATE не пишется (окно роли) — счёт ведёт плановый проход, здесь замеру не верим.
-    Цена ошибки: рост учтён на полчаса позже; окно, которое полчаса одно пишет старое число, от роста не отличить."""
+    Цена ошибки: рост учтён на полчаса позже; рост мимо последних NEAR_RISE_PP виден, только когда замер выше полосы;
+    старое окно, которое у самого pre полчаса пишет одно, завысит неделю не больше чем на NEAR_RISE_PP + 0,5."""
     top, pre = mark[2], mark[3]
     if pre is None or top is None or top >= pre - 0.5:  # max уже в полосе: ждать нечего
+        return []
+    if pre - top > NEAR_RISE_PP:  # далеко: старый pct простаивающего окна, сколько бы он ни держался (metis-1075)
         return []
     old = _num_or_none(P.read_json(reset_mark_path(), {}), "near")
     low = max((at for pct, at in got if pct < pre - 0.5), default=mark[0])
