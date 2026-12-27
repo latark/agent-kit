@@ -2312,10 +2312,10 @@ def status():
     section("Плановый проход", lines)
 
     # сессии
-    data = agents_all()
+    data, why = _plugin_map_mod("status_words").sessions(agents_all)
     lines = []
     if data is None:
-        lines.append("claude agents не ответил")
+        lines.append(why)
         warn.append("claude agents")
     else:
         by = {}
