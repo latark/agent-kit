@@ -54,6 +54,7 @@ SHOT_TRIES = 2
 SHOT_ANSWER = 4096         # ответ о снимке — не больше, байт
 SHOT_LABEL = "чат со снимка"
 PICK_JSON = "pick.json"
+CLOSE_DIR = "read-close"   # STATE: <id карточки> → итог; карточки вопросов, которые ещё не закрыты
 SHOT_PROMPT = """Другое задание, не про выгрузку. В рабочей папке один файл — снимок экрана мессенджера: {name}. Открой его \
 инструментом Read и ответь ровно одной строкой JSON, без пояснений и без ограды кода:
 {{"folder": "…", "chat": "…"}}
@@ -519,13 +520,28 @@ def pick_card(rid, req, q, n):
         return None
 
 
-def close_card(st, result):
-    """Закрыть карточку вопроса о чате, если она есть: вопрос больше не ждёт ответа."""
-    tid = (st or {}).pop("pick_card", None)
+def close_card(st, result, key="pick_card"):
+    """Закрыть карточку вопроса (о чате — pick_card, о согласии — ask_card), если она есть: ответ больше не ждём.
+    Сначала в очередь STATE/read-close/<id карточки>, потом закрытие: папку заявки могут тут же удалить."""
+    tid = (st or {}).pop(key, None)
     if tid:
+        d = R.P.path(CLOSE_DIR)
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        R.remove_file(os.path.join(d, tid))
+        R.write_new(os.path.join(d, tid), result)
+        close_cards()
+
+
+def close_cards():
+    """Закрыть карточки из очереди. Не вышло — файл остаётся, следующий проход повторит; заявку это не роняет."""
+    d = R.P.path(CLOSE_DIR)
+    for tid in sorted(os.listdir(d)) if os.path.isdir(d) else ():
         with contextlib.suppress(Exception):
+            with open(os.path.join(d, tid), encoding="utf-8") as fh:
+                result = fh.read()
             R.P.tasks_mod().task_set(R.P.PANTHEON, R.P.now(), tid, {"status": "done", "result": result},
                                      note=result, actor="плановый проход")
+            os.remove(os.path.join(d, tid))
 
 
 def parse_pick(a, n):
@@ -572,16 +588,18 @@ def choose(rid, req, st):
     if k is None:
         return "ждёт, какой чат выберет владелец"
     close_card(st, "владелец выбрал чат" if k else "ни один чат не подошёл")
-    for x in (PICK_JSON, R.CANDIDATES_MD):
-        R.remove_file(os.path.join(d, x))
     R.log(rid, "picked", number=k)
-    if not k:
-        return R.refuse(rid, req, st, "not-chosen",
-                        f"{spec_label(all_specs(req, d)[i])} — ни один из найденных чатов не подошёл владельцу")
-    st["picked"] = {**(st.get("picked") or {}), str(i): cands[k - 1]["id"]}
-    st.update(phase="resolving", attempts=0)
-    R.write_state(d, st)
-    return resolve_all(rid, req, st)
+    out = None
+    if k:
+        st["picked"] = {**(st.get("picked") or {}), str(i): cands[k - 1]["id"]}
+        st.update(phase="resolving", attempts=0)
+        R.write_state(d, st)
+    else:
+        out = R.refuse(rid, req, st, "not-chosen",
+                       f"{spec_label(all_specs(req, d)[i])} — ни один из найденных чатов не подошёл владельцу")
+    for x in (PICK_JSON, R.CANDIDATES_MD):   # состояние — раньше удаления: оборванный проход не теряет выбор
+        R.remove_file(os.path.join(d, x))
+    return out or resolve_all(rid, req, st)
 
 
 def step(rid, req, st):

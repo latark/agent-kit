@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Дежурный, часть 6: уборка worktree, подкоманды тика, проверка инфраструктуры, кто есть кто (общая часть — _watch_common.py)."""
 # ruff: noqa: F403, F405
+import json
 import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -760,6 +761,52 @@ def test_review_loop_wired_1404():
         fn = blind.get("петля ревью argus")
         fn and fn()
         check(calls == [T0], f"1404: проверка blind не зовёт review_loop(t): {calls}")
+
+
+def test_daemon_role_0336():
+    """metis-0336: демон Claude с PANTHEON_ROLE в окружении — строка НЕТ в infra-check и одна тревога; без роли —
+    OK и тревога снимается; демона нет или окружение не прочитать — ни строки, ни снятия."""
+    p, w = _watch_inproc()
+    c = p.culprits_mod()
+    d = tempfile.mkdtemp(prefix="daemon-role-")
+    alerts, cleared, envs = [], [], {}
+    procs = [{"pid": 7, "args": "/h/.local/bin/claude daemon run --origin x"},
+             {"pid": 8, "args": "grep claude daemon status"}]
+    with _Patched(p, {}, STATE=d, HOME=d, MANAGED=os.path.join(d, "нет.json"), agents_all=lambda: [],
+                  guard_script=lambda: None, alert_once=lambda k, v, *a, **kw: alerts.append((k, v)),
+                  clear_once=cleared.append), _Patched(c, {}, ps_all=lambda: procs, _ps_env=envs.get):
+        envs.update({7: "claude daemon run HOME=/h PANTHEON_ROLE=metis-pantheon A=1", 8: "x PANTHEON_ROLE=zeus"})
+        lines = w.infra_check()[1]
+        check(any(x.startswith("НЕТ") and "PANTHEON_ROLE=metis-pantheon" in x for x in lines)
+              and ("claude-daemon-role", "metis-pantheon") in alerts, f"0336: роль у демона: {lines} {alerts}")
+        envs[7] = "claude daemon run HOME=/h PANTHEON_ROLE= A=1"
+        got = c.daemon_role_lines()
+        check([x[0] for x in got] == [True] and cleared[-1] == "claude-daemon-role", f"0336: демон без роли: {got}")
+        n = len(cleared)
+        envs.clear()
+        check(c.daemon_role_lines() == [] and len(cleared) == n, "0336: окружение не прочитано — без строки и снятия")
+    for code, out in ((1, "x HOME=/h"), (0, "claude daemon run")):  # ps отказал; вывод без окружения
+        fake = subprocess.CompletedProcess([], code, out)
+        with _Patched(c.subprocess, {}, run=lambda *a, r=fake, **kw: r):
+            check(c._ps_env(7) is None, f"0336: {code} {out!r} принят за окружение")
+
+
+def test_worktree_message_home_sibling_1619():
+    """metis-1619 (долг #694): сообщение о копии сокращает домашнюю папку через P.tilde — HOME=/Users/a не портит
+    /Users/ab (replace дал бы «~b»). Путь копии в сообщении остаётся полным."""
+    p, w = _watch_inproc()
+    old = p.HOME
+    p.HOME = "/Users/a"
+    try:
+        _, why = w._find_copy("/Users/ab/.claude/worktrees/w", [])
+    finally:
+        p.HOME = old
+    check("/Users/ab" in why and "~b" not in why, f"1619: сообщение о копии испорчено: {why!r}")
+    # метка уборки, тревога о записи копии и кэш песочницы (watch.py, metis-1619): сокращение через P.tilde
+    src = open(os.path.join(ROOT, "lib", "watch.py"), encoding="utf-8").read()
+    for snippet in ("wt_archive('removed-' + today(t) + '.txt').replace(P.HOME", "path.replace(P.HOME, '~')",
+                    "root.replace(P.HOME, '~')}) — координатору"):
+        check(snippet not in src, f"1619: в watch.py осталось {snippet!r} вместо P.tilde")
 
 
 if __name__ == "__main__":

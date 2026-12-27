@@ -314,7 +314,8 @@ try:
                     ran += 1
                     # оболочка демона хуков — и без флага, и с PANTHEON_HOOKD=1 (клиента в HOME нет: медленный путь)
                     for flag in ({}, {"PANTHEON_HOOKD": "1"}) if "hookd.sh" in h["command"] else ({},):
-                        env = {"PATH": real, "HOME": tmp, "CLAUDE_PLUGIN_ROOT": root, "PANTHEON_STATE": state, **flag}
+                        env = {"PATH": real, "HOME": tmp, "CLAUDE_PLUGIN_ROOT": root, "PANTHEON_STATE": state,
+                               "PANTHEON_ADDONS": tmp, **flag}   # без аддонов их хуки выходят, не дойдя до python.sh
                         ev_json = json.dumps({"hook_event_name": event, "session_id": "s", "tool_name": "Bash",
                                               "tool_input": {"command": "ls"}})
                         r = subprocess.run(["/bin/sh", "-c", h["command"]], input=ev_json, env=env,
