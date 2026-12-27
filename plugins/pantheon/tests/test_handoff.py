@@ -1387,10 +1387,15 @@ for name, (cwd, extra) in OWN.items():
           rc == 0 and "Харон" not in got and "--owner zeus" not in got and H.OWN_BANKS in got
           and H.NO_TERMINAL in got, (out, er))
     check(f"финансы, {name}: в журнале передач строки нет", not H.read_log(H.log_path()), H.read_log(H.log_path()))
+clear_log()
 for name, (cwd, extra) in FOREIGN.items():
     rc, out, er = hook("fail", dict(CDP_FAIL, cwd=cwd), **extra)
     check(f"не финансы, {name}: подсказка — Харон", "Харон" in ctx_of(out) and H.OWN_BANKS not in ctx_of(out),
           (out, er))
+    last = H.read_log(H.log_path())[-1:]
+    check(f"не финансы, {name}: строка журнала передач — браузер, передано",
+          [(e["source"], e["kind"], e["outcome"]) for e in last] == [("sandbox", "browser", "handed")], last)
+    clear_log()
 hook("denied", dict(CDP_FAIL, session_id="fin", cwd=FIN, reason="browser"))
 rc, out, _ = hook("batch", {"session_id": "fin"})
 check("финансы, отказ классификатора: без Харона", H.OWN_BANKS in ctx_of(out) and "Харон" not in ctx_of(out), out)
@@ -1401,28 +1406,53 @@ for name, cwd in (("финансы", FIN), ("другая роль", HOME)):
     rc, out, er = hook("fail", dict(NOTIMEOUT, cwd=cwd))
     check(f"{name}: нет timeout — не отказ браузера: ни подсказки, ни строки журнала",
           rc == 0 and out == "" and not H.read_log(H.log_path()), (out, er))
-check("ordinary: только «команды нет» с маршрутом браузера", H.ordinary("timeout cdp.py", "nocmd")
-      and not H.ordinary("timeout cdp.py", "sandbox") and not H.ordinary("tg-read chats", "nocmd"))
+NOTO = "timeout cdp.py zsh: command not found: timeout"
+check("ordinary: только «команды нет» с маршрутом браузера", H.ordinary(NOTO, "nocmd")
+      and H.ordinary("timeout cdp.py bash: line 1: timeout: command not found", "nocmd")
+      and H.ordinary("timeout cdp.py\nzsh: command not found: timeout", "nocmd")
+      and not H.ordinary(NOTO, "sandbox") and not H.ordinary("tg-read chats zsh: command not found: tg-read", "nocmd"))
+# metis-1567: слова в тексте ошибки совет о Хароне не отнимают; финансы его не получают и тут
+for name, error in (("нет самого браузерного инструмента", "zsh: command not found: chrome-devtools"),
+                    ("слова «no such file» в выводе", "error: no such file or directory: 'page.json'"),
+                    ("«не понял» от инструмента", "не понял «open»")):
+    ev_words = {"tool_name": "Bash", "tool_input": {"command": "python3 scripts/cdp.py pages"}, "error": error}
+    for who_name, cwd, want in (("другая роль", HOME, True), ("финансы", FIN, False)):
+        rc, out, er = hook("fail", dict(ev_words, cwd=cwd))
+        got = ctx_of(out)
+        check(f"{who_name}, {name}: " + ("Харон" if want else "без Харона, свой путь"),
+              rc == 0 and ("Харон" in got) == want and (H.OWN_BANKS in got) != want, (out, er))
 
 
-def route_cli(cwd, src):
-    code = ("import importlib.util, sys\n"
+def route_cli(cwd, src, text="curl 127.0.0.1:9334/health", before=""):
+    code = (before + "import importlib.util, sys\n"
             "s = importlib.util.spec_from_file_location('h', sys.argv[1])\n"
             "m = importlib.util.module_from_spec(s)\n"
             "s.loader.exec_module(m)\n"
             "sys.exit(m.cmd_route(sys.argv[2:]))")
     return subprocess.run([PY311, "-I", "-c", code, os.path.join(PLUGIN, "lib", "handoff.py"), "--source", src,
-                           "curl 127.0.0.1:9334/health"], cwd=cwd, env=HENV, capture_output=True, text=True,
-                          timeout=60)
+                           text], cwd=cwd, env=HENV, capture_output=True, text=True, timeout=60)
 
 
+clear_log()
 r = route_cli(FIN, "guard")
+check("handoff route из папки финансов: в журнале передач строки нет", not H.read_log(H.log_path()),
+      H.read_log(H.log_path()))
 check("handoff route из папки финансов: без Харона", r.returncode == 0 and H.OWN_BANKS in r.stdout
       and "Харон" not in r.stdout, (r.stdout, r.stderr))
 r = route_cli(HOME, "guard")
 check("handoff route из другой папки: Харон", r.returncode == 0 and "Харон" in r.stdout, (r.stdout, r.stderr))
+L = H.read_log(H.log_path())
+check("handoff route из другой папки: строка журнала передач",
+      [(e["source"], e["kind"], e["outcome"]) for e in L] == [("guard", "browser", "handed")], L)
+GONE = ("import os, tempfile\n"
+        "d = tempfile.mkdtemp()\n"
+        "os.chdir(d)\n"
+        "os.rmdir(d)\n")
+r = route_cli(HOME, "guard", before=GONE)
+check("handoff route из удалённой папки: не падает, отвечает советом",
+      r.returncode == 0 and "Харон" in r.stdout and "Traceback" not in r.stderr, (r.returncode, r.stdout, r.stderr))
 clear_log()
-r = route_cli(HOME, "nocmd")
+r = route_cli(HOME, "nocmd", "timeout 9 curl 127.0.0.1:9334 zsh: command not found: timeout")
 check("handoff route --source nocmd: обычный сбой, без Харона и без журнала",
       r.returncode == 0 and "не отказ браузера" in r.stdout and "Харон" not in r.stdout
       and not H.read_log(H.log_path()), (r.stdout, r.stderr))

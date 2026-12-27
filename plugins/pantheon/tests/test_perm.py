@@ -720,7 +720,40 @@ def window_says(m, cmd):
     return code == 0 and "уже решено в окне" in out
 
 
+def shown_after(r, run_py=RUN_PY):
+    """Что `pantheon perm show` говорит Зевсу по решённой или просроченной заявке сценария r."""
+    if not r[3]:
+        return ""
+    code, out = cli(dict(r[4], PANTHEON_ROLE="hq", PANTHEON_SESSION="zeus"), "show", r[3]["id"], run_py=run_py)
+    return out if code == 0 else ""
+
+
+def expired_same(out, rid):
+    """metis-1552: show по просроченной не спорит с напоминанием expired_text: напомнить, вопрос, передать окну."""
+    return ("напомни владельцу" in out and "не нужно —" not in out and "спрашивать" not in out and f"[{rid}]" in out
+            and "повтори это действие" in out and "perm answer" not in out)
+
+
+r = scenario(None, agents=[ZEUS])
+check("[metis-1552] perm show по просроченной — «напомни владельцу», как в напоминании",
+      r[6].get("status") == "timeout" and expired_same(shown_after(r), r[3]["id"]), shown_after(r))
+p = os.path.join(r[4]["PANTHEON_STATE"], "perm", r[3]["id"] + ".json")
+with open(p, encoding="utf-8") as fh:
+    data = json.load(fh)
+with open(p, "w", encoding="utf-8") as fh:
+    json.dump(dict(data, status="waiting"), fh)   # хук убит: статус «ждёт» остался, срок вышел
+check("[metis-1552] perm show: хук умер, срок вышел — тоже «напомни владельцу»", expired_same(shown_after(r), r[3]["id"]),
+      shown_after(r))
+for word in ("Разрешить", "Отказать"):
+    r = scenario(win(word))
+    check(f"[metis-1552] perm show по отвеченной («{word}») — спрашивать не нужно", "спрашивать его не нужно"
+          in shown_after(r) and "напомни" not in shown_after(r), shown_after(r))
+
+
 MUTANTS = (
+    ('elif req.get("status") in ("waiting", "timeout"):', "elif False:",
+     "perm show по просроченной — напомнить", lambda m: (lambda r: expired_same(shown_after(r, m), r[3]["id"]))(
+         scenario(None, run_py=m))),
     ("if seen.answered():", "if False:",
      "ответ в окне по журналу сессии", lambda m: gone(in_window(run_py=m))),
     ("return bool((self.uses & self.done) - self.before)", "return bool(self.uses & self.done)",

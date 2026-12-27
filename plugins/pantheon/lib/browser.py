@@ -89,7 +89,8 @@ allowLocalBinding не открываем (отказ 15.10). Поэтому о�
   Отправка формы поиска (search_submit, metis-1447): submit и click по элементу отправки — без поручения, если в форме
   (или на странице, когда элемент вне form, как у КАД) нет секретных полей (type_secret), личных данных (PERSONAL_DATA:
   имя, адрес, паспорт, ИНН, СНИЛС, дата рождения), заполненной textarea, а надпись без слов действия (LINK_ACT_WORDS,
-  EXPAND_DENY); «Найти» — при любом методе, «Применить» и «Показать» — только GET, role=search или поле type=search.
+  EXPAND_DENY); «Найти» — при любом методе, «Применить» и «Показать» — только GET (атрибут method=get, а не
+  умолчание браузера), role=search или поле type=search в той же форме (metis-1557); вне form — «Найти» или role=search.
   Слова действия, оплаты, важной формы и удаления — в полной надписи (act_words, metis-1551).
 - Поиск, фильтр и листание (metis-1120) — без поручения и согласия на читаемом сайте (free_reason): форма с полями
   только однострочными (без email и tel), флажками, датами и списками и GET, или role=search, или поле type=search с
@@ -1143,7 +1144,7 @@ return { url: location.href, x, y, w: r.width, h: r.height, hit, chain, el: info
   srch: !!(f || e).closest('[role=search],search'),
   form: f ? { action: sub && sub.hasAttribute('formaction') ? sp('formAction') : fp('action'),
               own: fp('action'),
-              method: (sub && sub.hasAttribute('formmethod') ? sp('formMethod') : fp('method')).toLowerCase(),
+              method: (sub && sub.hasAttribute('formmethod') ? sp('formMethod') : at(f, 'method') ? fp('method') : '').toLowerCase(),
               target: ((sub && sub.hasAttribute('formtarget') ? sp('formTarget') : fp('target'))
                        || (bt ? at(bt, 'target') : '')).toLowerCase(),
               label: [at(f, 'aria-label'), at(f, 'id'), at(f, 'name')].join(' ').slice(0, 200) } : null }; })()"""
@@ -1779,7 +1780,9 @@ def search_submit(facts, op):
     ИНН, СНИЛС, дата рождения — в имени и autocomplete поля всегда, в подписи только у поля с текстом: у КАД подпись пустого
     поля «название, ИНН или ОГРН» — это поиск); надпись нажимаемого элемента и всех отправляющих элементов формы без слов
     действия (LINK_ACT_WORDS, EXPAND_DENY); признак поиска: надпись SEARCH_SUBMIT_LABEL при любом методе формы,
-    SEARCH_WEAK_LABEL («Применить», «Показать») — только при GET, role=search или поле type=search. Оплату, важную
+    SEARCH_WEAK_LABEL («Применить», «Показать») — только при GET, role=search или поле type=search в той же форме. Без
+    тега form поле type=search страницы признаком не служит (metis-1557), а форма без атрибута method — не GET: метод у
+    неё в фактах пустой (FACTS_JS), отправляет её обычно скрипт. Оплату, важную
     форму и удаление classify отсёк до этого (free_reason зовут только для ordinary), но не в длинном блоке: полную
     надпись цели, а без надписи «Найти» — и интерактивных предков, смотрит act_words (metis-1551)."""
     fields = [f for f in facts.get("fields") or [] if isinstance(f, dict)]
@@ -1802,11 +1805,14 @@ def search_submit(facts, op):
         return None
     # нужен признак поиска (fail closed): надпись нажимаемого — «Найти», «Подобрать»…, «Применить» и «Показать» при
     # GET, поле type=search или role=search; без него — по поручению (проверка безопасности #579: одного отсутствия слов действия мало)
-    label, get = _label(facts), (facts.get("form") or {}).get("method") == "get"
+    label, form = _label(facts), facts.get("form") if isinstance(facts.get("form"), dict) else None
+    get = form is not None and form.get("method") == "get"
+    # metis-1557: без тега form поле type=search где-то на странице — не «поле поиска той же формы»
+    typed = form is not None and any(f.get("type") == "search" for f in fields)
     if act_words(facts, (EXPAND_DENY, LINK_ACT_WORDS, *IRREVERSIBLE), up=not SEARCH_SUBMIT_LABEL.fullmatch(label)):
         return None
     if not (SEARCH_SUBMIT_LABEL.fullmatch(label) or (get and SEARCH_WEAK_LABEL.fullmatch(label)) or facts.get("srch") is True
-            or any(f.get("type") == "search" for f in fields)):
+            or typed):
         return None
     return SEARCH_SUBMIT
 
@@ -2679,8 +2685,8 @@ USAGE = """pantheon browser health|open|read|eval|net|status [--browser chrome|c
                                  вкладки вне формы (aria-expanded, role=tab, summary, «Подробнее»; не «Сохранить»,
                                  «Да», «Показать телефон», не кнопка формы) — без поручения
   type СЕЛЕКТОР ТЕКСТ --task ID  ввод в текстовое поле; однострочное поле вне формы и поле поиска — без поручения
-  submit СЕЛЕКТОР --task ID      отправка формы: Touch ID или «да» на каждую; поиск, фильтр, листание (GET-форма,
-                                 role=search, поле type=search, кнопка «Найти»/«Поиск …» и в POST, и вне формы)
+  submit СЕЛЕКТОР --task ID      отправка формы: Touch ID или «да» на каждую; поиск, фильтр, листание (method=get,
+                                 role=search, поле type=search в форме, кнопка «Найти»/«Поиск …» и в POST, и вне формы)
                                  — без поручения и согласия
   --focus                        эмуляция фокуса вкладки (open, read/eval/net по адресу; у действий — по умолчанию)
   --no-focus                     действие без эмуляции фокуса

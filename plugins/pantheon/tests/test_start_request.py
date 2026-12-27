@@ -606,12 +606,12 @@ try:
               and "не папка направления" in got[3][1] and ran3 == ran2 + [f"|install --dir {wt}"]
               and os.listdir(pdir) == [], (got, ran3))
 
-        def asked(w, d):
-            """Заявка окна w на папку d → (итог, звали ли project-tools)."""
+        def asked(w, d, session=None):
+            """Заявка окна w (сессия session) на папку d → (итог, звали ли project-tools)."""
             box = os.path.join(P.HOME, "Library", "Caches", "pantheon-sandbox", w, "project-tools")
             os.makedirs(box, exist_ok=True)
             with open(os.path.join(box, "install-e1.req"), "w") as fh:
-                json.dump({"dir": d}, fh)
+                json.dump({"dir": d, "session": session}, fh)
             before = open(fake + ".log").read()
             res = M.take_install_requests(P.now())
             return res, open(fake + ".log").read() != before
@@ -631,16 +631,23 @@ try:
               len(got) == 1 and got[0][0] is None and "не настоящая копия" in got[0][1] and not called, got)
         check("1426 git worktree list не ответил → причина, а не приём",
               P.wt_copy_problem(other, os.path.join(other, "x")) is not None)
-        # metis-1427: мастерская — папка <мастерская>/<задача> любой задачи (свою от чужой не отличить),
+        # metis-1427: мастерская — папка <мастерская>/<задача> своей задачи (сессия окна — daedalus-<задача>),
         # и только её окну; вложенный проект без git — отказ
         shop = os.path.join(_ROOT, "shop")
         task, inner = os.path.join(shop, "task-a"), os.path.join(shop, "task-a", "deep")
         os.makedirs(inner)
         P.write_json(P.path("domains.json"), {"domains": {**doms, "metis-pantheon": [proj]}, "workshop": shop})
-        got, called = asked("workshop", task)
-        check("1427 окно мастерской: папка задачи <мастерская>/<задача> → ставится", got == [(task, 0)] and called, got)
+        got, called = asked("workshop", task, "daedalus-task-a")
+        check("1427 окно мастерской: папка своей задачи <мастерская>/<задача> → ставится",
+              got == [(task, 0)] and called, got)
+        for label, sess, why in (("папка чужой задачи", "daedalus-task-b", "чужой задачи"),
+                                 ("сессия без приставки daedalus-", "task-a", "чужой задачи"),
+                                 ("заявка без имени сессии", None, "нет имени сессии")):
+            got, called = asked("workshop", task, sess)
+            check(f"1427 окно мастерской: {label} → отклонена",
+                  len(got) == 1 and got[0][0] is None and why in got[0][1] and not called, got)
         for label, d in (("сама мастерская", shop), ("подпапка задачи", inner), ("папка направления", proj)):
-            got, called = asked("workshop", d)
+            got, called = asked("workshop", d, "daedalus-" + os.path.basename(d))
             check(f"1427 окно мастерской: {label} → отклонена",
                   len(got) == 1 and got[0][0] is None and "не папка задачи мастерской" in got[0][1] and not called, got)
         got, called = asked("metis-pantheon", task)
@@ -654,7 +661,7 @@ try:
         check("1427 вложенный проект направления без своего git и без строки в directions.toml → отклонён",
               len(got) == 1 and got[0][0] is None and "не папка направления" in got[0][1] and not called, got)
         P.write_json(P.path("domains.json"), {"domains": {**doms, "metis-pantheon": [proj]}})
-        got, called = asked("workshop", task)
+        got, called = asked("workshop", task, "daedalus-task-a")
         check("1427 мастерской в domains.json нет → отклонена", len(got) == 1 and got[0][0] is None and not called, got)
     finally:
         P.project_tools_cmd = real_ptc

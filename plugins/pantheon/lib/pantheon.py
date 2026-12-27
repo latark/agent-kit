@@ -88,7 +88,8 @@ hosts = "primary" идут только на главном Mac (primary_host).
   pantheon pr create|edit|comment|ready|close|reopen|update-branch [<N|ветка>] [флаги gh]   свой PR окна мимо
                                         песочницы (lib/pr_out.py, metis-1334, 1335): репозиторий — origin своей папки, ветка не базовая, текст — из
                                         временной папки или своей копии; одной командой в строке (guard pr-cmd)
-  pantheon worktree add <имя> [--branch B | --detach] [--base REF] | remove <имя> [--force] | list   worktree репозитория текущей папки
+  pantheon worktree add <имя> [--branch B | --detach] [--base REF] [--repo ПУТЬ] | remove <имя> [--force] | list
+                                        worktree репозитория текущей папки (add — или названного --repo)
                                         в .claude/worktrees/<имя> (lib/worktree.py, metis-1225): окну направления мимо
                                         песочницы — только add и remove, одной командой в строке (guard worktree-cmd)
   pantheon supabase migrate <файл> [--dry-run]   миграция Supabase только из ветки по умолчанию origin, со сверкой схемы
