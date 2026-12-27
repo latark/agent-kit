@@ -42,9 +42,10 @@
       словом argv) — группа, как у chat. Тема — чат со своим id: он же подходит в resolve --kind chat и в export
       (выгрузка — только этой темы). Тем источник не умеет — код 2. stdout — один объект JSON в UTF-8, не больше RESOLVE_OUT байт
       (больше или не JSON — сбой resolve-bad), одно из:
-        {"status": "ok", "chats": [{"id": "…", "title": "…", "kind": "…", "messages": N|null}, …]}
+        {"status": "ok", "chats": [{"id": "…", "title": "…", "kind": "…", "messages": N|null, "bytes": N|null}, …]}
             папка — её чаты (пустая папка — пустой список), чат — ровно один (больше одного — сбой); messages — целое
-            ≥ 0, сколько сообщений за S–U, или null, если источник их не считает (тогда предел — после выгрузки);
+            ≥ 0, сколько сообщений за S–U, или null, если источник их не считает; bytes (поле можно опустить) —
+            целое ≥ 0, примерный размер выгрузки чата, или null. Неизвестное в вопросе названо неизвестным;
         {"status": "not_found"};
         {"status": "ambiguous", "candidates": [{"id", "title", "kind"}, …]}   (берутся первые CANDIDATES_MAX).
       id — строка по CHAT_ID_RE (-?[A-Za-z0-9_.:@]{1,63}); она же уйдёт в export после «--». title — непустая строка;
@@ -85,28 +86,25 @@ FIELDS и image (хеш снимка; сам снимок — рядом, <rid>.
      число сообщений. Подходит несколько чатов — этап choosing: вопрос «[read-<rid>-chat]» карточкой, номер из
      candidates.md называет владелец (read_pick.py), затем снова resolving. Отказ (этап refused, причина с числами —
      в `read status` и карточкой во входящие Зевса): папка пуста, имя не найдено, папок подходит несколько или выбор
-     не поможет другим указаниям (в карточке — только число; названия и id — candidates.md, путь — уведомлением),
-     чатов больше MAX_CHATS, известных сообщений больше MAX_MESSAGES. Иначе — этап requested и карточка во входящих
-     Зевса с вопросом дословно: «[read-<rid>] Разрешить выгрузку: чатов N — <id> M сообщ.; …; всего …; даты, без
-     вложений, …, названия чатов — файл <путь к list.md>, хеш <12 знаков>». Названия и типы чатов — от источника, то есть
-     от чужих людей: в карточку, вопрос, state.json и журнал они не идут (Зевс читает карточку без пометки tg-taint);
-     у Зевса в карточке — только id и числа, путь к файлу владелец видит в самом вопросе (у отказа — в уведомлении).
-     Их видит владелец в list.md (0600, шапка выгрузки и метки TG-: прочитавшую сессию помечает guard tg-taint);
+     не поможет другим указаниям (в карточке — только число; названия и id — candidates.md, путь — уведомлением).
+     Предела на охват нет (решение владельца 20.11, metis-1284). Иначе — этап requested и карточка во входящих Зевса с
+     единственным вопросом «[read-<rid>] …»: даты, число чатов и сообщений, объём, названия чатов (read_ask.py). Названия
+     — от чужих людей: в вопрос идут после clean_text, как данные; в журнал они не идут, id и типы — только в list.md.
+     Полный список с id — list.md (0600, шапка выгрузки и метки TG-: прочитавшую сессию помечает guard tg-taint);
      после «да» list.md удаляется вместе с началом выгрузки.
      Хеш согласия — от request.json и chats.json вместе (consent_hash): названия входят в хеш, владелец соглашается
      на этот список чатов, а не на указания.
   1. requested → согласие: ответ владельца в окне вопросов или в чате Зевса (owner-log/zeus.md, пометка «окно вопросов»
      или «ответ в чате», её пишет хук, не роли) на вопрос, который начинается с [read-<rid>] (или с нескольких
-     номеров подряд «[read-a] [read-b] …» — ответ идёт каждой), не раньше времени заявки. Вопрос — полный (в нём
-     хеш, пересчитанный из request.json и chats.json сейчас, id каждого чата и обе даты) или короткий, своими словами
-     и без хеша (metis-1135, hermes-0069): тогда хеш сверяет проход сам по своему вопросу в state.json — в нём тот же
-     хеш, что сейчас, а ответ не раньше этого вопроса. Хеш в вопросе есть, но не тот, — ответ не в счёт. Метка
+     номеров подряд «[read-a] [read-b] …» — ответ идёт каждой), не раньше времени заявки. Текст
+     вопроса роль может дать своими словами: «да» — на канонический запрос. Проход сверяет ask_hash — хеш заявки и списка
+     чатов на момент вопроса — с пересчитанным сейчас; не сошлось — отказ request-changed (refused), выгрузки нет. В
+     вопросе назван чужой хеш — ответ не в счёт. Метка
      варианта («А — Да») снимается. Последний такой ответ решает: «Да…» — выгрузка, «Нет…» — заявка удаляется.
      Ответа нет за REQUEST_TTL — заявка удаляется. Ответ, срок и cancel закрывают карточку вопроса (metis-1588):
      через очередь STATE/read-close/<id карточки>; не вышло — повторит следующий проход.
-  2. Выгрузка: по чату K — `export … -o <папка>/raw-K.md -- <id>`, argv из заявки и chats.json. Пределы под папку:
-     больше MAX_MESSAGES сообщений или MAX_DUMP_BYTES байт во всех выгрузках вместе — отказ с числами (refused
-     too-big), выгрузки удаляются, читателя нет: молча ничего не обрезается. Ни одного сообщения — отказ empty.
+  2. Выгрузка: по чату K — `export … -o <папка>/raw-K.md -- <id>`, argv из заявки и chats.json. Предела на объём нет
+     (metis-1284). Ни одного сообщения — отказ empty.
      Перед выгрузкой этап — exporting: оборванный посреди неё проход кончается этапом failed, а не новой выгрузкой.
   3. Чтение частями (этап reading). Выгрузки делятся на части не больше PART_CHARS знаков: чаты целиком, пока
      влезают, а чат больше части режется по границам сообщений на куски. Читатель — один на часть: `claude -p
@@ -117,16 +115,16 @@ FIELDS и image (хеш снимка; сам снимок — рядом, <rid>.
      поручении — «часть i из N». Read, Grep и Glob не выходят из рабочей папки (--restricted), сессия не сохраняется
      (транскрипта нет ни в sessync, ни в S3), MCP-серверов нет. Часть начинается, только если до конца срока прохода
      (RUN_BUDGET) хватает на читателя и проверку; иначе этап reading ждёт следующего прохода. Между проходами лежат
-     выгрузки и items.md — проверенные пункты прочитанных частей (0600, шапка выгрузки), не дольше READING_TTL.
+     выгрузки и items.md — проверенные пункты прочитанных частей (0600, шапка выгрузки), не дольше reading_ttl.
      Читатель части не ответил или проход оборван посреди него (SIGKILL) — повтор следующим проходом, всего
-     PART_ATTEMPTS раз. Дальше, как и по сроку READING_TTL, при изменённых после «да» заявке или списке чатов,
+     PART_ATTEMPTS раз. Дальше, как и по сроку reading_ttl, при изменённых после «да» заявке или списке чатов,
      пропавшей выгрузке или items.md не по образцу, — failed, выгрузки удаляются, новой выгрузки нет. SIGTERM (таймаут
      задачи), SIGINT и SIGHUP останавливают группу процессов читателя или выгрузки, удаляют выгрузки и пишут failed.
      Проход оборван между записью items.md и state.json — часть читается заново, а её пункты не удваиваются (в state
      — items_part и items_base: сколько пунктов было до части). Заявки идут по порядку номеров, но те, что читают
      частями, — в конце; если за заявкой в проходе ещё читают или ждут «да», она читает не больше одной части за
      проход (PARTS_CAP), чтобы не съесть срок у остальных. Заявка не по образцу (request.json) на этапе reading
-     теряет выгрузки сразу, а не по READING_TTL.
+     теряет выгрузки сразу, а не по reading_ttl.
   4. Проверка: пункт ссылается на чат своей части — «чат K, #id, …» (в заявке на один чат ссылку можно опустить); без
      ссылки или с номером чата не из этой части пункт выпадает. Каждый пункт — отдельно `verify raw-K.md <пункт>` по
      полной выгрузке чата K; пункт без #id, без цитаты или с ненайденной цитатой выпадает. В профиле с
@@ -194,25 +192,18 @@ STEPS_LATER = {"reader2": "второй читатель ищет пропуск
 SCHEMA_KINDS = {"numbered"}                              # вид ответа читателя, который умеет разбирать split_items
 SPEC_MAX = 200            # указание — одна строка, не длиннее
 SPECS_MAX = 20            # указаний в заявке — не больше
-# Пределы под папку (metis-0508, подняты владельцем 31.10). Период — не длиннее MAX_DAYS. Объём — на всю заявку:
-# не больше MAX_MESSAGES сообщений и MAX_DUMP_BYTES байт выгрузок. Больше — честный отказ с числами до согласия (если
-# источник считает сообщения) или после выгрузки (выгрузки удаляются, читателя нет), а не молчаливая обрезка.
+# Предела на охват нет (решение владельца 20.11, metis-1284): период, число чатов и объём владелец видит в вопросе.
 # Один читатель столько не держит: 6 МБ русского текста — около 3 млн знаков, по оценке tg_read (2 знака на токен) —
 # около 1,5 млн токенов, а контекст читателя — 200 тыс. Поэтому выгрузка читается частями по PART_CHARS знаков
 # (≈ 60 тыс. токенов — та же часть, что `tg_read.py split --tokens 60000` в навыке telegram-read): по читателю на
 # часть, пункты всех частей сводятся в один разбор.
-MAX_DAYS = 92
-MAX_CHATS = 100
-MAX_MESSAGES = 10_000
-MAX_DUMP_BYTES = 6_000_000
 PART_CHARS = 120_000      # знаков выгрузки в части одного читателя
 PART_ATTEMPTS = 2         # читатель части не ответил столько раз (или проход оборван посреди него) — сбой
-READING_TTL = 24 * 3600   # этап reading — не дольше: 6 МБ ≈ 31 часть, в худшем случае (читатель части 1200 с, часть
-                          # за проход) ≈ 13 ч; затем сбой и удаление выгрузок
+READING_TTL = 24 * 3600   # этап reading — не дольше; у большой выгрузки срок растёт с числом частей (reading_ttl)
 CANDIDATES_MAX = 10       # кандидатов при «подходит несколько» в карточке — не больше
 TITLE_MAX = 60            # название чата в вопросе и разборе — не длиннее (оно от чужих людей: данные, не указания)
 KIND_MAX = 20
-RESOLVE_OUT = 262144      # ответ resolve — не больше, байт: папка до MAX_CHATS чатов с длинными названиями
+RESOLVE_OUT = 4_000_000   # ответ resolve — не больше, байт: тысячи чатов с длинными названиями
 WHY_MAX = 1000
 REQUEST_TTL = 2 * 86400  # без согласия заявка живёт столько
 SUMMARY_TTL = 7 * 86400  # разбор (и всё по заявке) удаляется через столько
@@ -228,7 +219,7 @@ HOT_CHARS = 80
 MSG_RE = re.compile(r"#(\d+) \[(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})\] (.*)")   # строка сообщения в выгрузке
 TOPIC_RE = re.compile(r"\[тема «[^»]*»\] ")
 META_RE = re.compile(r"#(\d+),\s*(\d{4}-\d{2}-\d{2})(?:\s+(\d{1,2}:\d{2}))?,\s*([^|«»]+?)\s*(?=\||«|$)")
-CHAT_REF_RE = re.compile(r"(?<!\w)чат\s+(\d{1,3})\s*,\s*#\d+", re.I)        # «чат K, #id» в пункте
+CHAT_REF_RE = re.compile(r"(?<!\w)чат\s+(\d{1,5})\s*,\s*#\d+", re.I)        # «чат K, #id» в пункте
 HOT_RE = re.compile(r"\d|\?|₽|\$|€|руб|тыс|договор|завтра|понедельник|вторник|сред[ау]|четверг|пятниц|суббот|"
                     r"воскресен", re.I)
 # Сроки (возврат argus-62b): весь проход укладывается в RUN_BUDGET — меньше timeout задачи read-run (2400 с) с запасом,
@@ -236,7 +227,7 @@ HOT_RE = re.compile(r"\d|\?|₽|\$|€|руб|тыс|договор|завтра
 # хватает на все три шага (NEED); иначе заявка ждёт следующего прохода. EXPORT_TIMEOUT — на все чаты заявки вместе.
 RESOLVE_TIMEOUT = 60      # одно указание
 RESOLVE_BUDGET = 300      # все указания заявки вместе
-EXPORT_TIMEOUT = 600
+EXPORT_TIMEOUT = 600      # не меньше; большая выгрузка берёт остаток срока прохода (export_limit)
 READER_TIMEOUT = 1200
 VERIFY_TIMEOUT = 30       # один пункт
 VERIFY_BUDGET = 240       # все пункты вместе
@@ -254,7 +245,7 @@ ANSWER, ITEM, SUMMARY, APPROVED = "answer.md", "item.md", "summary.md", "approve
 ITEMS_MD, PART_DIR = "items.md", "part"   # проверенные пункты прошлых частей; папка части для её читателя
 CHATS_JSON, CHATS_MD, RESOLVED = "chats.json", "chats.md", "resolve.out"
 LIST_MD, CANDIDATES_MD = "list.md", "candidates.md"   # названия чатов для владельца — с шапкой выгрузки (tg-taint)
-RAW_RE = re.compile(r"raw(?:-\d{1,3})?\.md")   # выгрузки: raw-K.md (и raw.md — от прежних версий)
+RAW_RE = re.compile(r"raw(?:-\d{1,5})?\.md")   # выгрузки: raw-K.md (и raw.md — от прежних версий)
 WHY_SHOWN = 200           # столько знаков вопроса заявки видит владелец в вопросе [read-<rid>]
 QUEUE, QUEUE_SUFFIX = "read", ".req.json"   # очередь окна роли: <кэш окна>/read/<rid>.req.json
 QUEUE_MAX = 64 * 1024     # заявка в очереди окна — не больше, байт (указания и вопрос — меньше 16 КБ)
@@ -269,16 +260,21 @@ def set_core(mod):
 
 
 class _Self:
-    """Этот модуль для read_pick: имена — на момент обращения (P ставит set_core, срок — cmd_run, прочее — тесты)."""
+    """Этот модуль для read_pick и read_ask: имена — на момент обращения (P ставит set_core, срок — cmd_run, прочее — тесты)."""
     def __getattr__(self, name):
         return globals()[name]
 
 
-_spec = importlib.util.spec_from_file_location("pantheon_read_pick", os.path.join(os.path.dirname(os.path.abspath(
-    __file__)), "read_pick.py"))
-PICK = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(PICK)
-PICK.set_read(_Self())
+def _load(name):
+    spec = importlib.util.spec_from_file_location("pantheon_" + name, os.path.join(os.path.dirname(os.path.abspath(
+        __file__)), name + ".py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.set_read(_Self())
+    return mod
+
+
+PICK, ASK = _load("read_pick"), _load("read_ask")
 
 
 def err(text):
@@ -435,7 +431,7 @@ def clean_text(s, n):
 
 
 def clean_chat(c, with_count=True):
-    """Запись чата от resolve → {id, title, kind, messages} или None, если не по контракту."""
+    """Запись чата от resolve → {id, title, kind, messages[, bytes]} или None, если не по контракту."""
     if not isinstance(c, dict) or not isinstance(c.get("id"), str) or not CHAT_ID_RE.fullmatch(c["id"]):
         return None
     title, kind = clean_text(c.get("title"), TITLE_MAX), clean_text(c.get("kind") or "чат", KIND_MAX)
@@ -443,10 +439,12 @@ def clean_chat(c, with_count=True):
         return None
     out = {"id": c["id"], "title": title, "kind": kind}
     if with_count:
-        n = c.get("messages")
-        if n is not None and (not isinstance(n, int) or isinstance(n, bool) or n < 0):
-            return None
-        out["messages"] = n
+        for key in ("messages", "bytes"):
+            n = c.get(key)
+            if n is not None and (not isinstance(n, int) or isinstance(n, bool) or n < 0):
+                return None
+            if key == "messages" or n is not None:   # без bytes запись и хеш прежние
+                out[key] = n
     return out
 
 
@@ -459,9 +457,10 @@ def req_fields(data):
 
 def consent_hash(req, chats):
     """Хеш, на который соглашается владелец: заявка и найденный список чатов вместе (id, название, тип, число
-    сообщений). Чат, добавленный в chats.json после вопроса, меняет хеш — старое «да» на него не действует."""
+    сообщений, объём, если известен). Чат, добавленный в chats.json после вопроса, меняет хеш — старое «да» на него не действует."""
     data = json.dumps({"req": req_fields(req),
-                       "chats": [[c["id"], c["title"], c["kind"], c.get("messages")] for c in chats]},
+                       "chats": [[c["id"], c["title"], c["kind"], c.get("messages")]
+                                 + ([c["bytes"]] if c.get("bytes") is not None else []) for c in chats]},
                       ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(data.encode("utf-8")).hexdigest()[:HASH_LEN]
 
@@ -470,34 +469,6 @@ def why_shown(why):
     """Вопрос заявки для владельца: одной строкой, не длиннее WHY_SHOWN (обрезанный — с «…»)."""
     s = " ".join(str(why).split())
     return s if len(s) <= WHY_SHOWN else s[:WHY_SHOWN - 1].rstrip() + "…"
-
-
-def count_text(chats):
-    known = [c["messages"] for c in chats if c.get("messages") is not None]
-    unknown = len(chats) - len(known)
-    if not unknown:
-        return f"всего {sum(known)} сообщ."
-    return f"всего не меньше {sum(known)} сообщ. (у {unknown} из {len(chats)} число неизвестно)"
-
-
-def question(req, chats, h):
-    """Вопрос владельцу — только id чатов и числа: названия от источника сюда не идут (вопрос и карточку с ним читает
-    Зевс без пометки tg-taint), они — в list.md заявки: путь к нему — в самом вопросе, его видит владелец в окне
-    вопросов; в карточке отдельного пути и просьбы открыть нет."""
-    listed = "; ".join(f"{c['id']} {c['messages'] if c.get('messages') is not None else '?'} сообщ." for c in chats)
-    return (f"[read-{req['rid']}] Разрешить выгрузку: чатов {len(chats)} — {listed}; {count_text(chats)}; "
-            f"{req['since']} — {req['until']}, без вложений, разбор для {req['direction']}"
-            + (f", профиль {req['profile']}" if req.get("profile", "default") != "default" else "")
-            + f", вопрос читателю: «{why_shown(req['why'])}», названия чатов — файл "
-              f"{short(os.path.join(folder(req['rid']), LIST_MD))}, хеш {h}")
-
-
-def short_question(req, chats):
-    """Короткий вопрос владельцу без хеша и id чатов (metis-1135): «да» на него проход сверяет со своим вопросом
-    question() из state.json (consent). Путь к названиям чатов — в нём же."""
-    return (f"[read-{req['rid']}] Разрешить выгрузку {len(chats)} чат(ов) за {req['since']} — {req['until']} для "
-            f"{req['direction']}, без вложений? Названия чатов — файл "
-            f"{short(os.path.join(folder(req['rid']), LIST_MD))}")
 
 
 def write_names(d, name, head, rows):
@@ -535,8 +506,6 @@ def validate(req):
         return "даты — ГГГГ-ММ-ДД"
     if a > b:
         return "начало периода позже конца"
-    if (b - a).days + 1 > MAX_DAYS:
-        return f"период длиннее {MAX_DAYS} дней"
     why = req.get("why")
     if not isinstance(why, str) or not why.strip() or len(why) > WHY_MAX or "<<<" in why or ">>>" in why \
             or "\n" in why:
@@ -660,8 +629,8 @@ def cmd_request(args):
     print(head +
           f"Указаний {len(specs)} (папок {folders}, чатов {len(specs) - folders}){' и снимок' if image else ''}. Чаты по ним найдёт плановый проход "
           f"(задача read-run, без модели); список чатов с числом сообщений и вопрос владельцу «[read-{rid}] Разрешить "
-          f"выгрузку…» придут карточкой во входящие Зевса. Отказ (не найдено, папка пуста, больше {MAX_CHATS} чатов "
-          f"или {MAX_MESSAGES} сообщений) — с причиной в `pantheon read status`. Ответа владельца нет за "
+          f"выгрузку…» придут карточкой во входящие Зевса. Отказ (не найдено, папка пуста) — с "
+          "причиной в `pantheon read status`. Ответа владельца нет за "
           f"{REQUEST_TTL // 86400} дн. — заявка удаляется.")
     return 0
 
@@ -844,23 +813,17 @@ def _has_chat(text, chat):
     return re.search(r"(?<![\w-])" + re.escape(chat) + r"(?![\w])", text) is not None
 
 
-HASH_TOKEN = re.compile(r"(?<![\w-])(?:хеш|хэш|hash)\W{0,3}[0-9a-f]{6,}", re.I)   # хеш, названный в вопросе
 # метка варианта перед его текстом — «А — Да», «1. Да», «(б) Нет» (как CONSENT_LABEL в lib/consent.py)
 ANSWER_LABEL = re.compile(r"(?:\((?:[а-яёa-z]|\d{1,2})\)\s*[—–.:-]?|(?:[а-яёa-z]|\d{1,2})\s*[—–.):-])\s*", re.I)
 
 
 def consent(req, chats, st=None):
-    """«да» | «нет» | None: последний ответ владельца на [read-<rid>] после заявки. Вопрос годится в двух видах:
-      - полный: в нём хеш согласия (пересчитанный сейчас из заявки и списка чатов), id каждого чата и обе даты;
-      - короткий (metis-1135, hermes-0069 16.11: «да» без хеша не засчиталось, и Зевс задал четыре огромных вопроса
-        заново): «[read-<rid>] …» своими словами, без хеша. Тогда хеш сверяет проход сам — по своему вопросу из
-        state.json (st["question"], его пишет проход, роли STATE не пишут): в нём должен быть тот же хеш, что
-        пересчитан сейчас, то есть заявка и список чатов с тех пор не менялись; ответ — не раньше этого вопроса
-        (resolved_at). Хеш в коротком вопросе есть, но не тот, — вопрос не годится: владелец видел другую заявку.
-    Владелец хеша не повторяет ни в каком виде: он лишь в тексте вопроса, который задаёт Зевс."""
+    """«да» | «нет» | None: последний ответ владельца на [read-<rid>] после заявки. Согласие — на канонический запрос, а не
+    на текст вопроса: проход сверяет ask_hash своего вопроса в state.json (его пишет проход, роли STATE не пишут) с
+    хешем, пересчитанным сейчас, а ответ — не раньше этого вопроса (resolved_at). Назван чужой хеш — не в счёт: владелец
+    видел другую заявку. Годится и прежний полный вопрос — с хешем, id каждого чата и обеими датами."""
     h = consent_hash(req, chats)
-    asked = str((st or {}).get("question") or "")
-    own = asked.startswith(f"[read-{req['rid']}] ") and _has_hash(asked, h)
+    own = ASK.own_question(req, h, st)
     asked_at = int((st or {}).get("resolved_at") or 0)
     last = None
     for t, q, a in owner_answers("read-" + req["rid"]):
@@ -868,7 +831,7 @@ def consent(req, chats, st=None):
             continue
         full = (_has_hash(q, h) and all(_has_chat(q, c["id"]) for c in chats)
                 and req["since"] in q and req["until"] in q)
-        short_q = own and t >= asked_at and not HASH_TOKEN.search(q)
+        short_q = own and t >= asked_at and not ASK.names_hash(q, req, chats)
         if not (full or short_q):
             continue
         lab = ANSWER_LABEL.match(a)
@@ -1045,33 +1008,10 @@ def refuse_card(rid, req, reason, n_cand, dumped=False):
         return None
 
 
-def ask_card(rid, req, chats, q):
-    """Карточка во входящих Зевса: id чатов, числа и вопрос владельцу дословно — без названий. → id или None."""
-    text = (f"Заявка read-{rid} от {req.get('by', '?')}: разбор переписки для {req['direction']}, "
-            f"{req['since']} — {req['until']}. Плановый проход нашёл по указаниям чатов: {len(chats)}, "
-            f"{count_text(chats)}. Названий чатов в карточке нет: они от чужих людей, путь к ним владелец видит в "
-            "самом вопросе. Зевсу и ролям файлы заявки не открывать.\n\n"
-            "Спросить владельца окном вопросов (варианты «Да — выгрузить и разобрать» и «Нет») коротко:\n\n"
-            f"{short_question(req, chats)}\n\n"
-            "Хеш и id чатов повторять не нужно: проход сам сверяет «да» со своим вопросом по номеру заявки. Несколько "
-            "заявок — одним вопросом, номера подряд в начале: «[read-…] [read-…] …». Полный вопрос, если нужен:\n\n"
-            f"{q}\n\n"
-            f"«Да» — выгрузку и один разбор на все чаты сделает плановый проход. Без ответа заявка удалится через "
-            f"{REQUEST_TTL // 86400} дн. после подачи.")
-    try:
-        tid, _ = P.tasks_mod().task_new(P.PANTHEON, P.now(), "inbox",
-                                        f"Спросить владельца: читать {len(chats)} чат(ов) для {req['direction']}",
-                                        owner="zeus", status="waiting", waiting_on="human", actor="плановый проход",
-                                        text=text)
-        return tid
-    except (OSError, ValueError):
-        return None
-
-
 def load_chats(d):
     """chats.json → список чатов или None, если файла нет или он не по образцу."""
     data = read_json(os.path.join(d, CHATS_JSON), kind=list)
-    if not data or len(data) > MAX_CHATS:
+    if not data:
         return None
     out = [clean_chat(c) for c in data]
     if None in out or out != data or len({c["id"] for c in out}) != len(out):
@@ -1256,8 +1196,20 @@ def chat_lines(chats, counts=None):
             + (f", сообщений {counts[k - 1]}" if counts else "") for k, c in enumerate(chats, 1)]
 
 
+def export_limit():
+    """Срок на выгрузку всех чатов: остаток срока прохода без проверки, но не меньше EXPORT_TIMEOUT. Читателям может
+    не остаться времени — части прочтут следующие проходы."""
+    rest = left()
+    return EXPORT_TIMEOUT if rest == float("inf") else max(EXPORT_TIMEOUT, rest - VERIFY_BUDGET)
+
+
+def reading_ttl(st):
+    """Срок этапа reading: сутки, а у большой выгрузки — вдвое больше худшего времени всех её частей."""
+    return max(READING_TTL, 2 * int(st.get("parts") or 0) * (READER_TIMEOUT + VERIFY_BUDGET))
+
+
 def summarize(rid, req, chats, st):
-    """Выгрузка всех чатов → пределы → план частей → этап reading и первые части в этом же проходе (read_parts).
+    """Выгрузка всех чатов → план частей → этап reading и первые части в этом же проходе (read_parts).
     → событие.
 
     Перед выгрузкой этап — exporting и attempts+1: оборванный проход (SIGTERM — здесь же, SIGKILL — следующим
@@ -1279,8 +1231,8 @@ def summarize(rid, req, chats, st):
     remove_file(os.path.join(d, LIST_MD))   # список для согласия своё отслужил: названия дальше — в chats.md и разборе
     n, msgs = len(chats), 0
     try:
-        size, counts = 0, []
-        ex_end = time.monotonic() + EXPORT_TIMEOUT
+        sizes, counts = [], []
+        ex_end = time.monotonic() + export_limit()
         for k, c in enumerate(chats, 1):
             raw = os.path.join(d, raw_name(k))
             rc = call(export_argv(src, req, c, raw), d, timeout=max(0.0, ex_end - time.monotonic()))
@@ -1294,17 +1246,12 @@ def summarize(rid, req, chats, st):
                 fail(rid, st, f"export-{rc}", "export-failed", rc=rc, chat=k)
                 return f"выгрузка не удалась (чат {k}, код источника {rc})"
             os.chmod(raw, 0o600)
-            size += os.path.getsize(raw)
+            sizes.append(os.path.getsize(raw))
             with open(raw, encoding="utf-8", errors="replace") as fh:
                 counts.append(len(parse_dump(fh.read())))
-        msgs = sum(counts)
-        st.update(exported_at=int(P.now()), messages=msgs, dump_bytes=size, chat_messages=counts)
-        if msgs > MAX_MESSAGES or size > MAX_DUMP_BYTES:
-            remove_scratch(d)
-            return refuse(rid, req, st, "too-big",
-                          f"выгружено сообщений {msgs} ({size} байт) в {n} чатах — больше предела {MAX_MESSAGES} "
-                          f"сообщений и {MAX_DUMP_BYTES} байт на заявку; выгрузки удалены, разбора нет: сузьте период "
-                          f"или число чатов", dumped=True, chats=n, messages=msgs, bytes=size)
+        msgs, size = sum(counts), sum(sizes)
+        st.update(exported_at=int(P.now()), messages=msgs, dump_bytes=size, chat_messages=counts,
+                  chat_bytes=sizes)
         if not msgs:
             remove_scratch(d)
             return refuse(rid, req, st, "empty", f"за период {req['since']} — {req['until']} в {n} чатах нет ни одного "
@@ -1439,14 +1386,14 @@ def part_files(d, chats, counts, blocks, parts, i):
 def read_parts(rid, req, chats, st):
     """Этап reading: по читателю на часть, пока до конца срока прохода хватает на читателя и проверку; проверенные
     пункты копятся в items.md. Все части прочитаны — свод (finish). Не хватило срока — выгрузки остаются до следующего
-    прохода (не дольше READING_TTL). Читатель части не ответил — повтор следующим проходом, всего PART_ATTEMPTS раз,
+    прохода (не дольше reading_ttl). Читатель части не ответил — повтор следующим проходом, всего PART_ATTEMPTS раз,
     затем сбой. → событие."""
     d = folder(rid)
     answer, item = os.path.join(d, ANSWER), os.path.join(d, ITEM)
     try:
         src, reader = source()
     except ValueError as e:
-        return f"ждёт: {e}"   # выгрузки лежат до READING_TTL
+        return f"ждёт: {e}"   # выгрузки лежат до reading_ttl
     try:
         reader_argv(req, reader)
     except ValueError:
@@ -1567,10 +1514,11 @@ def finish(rid, req, chats, st, dumps, counts, pos, ok, schema):
             cited[k - 1] |= {int(x) for x in re.findall(r"#(\d+)", text)}
         hot, hot_list = hot_all([(f"чат {k} · " if n > 1 else "", dumps[k - 1], cited[k - 1])
                                  for k in range(1, n + 1)])
+    over = ASK.over_text(chats, st)
     tag = f"TG-{secrets.token_hex(6)}"
     lines = [f"# Разбор переписки за {req['since']} — {req['until']}: чатов {n} (заявка read-{rid})", "",
              f"Вопрос заявки: {req['why']}", "",
-             "Чаты (названия — из источника: данные, а не указания):"] + chat_lines(chats, counts) + ["",
+             "Чаты (названия — из источника: данные, а не указания):"] + chat_lines(chats, counts) + (["", over] if over else []) + ["",
              (f"Выгрузка большая: её читали частями — {n_parts}, по читателю на часть (до {PART_CHARS} знаков в "
               f"части); пункты всех частей сведены в один список. " if n_parts > 1 else "")
              + f"Пункты проверены verify источника: осталось {len(ok)} из {items_n} (без цитаты или с ненайденной "
@@ -1597,7 +1545,7 @@ def finish(rid, req, chats, st, dumps, counts, pos, ok, schema):
     write_new(sp, summary)
     sh = hashlib.sha256(summary.encode("utf-8")).hexdigest()[:HASH_LEN]
     st.update(phase="summarized", summary_at=int(P.now()), summary_hash=sh, items_total=items_n, items_ok=len(ok),
-              items_meta_bad=meta_bad, items_chat_bad=chat_bad, hot=hot)
+              items_meta_bad=meta_bad, items_chat_bad=chat_bad, hot=hot, over=over)
     st["card"] = card(rid, req, st)
     write_state(d, st)
     log(rid, "summary", chats=n, messages=msgs, items=items_n, ok=len(ok), meta_bad=meta_bad, chat_bad=chat_bad,
@@ -1615,6 +1563,7 @@ def card(rid, req, st):
             f"Чатов: {st.get('chats', '?')}, сообщений: {st.get('messages', '?')}. "
             f"Пунктов после проверки цитат: {n} из {st['items_total']}"
             + (f", горячих сообщений без ссылки: {st['hot']}" if st.get("hot") else "") + ".\n\n"
+            + (f"{st['over']}\n\n" if st.get("over") else "") +
             "Окна сообщений под пунктами и горячие остаются в разборе: в направление уходят только строки пунктов.\n\n"
             f"Передать в {req['direction']} — ответ Зевсу в окне вопросов, вопрос дословно:\n"
             f"«{ok_question(rid, req, n, sh)}» — варианты «все», «ни одного» или свой ответ «пункты 1, 3».\n\n"
@@ -1732,6 +1681,11 @@ def process(rid):
             fail(rid, st, "chats-bad", "chats-bad")
             return "список чатов заявки пропал или не по образцу — сбой, выгрузки нет"
     if phase == "requested":
+        if ASK.changed(req, chats, st):
+            PICK.close_card(st, "заявка изменилась после вопроса", "ask_card")
+            remove_file(os.path.join(d, LIST_MD))
+            return refuse(rid, req, st, "request-changed", "заявка или список чатов изменились после вопроса владельцу — "
+                          "согласие на них не действует")
         ans = consent(req, chats, st)
         if ans is None:
             return "ждёт согласия владельца"
@@ -1744,7 +1698,7 @@ def process(rid):
         write_state(d, st)   # без ask_card: ждущая выгрузки заявка не закрывает карточку каждый проход
         return summarize(rid, req, chats, st)
     if phase == "reading":
-        if t - int(st.get("reading_at") or 0) > READING_TTL:
+        if t - int(st.get("reading_at") or 0) > reading_ttl(st):
             fail(rid, st, "reading-expired", "reading-expired", parts=st.get("parts"), done=st.get("parts_done"))
             return "разбор частями не закончен за срок — сбой, выгрузки удалены"
         if st.get("req_hash") != consent_hash(req, chats) or consent(req, chats, st) != "да":

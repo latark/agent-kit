@@ -7,6 +7,7 @@
 настоящие .claude/worktrees не трогаются. Один тест — один пункт «Готово, когда» карточки metis-0835, плюс (а) команда
 `pantheon wt done` и (б) пустая копия без суток.
 """
+import contextlib
 import json
 import os
 import shlex
@@ -430,6 +431,9 @@ def test_wt_done_command():
     check(os.path.isdir(foreign), "заявка чужого окна исполнена")
     check(os.listdir(os.path.join(cache, "zz-other", "wt-req")) == [], "заявка чужого окна не снята")
     check(os.listdir(os.path.join(cache, "g-dir", "wt-req")) == [], "исполненная заявка не снята")
+    said = [ln for ln in e.alerts().splitlines() if "окна «zz-other» снята" in ln]
+    check(len(said) == 1 and f"pantheon wt done {foreign}" in said[0], f"0912: заявка чужого окна снята молча: {said}")
+    check("окна «g-dir»" not in e.alerts(), "0912: тревога о снятой заявке у своего окна")
     # папка заявок окна подменена ссылкой на чужую папку: её файлы проход не читает и не удаляет
     other_dir = os.path.join(e.tmp, "not-requests")
     os.makedirs(other_dir)
@@ -1047,6 +1051,310 @@ def test_alert_command_quotes_space_1562():
     g("config", "--unset", "lfs.url")
     r = e.run("wt", "done", *args[:1], t=T0)
     check(r.returncode == 0 and not os.path.exists(wt), f"1562: копия с пробелом не убрана: {r.stdout!r} {r.stderr!r}")
+
+
+@contextlib.contextmanager
+def in_process(e):
+    """lib/watch.py в этом процессе с путями e: для подмены git и прямых вызовов wt_one и wt_save."""
+    import types
+    sys.path.insert(0, os.path.join(W.ROOT, "lib"))
+    import watch  # noqa: E402
+
+    def read_json(p, default=None):
+        try:
+            return json.load(open(p))
+        except (OSError, ValueError):
+            return {} if default is None else default
+
+    saved_p, git = watch.P, watch._git_bytes
+    watch.set_core(types.SimpleNamespace(HOME=e.home, path=lambda *a: e.st(*a), read_json=read_json, tilde=str))
+    try:
+        yield watch
+    finally:
+        watch._git_bytes = git
+        watch.set_core(saved_p)
+
+
+def with_submodule(folder, g, name):
+    """Копия с подмодулем sub (без .gitmodules), записанным в коммите."""
+    wt = copy(folder, g, name)
+    sub = os.path.join(wt, "sub")
+    os.makedirs(sub)
+    g("init", "-q", cwd=sub)
+    g("commit", "-q", "--allow-empty", "-m", "s1", cwd=sub)
+    g("add", "sub", cwd=wt)
+    g("commit", "-q", "-m", "sub", cwd=wt)
+    return wt, sub
+
+
+def test_submodule_edit_kept_1629():
+    """metis-1629, п. 20: «чистая ли копия» и патч смотрят на подмодуль одинаково: сдвиг его коммита — не чистая, патч
+    отказывает; снятый подмодуль — копия цела и по заявке. Без правки подмодуля копия сохраняется как обычно."""
+    e, folder, g = repo()
+    root = os.path.realpath(folder)
+    wt, sub = with_submodule(folder, g, "w-sub")
+    gone, gone_sub = with_submodule(folder, g, "w-subgone")
+    with in_process(e) as watch:
+        env = watch.wt_env(root, wt)
+        ok, saved = watch.wt_save(wt, env, clean=True)
+        check(ok and saved == [], f"1629: подмодуль без правок мешает сохранить: {saved}")
+        g("commit", "-q", "--allow-empty", "-m", "s2", cwd=sub)
+        check(not watch._same_as_head(wt, env, " M sub\n"), "1629: копия со сдвинутым подмодулем сочтена чистой")
+        ok, why = watch.wt_save(wt, env)
+        check(not ok and "подмодул" in str(why), f"1629: правка подмодуля «сохранена»: {ok} {why}")
+        os.rename(gone_sub, os.path.join(e.tmp, "sub-away"))
+        g("rm", "-q", "--cached", "sub", cwd=gone)
+        age(gone, 4 * DAY)
+        block = dict(watch._copies(root))[gone]
+        verdict, text = watch.wt_one(root, gone, block, watch.WtCtx([], [], T0), requested=True)
+        check(verdict == "keep" and "подмодул" in text and os.path.isdir(gone),
+              f"1629: копия со снятым подмодулем: {verdict} {text}")
+
+
+def test_git_diff_failure_keeps_copy_1629():
+    """metis-1629, п. 21 (metis-1244): git diff не прошёл — сам, с --cached или по сроку — копия на месте, архива нет."""
+    import types
+    e, folder, g = repo()
+    root = os.path.realpath(folder)
+    with in_process(e) as watch:
+        orig, real_run = watch._git_bytes, watch.subprocess.run
+
+        def failing(cached):
+            def git(*a, **k):
+                if "diff" in a and ("--cached" in a) == cached:
+                    return subprocess.CompletedProcess(a, 128, b"", b"fatal")
+                return orig(*a, **k)
+            return git
+
+        def slow(argv, *a, **k):
+            if "diff" in argv:
+                raise subprocess.TimeoutExpired(argv, 1)
+            return real_run(argv, *a, **k)
+
+        for name in ("w-diff", "w-cached", "w-slow"):
+            wt = copy(folder, g, name)
+            open(os.path.join(wt, "base.txt"), "w").write("правка\n")
+            if name == "w-cached":  # MM: правка в индексе, файл как в HEAD — `git diff HEAD` пуст, нужен --cached
+                g("add", "base.txt", cwd=wt)
+                open(os.path.join(wt, "base.txt"), "w").write("base\n")
+            age(wt, 4 * DAY)
+            block = dict(watch._copies(root))[wt]
+            if name == "w-slow":
+                watch.subprocess = types.SimpleNamespace(**{**vars(subprocess), "run": slow})
+            else:
+                watch._git_bytes = failing(name == "w-cached")
+            try:
+                verdict, text = watch.wt_one(root, wt, block, watch.WtCtx([], [], T0), requested=True)
+            finally:
+                watch._git_bytes, watch.subprocess = orig, subprocess
+            check(verdict == "keep" and "git diff" in text and os.path.isfile(os.path.join(wt, "base.txt")),
+                  f"1629: {name}: сбой git diff, а копия: {verdict} {text}")
+            check(not os.path.exists(e.st("wt-archive", "patches", name + ".patch")), f"1629: {name}: пустой архив записан")
+
+
+def test_long_walk_says_where_0912():
+    """metis-0912: сборка (dist, test-results …) в обходе ссылок идёт под DEPS_LIMIT, а не под WALK_LIMIT, ссылка наружу в
+    ней по-прежнему держит копию; «обход длиннее лимита» называет, какой предел и в какой папке. Пределы подменены."""
+    e, folder, g = repo()
+    root = os.path.realpath(folder)
+
+    def fill(wt, sub, n):
+        os.makedirs(os.path.join(wt, sub), exist_ok=True)
+        for i in range(n):
+            open(os.path.join(wt, sub, f"{i}.txt"), "w").close()
+
+    built, logs, link, flat = (copy(folder, g, n) for n in ("w-built", "w-logs", "w-link", "w-flat"))
+    fill(built, os.path.join("app", "dist"), 30)
+    fill(logs, "logs", 30)
+    fill(flat, "", 30)
+    os.makedirs(os.path.join(link, "dist"))
+    os.symlink(e.tmp, os.path.join(link, "dist", "out"))
+    with in_process(e) as watch:
+        limits = watch.WALK_LIMIT, watch.QUIET_LIMIT, watch.DEPS_LIMIT
+        watch.WALK_LIMIT, watch.DEPS_LIMIT = 10, 100
+        try:
+            check(watch.outward_links(built) == (0, None), "0912: 30 файлов сборки не прошли под пределом зависимостей")
+            check(watch.outward_links(link)[0] == 1, "0912: ссылка наружу в сборке не замечена")
+            check(watch.outward_links(logs) is None, "0912: 30 файлов вне сборки прошли предел 10")
+            text = watch._outward_text(logs, None, 10, None)
+            check("обход длиннее лимита" in text and "вне зависимостей и сборки больше 10" in text and "«logs»" in text,
+                  f"0912: причина не называет папку: {text}")
+            text = watch._outward_text(flat, None, 10, None)
+            check("в корне копии" in text, f"0912: причина не называет корень: {text}")
+            watch.DEPS_LIMIT = 20
+            check(watch.outward_links(built) is None, "0912: сборка сверх DEPS_LIMIT прошла")
+            text = watch._outward_text(built, None, 10, None)
+            check("в зависимостях и сборке больше 20" in text and "«dist»" in text, f"0912: причина о сборке: {text}")
+            age(logs, 4 * DAY)
+            verdict, text = watch.wt_one(root, logs, dict(watch._copies(root))[logs], watch.WtCtx([], [], T0))
+            check(verdict == "keep" and "«logs»" in text and os.path.isdir(logs), f"0912: тревога без места: {verdict} {text}")
+            check(watch.WS.why_long(link, 10, 20, watch.IGNORED_SKIP, lambda: None) == "", "0912: место при целых пределах")
+        finally:
+            watch.WALK_LIMIT, watch.QUIET_LIMIT, watch.DEPS_LIMIT = limits
+
+
+def test_reports_not_archived_0912():
+    """metis-0912, Д7: игнорируемые playwright-report и test-results не идут в архив и не держат копию числом
+    файлов; прочее игнорируемое (.env.local) — идёт."""
+    e, folder, g = repo()
+    wt = copy(folder, g, "w-reports")
+    names = ("playwright-report", "test-results")
+    open(os.path.join(wt, ".gitignore"), "w").write("".join(n + "/\n" for n in names) + ".env.local\n")
+    for n in names:
+        os.makedirs(os.path.join(wt, n))
+        open(os.path.join(wt, n, "x.txt"), "w").close()
+    open(os.path.join(wt, ".env.local"), "w").close()
+    with in_process(e) as watch:
+        got = sorted(os.path.basename(p) for p, _ in watch._untracked(wt, watch.wt_env(os.path.realpath(folder), wt)))
+    check(got == [".env.local", ".gitignore"], f"0912: в архив идёт: {got}")
+
+
+def test_idea_shelf_archived_0912():
+    """metis-0912: игнорируемая .idea/shelf (отложенные правки JetBrains) — единственная копия работы: до удаления копии
+    патч лежит в архиве с тем же содержимым."""
+    e, folder, g = repo()
+    wt = copy(folder, g, "w-shelf")
+    commit(g, wt, ".gitignore", ".idea/\n")
+    os.makedirs(os.path.join(wt, ".idea", "shelf"))
+    open(os.path.join(wt, ".idea", "shelf", "x.patch"), "w").write("отложенная правка\n")
+    check(g("status", "--porcelain", cwd=wt).stdout.strip() == "", "0912: .idea не игнорируется — проба не о том")
+    age(wt, 3600)
+    r = e.run("wt", "done", wt, t=T0)
+    check(r.returncode == 0 and not os.path.exists(wt), f"0912: копия с .idea не убрана: {r.stdout!r} {r.stderr[-300:]!r}")
+    tar, got = e.st("wt-archive", "untracked", "w-shelf.tar.gz"), None
+    if os.path.isfile(tar):
+        with tarfile.open(tar) as tf:
+            if ".idea/shelf/x.patch" in tf.getnames():
+                got = tf.extractfile(".idea/shelf/x.patch").read().decode()
+    check(got == "отложенная правка\n", f"0912: отложенная правка .idea/shelf не в архиве: {got!r}")
+
+
+def test_hidden_edits_keep_copy_0912():
+    """metis-0912, Д6: правка под assume-unchanged или skip-worktree в status не видна — копия остаётся, причина названа.
+    skip-worktree без файла (sparse checkout) не мешает; сбой git ls-files — копия на месте."""
+    e, folder, g = repo()
+    root = os.path.realpath(folder)
+    for flag in ("--assume-unchanged", "--skip-worktree"):
+        wt = copy(folder, g, "w" + flag[1:])
+        g("update-index", flag, "base.txt", cwd=wt)
+        open(os.path.join(wt, "base.txt"), "w").write("скрытая правка\n")
+        age(wt, 3600)
+        r = e.run("wt", "done", wt, t=T0)
+        check(r.returncode == 1 and "base.txt" in r.stderr and os.path.isfile(os.path.join(wt, "base.txt")),
+              f"0912: {flag}: копия со скрытой правкой: {r.returncode} {r.stdout!r} {r.stderr[-300:]!r}")
+    sparse = copy(folder, g, "w-sparse")
+    g("update-index", "--skip-worktree", "base.txt", cwd=sparse)
+    os.remove(os.path.join(sparse, "base.txt"))
+    age(sparse, 3600)
+    r = e.run("wt", "done", sparse, t=T0)
+    check(r.returncode == 0 and not os.path.exists(sparse), f"0912: sparse: {r.stdout!r} {r.stderr[-300:]!r}")
+    broken = copy(folder, g, "w-noindex")
+    with in_process(e) as watch:
+        orig = watch._git_bytes
+        watch._git_bytes = lambda *a, **k: (subprocess.CompletedProcess(a, 128, b"", b"") if "ls-files" in a and "-v" in a
+                                            else orig(*a, **k))
+        ok, why = watch.wt_save(broken, watch.wt_env(root, broken), clean=True)
+        check(not ok and "ls-files" in str(why), f"0912: сбой ls-files, а копия «сохранена»: {ok} {why}")
+
+
+@contextlib.contextmanager
+def storm(n):
+    """lib/wt_storm.py в процессе над репозиторием с n папками копий: run(t, раз) — проход; marks — стоящие тревоги, said —
+    строки, calls — вызовы du, size["mb"] — его ответ."""
+    import types
+    e, folder, _g = repo()
+    root = os.path.realpath(folder)
+    base = os.path.join(root, ".claude", "worktrees")
+    for i in range(n):
+        os.makedirs(os.path.join(base, f"c{i:02d}"))
+    os.makedirs(e.st(), exist_ok=True)
+    x = types.SimpleNamespace(e=e, root=root, base=base, marks={}, said=[], calls=[], size={"mb": 1})
+
+    def alert_once(key, value, text, who):
+        if x.marks.get(key) != value:
+            x.marks[key] = value
+            x.said.append(text)
+
+    def du(p):
+        x.calls.append(p)
+        return x.size["mb"]
+
+    with in_process(e) as watch:
+        x.ST = watch.ST
+        core = types.SimpleNamespace(path=lambda *a: e.st(*a), read_json=watch.P.read_json, tilde=str,
+                                     write_json=lambda p, d: json.dump(d, open(p, "w")), alert_once=alert_once,
+                                     clear_once=lambda k: x.marks.pop(k, None))
+
+        def run(t, times=1):
+            for _ in range(times):
+                x.ST.check(core, [root, root], du, t)
+
+        x.run = run
+        yield x
+
+
+def test_storm_count_0619():
+    """metis-0619: 20 копий и ссылка — тихо, 21 — одна строка на состояние, снова 20 — снята; за проход не больше одного
+    du, каждая копия — раз в срок. Нет папки копий — ноль, нечитаемая — «не знаю»."""
+    with storm(20) as x:
+        os.symlink(x.e.tmp, os.path.join(x.base, "link"))
+        x.run(T0)
+        check(x.said == [] and len(x.calls) == 1, f"0619: 20 копий и ссылка: {x.said}, du {len(x.calls)}")
+        os.makedirs(os.path.join(x.base, "c20"))
+        x.run(T0, 2)
+        check(len(x.said) == 1 and "21 копий" in x.said[0] and f"pantheon wt plan {x.root}" in x.said[0],
+              f"0619: 21 копия: {x.said}")
+        x.run(T0, 30)
+        check(len(x.calls) == 21, f"0619: каждая копия меряется раз в срок: {len(x.calls)}")
+        os.rmdir(os.path.join(x.base, "c20"))
+        x.run(T0)
+        check(x.marks == {}, f"0619: 20 копий — тревога не снята: {x.marks}")
+        check(x.ST.copies(x.e.tmp) == [], "0619: без .claude/worktrees копий не ноль")
+        os.chmod(x.base, 0)
+        try:
+            check(os.geteuid() == 0 or x.ST.copies(x.root) is None, "0619: нечитаемая папка копий сочтена пустой")
+        finally:
+            os.chmod(x.base, 0o755)
+
+
+def test_storm_size_0619():
+    """metis-0619: копии больше 10 ГБ — одна строка; сбой du и нечитаемая папка копий её не снимают и замеров не стирают;
+    все копии измерены и сумма в норме — снята."""
+    with storm(20) as x:
+        x.size["mb"] = 1
+        x.run(T0, 20)
+        check(x.said == [], f"0619: 20 МБ — тревога: {x.said}")
+        x.size["mb"] = 600
+        late = T0 + x.ST.REMEASURE
+        x.run(late, 30)
+        check(len(x.said) == 1 and "10.5 ГБ" in x.said[0], f"0619: объём (18 копий по 600 МБ и две по 1): {x.said}")
+        x.size["mb"] = None
+        late += x.ST.REMEASURE
+        x.run(late, 25)
+        check(len(x.marks) == 1, f"0619: сбой du снял тревогу об объёме: {x.marks}")
+        real, x.ST.copies = x.ST.copies, lambda r: None
+        try:
+            x.run(late)
+        finally:
+            x.ST.copies = real
+        check(len(x.marks) == 1 and len(json.load(open(x.e.st("wt-storm.json")))) == 20,
+              "0619: нечитаемая папка копий сняла тревогу или стёрла замеры")
+        x.size["mb"] = 1
+        x.run(late + x.ST.REMEASURE, 25)
+        check(x.marks == {}, f"0619: объём в норме, а тревога висит: {x.marks}")
+
+
+def test_storm_in_watch_0619():
+    """metis-0619: проход pantheon watch сам пишет тревогу о 21 копии, повтор — без новой строки, копии целы."""
+    e, folder, _g = repo()
+    base = os.path.join(os.path.realpath(folder), ".claude", "worktrees")
+    for i in range(21):
+        os.makedirs(os.path.join(base, f"c{i:02d}"))
+    for _ in range(2):
+        e.run("watch", t=T0)
+    said = [ln for ln in e.alerts().splitlines() if "разрастаются: 21 копий" in ln]
+    check(len(said) == 1 and len(os.listdir(base)) == 21, f"0619: тревога прохода: {said}")
+    check(os.path.isfile(e.st("wt-storm.json")), "0619: проход не записал замер объёма")
 
 
 if __name__ == "__main__":

@@ -24,15 +24,19 @@ alerts.md Зевс получает в сводке новых тревог (ctx
     (часы ушли назад) окно не продлевает.
 После успешного alert хук шлёт `pantheon notify` — уведомление macOS владельцу сразу, щелчок открывает доску; оно идёт
 в журнал и бюджет политики уведомлений, но ими не задерживается (lib/notify_now.py, metis-0917). Не доставлено — код
-не 0, строка «pantheon notify: код N: причина» в STATE/logs/ctx-hooks.log, хук цел; предел «раз в 2 мин на окно» общий с alert (metis-0907).
+не 0, строка «pantheon notify: код N: причина» в STATE/logs/ctx-hooks.log, хук цел, тревога не повторяется. Срок
+отправки (--within NOTIFY_WITHIN) короче срока вызова NOTIFY_LIMIT: зависшая программа не съедает запасной путь и причину; предел «раз в 2 мин на окно» общий с alert (metis-0907).
 Запрос субагента окна (в событии agent_id) — «окно X (субагент «тип») …»: окно в claude agents работает, а стоит
 его субагент (metis-1183). PermissionRequest на AskUserQuestion / ExitPlanMode — не просьба разрешить команду: тревога «окно ждёт вас: окно ждёт
 ответа на вопрос / решения по плану» без полей вызова (metis-0874 С1).
-Отметка ставится ДО `pantheon alert` (повтор, пока alert идёт, молчит — одна тревога), под блокировкой окна
-(<окно>.lock) и с O_EXCL — из двух одновременных запросов тревогу шлёт один; не записать отметку — alert всё равно
-уходит; сбой alert (код не 0, нет файла,
-таймаут) — строка в STATE/logs/ctx-hooks.log и отметка снимается: следующий запрос разрешения попробует снова. Хук всегда выходит с кодом 0 и ничего не печатает в окно.
-PANTHEON_NOW — подмена часов для тестов (секунды с эпохи), PANTHEON_STATE — папка состояния.
+Отметка ставится ДО `pantheon alert`, под блокировкой окна (<окно>.lock) и с O_EXCL — из двух одновременных запросов
+тревогу шлёт один; не записать отметку — alert всё равно уходит. Пока alert идёт, в отметке «<время> run <pid>», после
+удачи — только время. Второй запрос, заставший «run», ждёт итога (metis-1627): удача — молчит; сбой первого (код не 0,
+нет файла, срок ALERT_LIMIT — строка в STATE/logs/ctx-hooks.log, отметка снята) или зависание (хук убит, отметка
+осталась) — шлёт тревогу сам. Всё вместе укладывается в срок хука из hooks.json (45 с). Хук всегда выходит с кодом 0
+и ничего не печатает в окно.
+PANTHEON_NOW — подмена часов для тестов (секунды с эпохи), PANTHEON_WAIT_OWNER_LIMIT — срок alert короче обычного (для
+тестов), PANTHEON_STATE — папка состояния.
 Python 3.11+: хуки запускает hooks/python.sh (metis-0571).
 """
 import contextlib
@@ -53,6 +57,10 @@ MSG_MAX = 200
 CMD_MAX = 300   # команда в вопросе Зевсу (PermissionRequest)
 WHY_MAX = 160
 DELAY = 3.0     # Notification ждёт, чтобы богатая тревога PermissionRequest легла первой
+ALERT_LIMIT = 15.0   # срок pantheon alert: второй запрос должен успеть дождаться сбоя первого и послать тревогу сам
+NOTIFY_LIMIT = 8
+NOTIFY_WITHIN = 6    # общий срок отправки и учёта внутри notify: меньше NOTIFY_LIMIT, иначе причина сбоя не дойдёт (0917)
+OURS, WAIT, DONE = "ours", "wait", "done"   # итог claim: тревога наша; идёт чужой alert; тревога уже ушла
 QUIET_ROLES = {"hq"}
 # инструменты-вопросы: PermissionRequest приходит и на них, но это не просьба разрешить команду
 ASK_TOOLS = {"AskUserQuestion": "окно ждёт ответа на вопрос", "ExitPlanMode": "окно ждёт решения по плану"}
@@ -80,31 +88,91 @@ def mark_path(name):
 
 def recent(name, t):
     try:
-        last = float(open(mark_path(name)).read().strip())
-    except (OSError, ValueError):
+        last = float(open(mark_path(name)).read().split()[0])
+    except (OSError, ValueError, IndexError):
         return False
     return last <= t < last + EVERY
 
 
+def limit():
+    try:
+        return max(0.1, min(ALERT_LIMIT, float(os.environ.get("PANTHEON_WAIT_OWNER_LIMIT") or ALERT_LIMIT)))
+    except ValueError:
+        return ALERT_LIMIT
+
+
+def running(name):
+    """Отметка — «alert идёт», и он не завис. Возраст — по mtime: хук первого запроса могли убить посреди alert."""
+    p = mark_path(name)
+    try:
+        return " run " in open(p).read() and abs(time.time() - os.stat(p).st_mtime) < limit() + 1
+    except OSError:
+        return False
+
+
+@contextlib.contextmanager
+def locked(name):
+    with open(mark_path(name) + ".lock", "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        yield
+
+
 def claim(name, t):
-    """Занять отметку окна: True — тревогу слать нам. Проверка и запись идут под блокировкой окна, отметка создаётся
-    O_EXCL (протухшая удаляется): из двух одновременных запросов тревогу шлёт один. Отметку не записать (STATE
-    недоступен) — True: лучше повтор, чем молчание (metis-1259)."""
+    """Занять отметку окна: OURS — тревогу слать нам, WAIT — её сейчас шлёт другой запрос, DONE — уже ушла. Проверка и
+    запись идут под блокировкой окна, отметка создаётся O_EXCL (протухшая и зависшая удаляются): из двух одновременных
+    запросов тревогу шлёт один. Отметку не записать (STATE недоступен) — OURS: лучше повтор, чем молчание (metis-1259)."""
     p = mark_path(name)
     try:
         os.makedirs(os.path.dirname(p), exist_ok=True)
-        with open(p + ".lock", "a") as lk:
-            fcntl.flock(lk, fcntl.LOCK_EX)
+        with locked(name):
             if recent(name, t):
-                return False
+                if running(name):
+                    return WAIT
+                if " run " not in open(p).read():
+                    return DONE
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(p)
             with os.fdopen(os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as fh:
-                fh.write(str(t))
+                fh.write(f"{t} run {os.getpid()}")
     except OSError as e:
         log(f"{name}\tотметка не пишется: {type(e).__name__}: {e}")
-        return not recent(name, t)
-    return True
+        return DONE if recent(name, t) and not running(name) else OURS
+    return OURS
+
+
+def settle(name, ok):
+    """Итог своего alert: удача — в отметке только время, сбой — отметки нет. Чужую отметку не трогает."""
+    p = mark_path(name)
+    with contextlib.suppress(OSError), locked(name):
+        text = open(p).read()
+        if not text.endswith(f" run {os.getpid()}"):
+            return
+        if not ok:
+            os.unlink(p)
+            return
+        with open(p, "w") as fh:
+            fh.write(text.split()[0])
+
+
+def our_turn(name):
+    """True — слать тревогу нам. Идёт чужой alert — ждём его итога: он может упасть или зависнуть (metis-1627)."""
+    while (got := claim(name, now())) == WAIT:
+        time.sleep(0.2)
+    return got == OURS
+
+
+def pantheon(name, limit_s, cmd, *args):
+    """`pantheon <cmd> …` → True при коде 0; сбой запуска, срок и другой код — строка в журнал и False."""
+    try:
+        r = subprocess.run([os.path.join(PLUGIN, "bin", "pantheon"), cmd, *args],
+                           capture_output=True, text=True, timeout=limit_s)
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"{name}\tpantheon {cmd}: {type(e).__name__}: {e}")
+        return False
+    if r.returncode != 0:
+        tail = (r.stderr or r.stdout or "").strip().splitlines()[-1:] or [""]
+        log(f"{name}\tpantheon {cmd}: код {r.returncode}: {tail[0][:200]}")
+    return r.returncode == 0
 
 
 def flat(v, n):
@@ -170,8 +238,8 @@ def main():
         with contextlib.suppress(ValueError):
             time.sleep(min(10.0, float(os.environ.get("PANTHEON_WAIT_OWNER_DELAY") or DELAY)))
     t = now()
-    # отметка — сразу и ДО alert (metis-0874 Д2, metis-1259): повтор, пока alert идёт, видит её и молчит
-    if not claim(name, t):
+    # отметка — сразу и ДО alert (metis-0874 Д2, metis-1259): повтор, пока alert идёт, видит её и ждёт итога
+    if not our_turn(name):
         return 0
     # metis-1183: запрос субагента окна (в событии agent_id и agent_type) — так и сказать: окно в claude agents
     # числится работающим, и без этой пометки владелец ищет запрос не там
@@ -186,31 +254,15 @@ def main():
     else:
         msg = flat(ev.get("message") or ev.get("title") or "запрос разрешения", MSG_MAX)
         text = f"окно {who} ждёт вас: {msg} (с {time.strftime('%H:%M', time.localtime(t))})"
-    def unmark():  # сбой alert снимает отметку: следующий запрос попробует снова
-        with contextlib.suppress(OSError):
-            os.unlink(mark_path(name))
+    ok = False
     try:
-        r = subprocess.run([os.path.join(PLUGIN, "bin", "pantheon"), "alert", "--from", name, text],
-                           capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.SubprocessError) as e:
-        unmark()
-        log(f"{name}\tpantheon alert: {type(e).__name__}: {e}")
-        return 0
-    if r.returncode != 0:
-        unmark()
-        tail = (r.stderr or r.stdout or "").strip().splitlines()[-1:] or [""]
-        log(f"{name}\tpantheon alert: код {r.returncode}: {tail[0][:200]}")
-        return 0
+        ok = pantheon(name, limit(), "alert", "--from", name, text)
+    finally:   # сбой alert снимает отметку: ждущий или следующий запрос попробует снова
+        settle(name, ok)
     # уведомление macOS тем же путём, что у Пантеона (щелчок открывает доску); сбой его — в журнал, хук цел (metis-0907)
-    try:
-        r = subprocess.run([os.path.join(PLUGIN, "bin", "pantheon"), "notify", "--title", "Окно ждёт вас",
-                            "--group", f"wait-owner-{name}", f"{who}: {msg}"],
-                           capture_output=True, text=True, timeout=40)  # 15 + 10 с две программы, 3 с замок учёта
-        if r.returncode != 0:
-            tail = (r.stderr or r.stdout or "").strip().splitlines()[-1:] or [""]
-            log(f"{name}\tpantheon notify: код {r.returncode}: {tail[0][:200]}")
-    except (OSError, subprocess.SubprocessError) as e:
-        log(f"{name}\tpantheon notify: {type(e).__name__}: {e}")
+    if ok:
+        pantheon(name, NOTIFY_LIMIT, "notify", "--within", str(NOTIFY_WITHIN), "--title", "Окно ждёт вас",
+                 "--group", f"wait-owner-{name}", f"{who}: {msg}")
     return 0
 
 

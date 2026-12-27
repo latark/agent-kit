@@ -71,7 +71,10 @@ except subprocess.TimeoutExpired as e:
 LOG, ST = os.path.join(tmp, "s", "notify-log.jsonl"), os.path.join(tmp, "s", "notify.json")
 
 
-def cli(answers, notifier="/fake/terminal-notifier"):
+waits = []  # сроки, с которыми звали программы доставки
+
+
+def cli(answers, notifier="/fake/terminal-notifier", *more):
     """pantheon notify с подменой программ: answers — программа → код, «hang» или «none». → (код, stderr, вызваны)."""
     seen = []
 
@@ -80,6 +83,7 @@ def cli(answers, notifier="/fake/terminal-notifier"):
             return subprocess.CompletedProcess(args, 1, "" if kw.get("text") else b"", "" if kw.get("text") else b"")
         name = os.path.basename(args[0])
         seen.append(name)
+        waits.append(kw.get("timeout") or 999)
         ans = answers[name]
         if ans == "hang":
             raise subprocess.TimeoutExpired(args, kw.get("timeout", 0))
@@ -91,7 +95,7 @@ def cli(answers, notifier="/fake/terminal-notifier"):
     P.subprocess.run = fake
     err = io.StringIO()
     with contextlib.redirect_stderr(err):
-        code = P.main(["notify", "--title", "т", "--group", "wait-owner-x", "окно ждёт"])
+        code = P.main(["notify", *more, "--title", "т", "--group", "wait-owner-x", "окно ждёт"])
     return code, err.getvalue().strip(), seen
 
 
@@ -102,6 +106,12 @@ for name, answers, notifier, want, why in (
     code, err, _ = cli(answers, notifier)
     check(f"0917: {name} → код {want} и причина последней строкой", code == want
           and err.splitlines()[-1:] and "не доставлено" in err.splitlines()[-1] and why in err.splitlines()[-1], (code, err))
+waits.clear()
+code, err, seen = cli({"terminal-notifier": "hang", "osascript": "hang"}, "/fake/terminal-notifier", "--within", "6")
+check("0917: --within 6, обе зависли → запасной путь и причина в общем сроке 6 с", code == 124 and len(waits) == 2
+      and sum(waits) < 6 and "terminal-notifier: завис" in err and "osascript: завис" in err, (code, err, waits))
+check("0917: --within не положительное число → код 2, ничего не отправлено",
+      all(cli({}, "/fake/terminal-notifier", "--within", v)[::2] == (2, []) for v in ("0", "-1", "nan", "inf", "x")))
 check("0917: недоставленное в журнал политики не пишется", not os.path.exists(LOG))
 
 code, err, seen = cli({"terminal-notifier": 0})
