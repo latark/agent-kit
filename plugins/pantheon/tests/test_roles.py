@@ -473,6 +473,14 @@ def main():
     check("координатор: порядок приёмки ночи — в _ref/night-accept.md, в роли только ссылка",
           "Итог по каждой задаче ночной пачки" not in raw_texts["domain-coordinator.md"]
           and "roles/_ref/night-accept.md" in raw_texts["domain-coordinator.md"])
+    flat_plan = " ".join(raw_texts["hephaestus-demo.md"].split())
+    check("hephaestus: в плане эпика у ветки «Область файлов» и сверка пересечений перед слиянием (metis-0110)",
+          "У каждой ветки в плане — «Область файлов»" in flat_plan and "Перед слиянием веток сверь области" in flat_plan)
+    flat_iris = " ".join(raw_texts["iris.md"].split())
+    check("iris: MCP только без CLI, кандидату — роли из карты и правка текстом через PR (metis-0110, 0594)",
+          all(x in flat_iris for x in ("новый MCP-сервер предлагай только когда ту же работу не делает CLI",
+                                       "каким ролям из карты", "не ставь и карту не правь",
+                                       "карта меняется только через PR")))
     check("координатор: черновик PR — сначала gh pr ready (metis-0345)",
           "Черновик PR шлюз не сольёт: сначала `gh pr ready <N>`." in raw_texts["domain-coordinator.md"])
     check("apollo: навык frontend-design не предзагружается шапкой (skills:), вызывается по требованию",
