@@ -78,13 +78,15 @@ def report_text(ev):
                 d = json.loads(line)
             except ValueError:
                 continue
-            if d.get("type") != "assistant":
+            if not isinstance(d, dict) or d.get("type") != "assistant":  # JSON-строка не объект (metis-1575)
                 continue
-            content = (d.get("message") or {}).get("content")
+            m = d.get("message")
+            content = m.get("content") if isinstance(m, dict) else None
             if isinstance(content, str):
                 texts = [content]
             elif isinstance(content, list):
-                texts = [x.get("text") or "" for x in content if isinstance(x, dict) and x.get("type") == "text"]
+                texts = [x["text"] for x in content
+                         if isinstance(x, dict) and x.get("type") == "text" and isinstance(x.get("text"), str)]
             else:
                 texts = []
             if any(t.strip() for t in texts):

@@ -105,10 +105,11 @@ hosts = "primary" идут только на главном Mac (primary_host).
                                         терминале владельца (lib/outside_secret.py, metis-1135); его получат
                                         outside serve и login вне окна роли, в выводе только имя; ask … --task ID —
                                         заявка из окна: владелец вводит ключ в окне Touch ID со скрытым полем
-  pantheon browser health|open|read|eval|allow|click|type|submit|delete|status|run   браузер владельца для роли
+  pantheon browser health|open|read|eval|download|allow|click|type|submit|delete|status|run   браузер владельца для роли
                                         charon без пароля и порта (lib/browser.py, metis-0760, 0765): заявка из окна →
                                         проход вне окна; чтение — сайты reads.toml; действия — по поручению (allow),
                                         отправка и удаление — Touch ID или «да» на каждую; оплата и важные формы — нет
+                                        download URL --task ID — файл в inbox направления задачи (докачка Range)
   pantheon handoff route|touch|status|cancel|run   отказ роли → кто умеет (lib/handoff.py, metis-0832, 0775): route —
                                         подсказка (Харон, Гестия, outside, read, «да» через Зевса); touch — действие из
                                         белого списка (worktree-remove, deploy, cdp-restart, service-restart) → окно
@@ -182,7 +183,7 @@ hosts = "primary" идут только на главном Mac (primary_host).
                     (decisions.md, окно вопросов, ответ в чате) дольше 30 мин без задачи — тревога один раз на id: связь — [id] в
                     тексте задачи до «## Журнал» (любой статус) или строка «не задача: [id] — причина» в decisions.md;
                     тревога называет до 12 новых id, остальные — следующим проходом; источник не прочитался — проход
-                    пропущен; id в пометке — как в окне вопросов (бывает без дефиса). Пустые --option не варианты;
+                    пропущен; задача без карточки или карточка без задачи — тревога один раз (lib/cardcheck.py); id в пометке — как в окне вопросов (бывает без дефиса). Пустые --option не варианты;
                     пустой --body/--body-file в task set — отказ, код 2; вопрос с текстом без --why/вариантов — предупреждение
   pantheon task show ID
   pantheon task cost ID                 стоимость задачи по транскриптам (lib/taskcost.py): токены по видам и моделям и $ —
@@ -1104,12 +1105,11 @@ def parse_command(cmd):
             return None  # install (claude mcp add уровня пользователя) и прочее — только руками
         if argv[1] == "plugins" and (argv[2:3] != ["update"] or any(a != "--quiet" for a in argv[3:])):
             return None
-        if argv[1] == "batch-suggest" and argv[2:] != ["run"]:
-            return None  # задача прохода — только `batch-suggest run`; --force и task batch-suggest --apply — руками
-        if argv[1] == "read" and argv[2:] != ["run"]:
-            return None  # заявку подаёт окно, а не задача прохода; проход — только `read run`
-        if argv[1] == "reap" and argv[2:] != ["--auto"]:
-            return None  # проход гасит только брошенное (`reap --auto`, metis-0617); --apply и --pid — руками и Гестия
+        # проходу — только эти аргументы: batch-suggest --force и reap --apply/--pid — руками (metis-0617), заявку read
+        # подаёт окно, а ps проход только пишет снимок (metis-1586)
+        only = {"batch-suggest": ["run"], "read": ["run"], "reap": ["--auto"], "ps": ["--snapshot"]}
+        if argv[2:] != only.get(argv[1], argv[2:]):
+            return None
         return [os.path.join(PLUGIN, "bin", "pantheon")] + argv[1:]
     if argv[0] == "claude":
         if argv[1:2] != ["-p"]:
@@ -8092,7 +8092,11 @@ def metrics_ctx():
             repos = tomllib.load(fh).get("merge_repos")
     except (OSError, ValueError, tomllib.TOMLDecodeError):  # ValueError — в том числе UnicodeDecodeError
         repos = None
-    return metrics_mod().Ctx(PANTHEON, STATE, HOME, now(), BOARD, repos if isinstance(repos, dict) else None)
+    ctx = metrics_mod().Ctx(PANTHEON, STATE, HOME, now(), BOARD, repos if isinstance(repos, dict) else None)
+    ctx.acts = lambda: owner_acts()[0]  # metis-1055: тот же счёт ответов, что у уведомлений
+    ctx.to_owner = lambda text, who: notify_mod().alert_route(text, False, who)[0] == "owner" \
+        and not notify_mod().journal_line(text)
+    return ctx
 
 
 def metrics_on_close(T, tid):
@@ -8125,8 +8129,7 @@ def metrics_cmd(rest):
         print(f"учёт: строк дописано {len(rows)}; свод — {tilde(os.path.dirname(ctx.rows_path))}")
         return 0
     if sub == "summary":
-        print(M.week_md(M.summary(M.read_rows(ctx.rows_path), ctx.t, M.post_merge_index(tasks),
-                                M.merged_index(tasks)), ctx.t))
+        print(M.week_md(M.weekly(ctx, tasks), ctx.t))
         return 0
     if sub == "backfill":
         opts, dry, i = {}, False, 0
@@ -8367,7 +8370,12 @@ def check_moved(quiet=False, force=False):
         try:
             fix_moved_claude_json()
         except Exception as e:   # починка — попутно: её сбой не мешает проверке, но виден в logs/check.log
-            print(f"moved: сбой починки ~/.claude.json: {type(e).__name__}: {e}")
+            line = f"moved: сбой починки ~/.claude.json: {type(e).__name__}: {e}"
+            last = path("moved-claude-json.last")   # тот же дедуп, что в fix_moved_claude_json
+            if line != _read_text(last):
+                print(line)
+                with contextlib.suppress(OSError):
+                    write_atomic(last, line)
     if not any(M.done(n, HOME) for n in M.MOVES):
         if not force:
             clear_once("check-moved")
@@ -10016,6 +10024,7 @@ def check(paths=None, quiet=False):
     if not paths:
         manual_pages_check(quiet)  # backlog.md и decision-map.md без правки дольше 3 дней (metis-0920)
         board_md_check(quiet)  # board.md: размер «Сейчас», дата «Обновлено», сроки «По датам» (metis-0769)
+        cards_check(T, quiet)  # задача без карточки и карточка без задачи (metis-0579)
     if not paths and not quiet:
         off = autoclose_off_reason(now())
         if off:
@@ -10570,6 +10579,7 @@ _attach("gitout")         # git push|fetch окна мимо песочницы 
 _attach("perm")           # запрос разрешения окна роли — Зевсу, ответ владельца — окну (metis-1250)
 _attach("layout")         # карта «что где» и папки вне раскладки (metis-0899)
 _attach("core_review")    # pantheon gate core-review off|on|status — заявкой owner-edit (metis-1445)
+_attach("cardcheck")      # check: задача без карточки и карточка без задачи (metis-0579)
 
 
 def main(argv):
