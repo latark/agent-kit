@@ -9,6 +9,7 @@ affected-map.json; sandbox-exec подменён заглушкой, котор�
 этой командой, files (прогнанные метки) и map (sha256 карты), и шлюз guard её засчитывает (narrow_tests_record,
 _narrow_problem); красный, «гонять нечего» (код 3), нет карты, не одна merge-base, команда не run-tests.py — записи нет.
 """
+import datetime
 import atexit
 import contextlib
 import hashlib
@@ -417,7 +418,8 @@ for name, extra in (("короткий", {"base": M1[:12]}), ("заглавны�
 # --- 8. карантин раннера (metis-1050): упал файл из QUARANTINE — код 0, итог разобран, запись tests есть ------------
 git("checkout", "-q", "-b", "quar", B0)
 assert RUNNER_SRC.count("QUARANTINE = {") == 1
-Q1 = commit({"tools/run-tests.py": RUNNER_SRC.replace("QUARANTINE = {", 'QUARANTINE = {"kit/test_c.py": ("metis-0000", "2099-01-01"),'),
+QUNTIL = (datetime.date.today() + datetime.timedelta(days=7)).isoformat()  # дальше — отказ раннера (metis-1371)
+Q1 = commit({"tools/run-tests.py": RUNNER_SRC.replace("QUARANTINE = {", 'QUARANTINE = {"kit/test_c.py": ("metis-0000", "%s"),' % QUNTIL),
              "plugins/kit/lib/c.txt": "bad\n"}, "q1: c красный, но в карантине раннера")
 rq = run()
 recq = tests_for(Q1)

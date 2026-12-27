@@ -236,7 +236,8 @@ def main():
             open(os.path.join(locks, n + ".lock"), "a").close()
         fake = os.path.join(tmp, "run-tests.py")
         with open(fake, "w") as fh:
-            fh.write("import os, sys, time\ntime.sleep(float(os.environ.get('FS', '0')))\n"
+            fh.write("import os, sys\n"
+                     "if os.environ.get('HOLD'):\n    print('started', flush=True)\n    sys.stdin.readline()\n"
                      "print('suite ran', sys.argv[1:])\nsys.exit(int(os.environ.get('FX', '0')))\n")
         py = sys.executable
 
@@ -306,16 +307,17 @@ def main():
 
         # гонка: первый полный идёт, второй ждёт, узкий проходит
         e1 = env_for(state, 20)
-        e1["FS"] = "4"
-        p1 = subprocess.Popen([py, "-I", HEAVY, py, fake, "plugins/a"], env=e1, stdout=subprocess.PIPE, text=True,
-                              cwd=state)
-        time.sleep(1.5)
+        # событие, а не время (metis-1103): первый пишет «started», уже держа жетон, и стоит, пока не получит строку
+        e1["HOLD"] = "1"
+        p1 = subprocess.Popen([py, "-I", HEAVY, py, fake, "plugins/a"], env=e1, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True, cwd=state)
+        started = p1.stdout.readline()
         r2 = run(state, py, fake, "plugins/b", wait_max=1)
         rn = run(state, py, fake, "--affected", "plugins/b", wait_max=5)
-        out1 = p1.communicate(timeout=30)[0]
+        out1 = p1.communicate("go\n", timeout=60)[0]
         check("гонка: второй полный отложен (75), узкий прошёл, первый дошёл",
-              r2.returncode == 75 and rn.returncode == 0 and p1.returncode == 0 and "suite ran" in out1,
-              f"{r2.returncode} {rn.returncode} {p1.returncode}")
+              started == "started\n" and r2.returncode == 75 and rn.returncode == 0 and p1.returncode == 0
+              and "suite ran" in out1, f"{started!r} {r2.returncode} {rn.returncode} {p1.returncode}")
         r = run(state, py, fake, "plugins/c", wait_max=3)
         check("после конца первого жетон свободен", r.returncode == 0, f"{r.returncode} {r.stderr!r}")
 

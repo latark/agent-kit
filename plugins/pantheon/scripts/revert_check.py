@@ -156,14 +156,14 @@ def classify(name_status):
 
 
 def runner_skips(tests, rt, exists=os.path.exists):
-    """(идут, [(файл, причина)]): SKIP_NOT_MAC вне macOS (если нет программы unless) и QUARANTINE раннера."""
+    """(идут, [(файл, причина)]): SKIP_NOT_MAC вне macOS (если нет программы unless) и живые записи QUARANTINE раннера (просроченная файл не прячет)."""
     run, skipped = [], []
     for p in tests:
         lb = label(p)
         why = rt.SKIP_NOT_MAC.get(lb)
         if rt.PLATFORM != "darwin" and why and not (why[1] and exists(why[1])):
             skipped.append((p, f"нужен macOS — {why[0]}"))
-        elif lb in rt.QUARANTINE:
+        elif rt.Q.active(rt.QUARANTINE, lb):
             skipped.append((p, f"карантин раннера, задача {rt.QUARANTINE[lb][0]}"))
         else:
             run.append(p)

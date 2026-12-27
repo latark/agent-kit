@@ -1119,14 +1119,152 @@ os.remove(auto_md)
 shutil.rmtree(os.path.join(home, "tr", "s-hqs"))
 
 # --- аддоны направления: субагенту — где прочитать правила (слово владельца 27.12) ---
-r = run("addons", {"hook_event_name": "SubagentStart", "agent_type": "dev-opus", "agent_id": "a1"},
-        PANTHEON_ADDONS=os.pathsep.join([home + "/projects/tool-a", home + "/projects/tool-b"]))
+ta, tb = home + "/projects/tool-a", home + "/projects/tool-b"
+for p in (ta, tb, ta + "/src", ta + "/.git/worktrees/w", home + "/wt/w/src"):
+    os.makedirs(p, exist_ok=True)
+for p, t in ((ta + "/CLAUDE.md", "@AGENTS.md"), (ta + "/AGENTS.md", "r"), (home + "/wt/w/AGENTS.md", "r"),
+             (home + "/wt/w/.git", "gitdir: " + ta + "/.git/worktrees/w\n"),
+             (ta + "/.git/worktrees/w/gitdir", home + "/wt/w/.git\n")):
+    with open(p, "w") as fh:
+        fh.write(t)
+ta, tb = os.path.realpath(ta), os.path.realpath(tb)
+ADD = {"PANTHEON_ADDONS": os.pathsep.join([ta, tb])}
+cj = os.path.join(home, ".claude.json")
+cj_was = open(cj, encoding="utf-8").read() if os.path.exists(cj) else None
+
+
+def trust(*ps):
+    with open(cj, "w", encoding="utf-8") as fh:
+        json.dump({"projects": {p: {"hasTrustDialogAccepted": True} for p in ps}}, fh)
+
+
+trust(ta, tb)
+r = run("addons", {"hook_event_name": "SubagentStart", "agent_type": "dev-opus", "agent_id": "a1"}, **ADD)
 got = (json.loads(r.stdout or "{}").get("hookSpecificOutput") or {})
 check("SubagentStart: названы папки аддонов и их CLAUDE.md, AGENTS.md", got.get("hookEventName") == "SubagentStart"
       and all(x in got.get("additionalContext", "") for x in ("projects/tool-a", "projects/tool-b", "CLAUDE.md",
                                                                "AGENTS.md")), (r.stdout, r.stderr))
 r = run("addons", {"hook_event_name": "SubagentStart", "agent_type": "dev-opus", "agent_id": "a1"})
 check("SubagentStart: аддонов нет — ни слова", r.returncode == 0 and not r.stdout.strip(), r.stdout)
+
+# --- правка в аддоне — после чтения его правил ---
+def gate(path, agent="a1", event="PreToolUse", tool="Edit"):
+    ev = {"hook_event_name": event, "tool_name": tool, "session_id": "s-add", "cwd": home, "tool_input": {"file_path": path}}
+    r = run("addon-gate", dict(ev, agent_id=agent) if agent else ev, **ADD)
+    return (json.loads(r.stdout or "{}").get("hookSpecificOutput") or {}).get("permissionDecisionReason", "") + r.stderr
+
+
+def readf(path, agent="a1"):
+    return gate(path, agent, "PostToolUse", "Read")
+
+
+g = gate(ta + "/src/a.py")
+check("правка в аддоне без чтения правил — отказ, названы оба файла", "tool-a/CLAUDE.md" in g and "tool-a/AGENTS.md" in g, g)
+check("правка вне аддона и в аддоне без файлов правил — без отказа",
+      not gate(home + "/projects/alpha/x.py") and not gate(tb + "/x.py"))
+readf(ta + "/CLAUDE.md")
+g = gate(ta + "/src/a.py")
+check("прочитан один файл — просит только второй", "AGENTS.md" in g and "CLAUDE.md" not in g, g)
+g = gate(home + "/wt/w/src/a.py")
+check("worktree аддона вне его папки — хук действует тоже, путь — в самой worktree", "wt/w/AGENTS.md" in g, g)
+readf(ta + "/AGENTS.md")
+check("прочитаны оба — правка идёт, и в worktree тоже", not gate(ta + "/src/a.py") and not gate(home + "/wt/w/src/a.py"))
+check("чтение одного агента другому не засчитано", gate(ta + "/src/a.py", "a2") and gate(ta + "/src/a.py", None))
+for f in ("/CLAUDE.md", "/AGENTS.md"):
+    readf(ta + f, None)
+ok = not gate(ta + "/src/a.py", None)
+run("start", {"hook_event_name": "SessionStart", "session_id": "s-add", "source": "resume"}, **ADD)
+ok2 = not gate(ta + "/src/a.py", None)
+run("start", {"hook_event_name": "SessionStart", "session_id": "s-add", "source": "compact"}, **ADD)
+check("после сжатия главная сессия читает правила заново, после resume — нет, субагент — нет",
+      ok and ok2 and gate(ta + "/src/a.py", None) and not gate(ta + "/src/a.py"), (ok, ok2))
+
+# файл правил — ссылка: чтение по любому из имён засчитано, застрять нельзя (ревью #687 Б1)
+tl, wl = os.path.realpath(home) + "/projects/tool-s", os.path.realpath(home) + "/wt/s"
+for p in (tl + "/docs", tl + "/.git/worktrees/s", tl + "/.claude/rules", wl):
+    os.makedirs(p, exist_ok=True)
+for p, t in ((tl + "/docs/rules.md", "r"), (home + "/shared-rules.md", "r"), (tl + "/plain.md", "r"),
+             (wl + "/.git", "gitdir: " + tl + "/.git/worktrees/s\n"),
+             (tl + "/.git/worktrees/s/gitdir", wl + "/.git\n"), (home + "/wt/near.md", "r")):
+    with open(p, "w") as fh:
+        fh.write(t)
+trust(ta, tb, tl)
+ADD = {"PANTHEON_ADDONS": os.pathsep.join([ta, tb, tl])}
+for i, (links, root) in enumerate((
+        ({"CLAUDE.md": "AGENTS.md", "AGENTS.md": None}, tl), ({"AGENTS.md": "CLAUDE.md", "CLAUDE.md": None}, tl),
+        ({"AGENTS.md": "docs/rules.md"}, tl), ({"CLAUDE.md": home + "/shared-rules.md"}, tl),
+        ({"CLAUDE.md": "AGENTS.md", "AGENTS.md": None}, wl), ({"CLAUDE.md": "../near.md"}, wl))):
+    for n, to in links.items():
+        if to:
+            os.symlink(to, root + "/" + n)
+        else:
+            with open(root + "/" + n, "w") as fh:
+                fh.write("r")
+    link = next(n for n, to in links.items() if to)
+    for how, path in (("по имени", root + "/" + link), ("по цели", os.path.realpath(root + "/" + link))):
+        a = "link%d%s" % (i, how)
+        g = gate(root + "/x.py", a)
+        readf(tl + "/plain.md", a)
+        still = gate(root + "/x.py", a)
+        if how == "по имени" or root == tl:
+            readf(path, a)
+            left = gate(root + "/x.py", a)
+            check("правила — ссылка %s в %s, чтение %s: отказ до чтения, после — правка идёт" % (links, root[-6:], how),
+                  g and still and not left, (g, still, left))
+    for n in links:
+        os.remove(root + "/" + n)
+os.makedirs(home + "/out-claude")
+with open(home + "/out-claude/CLAUDE.md", "w") as fh:
+    fh.write("r")
+os.symlink(home + "/out-claude", wl + "/.claude")   # ссылка — сама папка .claude копии
+g = gate(wl + "/x.py", "lc")
+readf(wl + "/.claude/CLAUDE.md", "lc")
+check("в worktree .claude — ссылка наружу: после чтения правка идёт", g and not gate(wl + "/x.py", "lc"), g)
+os.remove(wl + "/.claude")
+with open(tl + "/CLAUDE.md", "w") as fh:
+    fh.write("r")
+check("есть .claude/rules — отказ о них напоминает, без них — нет",
+      ".claude/rules" in gate(tl + "/x.py", "rl") and ".claude/rules" not in gate(ta + "/src/a.py", "rl"))
+
+# чужая папка с поддельным .git — не копия аддона (ревью #687): к её правилам не отсылаем, отметку аддону не ставим
+ev = os.path.realpath(home) + "/dl/evil"
+os.makedirs(ev)
+with open(ev + "/AGENTS.md", "w") as fh:
+    fh.write("r")
+for name in ("none", "s", "../../..", ""):   # нет такой копии; есть, но ссылается не сюда; выход из папки; пусто
+    with open(ev + "/.git", "w") as fh:
+        fh.write("gitdir: " + tl + "/.git/worktrees/" + name + "\n")
+    g = gate(ev + "/x.py", "ev")
+    readf(ev + "/AGENTS.md", "ev")
+    check("поддельный .git «%s»: отказа нет, правка настоящего аддона по-прежнему закрыта" % name,
+          not g and "tool-s/CLAUDE.md" in gate(tl + "/x.py", "ev"), g)
+os.remove(ev + "/.git")
+os.symlink(wl + "/.git", ev + "/.git")   # ссылка на .git настоящей копии
+g = gate(ev + "/x.py", "ev")
+readf(ev + "/AGENTS.md", "ev")
+check("вместо .git — ссылка на .git настоящей копии: отказа нет, правка настоящего аддона по-прежнему закрыта",
+      not g and "tool-s/CLAUDE.md" in gate(tl + "/x.py", "ev"), g)
+os.makedirs(tl + "/bad", exist_ok=True)
+for raw in (b"\xff\xfe\x00", b"gitdir: a\x00b/.git/worktrees/s"):
+    with open(tl + "/bad/.git", "wb") as fh:
+        fh.write(raw)
+    check("битый .git внутри аддона — аддон узнан", "tool-s/CLAUDE.md" in gate(tl + "/bad/x.py", "bad"))
+
+trust(tb)   # доверие отозвано: ни указателя, ни отказа с просьбой читать правила этой папки
+r = run("addons", {"hook_event_name": "SubagentStart", "agent_id": "a1"}, **ADD)
+check("аддон без доверия: не назван, другой назван; правка не отсылает к его правилам",
+      "tool-a" not in r.stdout and "tool-b" in r.stdout and not gate(ta + "/src/a.py", "a9"), r.stdout)
+trust(ta, tb)
+os.symlink(ta, home + "/projects/tool-l")
+r = run("addons", {"hook_event_name": "SubagentStart", "agent_id": "a1"}, PANTHEON_ADDONS=home + "/projects/tool-l")
+check("аддон подменён ссылкой — не назван", not r.stdout.strip(), r.stdout)
+os.remove(home + "/projects/tool-l")
+os.remove(cj)
+r = run("addons", {"hook_event_name": "SubagentStart", "agent_id": "a1"}, **ADD)
+check("нет ~/.claude.json — доверия нет, ни слова", r.returncode == 0 and not r.stdout.strip(), (r.stdout, r.stderr))
+if cj_was is not None:
+    with open(cj, "w", encoding="utf-8") as fh:
+        fh.write(cj_was)
 
 # --- /add-dir у штаба (SEC-26) ------------------------------------------------------
 r = run("dir-added", {"hook_event_name": "DirectoryAdded", "agent_type": "hq", "directory": home + "/projects/alpha",

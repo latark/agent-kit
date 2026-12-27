@@ -19,12 +19,20 @@
   - окно — по папке кэша, где лежит заявка, а не из её текста; вне окна направления заявки нет;
   - worktree — linked (в корне .git — файл «gitdir: …»), основной репозиторий и сама worktree внутри папок окна по
     domains.json. Основная копия проекта — отказ: она папка запуска окна, правка там действует сразу, мимо PR.
+    Worktree числится у основной копии: запись <репозиторий>/.git/worktrees/<имя>/gitdir (по ней строится `git worktree
+    list`) ведёт обратно на неё; папка с поддельным .git — отказ (git_main, metis-1150);
     Невидимый или bidi-знак в пути worktree или проекта — отказ: путь стоит в вопросе и окне Touch ID;
-  - пути — без ссылок: каждая папка от корня worktree до файла — настоящая (O_NOFOLLOW через dir_fd);
+  - пути — без ссылок: каждая папка от «/» до файла — настоящая (O_NOFOLLOW через dir_fd). Корень worktree открыт один раз
+    (root_fd), сверка и запись идут через этот дескриптор; перед записью путь пройден ещё раз (same_root): ведёт в другую
+    папку — отказ (metis-1150);
   - файл сейчас — тот же, что при заявке (sha256 или «нет файла»), дифф и sha заявки пересчитаны и сошлись;
   - новый текст — UTF-8 без NUL и невидимых знаков, не больше NEW_MAX; .json — объект JSON;
   - taint (guard tg-taint): у сессии заявки (CLAUDE_CODE_SESSION_ID) стоит флаг сырого текста Telegram — отказ, и
-    с подтверждением. Сессия не опознана — тоже отказ: taint не проверить.
+    с подтверждением. Сессия не опознана — тоже отказ: taint не проверить. Сессию в заявке пишет сама роль, поэтому её
+    чистота ничего не снимает: отказ и тогда, когда флаг стоит у любой сессии этого окна, активной не раньше чем за
+    TAINT_LAG до заявки (window_taint, metis-1150). Чья сессия и когда активна — по ~/.claude/projects (туда песочница
+    окна писать не даёт). Флаг без транскрипта держит заявку, пока он не старше REQ_TTL. Окно папку флагов не читает —
+    там решает проход; в проходе не прочитать — отказ.
 «Sha заявки» — sha256 от [worktree, [файл, sha до, sha после, дифф] каждого]: «да» и палец относятся ровно к этим
 байтам.
 
@@ -79,6 +87,8 @@ MAX_FILES = 4
 ABSENT = "absent"         # «sha до» у файла, которого нет
 NEW_MODE = 0o644          # права нового файла настроек
 HOOK_MODE = 0o755         # права нового файла в .claude/hooks/: хук зовут по пути
+TAINT_LAG = 3600          # сессия с флагом, молчащая дольше этого до заявки, подать её не могла (window_taint)
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 JOURNAL = "config-edit.jsonl"
 APPROVE_LOG = "config-edit-approve.log"
 USAGE = ("pantheon config request <файл>=<новый текст> [<файл>=<новый текст> …] --task ID [--why \"зачем\"] | "
@@ -107,28 +117,72 @@ def window_folders(win):
     return [os.path.realpath(os.path.expanduser(f)) for f in got or [] if isinstance(f, str) and f]
 
 
-def git_main(root):
-    """Основной репозиторий linked worktree root (настоящий путь) или Refuse: в корне .git — обычный файл
-    «gitdir: …», в папке gitdir — commondir, сам gitdir лежит в <common>/worktrees/."""
-    g = os.path.join(root, ".git")
+@contextlib.contextmanager
+def root_fd(root):
+    """fd папки root, открытой по звеньям от «/» без единой ссылки; ссылка, не папка, нет её — Refuse. Дальше всё — через
+    этот fd: подмена любого предка на то, куда идёт запись, уже не влияет (metis-1150)."""
+    if os.path.realpath(root) != root:
+        raise Refuse(f"{P.tilde(root)}: в пути ссылка")
+    fd = os.open("/", DIR_FLAGS)
     try:
-        st = os.lstat(g)
+        for part in root.split("/")[1:]:
+            try:
+                nfd = os.open(part, DIR_FLAGS, dir_fd=fd)
+            except OSError as e:
+                raise Refuse(f"{P.tilde(root)}: «{part}» в пути — ссылка, не папка или её нет "
+                             f"({e.strerror or type(e).__name__})")
+            os.close(fd)
+            fd = nfd
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def same_root(root, rfd):
+    """Путь root и сейчас ведёт в папку rfd; подменили предка или саму папку — Refuse."""
+    with root_fd(root) as now:
+        if not os.path.samestat(os.fstat(now), os.fstat(rfd)):
+            raise Refuse(f"{P.tilde(root)}: папку подменили после проверки")
+
+
+def _line(path, dir_fd=None):
+    """Текст служебного файла git (.git, gitdir, commondir): обычный файл, не ссылка; иначе OSError."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    with os.fdopen(fd, encoding="utf-8") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise OSError("не обычный файл")
+        return fh.read(4096).strip()
+
+
+def git_main(root, rfd):
+    """Основной репозиторий linked worktree root (настоящий путь, открыт как rfd) или Refuse: в корне .git — обычный файл
+    «gitdir: …», в папке gitdir — commondir, сам gitdir лежит в <common>/worktrees/, а его запись gitdir ведёт обратно на
+    <root>/.git — то есть worktree есть в списке основной копии. git не запускается: конфиг клона команд не исполнит."""
+    try:
+        st = os.stat(".git", dir_fd=rfd, follow_symlinks=False)
     except OSError:
         raise Refuse(f"{P.tilde(root)}: не корень git worktree (нет .git)")
     if not stat.S_ISREG(st.st_mode):
         raise Refuse(f"{P.tilde(root)}: основная копия проекта, а не worktree роли — правка в ней действует сразу, мимо "
                      "PR; заявку — из своей worktree (pantheon worktree add)")
     try:
-        with open(g, encoding="utf-8") as fh:
-            line = fh.read(4096).strip()
+        line = _line(".git", rfd)
         gd = os.path.realpath(os.path.join(root, line.removeprefix("gitdir:").strip()))
-        with open(os.path.join(gd, "commondir"), encoding="utf-8") as fh:
-            common = os.path.realpath(os.path.join(gd, fh.read(4096).strip()))
-    except (OSError, UnicodeDecodeError):
+        common = os.path.realpath(os.path.join(gd, _line(os.path.join(gd, "commondir"))))
+    except (OSError, ValueError):   # ValueError — не UTF-8 или NUL в пути
         raise Refuse(f"{P.tilde(root)}: .git не читается как ссылка linked worktree")
     if not line.startswith("gitdir:") or os.path.dirname(gd) != os.path.join(common, "worktrees") \
             or os.path.basename(common) != ".git":
         raise Refuse(f"{P.tilde(root)}: .git не ведёт в <репозиторий>/.git/worktrees — не linked worktree")
+    try:
+        back = os.path.join(gd, _line(os.path.join(gd, "gitdir")))   # относительный — от gd (worktree.useRelativePaths)
+        listed = os.path.basename(back) == ".git" and os.path.samestat(
+            os.stat(os.path.dirname(back)), os.fstat(rfd))   # по самой папке: регистр и форма Unicode в пути не мешают
+    except (OSError, ValueError):
+        listed = False
+    if not listed:
+        raise Refuse(f"{P.tilde(root)}: этой папки нет в списке worktree основной копии (git worktree list) — .git "
+                     "поддельный или worktree перенесли; перенесённую чинит git worktree repair")
     return os.path.dirname(common)
 
 
@@ -151,16 +205,56 @@ def taint_flag(sid):
     return os.path.lexists(os.path.join(P.HOME, ".local", "state", "tg-taint", sid))
 
 
-def check_owner(req):
-    """Окно заявки владеет её worktree, worktree — linked, сессия без taint. Иначе Refuse."""
+def _listdir(d):
+    try:
+        return os.listdir(d)
+    except FileNotFoundError:
+        return []
+
+
+def _last_active(base, sid):
+    """Последняя запись сессии (время): транскрипт base/<sid>.jsonl и всё под base/<sid>/ (субагенты). Нет — None."""
+    paths = [os.path.join(base, sid + ".jsonl")]
+    for d, _, names in os.walk(os.path.join(base, sid)):
+        paths += [os.path.join(d, n) for n in names]
+    out = []
+    for p in paths:
+        with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+            out.append(os.lstat(p).st_mtime)
+    return max(out, default=None)
+
+
+def window_taint(folders, created):
+    """Сессия с флагом tg-taint, которая могла подать заявку окна с папками folders, → её id или None. Своя у окна —
+    папка истории ~/.claude/projects/<путь, где не буквы и цифры — «-»> от папки окна или глубже (worktree); похожее имя
+    соседней папки засчитается тоже — в сторону отказа. Папку не прочитать — OSError."""
+    flags, base = (os.path.join(P.HOME, *x) for x in ((".local", "state", "tg-taint"), (".claude", "projects")))
+    sids = [n for n in sorted(_listdir(flags)) if SID_RE.fullmatch(n) and ".tmp" not in n and not n.endswith(".dumps")]
+    projects = _listdir(base) if sids else []
+    own = [re.sub(r"[^A-Za-z0-9]", "-", f).lower() for f in folders]
+    for sid in sids:
+        try:
+            flagged = os.lstat(os.path.join(flags, sid)).st_mtime
+        except FileNotFoundError:   # флаг сняло сообщение владельца
+            continue
+        seen = {n: t for n in projects if (t := _last_active(os.path.join(base, n), sid)) is not None}
+        mine = [t for n, t in seen.items() if any(n.lower() == o or n.lower().startswith(o + "-") for o in own)]
+        if mine and max(mine + [flagged]) >= created - TAINT_LAG:
+            return sid
+        if not seen and flagged >= created - O().REQ_TTL:   # чья — не узнать: в сторону отказа, но не навсегда
+            return sid
+    return None
+
+
+def check_owner(req, rfd, early=False):
+    """Окно заявки владеет её worktree (открыта как rfd), worktree — linked, сессии окна без taint. Иначе Refuse. early —
+    при подаче: флаги, закрытые окну чтением, не мешают, их проверит проход."""
     win, root = req.get("window"), req["root"]
     folders = window_folders(win) if win else []
     if not folders:
         raise Refuse(f"окно {win or '(не окно роли)'}: нет папок направления в domains.json — заявка только из окна "
                      "своего направления")
-    if os.path.realpath(root) != root:
-        raise Refuse(f"{P.tilde(root)}: в пути ссылка")
-    main = git_main(root)
+    main = git_main(root, rfd)
     for p in (root, main):   # путь — в вопросе и окне Touch ID: bidi и невидимые знаки переставили бы подпись (Д4)
         bad = O().hidden_at(p, "")
         if bad:
@@ -174,25 +268,36 @@ def check_owner(req):
     if flag:
         raise Refuse("в сессии заявки сырой текст Telegram (guard tg-taint) — правку настроек не применяю и с "
                      "подтверждением; новая заявка — из чистой сессии")
+    try:
+        hot = window_taint(folders, req["created"])
+    except OSError as e:
+        if not early:
+            raise Refuse(f"флаги сырого текста Telegram (guard tg-taint) не прочитать ({e.strerror or type(e).__name__}) "
+                         "— сессии окна не проверить")
+        hot = None
+    if hot:
+        raise Refuse(f"сырой текст Telegram (guard tg-taint) у сессии {hot[:8]}, и она могла подать эту заявку: сессию в "
+                     "заявке пишет роль, ей не верю. Новая заявка — когда владелец напишет в ту сессию или через "
+                     f"{TAINT_LAG // 60} мин после её последней записи (нет её транскрипта — через сутки после флага)")
     return main
 
 
 # --- файлы через dir_fd без ссылок ---------------------------------------------------------------------------------
 
-def _parent_fd(root, rel, create=False):
-    """fd папки файла rel в worktree root: каждая часть — настоящая папка (O_NOFOLLOW); create — недостающие создать.
+def _parent_fd(rfd, rel, create=False):
+    """fd папки файла rel в worktree (rfd — root_fd): каждая часть — настоящая папка (O_NOFOLLOW); create — недостающие создать.
     Нет папки и не create — None. Ссылка или не папка — Refuse."""
-    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fd = os.dup(rfd)
     try:
         for part in rel.split("/")[:-1]:
             try:
-                nfd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                nfd = os.open(part, DIR_FLAGS, dir_fd=fd)
             except FileNotFoundError:
                 if not create:
                     os.close(fd)
                     return None
                 os.mkdir(part, 0o755, dir_fd=fd)
-                nfd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                nfd = os.open(part, DIR_FLAGS, dir_fd=fd)
             except OSError as e:
                 raise Refuse(f"{rel}: папка «{part}» — ссылка или не папка ({e.strerror or type(e).__name__})")
             os.close(fd)
@@ -203,9 +308,9 @@ def _parent_fd(root, rel, create=False):
     return fd
 
 
-def read_cur(root, rel):
+def read_cur(rfd, rel):
     """Байты файла rel или None — файла нет. Ссылка, не свой, не обычный, больше NEW_MAX — Refuse."""
-    pfd = _parent_fd(root, rel)
+    pfd = _parent_fd(rfd, rel)
     if pfd is None:
         return None
     try:
@@ -226,10 +331,10 @@ def read_cur(root, rel):
     return data
 
 
-def write_file(root, rel, data):
+def write_file(rfd, rel, data):
     """Файл rel атомарно: временный рядом (O_EXCL, без ссылок), права прежние (существующий файл —
     права не меняются), у нового — HOOK_MODE в .claude/hooks/, иначе NEW_MODE; os.replace."""
-    pfd = _parent_fd(root, rel, create=True)
+    pfd = _parent_fd(rfd, rel, create=True)
     base = os.path.basename(rel)
     try:
         try:
@@ -505,14 +610,14 @@ def window_text(req):
     return text if P.handoff_mod().showable(text) else None
 
 
-def facts(req):
-    """Сверка заявки с диском сейчас: окно и worktree (check_owner), каждый файл тот же, что при заявке, новый текст
+def facts(req, rfd, early=False):
+    """Сверка заявки с диском сейчас (worktree открыта как rfd): окно и worktree (check_owner), каждый файл тот же, что при заявке, новый текст
     годен, дифф и sha заявки сходятся. → основной репозиторий; иначе Refuse."""
-    main = check_owner(req)
+    main = check_owner(req, rfd, early)
     oe = O()
     files = []
     for f in req["files"]:
-        cur = read_cur(req["root"], f["rel"])
+        cur = read_cur(rfd, f["rel"])
         before = ABSENT if cur is None else oe.sha(cur)
         if before != f["before"]:
             raise Refuse(f"{f['rel']} изменился после заявки ({before[:12]}, в заявке {f['before'][:12]}) — новая заявка")
@@ -559,7 +664,7 @@ def open_queue(win):
         return None
     try:
         for part in (win, "config-edit"):
-            nfd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            nfd = os.open(part, DIR_FLAGS, dir_fd=fd)
             os.close(fd)
             fd = nfd
     except OSError:
@@ -683,16 +788,17 @@ def cmd_request(args):
         req = {"id": "pc-" + datetime.fromtimestamp(P.now()).strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3),
                "root": root, "main": "", "window": win, "task": kv["--task"], "why": why, "role": role,
                "sid": os.environ.get("CLAUDE_CODE_SESSION_ID") or "", "created": P.now(), "files": []}
-        req["main"] = check_owner(req)
-        for rel, new in files:
-            cur = read_cur(root, rel)
-            old = "" if cur is None else cur.decode("utf-8", "replace")
-            if old == new and cur is not None:
-                raise Refuse(f"{rel}: новый текст совпадает с файлом — править нечего")
-            req["files"].append({"rel": rel, "before": ABSENT if cur is None else oe.sha(cur), "after": oe.sha(new),
-                                 "old": old, "new": new, "diff": make_diff(rel, old, new)})
-        req["sha"] = req_sha(root, req["files"])
-        facts(req)
+        with root_fd(root) as rfd:
+            req["main"] = check_owner(req, rfd, early=True)
+            for rel, new in files:
+                cur = read_cur(rfd, rel)
+                old = "" if cur is None else cur.decode("utf-8", "replace")
+                if old == new and cur is not None:
+                    raise Refuse(f"{rel}: новый текст совпадает с файлом — править нечего")
+                req["files"].append({"rel": rel, "before": ABSENT if cur is None else oe.sha(cur), "after": oe.sha(new),
+                                     "old": old, "new": new, "diff": make_diff(rel, old, new)})
+            req["sha"] = req_sha(root, req["files"])
+            facts(req, rfd, early=True)
     except Refuse as e:
         return err(f"{prog}: отказ — {e}")
     req.pop("window")
@@ -799,16 +905,17 @@ def apply(dfd, name, req, how, evidence):
         return None
     done = []
     try:
-        with P.lock("config-edit-apply"):
-            main = facts(req)
+        with P.lock("config-edit-apply"), root_fd(req["root"]) as rfd:
+            main = facts(req, rfd)
             journal_open().close()   # журнал не дописать — файлы не трогаю
+            same_root(req["root"], rfd)   # подменили предка за время сверки — ни пальца в журнал, ни записи
             if how == "touchid":
                 approve_line(req)
             for f in req["files"]:
-                write_file(req["root"], f["rel"], f["new"].encode("utf-8"))
+                write_file(rfd, f["rel"], f["new"].encode("utf-8"))
                 done.append(f["rel"])
-            got = {f["rel"]: O().sha(read_cur(req["root"], f["rel"]) or b"")[:12] for f in req["files"]}
-            merged, tail = merge_after(req, main)
+            got = {f["rel"]: O().sha(read_cur(rfd, f["rel"]) or b"")[:12] for f in req["files"]}
+            merged, tail = merge_after(req, main, rfd)
         extra = {} if merged is None else {"merged": merged}
         return finish(dfd, req, "done", f"записано ({'«да» в окне вопросов' if how == 'consent' else 'Touch ID'}) в "
                       f"{P.tilde(req['root'])}: {', '.join(done)} — {tail}", how=how, after=got,
@@ -823,9 +930,15 @@ def apply(dfd, name, req, how, evidence):
             os.unlink(taken, dir_fd=dfd)
 
 
-def merge_after(req, main):
+def merge_after(req, main, rfd):
     """Вливание после записи (ff_main) → (merged, хвост итога): None — есть remote, коммит и PR роли; True — влито;
     False — не влито, тревога с причиной, файлы остались в worktree."""
+    try:
+        same_root(req["root"], rfd)   # git ниже пойдёт по пути
+    except Refuse as e:
+        P.alert_once("config-edit-ff", req["id"], f"настройки проекта: заявка {req['id']} — {e}; файлы записаны в "
+                     "проверенную папку, а не в ту, что теперь по этому пути", "config-edit")
+        return False, f"{e}: файлы — в проверенной папке, по этому пути теперь другая; в main не влито"
     try:
         line = ff_main(req, main)
     except (NoMerge, OSError) as e:
@@ -865,13 +978,15 @@ def process(dfd, win, name):
     if finished(req["id"]):
         return drop(dfd, name, req, "refused", "итог этой заявки уже в журнале — второй раз не применяется")
     try:
-        req["created"] = min(req["created"], os.stat(name, dir_fd=dfd, follow_symlinks=False).st_ctime)
+        # ctime первым: NaN из текста заявки min() иначе вернул бы, и сравнения времени ниже ничего бы не держали
+        req["created"] = min(os.stat(name, dir_fd=dfd, follow_symlinks=False).st_ctime, req["created"])
     except OSError:
         return None
     if P.now() - req["created"] > oe.REQ_TTL:
         return drop(dfd, name, req, "dropped", f"заявка старше {oe.REQ_TTL // 3600} ч без ответа — снята")
     try:
-        facts(req)
+        with root_fd(req["root"]) as rfd:
+            facts(req, rfd)
     except Refuse as e:
         return drop(dfd, name, req, "refused", str(e))
     try:
@@ -915,7 +1030,7 @@ def touch(dfd, win, name, req, raw):
     req2, raw2 = load_req(name, dir_fd=dfd)
     if req2 is None or raw2 != raw:
         return drop(dfd, name, req, "dropped", "заявку сменили или сняли, пока окно было открыто — палец не засчитан")
-    req2["window"] = win
+    req2["window"], req2["created"] = win, req["created"]   # время — уже ограниченное ctime, а не из текста заявки
     return apply(dfd, name, req2, "touchid", "Touch ID")
 
 

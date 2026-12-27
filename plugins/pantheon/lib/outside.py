@@ -25,6 +25,7 @@
   pantheon outside serve [--sha SHA] [--app ИМЯ] [--script ИМЯ] [--minutes N] [--env ИМЯ=значение]... [--wait С]
                                          dev-сервер на коммите SHA (по умолчанию HEAD этой папки) из своей копии →
                                          адрес http://127.0.0.1:<порт 4300–4399>; гаснет сам через N минут (30, ≤120);
+                                         порт ждём max(90, С из --wait) с, пока процесс жив и память в лимите (metis-1604);
                                          --app ИМЯ — приложение монорепо, --app ПАПКА — папка внутри корня без монорепо (metis-0790);
                                          --env ИМЯ=значение (можно несколько, ≤ 20) — флаг в окружение сервера (metis-1277): имя
                                          NEXT_PUBLIC_[A-Z0-9_]+, значение — печатный ASCII до 200 знаков без секретов; либо
@@ -35,7 +36,7 @@
                                          если он равен ветке по умолчанию origin; --merge — слить её SHA (lib/claude_sync.py)
   pantheon outside status [ID]           итог заявки: состояние, код, адрес, хвост журнала (без ID — последние)
   pantheon outside stop ID [--wait С]    снять свою заявку и дождаться итога (20 с): сервер гаснет раньше срока,
-                                         тест в очереди своего окна снимается сразу (итог stopped только в своей
+                                         тест, run --env, migrate в очереди — сразу (итог stopped только в своей
                                          папке, STATE окно не пишет), идущий тест гасит проход (TERM, через 5 с KILL
                                          группе; место heavy освобождается) — итог stopped, записи tests и строки
                                          full.jsonl нет. Чужую заявку — нет: код 1 «не из этого окна» (metis-0873)
@@ -193,7 +194,9 @@ STATE/outside/queue. Имя окна проход берёт из места п�
      тревога «CI не встал».
   3. Уборка: итоги <ID>.result.json и брошенные <ID>.stop в папках заявок (кэш окна, STATE/outside/queue) старше
      суток (RESULT_TTL, по mtime) удаляются; файлы живого сервера — нет. Журналы в STATE/outside/runs не трогаются.
-Запуск: тесты — heavy sandbox-exec -f STATE/outside/profile.sb <команда> в папке репозитория, сервер — то же без heavy
+     Профили песочницы старше суток тоже (prune_profiles), кроме названных у живого сервера и занятых дорожкой (flock).
+Запуск: тесты — heavy sandbox-exec -f STATE/outside/profile-<хеш содержимого>.sb <команда> в папке репозитория, сервер —
+то же без heavy
 (лимит серверов держит проход) в папке копии; окружение с нуля (HOME, PATH с node из nvm, TMPDIR — своя временная
 папка, у тестов CI=1, у сервера PORT и dev-ключи проекта). Данные проекта серверу — копией (metis-1443): файл
 STATE/outside/env/<owner>__<repo>.data.toml владельца, [[copy]] env = "ИМЯ", sqlite = "~/путь.db" — проход снимает
@@ -270,6 +273,7 @@ test-silent — прогон погашен сторожем тишины, test-
 import contextlib
 import ctypes
 import errno
+import fcntl
 import getpass
 import glob
 import hashlib
@@ -340,7 +344,7 @@ HEAVY_WAIT_MAX = 3600               # с: сколько ожидания мес
 IDLE_TIMEOUT = 900                  # с: лог прогона не растёт, а дерево процессов почти не тратит CPU — завис, гасим (metis-0770)
 IDLE_CPU = 0.01                     # доля ядра: прирост user+sys дерева за окно меньше этого — «почти не тратит»
 INSTALL_TIMEOUT = 900               # с: установка зависимостей копии сервера
-READY_SEC = 90                      # сервер должен открыть порт за это время
+READY_SEC = 90                      # порт сервера ждём столько; --wait заявки больше — столько, сколько он (metis-1604)
 KILL_WAIT = 5
 SWEEP_EVERY = 2                     # с: так часто сторож смотрит «стоп» и срок серверов (metis-0606, 0614)
 REQ_TTL = 15 * 60                   # с: заявка serve, пролежавшая дольше, не запускается
@@ -360,6 +364,9 @@ RED_WINDOW = 24 * 3600              # с: окно доли красных по�
 RED_SHARE = 0.3                     # доля красных за окно выше — тревога с разбивкой по причинам
 RED_MIN_RUNS = 4                    # прогонов за окно меньше — доля не показательна (1 из 1 — ещё не 100 %), тревоги нет
 RESULT_TTL = 24 * 3600              # итоги <ID>.result.json и брошенные <ID>.stop в папках заявок — сутки
+PROFILE_TTL = RESULT_TTL            # профиль песочницы: дольше ожидания heavy и прогона (HEAVY_WAIT_MAX + TEST_TIMEOUT)
+PROFILE_RE = re.compile(r"profile(-db)?(-[0-9a-f]{16})?\.sb(\.\w+)?")   # и прежние общие имена, и временные файлы
+_PROFILE_HELD = {}                  # путь → fd с общим flock: профиль занят, пока жив этот процесс прохода
 WAIT_MAX = 590
 TAIL_LINES, TAIL_CHARS = 40, 4000
 REQ_MAX = 64 * 1024
@@ -962,21 +969,61 @@ def profile_text(roots=(), db_ports=()):
 
 
 def write_profile(roots, db_ports=()):
-    """Профиль в STATE/outside: profile.sb, у прогона с ключами тестов — profile-db.sb (тесты идут по одному)."""
+    """Профиль в STATE/outside: profile-<хеш>.sb, у прогона с ключами тестов — profile-db-<хеш>.sb. Имя — по
+    содержимому (metis-1516): у каждого набора прав свой файл, и дорожка не получает чужой. Процесс держит на файле
+    общий flock до выхода — уборка (prune_profiles) занятый не трогает."""
     os.makedirs(root(), mode=0o700, exist_ok=True)
-    p = root("profile-db.sb" if db_ports else "profile.sb")
+    text = profile_text(roots, db_ports)
+    digest = hashlib.sha256(text.encode()).hexdigest()[:16]
+    p = root(f"profile{'-db' if db_ports else ''}-{digest}.sb")
     # metis-1311: дорожки прохода — потоки одного процесса, и имя «.<pid>» у них общее: один os.replace уносит файл
     # другого, второй падает «No such file … profile.sb.<pid>». Временный файл — свой у каждого вызова (mkstemp).
-    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(p) + ".", dir=root())
-    try:
-        with os.fdopen(fd, "w") as fh:
-            fh.write(profile_text(roots, db_ports))
-        os.replace(tmp, p)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+    with P.lock("outside-profile"):   # между записью и flock уборка не вклинится
+        fd, tmp = tempfile.mkstemp(prefix=os.path.basename(p) + ".", dir=root())
+        try:
+            with os.fdopen(fd, "w") as fh:
+                fh.write(text)
+            os.replace(tmp, p)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
+        held = os.open(p, os.O_RDONLY)
+        fcntl.flock(held, fcntl.LOCK_SH)
+        old = _PROFILE_HELD.pop(p, None)
+        _PROFILE_HELD[p] = held
+        if old is not None:
+            os.close(old)
     return p
+
+
+def prune_profiles(t=None):
+    """Удалить профили (и брошенные временные файлы записи) старше PROFILE_TTL, кроме профиля живого сервера и
+    занятых flock живого прохода. → число."""
+    t = P.now() if t is None else t
+    served = {s.get("profile") for s in servers().values()}
+    n = 0
+    with P.lock("outside-profile"):
+        try:
+            names = os.listdir(root())
+        except OSError:
+            return 0
+        for name in names:
+            p = root(name)
+            if not PROFILE_RE.fullmatch(name) or p in served:
+                continue
+            with contextlib.suppress(OSError):
+                fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+                try:
+                    if t - os.fstat(fd).st_mtime > PROFILE_TTL:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)   # занят — BlockingIOError, это OSError
+                        os.unlink(p)
+                        n += 1
+                finally:
+                    os.close(fd)
+    if n:
+        log_event(kind="prune-profiles", removed=n)
+    return n
 
 
 def libpq_bins():
@@ -1605,10 +1652,10 @@ def run_failed(text):
     """Вывод run-tests.py → (метки ok, метки FAIL, метки карантина), отсортированные; None — итог не разобрать.
     Карантин — упавшие файлы из QUARANTINE раннера (metis-1050): не ok и не FAIL, код прогона они не портят. Строки
     файлов — только до хвостов упавших («===== …»: там вывод самих файлов, и в нём бывают свои ok/FAIL), последняя
-    непустая строка — итог, и числа в нём сходятся со строками: прерванный, убитый по таймауту или чужой вывод даёт
+    непустая строка (не считая «run-tests: красный: …» после него) — итог, и числа в нём сходятся со строками: прерванный, убитый по таймауту или чужой вывод даёт
     None, а не пустой список упавших."""
     lines = text.splitlines()
-    last = next((ln.strip() for ln in reversed(lines) if ln.strip()), "")
+    last = next((ln.strip() for ln in reversed(lines) if ln.strip() and not ln.startswith("run-tests: красный: ")), "")
     m = TOTAL_RE.match(last)
     if not m:
         return None
@@ -2876,6 +2923,14 @@ class Busy(RuntimeError):
     pass
 
 
+class OverMemory(RuntimeError):
+    """Дерево сервера больше SERVER_MEM_MB; mem — числа полями для итога (metis-1617)."""
+
+    def __init__(self, mb):
+        super().__init__(f"память: {mb} МБ — больше лимита {SERVER_MEM_MB} МБ на сервер")
+        self.mem = {"mem_mb": mb, "limit_mb": SERVER_MEM_MB}
+
+
 def stop_requests():
     """{ID: [(папка заявок, окно)]} — файлы <ID>.stop во всех папках заявок (metis-0614: стоп из окна координатора
     лежит в его папке, а не в папке окна, поднявшего сервер)."""
@@ -2944,6 +2999,25 @@ def busy_why(live):
     return None
 
 
+def wait_port(proc, port, secs, tick):
+    """Ждать порт сервера secs с; не открылся — RuntimeError с причиной, «стоп» (tick) — Cancelled. В servers() сервера
+    ещё нет, поэтому лимит памяти дерева проверяется здесь (metis-1604): сборка перед стартом бывает долгой."""
+    last = time.monotonic()
+    deadline = last + secs
+    while time.monotonic() < deadline and proc.poll() is None and not port_open(port):
+        time.sleep(0.5)
+        if time.monotonic() - last >= SWEEP_EVERY:
+            last = time.monotonic()
+            if tick():
+                raise Cancelled
+            mb = tree_mb(proc.pid, ps_table())
+            if mb > SERVER_MEM_MB:
+                raise OverMemory(mb)
+    if proc.poll() is not None or not port_open(port):
+        raise RuntimeError(f"сервер вышел с кодом {proc.returncode}" if proc.poll() is not None
+                           else f"порт {port} не открылся за {secs} с")
+
+
 def run_serve(rid, d, req, window, qdir):
     """Сервер заявки rid из папки заявки d: своя копия на коммите, зависимости, порт из ряда → итог."""
     script, app, minutes = req.get("script"), req.get("app"), req.get("minutes", SERVE_MIN)
@@ -2977,7 +3051,7 @@ def run_serve(rid, d, req, window, qdir):
     save_result(qdir, rid, {"state": "preparing", **base})
     log, fd = new_log(rid)
     tmp, proc, port, cancelled, busy, why, keys, used, skipped = None, None, None, False, False, None, {}, [], []
-    data, shadow = {}, []
+    data, shadow, mem, profile = {}, [], {}, None
 
     def tick():
         """Сторож других серверов и «стоп» этой заявки, пока копия, зависимости и порт."""
@@ -3025,26 +3099,17 @@ def run_serve(rid, d, req, window, qdir):
                          f"{'; копии данных: ' + ', '.join(sorted(data)) if data else ''})\n".encode())
         save_result(qdir, rid, {"state": "starting", **base, "port": port})
         try:
-            proc = subprocess.Popen(wrap(argv, write_profile(registry(None)), heavy=False), cwd=cwd,
+            profile = write_profile(registry(None))
+            proc = subprocess.Popen(wrap(argv, profile, heavy=False), cwd=cwd,
                                     env={**sandbox_env(tmp, "serve", port, keys), **envp, **data}, stdin=subprocess.DEVNULL, stdout=fd,
                                     stderr=fd, start_new_session=True)
         except OSError as e:
             raise RuntimeError(f"сервер не запустился: {e}") from e
-        last = deadline = time.monotonic()
-        deadline += READY_SEC
-        while time.monotonic() < deadline and proc.poll() is None and not port_open(port):
-            time.sleep(0.5)
-            if time.monotonic() - last >= SWEEP_EVERY:
-                last = time.monotonic()
-                if tick():
-                    raise Cancelled
-        if proc.poll() is not None or not port_open(port):
-            raise RuntimeError(f"сервер вышел с кодом {proc.returncode}" if proc.poll() is not None
-                               else f"порт {port} не открылся за {READY_SEC} с")
+        wait_port(proc, port, max(READY_SEC, req.get("wait", 0)), tick)
     except Cancelled:
         cancelled = True
     except RuntimeError as e:
-        why, busy = str(e), isinstance(e, Busy)
+        why, busy, mem = str(e), isinstance(e, Busy), getattr(e, "mem", {})
     except Exception as e:  # noqa: BLE001 — любой сбой: сервер, копия и tmp сняты, итог failed, а не preparing
         why = f"сбой прохода: {type(e).__name__}: {e}"
     finally:
@@ -3062,11 +3127,11 @@ def run_serve(rid, d, req, window, qdir):
             log_event(id=rid, kind="stop", why="заявка «стоп» до запуска", by=[w for _, w in where])
             return save_result(qdir, rid, {"state": "stopped", **base, "why": "заявка «стоп» до запуска сервера",
                                            "log": log, "tail": tail(log)})
-        return fail(why, log=log, tail=tail(log), **({"busy": True} if busy else {}))
+        return fail(why, log=log, tail=tail(log), **mem, **({"busy": True} if busy else {}))
     until = P.now() + minutes * 60
     srv = servers()   # заново: сторож в ожидании порта мог погасить и убрать прежние
     srv[rid] = {"pid": proc.pid, "started": started(proc.pid), "port": port, "until": until, "qdir": qdir,
-                "window": window, "src": d, "work": work, "common": common, "sha": sha, "tmp": tmp,
+                "window": window, "src": d, "work": work, "common": common, "sha": sha, "tmp": tmp, "profile": profile,
                 **({"app": app} if app else {})}
     save_servers(srv)
     log_event(id=rid, kind="serve", window=window, dir=d, work=work, sha=sha, port=port, ok=True, minutes=minutes,
@@ -3222,7 +3287,9 @@ def _stale(t=None):
 
 
 def prune(t=None):
-    """Уборка папок заявок (кэш окна и STATE/outside/queue): итоги и «стоп» старше суток — удалить. → число."""
+    """Уборка папок заявок (кэш окна и STATE/outside/queue): итоги и «стоп» старше суток — удалить. → число.
+    Заодно старые профили песочницы (prune_profiles, в число не входят)."""
+    prune_profiles(t)
     n = 0
     for qdir, name in _stale(t):
         dfd = _open_dir(qdir)
@@ -4506,18 +4573,18 @@ def _known(q, rid):
 
 
 def _cancel_queued_test(q, rid):
-    """Тест, ещё лежащий заявкой в своей папке q, снимается: заявка удалена, итог stopped (metis-0706). Окно пишет итог
+    """Тест, run --env или supabase migrate (metis-1603), ещё лежащий заявкой в своей папке q: удалён, итог stopped. Окно пишет итог
     только в свой qdir: STATE окну закрыт, в нём пишет один проход (metis-0873); терминал владельца — save_result.
-    True — снят; False — не тест, не здесь или проход уже взял (тогда снимает метка «стоп»); None — итог не записать
+    True — снят; False — вид другой, не здесь или проход уже взял (тогда снимает метка «стоп»); None — итог не записать
     (STATE закрыт), заявка возвращена и осталась в очереди, причина выведена."""
     dfd = _open_dir(q)
     if dfd is None:
         return False
     try:
         req = _parse(_read_in(dfd, rid + ".req.json"))
-        if not isinstance(req, dict) or req.get("kind") != "test" or not _take_in(dfd, rid + ".req.json"):
+        if not isinstance(req, dict) or req.get("kind") not in ("test", *KIND_MODS) or not _take_in(dfd, rid + ".req.json"):
             return False
-        res = {"state": "stopped", "kind": "test", "why": "отменена до запуска", "record": False,
+        res = {"state": "stopped", "kind": req["kind"], "why": "отменена до запуска", "record": False,
                **{k: req[k] for k in ("sha", "dir") if req.get(k)}}
         if q == root("queue"):
             try:
@@ -4534,7 +4601,7 @@ def _cancel_queued_test(q, rid):
     finally:
         os.close(dfd)
     log_event(id=rid, kind="stop", why="отменена до запуска")
-    print(f"{rid}: тест был в очереди — снят, итог stopped")
+    print(f"{rid}: {'тест был' if req['kind'] == 'test' else 'заявка ' + req['kind'] + ' была'} в очереди, снято — итог stopped")
     return True
 
 

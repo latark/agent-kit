@@ -1542,14 +1542,14 @@ def delta_rule(prev="прошлый head", head="этом head"):
             f"вернувшего не продолжили — переноса нет, нужны {MIN_ACCEPTS} новых «принять» на {head}")
 
 
-def _view_problem(view, sha):
+def _view_problem(view, sha, ref="<N>"):
     """Первые проверки gate по ответу gh pr view: (wait|fail, текст) или None — PR открыт, не черновик, на sha."""
     if not isinstance(view, dict):
         return "wait", "gh pr view не ответил"
     if str(view.get("state") or "").upper() != "OPEN":
         return "fail", f"PR не открыт ({view.get('state')})"
     if view.get("isDraft"):
-        return "fail", "PR — черновик"
+        return "fail", f"PR — черновик: сначала gh pr ready {ref}"
     if not view.get("baseRefName") or not isinstance(view.get("baseRefName"), str):
         return "wait", "gh pr view не дал base PR (baseRefName) — «принять» с base не сверить (metis-0965)"
     head = str(view.get("headRefOid") or "").lower()
@@ -1560,7 +1560,7 @@ def _view_problem(view, sha):
 
 def gate(repo, pr, sha, view):
     """Шлюз на этот head заново: (ok|wait|fail, текст). Записи шлюза пишет только хук guard (роли их не подделают)."""
-    why = _view_problem(view, sha)
+    why = _view_problem(view, sha, f"{pr} -R {repo}")
     if why:
         return why
     recs = P.review_records(repo)
