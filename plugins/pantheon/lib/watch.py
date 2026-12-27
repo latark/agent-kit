@@ -94,6 +94,8 @@ ZT = _load_beside("zeus_tail")        # несохранённый разгов�
 GA = _load_beside("ghost_ask")        # вопрос владельцу из умершего окна (metis-1564)
 RO = _load_beside("restart_owner")    # перезапуск окон по «да» владельца (metis-1143)
 SW = _load_beside("sandbox_walk")     # возраст записей кэша песочниц, память обходов (metis-1243)
+_open_paths, _open_dir, _unlock_tree = SW.open_paths, SW.open_dir, SW.unlock_tree
+_du_mb, _top_sig = SW.du_mb, SW.top_sig
 base_session, _opt, RESTART_USAGE = RO.base_session, RO._opt, RO.RESTART_USAGE
 owner_named, owner_used, owner_use, restart_only = RO.owner_named, RO.owner_used, RO.owner_use, RO.restart_only
 restart_target_problem, restart_merged = RO.restart_target_problem, RO.restart_merged  # их зовёт merge.py
@@ -2325,63 +2327,23 @@ def sandbox_root():
     return os.path.join(P.HOME, "Library", "Caches", "pantheon-sandbox")
 
 
-def _open_paths():
-    """Пути, которые сейчас держат процессы (lsof -Fn: файлы, cwd, сокеты), или None, если lsof не ответил —
-    тогда ничего не удаляем."""
-    try:
-        r = subprocess.run(["lsof", "-nP", "-Fn"], capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if not r.stdout:
-        return None
-    return {ln[1:] for ln in r.stdout.splitlines() if ln.startswith("n/")}
-
-
 def _tree_newer(path, lim):
     """Менялось ли что-то в записи (сама, любая вложенная) позже lim (lib/sandbox_walk.py)."""
     return SW.walk(path, lim)[0] is not None
 
 
-def _open_dir(name, dir_fd=None):
-    """Открыть папку без перехода по ссылке (O_NOFOLLOW): ссылка вместо папки — OSError."""
-    return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
-
-
-def _unlock_tree(name, dir_fd, depth=0):
-    """metis-1379, metis-1423: тесты оставляют в кэше папки без права записи и чтения (0o555, 0o500, 0o000): rmtree в
-    них падает EACCES. Возвращает владельцу rwx на папке и на всех вложенных за один проход: права снимаются ДО
-    открытия папки (os.fwalk открывал потомка раньше, чем доходил до chmod, и 0o000 снималась по уровню за проход).
-    Идём по дескрипторам, ссылки не трогаем: цель ссылки чужая. Ошибки глотаем: что не открылось, удалит повторный
-    rmtree или останется в счёте."""
-    if depth > 200:
-        return
-    try:
-        if not stat.S_ISDIR(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode):
-            return
-        os.chmod(name, 0o700, dir_fd=dir_fd, follow_symlinks=False)
-        fd = _open_dir(name, dir_fd)
-    except OSError:
-        return
-    try:
-        for entry in os.listdir(fd):
-            _unlock_tree(entry, fd, depth + 1)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
-
-
 def sandbox_clean(root, t, opened, days=None, memo=None):
     """Убирает в <root>/<окно>/{tmp,npm,corepack,logs} прямые записи старше days дней, которых не держит процесс
     (opened — множество путей из lsof). Окно может подменить папку ссылкой между проверкой и удалением (проход идёт
-    вне песочницы), поэтому корень, окно и часть открываются по дескрипторам с O_NOFOLLOW, а запись удаляется
+    вне песочницы), поэтому корень (сам — ссылка: ничего не удаляем, metis-0637; ссылки выше него — ваши, HOME бывает
+    за ссылкой), окно и часть открываются по дескрипторам с O_NOFOLLOW, а запись удаляется
     относительно дескриптора части (rmtree/unlink с dir_fd): подмена уже ничего не перенаправит. Запись-ссылку
     снимаем саму, цель не трогаем. Возраст и список читаем по пути — это только чтение. memo — память обходов
     (metis-1243). Возвращает (убрано записей, не удалось убрать)."""
     days = SANDBOX_DAYS if days is None else days
     lim = t - days * 86400
     removed, failed = 0, 0
-    root = os.path.realpath(root)
+    root = os.path.join(os.path.realpath(os.path.dirname(root)), os.path.basename(root))
     held, newer = SW.held(root, opened), memo.newer if memo else _tree_newer
     try:
         root_fd = _open_dir(root)
@@ -2432,22 +2394,6 @@ def sandbox_clean(root, t, opened, days=None, memo=None):
 SANDBOX_DU_TTL = 6 * 3600         # размер кэша пересчитываем не чаще (metis-1007): du по 6,6 ГБ — 30+ с диска на каждом проходе
 
 
-def _du_mb(root):
-    try:
-        r = subprocess.run(["du", "-sk", root], capture_output=True, text=True, timeout=120)
-        return int(r.stdout.split()[0]) // 1024
-    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
-        return None
-
-
-def _top_sig(root):
-    """Отпечаток верхнего уровня кэша: имена папок окон и их mtime (не глубже)."""
-    try:
-        return sorted([e.name, int(e.stat(follow_symlinks=False).st_mtime)] for e in os.scandir(root))
-    except OSError:
-        return None
-
-
 def sandbox_mb(root, force=False):
     """Размер кэша песочниц, МБ, или None. Полный du — не на каждом проходе: прошлый размер берётся из кэша
     (STATE/sandbox-size.json), пока он моложе SANDBOX_DU_TTL, верхний уровень кэша (имена и mtime папок окон) не
@@ -2472,8 +2418,14 @@ def sandbox_mb(root, force=False):
 
 def sandbox_sweep(t):
     """Плановая уборка кэшей окон ролей (в песочнице окна удалить чужое нельзя, дежурный — вне неё). Потолок —
-    SANDBOX_CAP_MB (env PANTHEON_SANDBOX_CAP_MB): после уборки больше — тревога раз в день."""
+    SANDBOX_CAP_MB (env PANTHEON_SANDBOX_CAP_MB): после уборки больше — тревога раз в день. Корень кэша — ссылка:
+    чужая папка, ничего не удаляем и не считаем, тревога с причиной (metis-0637)."""
     root = sandbox_root()
+    if os.path.islink(root):
+        P.alert_once("watch-sandbox-link", "link", f"кэши песочниц: {P.tilde(root)} — ссылка, а не папка: уборку не "
+                     "делаю, ничего не удалено — координатору: выяснить, кто подменил, и вернуть папку", "watch")
+        return
+    P.clear_once("watch-sandbox-link")
     if not os.path.isdir(root):
         return
     opened = _open_paths()

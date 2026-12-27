@@ -2,6 +2,7 @@
 """Дежурный, часть 5: пересмотры, правила Аргуса, безопасность worktree, уборка песочницы (общая часть — _watch_common.py)."""
 # ruff: noqa: F403, F405
 import contextlib
+import importlib.util
 import os
 import stat
 import sys
@@ -486,6 +487,76 @@ def test_sandbox_cap_alert_0620():
     open(os.path.join(r2, "big"), "wb").write(b"0" * 1024 * 1024)
     e2.run("watch", t=T0, extra={"PANTHEON_SANDBOX_CAP_MB": "100"})
     check("потолке" not in e2.alerts(), "тревога при объёме в пределах потолка")
+
+
+def _sweep_env():
+    """watch в процессе с временным кэшем: старая (20 дн.) и трёхдневная записи → (w, база, корень, старая, 3 дня, тревоги)."""
+    import types
+    spec = importlib.util.spec_from_file_location("watch_sweep_0637", os.path.join(ROOT, "lib", "watch.py"))
+    w = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(w)
+    base = os.path.realpath(tempfile.mkdtemp(prefix="sbx-", dir=os.environ.get("TMPDIR")))
+    root = os.path.join(base, "Library", "Caches", "pantheon-sandbox")
+    now, made = time.time(), []
+    for name, days in (("old", 20), ("three", 3)):
+        p = os.path.join(root, "argus", "tmp", name)
+        os.makedirs(p)
+        open(os.path.join(p, "f"), "w").close()
+        for q in (os.path.join(p, "f"), p):
+            os.utime(q, (now - days * 86400,) * 2)
+        made.append(p)
+    os.makedirs(os.path.join(base, "state"))
+    said = []
+    w.P = types.SimpleNamespace(HOME=base, tilde=str, path=lambda *a: os.path.join(base, "state", *a),
+                                write_atomic=lambda p, s: None, alert=lambda *a, **k: said.append(a[0]),
+                                alert_once=lambda *a, **k: said.append(a[2]), clear_once=lambda *a, **k: None,
+                                alert_fold=lambda *a, **k: said.append(a[1]))
+    w.sandbox_mb = lambda r, force=False: 1
+    return w, base, root, made[0], made[1], said
+
+
+def test_sweep_lsof_unknown_0637():
+    """metis-0637: lsof не ответил (нет программы, срок вышел, вывод пуст или без путей) — уборка ничего не удаляет;
+    ответил — старая запись уходит, трёхдневная остаётся."""
+    import types
+
+    def boom(ex):
+        def run(*a, **k):
+            raise ex
+        return run
+
+    def says(out):
+        return lambda *a, **k: types.SimpleNamespace(stdout=out, stderr="", returncode=0)
+    cases = (("нет lsof", boom(OSError("нет")), True), ("срок", boom(subprocess.TimeoutExpired("lsof", 60)), True),
+             ("пустой вывод", says(""), True), ("вывод без путей", says("p1\nfcwd\n"), True),
+             ("ответил", says("p1\nn/bin/sh\n"), False))
+    for name, run, kept in cases:
+        w, base, _root, old, three, _said = _sweep_env()
+        w.SW.subprocess = types.SimpleNamespace(run=run, SubprocessError=subprocess.SubprocessError)
+        try:
+            w.sandbox_sweep(time.time())
+            check(os.path.isdir(old) == kept, f"0637: lsof — {name}: старая запись {'удалена' if kept else 'не убрана'}")
+            check(os.path.isdir(three), f"0637: lsof — {name}: запись возрастом 3 дня удалена")
+        finally:
+            shutil.rmtree(base, ignore_errors=True)
+
+
+def test_sweep_root_symlink_0637():
+    """metis-0637: корень кэша — ссылка: ни плановая уборка, ни sandbox_clean за неё не заходят, причина — в тревоге."""
+    w, base, root, old, _three, said = _sweep_env()
+    try:
+        moved = os.path.join(base, "elsewhere")
+        os.rename(root, moved)
+        os.symlink(moved, root)
+        target = os.path.join(moved, os.path.relpath(old, root))
+        w._open_paths = lambda: {"/bin/sh"}
+        w.sandbox_sweep(time.time())
+        check(os.path.isdir(target), "0637: корень-ссылка — запись за ссылкой удалена")
+        check(len(said) == 1 and "ссылка" in said[0] and "ничего не удалено" in said[0], f"0637: нет причины: {said}")
+        check(w.sandbox_clean(root, time.time(), set()) == (0, 0) and os.path.isdir(target),
+              "0637: sandbox_clean зашла за корень-ссылку")
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
 
 
 if __name__ == "__main__":

@@ -5,10 +5,13 @@
 STATE/sandbox-walk.json до срока: время найденной свежей записи + дни хранения. До срока дерево не обходим: убирать его
 рано при любом ответе. Ответ «старая» не запоминается — запись тут же убирают. Память только откладывает уборку:
 битый файл, другая папка под тем же именем (inode) или незаписанный файл значат лишний обход, а не удаление.
+Здесь же помощники уборки без ядра: пути процессов (lsof), открытие папки без ссылок, права, размер (du).
 """
 import contextlib
 import json
 import os
+import stat
+import subprocess
 
 LIMIT = 1_000_000    # записей в одном дереве; больше — возраст не узнан, считаем свежей и смотрим снова через RETRY
 RETRY = 86400
@@ -46,6 +49,61 @@ def held(root, opened):
             out.add(p)
             p = os.path.dirname(p)
     return out
+
+
+def open_paths():
+    """Пути, которые сейчас держат процессы (lsof -Fn: файлы, cwd, сокеты), или None, если lsof не ответил (сбой
+    запуска, срок, пустой вывод, ни одного пути, metis-0637) — тогда уборка ничего не удаляет."""
+    try:
+        r = subprocess.run(["lsof", "-nP", "-Fn"], capture_output=True, text=True, errors="surrogateescape", timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return {ln[1:] for ln in r.stdout.splitlines() if ln.startswith("n/")} or None
+
+
+def open_dir(name, dir_fd=None):
+    """Открыть папку без перехода по ссылке (O_NOFOLLOW): ссылка вместо папки — OSError."""
+    return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+
+
+def unlock_tree(name, dir_fd, depth=0):
+    """metis-1379, metis-1423: тесты оставляют в кэше папки без права записи и чтения (0o555, 0o500, 0o000): rmtree в
+    них падает EACCES. Возвращает владельцу rwx на папке и на всех вложенных за один проход: права снимаются ДО
+    открытия папки (os.fwalk открывал потомка раньше, чем доходил до chmod, и 0o000 снималась по уровню за проход).
+    Идём по дескрипторам, ссылки не трогаем: цель ссылки чужая. Ошибки глотаем: что не открылось, удалит повторный
+    rmtree или останется в счёте."""
+    if depth > 200:
+        return
+    try:
+        if not stat.S_ISDIR(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode):
+            return
+        os.chmod(name, 0o700, dir_fd=dir_fd, follow_symlinks=False)
+        fd = open_dir(name, dir_fd)
+    except OSError:
+        return
+    try:
+        for entry in os.listdir(fd):
+            unlock_tree(entry, fd, depth + 1)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def du_mb(root):
+    try:
+        r = subprocess.run(["du", "-sk", root], capture_output=True, text=True, timeout=120)
+        return int(r.stdout.split()[0]) // 1024
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+
+
+def top_sig(root):
+    """Отпечаток верхнего уровня кэша: имена папок окон и их mtime (не глубже)."""
+    try:
+        return sorted([e.name, int(e.stat(follow_symlinks=False).st_mtime)] for e in os.scandir(root))
+    except OSError:
+        return None
 
 
 class Memo:
