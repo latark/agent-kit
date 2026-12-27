@@ -494,6 +494,11 @@ def main():
               "причину сообщи лиду", "`outside/env` и ключи не ищи"))
           and "поле `script`" not in flat.get("talos.md", "")
           and "перезагрузи страницу" not in flat.get("talos.md", ""))
+    check("talos: готовность dev-сервера — navigate_page, не curl, первая компиляция до 2–3 минут (metis-1457)",
+          all(x in flat.get("talos.md", "") for x in (
+              "проверяй только `navigate_page` браузера chrome-devtools, не `curl`",
+              "Первая компиляция страницы идёт до 2–3 минут",
+              "повторяй `navigate_page`, пока не пройдут 3 минуты")))
     check("talos: адрес входа не открыл приложение — стоп, без входа не открывать, «заблокировано» (metis-1292)",
           all(x in flat.get("talos.md", "") for x in (
               "Адрес входа не открыл приложение", "без входа не открывай", "«заблокировано» с причиной")))
