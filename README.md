@@ -497,6 +497,9 @@
   процессы из пакетов `/Applications/*.app` и всё вне папок Пантеона. Каждое гашение — строка «погашено: что, чьё, почему, МБ» в `alerts.md`. Плановый проход пускает только
   `reap --auto` (не `--apply` и не `--pid`). Строка для `schedule.toml`: `name = "reap"`, `command = "pantheon reap
   --auto"`, `every = 30`, `class = "light"`, `hosts = "all"`, `timeout = 300`, `notify = false`.
+- `pantheon ps [--all]` (metis-1561) — что ест память и чьи это процессы: pid, ppid, возраст, память, имя файла (без
+  аргументов и окружения), сессия-владелец, очереди heavy и outside. Только чтение. Окно роли читает снимок планового
+  прохода (задача `ps`, раз в 5 мин) и называет его возраст; каждый вызов — строка в журнале (lib/procsnap.py).
 - Службы (с 0.11.0, SCHED-05): `[[service]]` в `schedule.toml` — постоянный процесс, своя задача launchd
   `pantheon.svc.<имя>` с KeepAlive, запуск через `pantheon service-run <имя>` (команда — только `pantheon …`
   или скрипт плагина). Плановый проход сверяет launchd с расписанием; `pantheon jobs pause|resume|disable|enable <служба>` действует

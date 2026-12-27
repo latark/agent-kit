@@ -281,8 +281,8 @@ hosts = "primary" идут только на главном Mac (primary_host).
   pantheon reap --auto                  плановый проход раз в 30 мин (metis-0617): гасит только брошенное старше
                                         30 мин — сироты multiprocessing и сироты в песочнице окна, процессы удалённых
                                         worktree и закрытых задач, language server без живого claude (прямо под
-                                        launchd, ppid 1, — только в удалённой копии или копии закрытой задачи; в
-                                        живой копии не гасит); строка «погашено: …» в alerts.md
+                                        launchd, ppid 1, — только в копии удалённой или с закрытой задачей); строка «погашено: …» в alerts.md
+  pantheon ps [--all]                   снимок процессов и очередей heavy/outside (lib/procsnap.py), только чтение
   pantheon usage [дней]                 отчёт расхода в ~/ai/pantheon/metrics/usage/ (плановый проход раз в неделю);
                                         запись закрыта (окно роли) — отчёт в stdout, причина в stderr, код 1
   pantheon metrics sync|summary|run     учёт по задачам: строки закрытых задач в ~/ai/pantheon/metrics/tasks.jsonl
@@ -1027,7 +1027,7 @@ JOB_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 # Подкоманды pantheon, которые может запускать тик. Пульт (install, uninstall, jobs, run-job, tick, archive) — нет.
 TICK_SUBCOMMANDS = {"view", "commit", "domains", "watch", "revisits", "scout", "board", "sync-answers", "check",
                     "instructions", "agents", "usage", "qmd", "plugins", "reboot-reminder", "read", "autoclose",
-                    "archive", "batch-suggest", "reap"}
+                    "archive", "batch-suggest", "reap", "ps"}
 CLAUDE_VALUE_FLAGS = {"--agent", "--model", "--max-turns", "--name"}
 # Окна задач расписания (P0-3, metis-0063): `claude -p --agent <роль>` из schedule.toml идёт с песочницей
 # settings/job-<роль>.json (собирает sandbox_build), а не без неё. Роль вне таблицы тик не запускает. write — куда
@@ -10680,8 +10680,8 @@ def main(argv):
         return consent(rest)
     if cmd == "perm":
         return perm_cmd(rest)
-    if cmd == "reap":
-        return culprits_mod().reap(rest)
+    if cmd in ("reap", "ps"):
+        return culprits_mod().reap(rest) if cmd == "reap" else _plugin_map_mod("procsnap").main(rest, culprits_mod(), STATE, HOME)
     if cmd in WATCH_CMDS:
         return watch_cmd(cmd, rest)
     if cmd == "roster":
