@@ -431,6 +431,9 @@ def test_wt_done_command():
     check(os.path.isdir(foreign), "заявка чужого окна исполнена")
     check(os.listdir(os.path.join(cache, "zz-other", "wt-req")) == [], "заявка чужого окна не снята")
     check(os.listdir(os.path.join(cache, "g-dir", "wt-req")) == [], "исполненная заявка не снята")
+    said = [ln for ln in e.alerts().splitlines() if "окна «zz-other» снята" in ln]
+    check(len(said) == 1 and f"pantheon wt done {foreign}" in said[0], f"0912: заявка чужого окна снята молча: {said}")
+    check("окна «g-dir»" not in e.alerts(), "0912: тревога о снятой заявке у своего окна")
     # папка заявок окна подменена ссылкой на чужую папку: её файлы проход не читает и не удаляет
     other_dir = os.path.join(e.tmp, "not-requests")
     os.makedirs(other_dir)
@@ -1147,6 +1150,91 @@ def test_git_diff_failure_keeps_copy_1629():
             check(verdict == "keep" and "git diff" in text and os.path.isfile(os.path.join(wt, "base.txt")),
                   f"1629: {name}: сбой git diff, а копия: {verdict} {text}")
             check(not os.path.exists(e.st("wt-archive", "patches", name + ".patch")), f"1629: {name}: пустой архив записан")
+
+
+def test_long_walk_says_where_0912():
+    """metis-0912: сборка (dist, test-results …) в обходе ссылок идёт под DEPS_LIMIT, а не под WALK_LIMIT, ссылка наружу в
+    ней по-прежнему держит копию; «обход длиннее лимита» называет, какой предел и в какой папке. Пределы подменены."""
+    e, folder, g = repo()
+    root = os.path.realpath(folder)
+
+    def fill(wt, sub, n):
+        os.makedirs(os.path.join(wt, sub), exist_ok=True)
+        for i in range(n):
+            open(os.path.join(wt, sub, f"{i}.txt"), "w").close()
+
+    built, logs, link, flat = (copy(folder, g, n) for n in ("w-built", "w-logs", "w-link", "w-flat"))
+    fill(built, os.path.join("app", "dist"), 30)
+    fill(logs, "logs", 30)
+    fill(flat, "", 30)
+    os.makedirs(os.path.join(link, "dist"))
+    os.symlink(e.tmp, os.path.join(link, "dist", "out"))
+    with in_process(e) as watch:
+        limits = watch.WALK_LIMIT, watch.QUIET_LIMIT, watch.DEPS_LIMIT
+        watch.WALK_LIMIT, watch.DEPS_LIMIT = 10, 100
+        try:
+            check(watch.outward_links(built) == (0, None), "0912: 30 файлов сборки не прошли под пределом зависимостей")
+            check(watch.outward_links(link)[0] == 1, "0912: ссылка наружу в сборке не замечена")
+            check(watch.outward_links(logs) is None, "0912: 30 файлов вне сборки прошли предел 10")
+            text = watch._outward_text(logs, None, 10, None)
+            check("обход длиннее лимита" in text and "вне зависимостей и сборки больше 10" in text and "«logs»" in text,
+                  f"0912: причина не называет папку: {text}")
+            text = watch._outward_text(flat, None, 10, None)
+            check("в корне копии" in text, f"0912: причина не называет корень: {text}")
+            watch.DEPS_LIMIT = 20
+            check(watch.outward_links(built) is None, "0912: сборка сверх DEPS_LIMIT прошла")
+            text = watch._outward_text(built, None, 10, None)
+            check("в зависимостях и сборке больше 20" in text and "«dist»" in text, f"0912: причина о сборке: {text}")
+            age(logs, 4 * DAY)
+            verdict, text = watch.wt_one(root, logs, dict(watch._copies(root))[logs], watch.WtCtx([], [], T0))
+            check(verdict == "keep" and "«logs»" in text and os.path.isdir(logs), f"0912: тревога без места: {verdict} {text}")
+            check(watch.WS.why_long(link, 10, 20, watch.IGNORED_SKIP, lambda: None) == "", "0912: место при целых пределах")
+        finally:
+            watch.WALK_LIMIT, watch.QUIET_LIMIT, watch.DEPS_LIMIT = limits
+
+
+def test_reports_not_archived_0912():
+    """metis-0912, Д7: игнорируемые playwright-report, test-results и .idea не идут в архив и не держат копию числом
+    файлов; прочее игнорируемое (.env.local) — идёт."""
+    e, folder, g = repo()
+    wt = copy(folder, g, "w-reports")
+    names = ("playwright-report", "test-results", ".idea")
+    open(os.path.join(wt, ".gitignore"), "w").write("".join(n + "/\n" for n in names) + ".env.local\n")
+    for n in names:
+        os.makedirs(os.path.join(wt, n))
+        open(os.path.join(wt, n, "x.txt"), "w").close()
+    open(os.path.join(wt, ".env.local"), "w").close()
+    with in_process(e) as watch:
+        got = sorted(os.path.basename(p) for p, _ in watch._untracked(wt, watch.wt_env(os.path.realpath(folder), wt)))
+    check(got == [".env.local", ".gitignore"], f"0912: в архив идёт: {got}")
+
+
+def test_hidden_edits_keep_copy_0912():
+    """metis-0912, Д6: правка под assume-unchanged или skip-worktree в status не видна — копия остаётся, причина названа.
+    skip-worktree без файла (sparse checkout) не мешает; сбой git ls-files — копия на месте."""
+    e, folder, g = repo()
+    root = os.path.realpath(folder)
+    for flag in ("--assume-unchanged", "--skip-worktree"):
+        wt = copy(folder, g, "w" + flag[1:])
+        g("update-index", flag, "base.txt", cwd=wt)
+        open(os.path.join(wt, "base.txt"), "w").write("скрытая правка\n")
+        age(wt, 3600)
+        r = e.run("wt", "done", wt, t=T0)
+        check(r.returncode == 1 and "base.txt" in r.stderr and os.path.isfile(os.path.join(wt, "base.txt")),
+              f"0912: {flag}: копия со скрытой правкой: {r.returncode} {r.stdout!r} {r.stderr[-300:]!r}")
+    sparse = copy(folder, g, "w-sparse")
+    g("update-index", "--skip-worktree", "base.txt", cwd=sparse)
+    os.remove(os.path.join(sparse, "base.txt"))
+    age(sparse, 3600)
+    r = e.run("wt", "done", sparse, t=T0)
+    check(r.returncode == 0 and not os.path.exists(sparse), f"0912: sparse: {r.stdout!r} {r.stderr[-300:]!r}")
+    broken = copy(folder, g, "w-noindex")
+    with in_process(e) as watch:
+        orig = watch._git_bytes
+        watch._git_bytes = lambda *a, **k: (subprocess.CompletedProcess(a, 128, b"", b"") if "ls-files" in a and "-v" in a
+                                            else orig(*a, **k))
+        ok, why = watch.wt_save(broken, watch.wt_env(root, broken), clean=True)
+        check(not ok and "ls-files" in str(why), f"0912: сбой ls-files, а копия «сохранена»: {ok} {why}")
 
 
 if __name__ == "__main__":

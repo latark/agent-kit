@@ -1313,7 +1313,7 @@ def _base_ref(root):
 
 WALK_LIMIT = 5000
 LINK_SKIP = ("node_modules", ".next", ".venv", "venv", ".turbo", ".cache")   # зависимости и сборка: большие, считаются отдельно (metis-0616)
-DEPS_LIMIT = 300000                     # записей внутри LINK_SKIP; больше — «не знаю» (None), копия не удаляется
+DEPS_LIMIT = 300000                     # записей внутри IGNORED_SKIP; больше — «не знаю» (None), копия не удаляется
 
 
 class _OutOfTime(Exception):
@@ -1346,7 +1346,7 @@ def _own_target(target, repo):
 
 def outward_links(wt, deadline=None, repo=None, limit=None):
     """Символические ссылки копии, чья цель (realpath) лежит вне неё. Обход без перехода по ссылкам, папку .git
-    копии пропускаем; цель в основной копии repo или у интерпретатора uv (_own_target, metis-1468) — не наружу. Записи внутри LINK_SKIP (node_modules, .next, .venv и т. п.; у слитой копии BA ~45 тыс. файлов) считаются отдельно, под
+    копии пропускаем; цель в основной копии repo или у интерпретатора uv (_own_target, metis-1468) — не наружу. Записи внутри IGNORED_SKIP (зависимости и сборка: node_modules, dist, target; у слитой копии BA ~45 тыс. файлов) считаются отдельно, под
     DEPS_LIMIT, остальные — под limit (по умолчанию WALK_LIMIT). Превышение любого лимита — копия считается небезопасной (None, «не знаю»)
     и не удаляется. Возвращает (число, первая как (путь относительно копии, цель)) или None. deadline вышел посреди
     обхода — _OutOfTime (metis-1236: обход node_modules под нагрузкой диска не держит проход до таймаута)."""
@@ -1356,7 +1356,7 @@ def outward_links(wt, deadline=None, repo=None, limit=None):
         _over(deadline)
         if d == root and ".git" in dirs:
             dirs.remove(".git")
-        inside = any(part in LINK_SKIP for part in os.path.relpath(d, root).split(os.sep))
+        inside = any(part in IGNORED_SKIP for part in os.path.relpath(d, root).split(os.sep))
         for name in dirs + files:
             if inside:
                 deps += 1
@@ -1445,7 +1445,7 @@ CMD_MAX_FILES = 50000       # убирает и то, что проход сам
 # идёт в архив копии вместе с неотслеживаемым (metis-0835, D2)
 IGNORED_SKIP = LINK_SKIP + ("dist", "build", "out", ".output", "coverage", "target", "__pycache__", ".pytest_cache",
                             ".mypy_cache", ".ruff_cache", ".parcel-cache", ".svelte-kit", ".nuxt", ".vercel", ".tox",
-                            ".gradle", ".DS_Store")
+                            ".gradle", ".DS_Store", "playwright-report", "test-results", ".idea")   # три — metis-0912
 WT_BUDGET = 120.0           # с на уборку копий за проход (metis-1236): срок прохода 600 с, после копий ещё ~20 проверок
 WT_DEFERRED = "wt-deferred.json"   # STATE: копии, до которых проход не дошёл по сроку, — следующий начинает с них
 
@@ -1874,9 +1874,7 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     walk = QUIET_LIMIT if requested else WALK_LIMIT
     out = outward_links(wt, deadline, repo=root, limit=walk)
     if out is None or out[0]:
-        what = ("обход длиннее лимита (%d / %d записей)" % (walk, DEPS_LIMIT) if out is None else
-                "ссылки наружу (%d, первая: %s → %s)" % (out[0], out[1][0], P.tilde(out[1][1])))
-        return "keep", f"в ней {what}"
+        return "keep", f"в ней {_outward_text(wt, out, walk, deadline)}"
     archive = branch is None and not empty and not on_origin
     if dry:
         return "plan", (f"убрал бы: {kind}, {age / 24:.1f} дн." + (", lock субагента снять" if am else "")
@@ -1907,6 +1905,14 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     return "removed", f"{name} ({kind}" + (f", ветка {branch}" if branch else "") + \
         (", архив: " + ", ".join(os.path.basename(x) for x in saved) if saved else "") + \
         ("" if j else ", журнал не записан") + ")"
+
+
+def _outward_text(wt, out, walk, deadline):
+    """Почему outward_links не пускает: ссылки наружу или длинный обход — с местом (metis-0912), иначе не видно, что убрать."""
+    if out is not None:
+        return "ссылки наружу (%d, первая: %s → %s)" % (out[0], out[1][0], P.tilde(out[1][1]))
+    where = WS.why_long(wt, walk, DEPS_LIMIT, IGNORED_SKIP, lambda: _over(deadline))
+    return "обход длиннее лимита (%d / %d записей)" % (walk, DEPS_LIMIT) + (f": {where}" if where else "")
 
 
 def _dur(sec):
@@ -1957,9 +1963,21 @@ def _req_open(d):
     return fd
 
 
+def _req_read(dfd, n):
+    """(path, time) заявки n папки dfd; не файл заявки, ссылка или не JSON-объект — (None, None)."""
+    data = None
+    if REQ_FILE.fullmatch(n):
+        with contextlib.suppress(OSError, ValueError):
+            fd = os.open(n, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+            with os.fdopen(fd, "rb") as fh:
+                if stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                    data = json.loads(fh.read(REQ_MAX + 1)[:REQ_MAX] or b"null")
+    return (data.get("path"), data.get("time")) if isinstance(data, dict) else (None, None)
+
+
 def wt_requests(doms, t):
     """Заявки `pantheon wt done` → {путь копии: [(папка заявок, имя файла)]}. Битые, подложенные (ссылка, не обычный
-    файл), старше WT_REQ_DAYS и на копию вне папок, которые этой папке заявок можно, снимаются сразу. Папка и файлы —
+    файл), старше WT_REQ_DAYS и на копию вне папок, которые этой папке заявок можно, снимаются сразу; последняя, если копия есть, — с тревогой (metis-0912). Папка и файлы —
     через fd папки (O_NOFOLLOW): подменённая ссылкой папка пропускается. Имена с точки — недописанные заявки окна, их
     не трогаем."""
     out = {}
@@ -1967,31 +1985,30 @@ def wt_requests(doms, t):
         dfd = _req_open(d)
         if dfd is None:
             continue
+        foreign = []
         try:
             for n in os.listdir(dfd):
                 if n.startswith("."):
                     continue
-                data = None
-                if REQ_FILE.fullmatch(n):
-                    with contextlib.suppress(OSError, ValueError):
-                        fd = os.open(n, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
-                        with os.fdopen(fd, "rb") as fh:
-                            if stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
-                                data = json.loads(fh.read(REQ_MAX + 1)[:REQ_MAX] or b"null")
-                wt = data.get("path") if isinstance(data, dict) else None
-                when = data.get("time") if isinstance(data, dict) else None
+                wt, when = _req_read(dfd, n)
                 ok = (isinstance(wt, str) and isinstance(when, (int, float)) and t - when <= WT_REQ_DAYS * 86400
                       and any(os.path.dirname(os.path.realpath(wt)) == os.path.join(r, ".claude", "worktrees")
                               for r in roots))
                 if ok:
                     out.setdefault(os.path.realpath(wt), []).append((d, n))
                 else:
+                    if WS.foreign(wt, when, t, WT_REQ_DAYS):
+                        foreign.append((wt, when))
                     with contextlib.suppress(OSError):
                         os.unlink(n, dir_fd=dfd)
         except OSError:
             pass
         finally:
             os.close(dfd)
+        if foreign:
+            window = os.path.basename(os.path.dirname(d))
+            P.alert_once(f"watch-wt-foreign-{window}", repr(sorted(foreign)),
+                         WS.foreign_text(window, [p for p, _ in foreign]), "watch")
     return out
 
 
