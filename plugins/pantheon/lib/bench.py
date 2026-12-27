@@ -55,9 +55,11 @@ FIELDS = {"id": str, "title": str, "pr": int, "base": str, "head": str, "prompt"
 TEST_TIMEOUT = 180
 VERDICTS = ("passed", "failed")
 # Тексты лимита подписки и API из claude. Голое «rate limit» или «limit reached» не в счёт: «no rate limit configured»,
-# «Context limit reached» и лимит субагентов набор останавливать не должны.
+# «Context limit reached» и лимит субагентов набор останавливать не должны, «reached your context limit» и «hit your
+# output token limit» — тоже (metis-1558): это предел одного ответа или окна, а не подписки.
 LIMIT_RE = re.compile(
-    r"(?:hit|reached) your [^.\n·]{0,40}?\blimit\b"
+    r"(?:hit|reached) your [^.\n·]{0,40}?(?<!context )(?<!context window )(?<!context length )(?<!output )"
+    r"(?<!output token )(?<!output tokens )\blimit\b"
     r"|\b(?:usage|session|weekly|5-hour|spend|rate|opus|sonnet|fable|haiku)(?: usage| credit)? limit (?:reached|exceeded)"
     r"|\blimit\b ?[·∙|] ?resets|\brate_limit_error\b|used your included [^.\n]{0,20}usage|out of (?:extra )?usage", re.I)
 # Окружение модели и теста — белый список: переменные ролей, сессии Claude Code и git до них не доходят. Ключа API в
@@ -369,10 +371,29 @@ def run_one(task, repo, exe, model, budget, launch, ref):
             if outcome == "passed" and (test["ok"], test["total"]) != (ref["ok"], ref["total"]):
                 outcome = "failed"
                 why = f"код теста 0, но случаев {_frac(test['ok'], test['total'])}, а на эталоне {_frac(ref['ok'], ref['total'])}"
-    answered = model_of(ans, model)
-    rec |= {"model": answered or model, "model_asked": model, "model_from": "answer" if answered else "--model"}
+    rec |= model_fields(model, model_of(ans, model))
     return rec | {"outcome": outcome, "passed": outcome == "passed", "cases_ok": test["ok"], "cases_total": test["total"],
                   "seconds": round(sec, 1), **usage_of(ans), "exit": code, "test_exit": test["code"], "why": why}
+
+
+def model_fields(asked, answered=""):
+    """Имя модели в записи — всегда из --model: таймаут ответа не даёт, и при --model opus он шёл бы отдельной строкой
+    от успехов под полным именем (metis-1558). Имя из ответа claude — в model_answered."""
+    return {"model": asked, "model_asked": asked, "model_answered": answered,
+            "model_from": "answer" if answered else "--model"}
+
+
+def no_reference(task, model, error):
+    """Запись прогона, до модели не дошедшего: эталон задачи не прошёл."""
+    return {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "task": task["id"], **model_fields(model), "outcome": "error",
+            "passed": False, "why": str(error)}
+
+
+def reference_or_error(task, repo):
+    try:
+        return reference(task, repo)
+    except BenchError as e:   # один сломанный эталон набор не обрывает (metis-1558)
+        return e
 
 
 def results_path(state):
@@ -397,7 +418,12 @@ def run(tasks, repo, state, model, launch, runs=1, max_usd=None):
         if left is not None and left < 0.0001:   # меньше — --max-budget-usd округлился бы до нуля
             return f"остановлено перед {t['id']}: расход дошёл до --max-usd {max_usd:g}; сделано {i} из {len(plan)}"
         if t["id"] not in refs:   # до вызова модели: сломанный эталон не тратит лимит
-            refs[t["id"]] = reference(t, repo)
+            refs[t["id"]] = reference_or_error(t, repo)
+        if isinstance(refs[t["id"]], BenchError):
+            save(state, no_reference(t, model, refs[t["id"]]))
+            lost += 1
+            print(f"{'error':<8} {t['id']}: {refs[t['id']]}", flush=True)
+            continue
         rec = run_one(t, repo, exe, model, left, launch, refs[t["id"]])
         save(state, rec)
         print(f"{rec['outcome']:<8} {t['id']}: случаев {_frac(rec['cases_ok'], rec['cases_total'])}, {rec['seconds']} с, "
@@ -424,7 +450,10 @@ def read_results(state):
             for ln in filter(str.strip, fh):
                 try:
                     r = json.loads(ln)
-                    out.append({"model": str(r["model"]), "outcome": str(r["outcome"]),
+                    # записи до metis-1558 держали в model имя из ответа: сводим по model_asked и их
+                    answered = r.get("model_answered") or (r["model"] if r.get("model_from") == "answer" else "")
+                    out.append({"model": str(r.get("model_asked") or r["model"]), "outcome": str(r["outcome"]),
+                                "answered": str(answered),
                                 "unconfirmed": r.get("model_from") != "answer", **{
                         k: _num(r.get(k)) for k in ("seconds", "input", "output", "cache_read", "cache_write", "usd")}})
                 except (ValueError, KeyError, TypeError, AttributeError):
@@ -452,7 +481,8 @@ def summary(rows):
         for r in mine:
             if r["outcome"] not in VERDICTS:
                 other[r["outcome"]] = other.get(r["outcome"], 0) + 1
-        out.append({"model": model, "passed": sum(r["outcome"] == "passed" for r in v), "total": len(v), "other": other,
+        names = sorted({r.get("answered") for r in mine} - {None, "", model})
+        out.append({"model": model, "answered": names, "passed": sum(r["outcome"] == "passed" for r in v), "total": len(v), "other": other,
                     "unconfirmed": sum(r["unconfirmed"] for r in mine),
                     **{k: _median(v, k) for k in ("seconds", "input", "output", "cache_read", "cache_write", "usd")},
                     "usd_total": round(sum(costs), 4) if costs else None})
@@ -474,7 +504,8 @@ def _frac(a, b):
 def report(rows):
     head = ["модель", "прошло", "время, с", "вход", "выход", "кэш чт.", "кэш зап.", "$ за прогон", "$ всего", "без вердикта"]
     rows_by_model = summary(rows)
-    table = [head] + [[s["model"] + (" *" if s["unconfirmed"] else ""), f"{s['passed']}/{s['total']}", _n(s["seconds"]), _n(s["input"]), _n(s["output"]),
+    table = [head] + [[s["model"] + (f" → {', '.join(s['answered'])}" if s["answered"] else "")
+                       + (" *" if s["unconfirmed"] else ""), f"{s['passed']}/{s['total']}", _n(s["seconds"]), _n(s["input"]), _n(s["output"]),
                        _n(s["cache_read"]), _n(s["cache_write"]), _usd(s["usd"]), _usd(s["usd_total"]),
                        ", ".join(f"{k} {n}" for k, n in sorted(s["other"].items())) or "—"] for s in rows_by_model]
     wide = [max(len(r[i]) for r in table) for i in range(len(head))]
@@ -482,7 +513,7 @@ def report(rows):
         print("  ".join(c.ljust(w) for c, w in zip(r, wide)).rstrip())
     print("время, токены и $ за прогон — медианы по прогонам с вердиктом теста")
     if any(s["unconfirmed"] for s in rows_by_model):
-        print("* — имя модели у части прогонов взято из --model: ответ claude модели не назвал")
+        print("* — у части прогонов ответ claude модели не назвал: имя только из --model")
 
 
 # --- команда ---

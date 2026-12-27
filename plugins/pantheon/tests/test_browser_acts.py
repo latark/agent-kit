@@ -1609,5 +1609,43 @@ for lab, want in (("Автомобиль", "ordinary"), ("Мобильный", "
 got = B.classify(dict(facts(node("input", "text", label="Обновить"), fields=MAILF), url=CT), "type")[0]
 check("[F2][metis-1551] ввод в поле на странице с почтой без form — не важная", got == "ordinary", got)
 
+# metis-1557: «Применить» без согласия — не из-за поля type=search вне form и не из-за метода по умолчанию
+AP, TQ = "https://example-reads.ru/apply", field("q", "", type_="search")
+NOM = {"action": AP, "label": "", "method": ""}             # так FACTS_JS отдаёт форму без атрибута method
+D.page(AP, {
+    "#a-out": dict(sbtn("Применить", [TQ], form=None, x=160.0)),
+    "#a-any": dict(sbtn("Выбрать", [TQ], form=None, x=161.0)),
+    "#a-js": dict(sbtn("Применить", [field("promo", "SALE", label="Промокод")], form=NOM, x=162.0)),
+    "#a-find": dict(sbtn("Найти", [TQ], form=None, x=163.0)),
+    "#a-role": dict(sbtn("Применить", [QX], form=None, x=164.0), srch=True),
+    "#a-type": dict(sbtn("Применить", [TQ], form=NOM, x=165.0)),
+    "#a-nfind": dict(sbtn("Найти", [QX], form=NOM, x=166.0))})
+for sel, what in (("#a-out", "«Применить» вне form при поле type=search на странице"),
+                  ("#a-any", "кнопка вне form при поле type=search на странице"),
+                  ("#a-js", "«Применить» промокод в форме без method")):
+    for op in ("submit", "click"):
+        res = act(op, sel, AP)
+        check(f"[S6][metis-1557] {what}, {op} — по поручению, нажатия и окна нет",
+              res["state"] in ("refused", "blocked", "asked") and not D.clicked() and not touches()
+              and "без поручения" not in str(res), (sel, op, res))
+for sel in ("#a-find", "#a-role", "#a-type", "#a-nfind"):
+    for op in ("submit", "click"):
+        res = act(op, sel, AP)
+        check(f"[S6][metis-1557] поиск {sel}, {op} — без поручения, нажато один раз",
+              res["state"] == "done" and len(D.clicked()) == 1 and not touches() and not mandates(), res)
+# сам метод из FACTS_JS: у формы без атрибута method браузер отдаёт form.method == "get" — в фактах должно быть пусто
+expr = re.search(r"method: (\(sub && sub\.hasAttribute\('formmethod'\).*?\)\.toLowerCase\(\)),", B.FACTS_JS)
+check("[S6][metis-1557] FACTS_JS: выражение метода найдено", bool(expr))
+if node_bin and expr:
+    p = os.path.join(ROOT, "method.js")
+    with open(p, "w") as fh:
+        fh.write("const at = (n, k) => (n.getAttribute(k) || ''); const sp = k => 'post';\n"
+                 "const run = attr => { const sub = null, f = { getAttribute: () => attr }, fp = () => 'get';\n"
+                 f"  return {expr.group(1)}; }};\n"
+                 "console.log(JSON.stringify([run(null), run(''), run('get')]));\n")
+    r = subprocess.run([node_bin, p], capture_output=True, text=True, timeout=60)
+    check("[S6][metis-1557] FACTS_JS: без атрибута method метод пустой, с method=get — get",
+          r.stdout.strip() == '["","","get"]', (r.stdout, r.stderr[-300:]))
+
 print(f"\n{sum(results)}/{len(results)} прошли")
 sys.exit(0 if all(results) else 1)
