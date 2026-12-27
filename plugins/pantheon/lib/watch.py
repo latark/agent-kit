@@ -1679,15 +1679,32 @@ def _tar_regular(tf, src, arc, budget):
     return n
 
 
+DIFF_HEAD = ("HEAD", "--binary", "--no-ext-diff", "--no-textconv")
+
+
+def _same_as_head(wt, env, porcelain):
+    """Копия без правок (metis-1244): status пуст или в нём только отслеживаемое, а файлы совпали с HEAD (статус MM:
+    правку проиндексировали и вернули файл как был) — её убирают как чистую, индекс сохраняет wt_save. Неотслеживаемое
+    в списке или git diff не прошёл — не чистая."""
+    rows = porcelain.splitlines()
+    if not rows or any(x.startswith("??") for x in rows):
+        return not rows
+    d = _git_bytes("-C", wt, "diff", *DIFF_HEAD, "--ignore-submodules=all", env=env)
+    return d.returncode == 0 and not d.stdout
+
+
 def wt_save(wt, env, clean=False, full=False):
-    """Копия до удаления (metis-0835): `git diff HEAD --binary` → wt-archive/patches/<имя>.patch, неотслеживаемое
+    """Копия до удаления (metis-0835): `git diff HEAD --binary`, а пуст он — проиндексированное (`--cached`: статус MM,
+    metis-1244) → wt-archive/patches/<имя>.patch, неотслеживаемое
     (без LINK_SKIP) и игнорируемое (.env.local и т. п., без IGNORED_SKIP; у чистой копии — только оно) →
     wt-archive/untracked/<имя>.tar.gz. → (True, [пути]; у чистой без игнорируемого — пусто) или (False, причина):
     архив не собрался, файлов больше SAVE_MAX_FILES или больше UNTRACKED_MAX_MB, у грязной сохранить нечего (status
     грязный, а патч и список пусты) — тогда копию не убираем, недописанные файлы архива снимаются. full (`wt done`,
     metis-1562) — пределы CMD_MAX_FILES и CMD_MAX_MB вместо SAVE_MAX_FILES и UNTRACKED_MAX_MB, сжатие быстрое."""
     max_files, max_mb = (CMD_MAX_FILES, CMD_MAX_MB) if full else (SAVE_MAX_FILES, UNTRACKED_MAX_MB)
-    d = _git_bytes("-C", wt, "diff", "HEAD", "--binary", "--no-ext-diff", "--no-textconv", env=env)
+    d = _git_bytes("-C", wt, "diff", *DIFF_HEAD, env=env)
+    if d.returncode == 0 and not d.stdout:
+        d = _git_bytes("-C", wt, "diff", "--cached", *DIFF_HEAD, env=env)
     if d.returncode != 0:
         return False, "git diff HEAD не прошёл"
     files = _untracked(wt, env, max_files)
@@ -1828,7 +1845,7 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     st = _git("-C", wt, "status", "--porcelain", "--ignore-submodules=all", env=env)
     if st.returncode != 0:
         return late, "git status не прошёл"
-    clean = st.stdout.strip() == ""
+    clean = _same_as_head(wt, env, st.stdout)
     base = ctx.base(root)
     empty = bool(base) and _git("-C", root, "merge-base", "--is-ancestor", head, base).returncode == 0
     on_origin = False  # HEAD есть на ветке origin: коммиты не потеряются и без archive/wt-<имя>
@@ -1863,7 +1880,7 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     if dry:
         return "plan", (f"убрал бы: {kind}, {age / 24:.1f} дн." + (", lock субагента снять" if am else "")
                         + (f", сначала ветка archive/wt-{name}" if archive else "")
-                        + (", сначала патч и архив неотслеживаемого" if not clean else ""))
+                        + (", сначала патч и архив неотслеживаемого" if st.stdout.strip() else ""))
     if archive:
         made = _archive_branch(root, name, head)
         if not made:

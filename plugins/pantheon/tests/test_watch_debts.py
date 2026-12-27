@@ -336,6 +336,38 @@ def test_sandbox_sweep_keeps_memo_1243():
     check([v["until"] for v in memo.values()] == [T0 + 6 * 86400], f"1243: память обходов: {memo}")
 
 
+def test_wt_index_only_is_clean_1244():
+    """Статус MM, а файлы как в HEAD: копия чистая — слитая убрана через сутки, проиндексированное — в патче. Рядом с
+    неотслеживаемым или с настоящей правкой она грязная: до WORKTREE_DAYS цела."""
+    e, folder, g = _wt_repo("wt-mm")
+    base = os.path.join(folder, "base.txt")
+    with open(base, "w") as fh:
+        fh.write("base\n")
+    g("add", "base.txt")
+    g("commit", "-q", "-m", "base")
+    made = {}
+    for name in ("w-mm", "w-mm-new", "w-mm-edit"):
+        wt = made[name] = os.path.join(folder, ".claude", "worktrees", name)
+        r = g("worktree", "add", "-q", "-b", name, wt)
+        check(r.returncode == 0, f"1244: worktree add: {r.stderr}")
+        f = os.path.join(wt, "base.txt")
+        with open(f, "w") as fh:
+            fh.write("в индексе\n")
+        g("add", "base.txt", cwd=wt)
+        with open(f, "w") as fh:
+            fh.write("правка\n" if name == "w-mm-edit" else "base\n")
+        if name == "w-mm-new":
+            with open(os.path.join(wt, "new.txt"), "w") as fh:
+                fh.write("новое\n")
+        check(g("status", "--porcelain", cwd=wt).stdout.startswith("MM base.txt"), f"1244: {name}: не MM")
+        _age_tree(wt, T0 - 2 * 86400)
+    e.run("watch", t=T0)
+    check(not os.path.exists(made["w-mm"]), f"1244: MM без правок не убрана: {e.alerts()[-300:]}")
+    patch = e.st("wt-archive", "patches", "w-mm.patch")
+    check(os.path.isfile(patch) and "+в индексе" in open(patch, encoding="utf-8").read(), "1244: индекс потерян")
+    check(os.path.exists(made["w-mm-new"]) and os.path.exists(made["w-mm-edit"]), "1244: грязная убрана раньше срока")
+
+
 if __name__ == "__main__":
     sys.path.append(os.path.join(os.path.dirname(ROOT), "guard", "tests"))
     from _par import run_cases  # случаи параллельно, каждый в своём fork (metis-0544)
