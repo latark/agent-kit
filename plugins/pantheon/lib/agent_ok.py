@@ -1,12 +1,13 @@
 """Одобрение агента проекта владельцем — один раз на текст файла (решение владельца 27.12).
 
 guard не пропускает файл `<проект>/.claude/agents/<имя>.md`, у которого во frontmatter есть `tools` не только для
-чтения, permissionMode и прочие ключи вне списка (guard/hooks/protect_config.py). Одобренный текст —
+чтения или его нет совсем (роль берёт все инструменты), permissionMode и прочие ключи вне списка (guard/hooks/protect_config.py). Одобренный текст —
 пропускает: запись [[agent]] в ~/.claude/pantheon/agents.toml — направление, путь от HOME без .claude/worktrees/<имя> и
 sha256 всего файла. Любая правка файла меняет sha256, и одобрение нужно снова.
 
   pantheon packs approve-agent <файл> [--from <черновик>] [--task ID] [--why "зачем"]
-        файл — путь агента в проекте; --from — его будущий текст, если в проект он ещё не записан. Команда кладёт заявку
+        файл — путь агента в проекте; --from — его будущий текст, если в проект он ещё не записан; черновик держать до применения
+        заявки: проход сверяет с ним байты, нет файла — отказ. Команда кладёт заявку
         owner-edit (lib/owner_edit.py): вопрос Зевсу «[id] …» или Touch ID, пишет плановый проход. Роль agents.toml не
         пишет: ~/.claude/pantheon закрыт ей guard и песочницей.
 
@@ -42,8 +43,6 @@ HEAD = ("# Агенты проектов, одобренные владельц�
         "# запись действует для этого пути и ровно этого sha256. Снять одобрение — удалить запись [[agent]].\n")
 PATH_RE = re.compile(r"~/(?:[^/\n]+/)*\.claude/agents/(?:[^/\n]+/)*[^/\n]+\.md")
 FIELDS = ("direction", "path", "sha256", "task")
-RIGHTS = ("name", "tools", "disallowedTools", "permissionMode", "mcpServers", "hooks")   # только это написание, один раз
-SPELLED = {**{k.lower(): k for k in RIGHTS}, "allowedtools": "tools"}   # без регистра, «-» и «_» → верное написание
 # имя инструмента: «Read», «mcp__x__y», «Bash(git *)»; в скобках — без запятых, кавычек и скобок YAML
 TOOL_RE = re.compile(r"""\*|([A-Za-z_][\w-]*)(?:\([^()\[\]{},"']*\))?""", re.ASCII)
 COMMAND_TOOLS = {"Bash", "Monitor"}   # Monitor запускает команду, как Bash
@@ -76,7 +75,7 @@ def load_guard():
             raise O.Refuse(f"код guard не загрузился ({type(e).__name__}: {e}) — текст агента не проверить") from None
         finally:
             sys.path[:] = saved
-        if not hasattr(mod.protect_config, "unclosed_key"):
+        if not hasattr(mod.protect_config, "right_key"):
             break
         _GUARD.append(mod)
         return mod
@@ -88,8 +87,13 @@ def valid(agent):
         and all(isinstance(v, str) for v in agent.values()) and len(agent["text"].encode("utf-8", "replace")) <= TEXT_MAX
 
 
-def _norm(key):
-    return re.sub(r"[-_]", "", key.lower())
+def _lines(n):
+    """«1 строка / 2 строки / 5 строк»."""
+    if n % 10 == 1 and n % 100 != 11:
+        return f"{n} строка"
+    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        return f"{n} строки"
+    return f"{n} строк"
 
 
 def has_ref(first, rest):
@@ -99,6 +103,7 @@ def has_ref(first, rest):
     first = "" if first.startswith("#") else first
     if first and first[0] not in "[{":
         return first[0] in "&*!"   # простой текст, строка в кавычках или блок: узлов внутри нет
+    pc = load_guard().protect_config
     s, i, depth, start, block = "\n".join([first, *rest]), 0, 0, True, not first
     while i < len(s):
         c, spaced = s[i], i == 0 or s[i - 1].isspace()
@@ -113,18 +118,19 @@ def has_ref(first, rest):
         elif c in "[{" and (start or depth):
             depth, start = depth + 1, True
         elif c in "]}" and depth:
-            depth, start = depth - 1, False
+            depth -= 1
+            i, start = pc.after_node(s, i + 1) if depth else (i + 1, False)
+            continue
         elif c == "," and depth:
             start = True
         elif start and not c.isspace():
             if c in "&*!" or re.match(r"""(["']?)<<\1\s*:""", s[i:]):
                 return True
             if c in "\"'":
-                i = load_guard().protect_config.quoted_end(s, i)
+                i = pc.quoted_end(s, i)
                 if i is None:
                     return True
-                start = s[i:i + 1] == ":"   # ключ в кавычках: значение — новый узел и без пробела
-                i += start
+                i, start = pc.after_node(s, i)
                 continue
             start = c in "-?" and (not nxt or nxt.isspace())
         elif c == ":" and (not nxt or nxt.isspace() or depth and nxt in ",[]{}"):
@@ -139,11 +145,9 @@ def parse(text):
     pc = load_guard().protect_config
     parses = []
     for lines in pc._frontmatters(text):
-        key = pc.unclosed_key(lines)
-        if key:
-            raise O.Refuse(f"ключ «{key}»: кавычка или скобка не закрыта в его строках, после неё лишний текст, посреди "
-                           "значения «#» у левого края или «? » и «: » отдельной строкой — YAML "
-                           "прочёл бы следующие ключи иначе, чем их увидит владелец")
+        bad = pc.unclosed_why(lines)
+        if bad:
+            raise O.Refuse(f"ключ «{bad[0]}»: {bad[1]} — YAML прочёл бы следующие ключи иначе, чем их увидит владелец")
         rows = []
         for ln in lines:
             m = pc.FM_LINE.fullmatch(ln)
@@ -158,7 +162,7 @@ def parse(text):
                        "внутри него «---» нет")
     seen = set()
     for key, first, rest in parses[0]:
-        want = SPELLED.get(_norm(key))
+        want = pc.right_key(key)
         if want and key != want:
             raise O.Refuse(f"ключ «{key}»: верное написание — «{want}», другое Claude Code не поймёт")
         if want and key in seen:
@@ -248,6 +252,9 @@ def check(agent):
         raise O.Refuse(f"{path}: ключи с правами длиннее {EXTRA_MAX} знаков — в вопросе их целиком не показать")
     # вопрос отсылает владельца к этому файлу: там ровно текст заявки
     src = agent["source"]
+    if os.path.isabs(full_path(src)) and not os.path.lexists(full_path(src)):
+        raise O.Refuse(f"{src}: черновика уже нет — проход сверяет с ним текст заявки. Нужна новая заявка, а файл держи до "
+                       "её применения")
     if not os.path.isabs(full_path(src)) or O.hidden_at(src, "") \
             or O.read_file(full_path(src), TEXT_MAX) != text.encode("utf-8"):
         raise O.Refuse(f"{src}: там уже не тот текст, что в заявке, — нужна новая заявка")
@@ -308,10 +315,10 @@ def question(req, fix):
     def show(x):
         return fix(O.mark(x))
     rest = "; ".join(f"{k}: {v}" for k, v in extras(rows))
-    n, src = len(a["text"].splitlines()), a["source"]
+    n, src = _lines(len(a["text"].splitlines())), a["source"]
     own = load_guard().protect_config.agent_key(full_path(src)) == a["path"]   # сам файл агента, в main или в worktree
-    where = (f"Текст агента ({n} строк) здесь не показан, он в {show(src)}" if own else
-             f"Новый текст агента ({n} строк) здесь не показан, он в {show(src)}; ляжет в {show(a['path'])}")
+    where = (f"Текст агента ({n}) здесь не показан, он в {show(src)}" if own else
+             f"Новый текст агента ({n}) здесь не показан, он в {show(src)}; ляжет в {show(a['path'])}")
     why = f". Пояснение роли: {show(req['why'])}" if req.get("why") else ""
     return (f"[{req['id']}] Одобрить агента {show(role_name(rows))} ({a['direction']})? Инструменты: "
             f"{'все (строки tools нет)' if tools is None else show(', '.join(x for x, _ in tools))}. "
@@ -360,4 +367,7 @@ def cmd_approve(args):
         new = new_text(old, agent, task)
     except O.Refuse as e:
         return O.err(f"{prog}: отказ — {e}")
-    return O._propose(O.AGENTS_REL, new, task, why, prog, cur, agent)
+    code = O._propose(O.AGENTS_REL, new, task, why, prog, cur, agent)
+    if code == 0 and "--from" in kv:
+        print(f"Черновик {agent['source']} не удаляй и не меняй, пока заявка не применена: без него проход откажет.")
+    return code

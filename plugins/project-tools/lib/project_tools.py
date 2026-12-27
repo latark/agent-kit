@@ -985,7 +985,8 @@ def window_cache():
 
 def install_request(root, plugins):
     """В окне роли claude plugin install не идёт (песочница, ~/.claude/plugins): заявка в кэш окна, ставит плановый
-    проход вне окна той же командой (pantheon, mcp_report.take_install_requests)."""
+    проход вне окна той же командой (pantheon, mcp_report.take_install_requests). session — имя сессии окна: по нему
+    проход отличает папку своей задачи мастерской от чужой (metis-1427)."""
     cache = window_cache()
     if not cache:
         raise Broken("окно роли без кэша окна (PANTHEON_TMP) — заявку на установку некуда положить")
@@ -995,7 +996,8 @@ def install_request(root, plugins):
         os.makedirs(qdir, mode=0o700, exist_ok=True)
         fd = os.open(os.path.join(qdir, name), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as fh:
-            json.dump({"dir": root, "plugins": plugins, "time": time.time()}, fh)
+            json.dump({"dir": root, "session": os.environ.get("PANTHEON_SESSION"), "plugins": plugins,
+                       "time": time.time()}, fh)
     except OSError as e:
         raise Broken(f"заявка на установку не записана ({e.strerror or e})")
     print(f"Заявка принята: {', '.join(plugins)} поставит плановый проход вне окна ({short(os.path.join(qdir, name))}).")
