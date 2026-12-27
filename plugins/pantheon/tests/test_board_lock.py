@@ -115,6 +115,15 @@ HQ = ("import builtins, errno, os, sys, time; sys.path.insert(0, %r); import pan
       "        open(os.path.join(p.STATE, 'commit-started'), 'w').close(); time.sleep(3); return real()\n"
       "    g['data_guard'] = dg\n"
       "    sys.exit(p.commit())\n"
+      "if what == 'archive-edit':  # руки дописывают board.md между чтением и записью (замка они не берут)\n"
+      "    g = p.archive.__globals__; real = g['line_date']\n"
+      "    def ld(*a):\n"
+      "        g['line_date'] = real\n"
+      "        with open(os.path.join(p.PANTHEON, 'board.md'), 'a', encoding='utf-8') as fh:\n"
+      "            fh.write('- правка руками\\n')\n"
+      "        return real(*a)\n"
+      "    g['line_date'] = ld\n"
+      "    sys.exit(p.archive())\n"
       "sys.exit(p.main(sys.argv[1].split()))\n" % LIB)
 
 
@@ -263,6 +272,25 @@ n0 = commits()
 r = run("commit")
 check("2. замок свободен → commit: код 0, правка board.md закоммичена", r.returncode == 0 and commits() == n0 + 1
       and not git("status", "--porcelain").strip(), (r.returncode, r.stderr[-400:]))
+
+# --- 2в. board.md правят руками посреди pantheon archive — правка цела (metis-0407) ------------------------------------
+DONE = "# Доска\n\n## Сделано\n\n- 20.10 давнее E\n"
+write(BM, DONE)
+a_board = os.path.join(ARCH, "board-2026-10.md")
+r = run("archive-edit")
+check("2в. board.md изменился между чтением и записью → правка цела, в архив доски ничего, код 75, причина в stderr",
+      r.returncode == 75 and read(BM) == DONE + "- правка руками\n" and not os.path.exists(a_board)
+      and "board.md изменился" in r.stderr, (r.returncode, read(BM), r.stderr[-400:]))
+r = run("archive")
+check("2в. следующий проход переносит старое, правка руками остаётся на доске",
+      r.returncode == 0 and "давнее E" not in read(BM) and "- правка руками" in read(BM) and "давнее E" in read(a_board),
+      (r.returncode, read(BM), r.stderr[-400:]))
+git("add", "-A")
+git("commit", "-q", "-m", "после 2в")
+write(BM, SRC)
+git("add", "-A")
+git("commit", "-q", "--allow-empty", "-m", "исходная доска")
+n0 = commits()
 
 # --- 3. настоящая пара: архивация и коммит тика не идут одновременно ---------------------------------------------------
 check("3. исходная доска закоммичена", git("show", "HEAD:board.md") == SRC and read(BM) == SRC)
