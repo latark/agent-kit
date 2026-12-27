@@ -24,7 +24,9 @@ ANSWER_HEADS = ("· окно вопросов", "· ответ в чате")   #
 CONSENT_ANSWER = re.compile(r"^ответ:[ \t]*(.*)$", re.M)
 CONSENT_YES = re.compile(r"да(?![\w-])", re.I)
 CONSENT_NO = re.compile(r"(?<![\w-])(?:не|нет|no)(?![\w-])", re.I)
-CONSENT_BUT = re.compile(r"(?<![\w-])(?:кроме|но|если|только|без|частично|except|but|unless|only)(?![\w-])", re.I)
+CONSENT_BUT = re.compile(r"(?<![\w-])(?:кроме|но|если|только|без|частично|исключ\w*|пропус[кт]\w*|пропущ\w*|"
+                         r"вычет\w*|помимо|опус[кт]\w*|минус|"
+                         r"except\w*|exclud\w*|but|unless|only|skip\w*)(?![\w-])", re.I)
 CONSENT_LABEL = re.compile(r"(?:\((?:[а-яёa-z]|\d{1,2})\)\s*[—–.:-]?|(?:[а-яёa-z]|\d{1,2})\s*[—–.):-])\s*", re.I)
 
 MIGRATION_FILE = re.compile(r"(?:.*/)?supabase/migrations/.+\.sql", re.I | re.S)
