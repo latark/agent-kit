@@ -57,6 +57,7 @@
   Данные: `~/.local/state/pantheon/domains.json` (собирает `pantheon domains build` из
   `~/ai/pantheon/directions.toml`) и `~/.claude/pantheon/policy.toml` — привилегии (образец —
   `plugins/guard/policy.example.toml`), правит только metis-pantheon.
+- Какие файлы тестов не идут в окне роли и почему — [plugins/pantheon/tests/WINDOW-FAILS.md](plugins/pantheon/tests/WINDOW-FAILS.md).
 - `plugins/pantheon/lib/pantheon.py` — планировщик и команда; `pantheon help` — список команд.
   Группы команд вынесены в модули `lib/` (metis-0586): `review`, `plugins`, `taskcli`, `consent`, `jobs`, `archive`,
   `quarantine`, `instructions`, `rolecmd`, `sessions`, `tasknote`, `perm`. `pantheon.py` подключает их через `_attach`: их имена остаются
