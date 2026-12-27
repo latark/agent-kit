@@ -308,17 +308,76 @@ def backup_snapshot():
     return branch, None
 
 
+def backup_saved(url):
+    report(BACKUP, "ок", f"{url} (приватный, git-crypt); ключ — в Связке ключей, служба {BACKUP_SERVICE}; "
+           "вернуть на другом Mac — README agent-kit, пункт «Резервная копия»")
+    # Связка ключей не уходит в iCloud: без копии ключа вне Mac шифрованная копия при потере Mac не читается
+    print(f"Сохраните ключ вне этого Mac (менеджер паролей): его покажет `security find-generic-password -s "
+          f"{BACKUP_SERVICE} -w`. Без ключа резервную копию не расшифровать.", flush=True)
+
+
+def backup_resume(url):
+    """origin уже задан. Копия этого шага (один из корней истории ветки — снимок), а ветки на сервере нет — прошлый
+    push не прошёл: отправить снова. Чужой origin не трогает. → True, если копия на месте или origin не от этого шага."""
+    skip = f"origin уже задан ({url}): второй репозиторий не завожу"
+
+    def failed(why):
+        report(BACKUP, "не вышло", f"origin задан ({url}), {why}")
+        return False
+
+    roots = pgit("log", "--max-parents=0", "--format=%s", "HEAD").stdout.splitlines()
+    if BACKUP_SNAPSHOT_MSG not in roots:
+        report(BACKUP, "пропуск", skip)
+        return True
+    branch = pgit("symbolic-ref", "-q", "--short", "HEAD").stdout.strip()
+    if not branch:
+        return failed("HEAD не на ветке — копию не проверить")
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    ls = pgit("ls-remote", "--heads", "origin", f"refs/heads/{branch}", env=env)
+    if ls.returncode != 0:
+        return failed("копию на сервере не проверить: git ls-remote: " + last_line(ls))
+    if ls.stdout.strip():
+        report(BACKUP, "пропуск", skip)
+        return True
+    if any(m != BACKUP_SNAPSHOT_MSG for m in roots):
+        return failed("в истории ветки есть прежние коммиты открытым текстом — push не делаю")
+    plain, err = backup_plain_files("HEAD")
+    if err or plain:
+        return failed((err or f"git-crypt не зашифровал {len(plain)} файл(ов) ({', '.join(plain[:3])})")
+                      + " — push не делаю")
+    p = pgit("push", "-u", "origin", branch, env=env)
+    if p.returncode != 0:
+        return failed(f"копии на сервере нет, push не прошёл: {last_line(p)}; повторить: "
+                      "`pantheon-setup --add backup`")
+    backup_saved(url)
+    return True
+
+
+def backup_key():
+    """Ключ git-crypt в base64 — только через stdout, файлом на диск не ложится; stdout в отчёт не попадает.
+    → ключ или None (причина уже в отчёте)."""
+    try:
+        r = subprocess.run(["git-crypt", "export-key", "-"], cwd=PANTHEON, capture_output=True, timeout=900)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        report(BACKUP, "не вышло", f"git-crypt export-key: {type(e).__name__}")
+        return None
+    if r.returncode != 0 or not r.stdout:
+        why = r.stderr.decode(errors="replace").strip().splitlines()
+        report(BACKUP, "не вышло", "git-crypt export-key: " + (why[-1] if why else f"код {r.returncode}, ключа нет"))
+        return None
+    return base64.b64encode(r.stdout).decode()
+
+
 def step_backup(name=BACKUP_REPO):
     """Резервная копия ~/ai/pantheon: приватный репозиторий GitHub под git-crypt (metis-0476). Сначала всё
     локальное (git-crypt, ключ в Связке, снимок), GitHub — последним: при сбое до него снаружи ничего нет.
-    → True, если копия заведена или origin уже задан."""
+    → True, если копия заведена или отправлена, а также если origin уже задан и отправлять нечего."""
     if not os.path.isdir(os.path.join(PANTHEON, ".git")):
         report(BACKUP, "не вышло", f"{PANTHEON} — не git-репозиторий")
         return False
     o = pgit("remote", "get-url", "origin")
     if o.returncode == 0 and o.stdout.strip():
-        report(BACKUP, "пропуск", f"origin уже задан ({o.stdout.strip()}): второй репозиторий не завожу")
-        return True
+        return backup_resume(o.stdout.strip())
     if not shutil.which("gh") or run(["gh", "auth", "status"]).returncode != 0:
         report(BACKUP, "пропуск", "gh не вошёл в GitHub (`gh auth login`); " + BACKUP_LATER)
         return False
@@ -327,7 +386,9 @@ def step_backup(name=BACKUP_REPO):
         return False
     if not ask(f"Завести резервную копию в приватном репозитории GitHub ({name}, файлы под шифрованием "
                f"git-crypt, ключ — в Связке ключей)? История git в {PANTHEON} заменится одним снимком: "
-               f"прежние коммиты останутся только на этом Mac, в {BACKUP_OLD_REF} (при повторе — в -2, -3…)."):
+               f"прежние коммиты останутся только на этом Mac, в {BACKUP_OLD_REF} (при повторе — в -2, -3…). "
+               "Открытыми, без шифрования, уйдут имена файлов и папок, сами .gitignore и .gitattributes (и вложенные) "
+               "и сообщения коммитов."):
         report(BACKUP, "пропуск", BACKUP_LATER)
         return False
     inited = os.path.isdir(os.path.join(PANTHEON, ".git", "git-crypt"))
@@ -346,17 +407,9 @@ def step_backup(name=BACKUP_REPO):
             report(BACKUP, "не вышло", "git-crypt init: " + last_line(r))
             return False
     if not has_key:
-        td = tempfile.mkdtemp(prefix="tmp-backup-key-")  # $TMPDIR, права 0700; удаляется сразу
-        try:
-            kf = os.path.join(td, "key")
-            r = run(["git-crypt", "export-key", kf], cwd=PANTHEON)
-            if r.returncode != 0 or not os.path.isfile(kf):
-                report(BACKUP, "не вышло", "git-crypt export-key: " + last_line(r))
-                return False
-            with open(kf, "rb") as fh:
-                secret = base64.b64encode(fh.read()).decode()
-        finally:
-            shutil.rmtree(td, ignore_errors=True)
+        secret = backup_key()
+        if not secret:
+            return False
         ok, why = PLAT.keychain_add(BACKUP_SERVICE, "pantheon", secret)
         del secret
         if not ok:
@@ -395,13 +448,9 @@ def step_backup(name=BACKUP_REPO):
     p = pgit("push", "-u", "origin", branch, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
     if p.returncode != 0:
         report(BACKUP, "не вышло", f"репозиторий {urls[-1]} создан, push не прошёл: {last_line(p)}; повторить: "
-               f"`git -C {PANTHEON.replace(HOME, '~')} push -u origin {branch}`")
+               "`pantheon-setup --add backup`")
         return False
-    report(BACKUP, "ок", f"{urls[-1]} (приватный, git-crypt); ключ — в Связке ключей, служба {BACKUP_SERVICE}; "
-           "вернуть на другом Mac — README agent-kit, пункт «Резервная копия»")
-    # Связка ключей не уходит в iCloud: без копии ключа вне Mac шифрованная копия при потере Mac не читается
-    print(f"Сохраните ключ вне этого Mac (менеджер паролей): его покажет `security find-generic-password -s "
-          f"{BACKUP_SERVICE} -w`. Без ключа резервную копию не расшифровать.", flush=True)
+    backup_saved(urls[-1])
     return True
 
 
