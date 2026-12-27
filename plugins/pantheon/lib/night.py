@@ -1,6 +1,7 @@
 """Темп недельного лимита и ночной цикл Пантеона (metis-0127 п. 1 и 3, metis-0128, metis-0129; решения владельца 16.10).
 
-  pantheon night [status]   неделя, линия, запас, зона; ночь; давность снимка лимита; потолок владельца и запас до него
+  pantheon night [status]   неделя, линия, запас, зона; ночь; давность снимка лимита; потолок владельца и запас до него;
+                            доли недели — Пантеон и проекты — и потолок по доле (metis-0484, lib/night_share.py)
   pantheon night report     блок «Лимит» для ежедневной сводки: неделя, потолок, линия, запас, зона, ночь, тревоги, сброс
   pantheon night ask <id> <направление> [ГГГГ-ММ-ДД]   вопрос о ночной пачке для окна вопросов Зевса (ниже)
   pantheon night agent-gate хук PreToolUse Agent|Task окон координаторов и штаба: отказ новому субагенту при потолке (ниже)
@@ -399,6 +400,7 @@ def primary():
 
 _SNAP = _part("night_snap")
 _SNAP._finite = _finite
+_part("night_share").num = lambda x: num(x)  # доли недели Пантеон/проекты и потолок по доле (metis-0484)
 
 
 def measure(t, cfg=None, target=None):
@@ -632,6 +634,12 @@ def night_open(st, m, cfg):
     return True, ""
 
 
+def night_new(st, m, cfg, t, target):
+    """Новый ночной заход: ночь открыта и потолок по доле ([week_share] policy.toml, night_share) не достигнут."""
+    ok, why = night_open(st, m, cfg)
+    return share_hold(t, m, target) if ok else (ok, why)
+
+
 # --- запреты (контракт с awake.py) -------------------------------------------------------------------------------
 
 def _held(name):
@@ -716,7 +724,7 @@ def gate(kind, t, agents=None, registry=None, heavy=None, target=None, owner=Fal
     if heavy >= hmax:
         return False, f"тяжёлых уже {heavy} из {hmax:g}"
     if d is not None:
-        ok, why = night_open(load(d), m, cfg)
+        ok, why = night_new(load(d), m, cfg, t, target)
         if not ok:
             return False, why
         return morning(t, d, cfg)
@@ -1250,7 +1258,7 @@ def status_lines(t=None):
     m = measure(t, cfg)
     d = evening(t, cfg)
     night = night_line(load(d), d, t, cfg) if d else NIGHT_CLOSED
-    return ([week_line(m), "Ночь: " + night, snap_line(m, cfg), cap_line(t, m)] + allow_lines(t, m)
+    return ([week_line(m), "Ночь: " + night, snap_line(m, cfg), cap_line(t, m)] + share_lines(t, m) + allow_lines(t, m)
             + [f"Порог не действует: {x}" for x in config_notes()] + [f"Разовый запуск {x}" for x in oneshot_lines(t)])
 
 
