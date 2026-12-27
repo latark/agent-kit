@@ -6,7 +6,8 @@ STUCK_EVERY `pantheon merge run` обходит открытые PR [merge_repos
 
 - Шлюз пройден — заявка. Вне ядра (light_paths) — одиночная, окна у неё нет. С окном — не больше одного окна за обход:
   готовые PR одного репозитория — одной пачкой (до MAX_BATCH), PR с неудачей на этом head — одиночно, остальные ждут
-  следующего обхода. В очереди уже есть заявка с окном — новых с окном нет.
+  следующего обхода. В очереди уже есть заявка с окном — новых с окном нет; сверка — под замком merge-queue, вместе с
+  записью: заявку, поданную ролью посреди обхода, она видит (metis-1595).
 - Шлюз не пройден, а «принять» старше STUCK_AGE — тревога раз в сутки: причина и координатор направления репозитория.
   PR вне ядра с одним «принять» — не «1 из 2»: шлюзу guard его хватает, о том и тревога.
 - Отказ в окне (refused) или `pantheon merge cancel` на этот head, «не сливай #N» владельца последним словом о номере
@@ -16,7 +17,8 @@ STUCK_EVERY `pantheon merge run` обходит открытые PR [merge_repos
 - Перед записью заявки очередь, журнал и слова владельца читаются заново под замком merge-queue: снятая посреди обхода
   не возвращается. Замок merge-run обход не держит: сеть идёт минутами, а под ним ждут окна.
 - Слияние после пальца идёт вне замков: заявки уже нет, а итога в журнале ещё нет. Поэтому head со строкой согласия
-  моложе STUCK_RETRY заявки не получает (approved, metis-1574).
+  моложе STUCK_RETRY заявки не получает (approved, metis-1574) и очередь к окну не занимает: проход мог упасть между
+  согласием и записью итога (metis-1595).
 - Журнал merge.jsonl или owner-log есть, но не читается — исключение: отказа не видно, заявку ставить нельзя.
 
 M — функции lib/merge.py, P — ядро pantheon: их ставит загрузчик merge.stuck_mod().
@@ -223,10 +225,12 @@ def stuck_one(repo, pr, sha, accepted, was):
     return "стоит"
 
 
-def stuck_request(rows):
+def stuck_request(rows, light=None):
     """Заявка планового прохода на готовые PR rows [(repo, номер, head, view, журнал)]: один — одиночная, несколько —
     пачка. → сколько поставлено. Под замком merge-queue сверяет заново очередь, журнал, согласия и слова владельца:
-    PR, который за время обхода сняли, запретили, поставили без нас или уже сливают, выпадает."""
+    PR, который за время обхода сняли, запретили, поставили без нас или уже сливают, выпадает.
+    light — у заявки с окном: {(repo, номер, head)} поставленных в этом обходе без окна. В очереди есть другая заявка с
+    окном — не ставит ничего и возвращает None."""
     with P.lock("merge-queue") as got:
         if not got:   # замок не взят — сверка не в счёт
             return 0
@@ -236,6 +240,11 @@ def stuck_request(rows):
                  "summary": M.body_summary(view)} for repo, pr, sha, view, was in rows
                 if pr not in words and past.get((repo, pr, sha), {}) == was and (repo, pr, sha) not in merging
                 and not standing(repo, pr, sha)]
+        # не в счёт — одиночная заявка прошлого head, которую новая заменит; занятый заявкой PR в reqs не попал (standing)
+        mine = {(r["repo"], r["pr"]) for r in reqs}
+        if light is not None and any(not q.get("light") and (q["repo"], q["pr"], q["sha"]) not in light
+                                     and (q["repo"], q["pr"]) not in mine for q in M.queue()):
+            return None
         batch = [r["pr"] for r in reqs]
         for r in reqs:
             if len(batch) > 1:
@@ -254,25 +263,25 @@ def standing(repo, pr, sha):
 
 def place(ready):
     """Заявки на готовые PR ready (порядок — давние первыми) → (поставлено, ждут окна). Вне ядра — все, поодиночке;
-    с окном — одно окно: первый PR и, если неудач на head у него нет, такие же того же репозитория пачкой."""
+    с окном — одно окно: первый PR и, если неудач на head у него нет, такие же того же репозитория пачкой. PR со свежим
+    согласием окна не ждёт и первым не считается: заявки ему всё равно не будет."""
+    merging = approved(P.now())
     light, window = set(), []   # light — поставленные сейчас вне ядра: отметку light им даст только проход слияния
     for row in ready:
         if M.light_paths(row[0], M.pr_files(row[0], row[1], row[3])):
             if stuck_request([row]):
                 light.add(row[:3])
-        else:
+        elif row[:3] not in merging:
             window.append(row)
     n = len(light)
     if not window:
         return n, 0
     first = window[0]
     group = [first] if first[4] else [r for r in window if r[0] == first[0] and not r[4]][:M.MAX_BATCH]
-    # окно уже стоит; не в счёт — одиночная заявка прошлого head, которую новая заменит (заявку пачки — нет, standing)
-    fresh = {(r[0], r[1]) for r in group}
-    if any(not q.get("light") and (q["repo"], q["pr"], q["sha"]) not in light
-           and (q.get("batch") or (q["repo"], q["pr"]) not in fresh) for q in M.queue()):
+    placed = stuck_request(group, light)
+    if placed is None:   # окно уже стоит
         return n, len(window)
-    return n + stuck_request(group), len(window) - len(group)
+    return n + placed, len(window) - len(group)
 
 
 def found_prs(end, got):
