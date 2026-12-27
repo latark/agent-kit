@@ -193,6 +193,13 @@ def t_opus_transcript(h):
     accept(ran="модель: claude-opus-4-1, тесты")
     merge_case("защиты: --ran claude-opus-4-1, транскрипт с датой claude-opus-4-1-20250805 — проходит",
                h.pre(cmd, pdir=kit), True)
+    # metis-0416: после ID из --ran годится только дата -ГГГГММДД, а не любое продолжение
+    for longer in ("claude-opus-4-10", "claude-opus-4-1-mini", "claude-opus-4-1-2025"):
+        clean()
+        transcript([longer])
+        accept(ran="модель: claude-opus-4-1, тесты")
+        merge_case(f"защиты: --ran claude-opus-4-1, транскрипт {longer} — отказ (не та модель)",
+                   h.pre(cmd, pdir=kit), False, f"по транскрипту argus — {longer}")
     # агент из Workflow (metis-0413 п. 1): Claude Code кладёт его транскрипт в subagents/workflows/<runId>/
     wf = os.path.join(proj, "s-coord", "subagents", "workflows", "wf_8f3a2c1d", "agent-ag1.jsonl")
     clean()
