@@ -14,6 +14,9 @@
       Процесс `claude daemon run` с PANTHEON_ROLE в окружении (`ps -Eww`) раздал бы роль фоновым окнам — строка НЕТ и
       одна тревога; демон без роли снимает её. Демона нет или окружение не прочитать — ни строки, ни снятия. В тревогу
       идёт только имя роли, окружение никуда не пишется.
+  проверка дежурного «askpass висит» (metis-0341, askpass_check)
+      git askpass (obsidian_askpass.sh и любой *askpass*) старше ASKPASS_MINUTES — одна тревога; таких не осталось —
+      снимается.
   pantheon reap [--apply] [--pid N …]
       Без флагов — сухой прогон: тот же список и что с кем будет. --apply гасит только точно брошенное: процесс (не
       claude) с cwd или путём в команде под .claude/worktrees/ репозитория направления, когда копии больше нет или
@@ -491,9 +494,14 @@ def watch_check(agents, t):
     P.write_atomic(mark, f"{t} {t}\n")
 
 
-# --- демон Claude с ролью окна -------------------------------------------------------------
+# --- демон Claude и askpass -------------------------------------------------------------
 
 DAEMON_RE = re.compile(r"(?:^|/)claude(?:/versions/[\w.-]+)?\s+daemon\s+run(?:\s|$)")
+# программа (путь бывает с пробелами: папка Obsidian) или sh со скриптом; `vim …askpass.sh` и `grep askpass` — не она
+ASKPASS_RE = re.compile(r"(?:\S*sh\s+(?:-\S+\s+)*)?(?:/(?:(?! [/-]).)*/)?[\w.-]*askpass[\w.-]*(?:\s|$)")
+ASKPASS_MINUTES = 10
+
+
 def _ps_env(pid):
     """Командная строка процесса вместе с окружением (`ps -E`); None — не прочитать или окружения в выводе нет."""
     try:
@@ -522,6 +530,20 @@ def daemon_role_lines():
         return []
     P.clear_once("claude-daemon-role")
     return [(True, "у демона Claude в окружении нет роли окна")]
+
+
+def askpass_check():
+    """metis-0341: git askpass дольше ASKPASS_MINUTES — git ждёт пароль, которого никто не введёт."""
+    procs = ps_all()
+    if procs is None:
+        raise RuntimeError("список процессов (ps) не прочитан")
+    hung = [p for p in procs if p["age"] > ASKPASS_MINUTES * 60 and ASKPASS_RE.match(p["args"])]
+    if not hung:
+        P.clear_once("askpass-hung")
+        return
+    who = ", ".join(f"pid {p['pid']} ({p['age'] / 60:.0f} мин)" for p in hung[:5])
+    P.alert_once("askpass-hung", "1", f"git askpass висит дольше {ASKPASS_MINUTES} мин: {who} — git ждёт пароль, "
+                 "задача с ним стоит; Метиде: проверить вход git (gh auth setup-git) и погасить процесс", "watch")
 
 
 # --- pantheon reap ----------------------------------------------------------------------

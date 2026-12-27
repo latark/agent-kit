@@ -423,6 +423,7 @@ def _watch(dry=False):
               ("цели направлений", lambda: goal_dates(t)),
               ("swap", lambda: swap(agents, t)),
               ("виновники памяти", lambda: P.culprits_mod().watch_check(agents, t)),
+              ("askpass висит", lambda: P.culprits_mod().askpass_check()),  # metis-0341
               ("worktree", lambda: worktrees(agents, reg, doms, t)),
               ("основная копия agent-kit", lambda: main_copy(t)),
               ("кэши песочниц", lambda: sandbox_sweep(t)),

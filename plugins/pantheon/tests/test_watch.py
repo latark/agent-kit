@@ -8,6 +8,7 @@ COST-04, TOOL-04 на временных папках. Claude Code подмен�
 Файл разрезан на части для параллельного прогона (общее — tests/_watch_common.py): здесь самозапуск; остальное — test_watch_zeus.py, _stop, _oneshot, _sandbox, _infra, _nudge, _respawn, _ghost.
 """
 # ruff: noqa: F403, F405
+import json
 import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -661,6 +662,25 @@ def test_main_copy_gitdir_link_alert_1027():
     alerts, before, after, om = _main_copy_case(link)
     check([a[1] for a in alerts] == ["gitdir"], f".git-ссылка: нет тревоги gitdir: {alerts}")
     check(before == after != om, ".git-ссылка: копия сдвинута")
+
+
+def test_askpass_hung_0341():
+    """metis-0341: askpass дольше 10 минут — одна тревога за эпизод; молодой и чужие команды — без неё."""
+    def proc(pid, args, age):
+        return {"pid": pid, "ppid": 1, "age": age, "rss": 1024, "args": args, "cwd": "/x", "mem": None}
+    e = Env()
+    other = [proc(2, "sh /v/My Vault/obsidian_askpass.sh Password", 60), proc(3, "grep askpass log", 3600),
+             proc(4, "/usr/bin/vim /p/askpass.sh", 3600)]
+    hung = [proc(5, "/bin/sh /v/My Vault/obsidian_askpass.sh Password for x", 3600)]
+
+    def watch(k, procs):
+        e.run("watch", t=T0 + k * 60, extra={"PANTHEON_FAKE_PROCS": json.dumps(procs)})
+        return e.alerts().count("git askpass висит")
+    check(watch(0, other) == 0, f"0341: ложная тревога: {e.alerts()[-300:]}")
+    check(watch(1, hung) == 1 and "pid 5" in e.alerts(), f"0341: нет тревоги: {e.alerts()[-300:]}")
+    check(watch(2, hung) == 1, "0341: тревога повторилась в том же эпизоде")
+    watch(3, other)
+    check(watch(4, hung) == 2, f"0341: после конца эпизода тревоги нет: {e.alerts()[-300:]}")
 
 
 def test_push_key_reserve_word_0442():
