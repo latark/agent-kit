@@ -1038,6 +1038,8 @@ def task_set(pantheon, t, tid, changes, note=None, actor="агент", precheck=
         raise ValueError(f"нет задачи {tid} (или её шапка не проходит проверку)")
     if changes.get("depends_on"):
         check_depends(tasks, tid, changes["depends_on"])
+    if changes.get("project"):  # metis-0453: то же правило, что у task new
+        resolve_project(pantheon, tasks[tid][1].get("direction"), changes["project"])
     if changes.get("parent"):  # прежний неверный parent не мешает другим правкам — его показывает check (metis-0802)
         bad = parent_problem(tasks, tid, changes["parent"])
         if bad:
@@ -1064,6 +1066,11 @@ def rest_ids(pantheon, tid):
             if h.get("source") == tid and REST_TAG in (h.get("tags") or [])]
 
 
+def _split_project(h0):
+    """Проект остатка: как у исходной; «входящие» вне inbox — проект направления (metis-0453)."""
+    return None if h0.get("project") == INBOX_PROJECT and h0.get("direction") != "inbox" else h0.get("project")
+
+
 def task_split(pantheon, t, tid, title, done_when=None, text=None, actor="агент", mode=None, mode_why=None):
     """Остаток задачи tid — новой задачей одной командой (metis-0502): то же направление, проект, пачка и режим, from=остаток,
     source=tid, тег «остаток»; пункты — done_when, иначе неотмеченные пункты исходной. В журнале обеих — строка со ссылкой.
@@ -1087,7 +1094,7 @@ def task_split(pantheon, t, tid, title, done_when=None, text=None, actor="аге
     fields.update({k: v for k, v in (("mode", mode), ("mode_why", mode_why)) if v})  # у исходной в пачке нет режима — задаётся здесь
     fields.update({"from": "остаток", "source": tid, "tags": sorted({*(h0.get("tags") or []), REST_TAG})})
     desc = text if text else f"Остаток задачи {tid} «{h0.get('title')}»."
-    nid, p = task_new(pantheon, t, h0["direction"], title, project=h0.get("project"), actor=actor, text=desc,
+    nid, p = task_new(pantheon, t, h0["direction"], title, project=_split_project(h0), actor=actor, text=desc,
                       done_when=items, created_note=f"остаток задачи {tid}", **fields)
     try:
         res = h0.get("result")  # result ссылается на остаток: по нему ручной done проходит без --force (metis-0503)
@@ -4727,6 +4734,8 @@ def resolve_project(pantheon, direction, project):
     dirs = load_directions(pantheon)
     if dirs is None:
         return project or direction
+    if project == INBOX_PROJECT and direction != "inbox":
+        raise ValueError(f"project «{INBOX_PROJECT}» — только у входящих; без --project берётся проект направления")
     if project and not project_ok({"project": project, "direction": direction}, dirs, known_projects(dirs)):
         raise ValueError(f"project «{project[:60]}» — не проект из directions.toml (есть: "
                          f"{', '.join(sorted(known_projects(dirs)))}); без --project берётся проект направления")
@@ -4762,6 +4771,14 @@ def project_aliases(dirs):
     return {n: next(iter(ps)) for n, ps in found.items() if len(ps) == 1}
 
 
+def _project_still(old):
+    """precheck под блокировкой: project сменили, пока шёл перенос, — чужую правку не затираем (metis-0453)."""
+    def check(head):
+        if head.get("project") != old:
+            raise ValueError("project изменён одновременно — пропущено, повторите")
+    return check
+
+
 def migrate_projects(pantheon, t, dirs, dry_run=True, actor="агент"):
     """Карточки с project не из реестра → проект по прежнему имени (направление, папка), иначе проект направления
     карточки. Запись — task_set со строкой в журнал и прежним updated: перенос не движение работы, старые закрытые
@@ -4782,7 +4799,7 @@ def migrate_projects(pantheon, t, dirs, dry_run=True, actor="агент"):
         if not dry_run:
             try:
                 task_set(pantheon, t, tid, {"project": new}, note=f"project «{old}» → «{new}» (по directions.toml)",
-                         actor=actor, keep_updated=True)
+                         actor=actor, keep_updated=True, precheck=_project_still(old))
             except ValueError as e:
                 lines.append(f"  не записано: {e}")
                 failed += 1
