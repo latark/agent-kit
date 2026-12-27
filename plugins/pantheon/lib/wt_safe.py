@@ -243,10 +243,32 @@ def clean(text, n=120):
     return re.sub(r"[^\w./~ @+,=-]", "?", str(text))[:n]
 
 
+WHERE_DEPTH = 3     # уровней пути в причине why_long
+
+
+def _heaviest(counts):
+    """{путь папки (кортеж не длиннее WHERE_DEPTH): записей} → путь «a/b/c» до самой крупной; "" — корень копии. Ниже
+    верхней спускаемся, только пока в подпапке больше половины записей: иначе крупная — сама папка."""
+    path, total = (), 0
+    while len(path) < WHERE_DEPTH:
+        sub = Counter()
+        for key, n in counts.items():
+            if len(key) > len(path) and key[:len(path)] == path:
+                sub[key[len(path)]] += n
+        if not sub:
+            break
+        name, n = sub.most_common(1)[0]
+        if n * 2 <= total if path else n <= counts[()]:
+            break
+        path, total = (*path, name), n
+    return "/".join(path)
+
+
 def why_long(wt, limit, deps_limit, skip, over):
     """Где в копии слишком много записей (metis-0912): тот же обход и счёт, что у watch.outward_links, — вне зависимостей и
     сборки (skip) до limit, внутри — до deps_limit. → хвост причины или "" (копия изменилась, предел не превышен). Без
-    самих чисел: причина — значение alert_once, меняющийся счёт повторял бы тревогу. over() бросает, когда срок вышел."""
+    самих чисел: причина — значение alert_once, меняющийся счёт повторял бы тревогу. Вне skip называет путь до самой
+    крупной папки (_heaviest, metis-1665). over() бросает, когда срок вышел."""
     root = os.path.realpath(wt)
     free, deps = Counter(), Counter()
     for d, dirs, files in os.walk(root, followlinks=False):
@@ -260,12 +282,12 @@ def why_long(wt, limit, deps_limit, skip, over):
             if deps.total() > deps_limit:
                 return f"в зависимостях и сборке больше {deps_limit}, больше всего в «{clean(deps.most_common(1)[0][0])}»"
         else:
-            free[parts[0] if parts else ""] += len(dirs) + len(files)
+            free[tuple(parts[:WHERE_DEPTH])] += len(dirs) + len(files)
             if free.total() > limit * 4:  # хватает, чтобы назвать папку; дальше не обходим
                 break
     if free.total() <= limit:
         return ""
-    top = free.most_common(1)[0][0]
+    top = _heaviest(free)
     return f"вне зависимостей и сборки больше {limit}, больше всего " + (f"в «{clean(top)}»" if top else "в корне копии")
 
 
