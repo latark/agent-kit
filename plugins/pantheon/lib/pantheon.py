@@ -8367,7 +8367,12 @@ def check_moved(quiet=False, force=False):
         try:
             fix_moved_claude_json()
         except Exception as e:   # починка — попутно: её сбой не мешает проверке, но виден в logs/check.log
-            print(f"moved: сбой починки ~/.claude.json: {type(e).__name__}: {e}")
+            line = f"moved: сбой починки ~/.claude.json: {type(e).__name__}: {e}"
+            last = path("moved-claude-json.last")   # тот же дедуп, что в fix_moved_claude_json
+            if line != _read_text(last):
+                print(line)
+                with contextlib.suppress(OSError):
+                    write_atomic(last, line)
     if not any(M.done(n, HOME) for n in M.MOVES):
         if not force:
             clear_once("check-moved")
