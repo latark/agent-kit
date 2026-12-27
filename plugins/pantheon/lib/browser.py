@@ -122,7 +122,8 @@ allowLocalBinding не открываем (отказ 15.10). Поэтому о�
   fetch(URL) с Range со входами и IP владельца; адрес ответа чужого сайта проверяется до чтения тела, text/html —
   отказ (это страница входа или капчи). Сайт отдаёт куски (206) — докачка: по 2 МБ за /eval, проход держит очередь не
   дольше DL_SLICE и возвращает заявку в ящик (status — 75), часть и запись (размер, ETag, Last-Modified) лежат в
-  STATE/browser/dl, после сбоя та же заявка продолжает с места; предел — свободное место диска, вся заявка — DL_TIME.
+  STATE/browser/dl, после сбоя та же ссылка продолжает с места (у сайта без ETag и Last-Modified — с начала: сменился
+  ли файл, не узнать); предел — свободное место диска, вся заявка — DL_TIME.
   Сайт Range не понимает (200) — тело целиком ложится в Cache Storage (на http — адрес blob:), предел DL_MAX, проход
   забирает его кусками, сверяет размер и sha256 браузера и удаляет кэш; старые кэши pantheon-dl-* убираются перед
   каждым запросом. Поведение скачивания браузера (Browser.setDownloadBehavior через /cmd) не трогаем: оно общее на
@@ -2167,7 +2168,9 @@ def net_row(e):
 DL_MAX = 200 * 1024 * 1024                    # предел, когда сайт не отдаёт куски (Range): тело держит вкладка
 DL_CHUNK = 2 * 1024 * 1024                    # кусок за один /eval: base64 2,8 МБ — меньше READ_MAX
 DL_SHA_MAX = 100 * 1024 * 1024                # sha256 в браузере — до этого размера (больше — двойная память вкладки)
-DL_WHOLE = 240                                # файл без Range — за один проход, с: меньше REQ_TTL других заявок
+# Файл без Range — за один проход, с. Пока проход ждёт файл, очередь стоит, а нажатия других окон старше REQ_TTL
+# (300 с) — сбой, поэтому меньше него (прежние 540 с срывали бы их). 200 МБ успевают от ~0,9 МБ/с, медленнее — отказ.
+DL_WHOLE = 240
 DL_SLICE = 60                                 # докачка: сколько один проход держит очередь, с
 DL_TIME = 4 * 3600                            # вся заявка, с — от req["t"]; дальше подать заново, части остаются
 DL_RESERVE = 1024 ** 3                        # свободное место, которое докачка не занимает
@@ -2435,6 +2438,17 @@ def dl_eval(browser, expr, win, timeout):
     return out
 
 
+def dl_first(browser, expr, win, cap, left):
+    """dl_eval запроса файла; не успели за DL_WHOLE — отказ называет канал, а не «демон не отвечает»."""
+    try:
+        return dl_eval(browser, expr, win, min(cap, left))
+    except Fail as e:
+        if cap != DL_WHOLE or "timed out" not in str(e):
+            raise
+        raise Fail(f"время вышло ({DL_WHOLE} с): файл не успел скачаться — сайт без кусков (Range) должен отдать "
+                   f"его целиком за это время (200 МБ — от 0,9 МБ/с), канал медленнее; в inbox ничего не легло")
+
+
 def _origin(u):
     return u.scheme, (u.hostname or "").lower().rstrip("."), u.port or {"http": 80, "https": 443}.get(u.scheme)
 
@@ -2505,9 +2519,9 @@ class Download:
         if left <= 0:
             raise Fail(f"время вышло: получено {a} байт — в inbox ничего не легло")
         tok = secrets.token_hex(8)
-        head = dl_eval(self.b, DL_GET_JS % {"lim": DL_MAX, "sha": DL_SHA_MAX, "tok": json.dumps(tok),
-                                            "url": json.dumps(self.url), "ok": json.dumps(self.approved), "a": a,
-                                            "z": a + DL_CHUNK - 1}, self.win, min(cap, left))
+        expr = DL_GET_JS % {"lim": DL_MAX, "sha": DL_SHA_MAX, "tok": json.dumps(tok), "url": json.dumps(self.url),
+                            "ok": json.dumps(self.approved), "a": a, "z": a + DL_CHUNK - 1}
+        head = dl_first(self.b, expr, self.win, cap, left)
         head["tok"] = tok
         if isinstance(head.get("store"), dict):
             self.store = head["store"]
@@ -2543,13 +2557,19 @@ class Download:
         started = self.req.get("t")
         started = started if isinstance(started, (int, float)) else P.now()
         if P.now() - started > DL_TIME:
-            raise Fail(f"время вышло ({DL_TIME} с с подачи заявки) — подайте заново: докачается с места")
+            raise Fail(f"время вышло ({DL_TIME} с с подачи заявки) — подайте заново: докачается с места "
+                       "(у сайта без ETag и Last-Modified — с начала)")
         u = urlsplit(self.url)
         out = navigate(self.b, f"{u.scheme}://{u.netloc}/", self.domains, self.task, self.win)
         if _origin(urlsplit(out.get("url") or "")) != _origin(u):
             raise Fail(f"главная {self.host} увела на {str(out.get('url'))[:200]} — с другого адреса браузер тело "
                        "файла не отдаст")
         deadline = time.monotonic() + DL_WHOLE
+        # Без ETag и Last-Modified смену файла того же размера не увидеть: после сбоя и на новую заявку — с начала.
+        # Свой следующий проход (отметка заявки на месте) продолжает, иначе большой файл не скачать никогда.
+        if (self.meta and not (self.meta.get("etag") or self.meta.get("modified"))
+                and not dl_running(self.win, self.req.get("id"))):
+            self.forget()
         a = self.have()
         head = self.get(a, deadline, HTTP_TIMEOUT if self.meta else DL_WHOLE)
         if self.meta and (head.get("changed") or not head.get("part") or self.differs(head)):
