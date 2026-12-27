@@ -10,7 +10,9 @@ hosts ("host:port"), per_hour, minutes. Окно передаёт только �
 Код — с сервера GitHub: свой bare, ветка по умолчанию (или head PR) со слов сервера, объекты сверены по хешу
 (supabase_migrate); рабочая копия окна не читается. Согласие (решение владельца 20.11, В2 — Б): отпечаток записи — она
 сама, тело скрипта, lock и настройки pnpm на main. Не подтверждён — отказ с причиной; с --approve — Touch ID один раз на
-отпечаток; --pr — Touch ID на каждый запуск, отпечаток не запоминается.
+отпечаток; --pr — Touch ID на каждый запуск, отпечаток не запоминается. Файлы кода, которые зовёт скрипт, в отпечаток не
+входят — окно это говорит. Склад pnpm и corepack у запуска с --pr свой, в его папке и с ней удаляется: общий склад
+main код непринятого PR не пишет. .corepack.env из копии corepack не читает (COREPACK_ENV_FILE=0).
 
 Ключ — только строка подключения роли Postgres pantheon_ro* с SELECT (В1 — А; docs/run-env-ro-role.sql). Лежит в
 закрытой окнам папке test_env_dir()/run/, процессу приходит дескриптором уже удалённого файла: ни в argv, ни в envp его
@@ -21,7 +23,8 @@ hosts ("host:port"), per_hour, minutes. Окно передаёт только �
 соединяет ровно с одним host:port записи. Вывод — в закрытую папку; в runs/<ID>.log идёт вычищенным (mask): значение,
 пароль, их base64, hex, urlencode и любые куски от GRAM знаков заменены на <ИМЯ>. Копия удаляется после прогона.
 
-Остаток: своё кодирование и узкие каналы (длительность, код выхода), другой процесс того же пользователя (metis-1288).
+Остаток: своё кодирование и узкие каналы (длительность, код выхода), другой процесс того же пользователя (metis-1288);
+процесс скрипта, ушедший в свою сессию и из папки копии, гашение не находит (README, `outside run --env`).
 Отказ — код 2 и причина; каждый отказ, запуск и конец — строка logs/outside.jsonl без значения ключа.
 """
 import base64
@@ -56,6 +59,7 @@ REQUEST = {"v", "id", "kind", "time", "by", "name", "args", "pr", "approve"}
 PINNED = ("pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc", ".pnpmfile.cjs", ".pnpmfile.mjs")
 KEY_DENY = {"NODE_OPTIONS", "NODE_PATH", "BASH_ENV", "ENV", "IFS"}
 RO_USER = "pantheon_ro"     # имя роли с SELECT начинается так; у пулера Supabase — pantheon_ro.<проект>
+WINDOW_MAX = 400            # длиннее помощник окна (touchid.swift) не показывает
 PASS_MIN = 24               # короче — куски пароля в выводе не отличить от обычного текста
 INSTALL_SEC = 600
 OUT_MAX = 2 * 1024 * 1024   # вывода больше — процесс гасится, остальное не читается
@@ -301,13 +305,24 @@ def touch(text):
         raise Refused({1: "владелец отказал в Touch ID", 3: "Touch ID: время вышло"}.get(rc, "окно Touch ID не показать"))
 
 
+def window_text(head, body):
+    """head и тело скрипта не длиннее окна; тело не вошло — явная пометка с его длиной, а не тихий срез."""
+    room = WINDOW_MAX - len(head)
+    if len(body) <= room:
+        return head + body
+    mark = f"… [обрезано, всего {len(body)} знаков]"
+    if room < len(mark):
+        raise Refused("текст окна Touch ID не помещается — сократи имена в записи списка")
+    return head + body[:room - len(mark)] + mark
+
+
 def consent(st, req, entry, window, body, pin, main_pin, sha):
     who = f"окно {window}" if window else "вне окна роли"
-    keys, short = ", ".join(entry["keys"]), body if len(body) <= 120 else body[:117] + "…"
+    keys = ", ".join(entry["keys"])
     if req.get("pr"):
-        diff = "" if pin == main_pin else " Тело скрипта или lock ИЗМЕНЕНЫ против main."
-        touch(f"Запустить {req['name']} с ключом {keys} с ветки PR {req['pr']} {entry['repo']} ({sha[:10]}), {who}."
-              f"{diff} Скрипт: {short}")
+        diff = "" if pin == main_pin else " Строка скрипта, lock или настройки pnpm ИЗМЕНЕНЫ."
+        touch(window_text(f"Запустить {req['name']} с ключом {keys}, {who}. Код взят из PR {req['pr']} {entry['repo']} "
+                          f"({sha[:10]}), а не из main, и отличается от main.{diff} Скрипт: ", body))
         return
     old = st["approved"].get(req["name"])
     if old == pin:
@@ -315,8 +330,9 @@ def consent(st, req, entry, window, body, pin, main_pin, sha):
     if not req.get("approve"):
         raise Refused(("тело скрипта, lock или запись на main изменились после подтверждения" if old else
                        "этот скрипт с main ещё не подтверждён") + " — повтори с --approve (окно Touch ID у владельца)")
-    touch(f"Разрешить {req['name']} с ключом {keys} без вопросов, пока скрипт и lock на main {entry['repo']} не "
-          f"изменятся ({sha[:10]}), {who}. Скрипт: {short}")
+    touch(window_text(f"Разрешить {req['name']} с ключом {keys} без вопросов, пока запись, строка скрипта, lock и "
+                      f"настройки pnpm на main {entry['repo']} те же ({sha[:10]}), {who}. Файлы кода могут меняться без "
+                      "нового окна. Скрипт: ", body))
     st["approved"][req["name"]] = pin
     save_state(st)
 
@@ -446,11 +462,11 @@ class Tunnels:
             s.close()
 
 
-def profile(top, ports=None):
-    """Общий профиль outside и поверх него: запись — только копия и TMPDIR (у установки ещё store); ports — запуск с
+def profile(top, ports=None, store=None):
+    """Общий профиль outside и поверх него: запись — только копия и TMPDIR (у установки ещё склад store); ports — запуск с
     ключом: сеть закрыта, кроме этих портов на 127.0.0.1 и unix-сокетов в TMPDIR (IPC tsx)."""
     q, tmp = O._q, os.path.join(top, "t")
-    dirs = [os.path.join(top, "c"), tmp] + ([home("store")] if ports is None else [])
+    dirs = [os.path.join(top, "c"), tmp] + ([store or home("store")] if ports is None else [])
     lines = [O.profile_text(()), "(deny file-write*)",
              '(allow file-write* (literal "/dev/null") (literal "/dev/dtracehelper") (literal "/dev/tty"))',
              "(allow file-read* file-write* " + " ".join(f"(subpath {q(d)})" for d in dirs) + ")",
@@ -469,11 +485,12 @@ def profile(top, ports=None):
 
 # --- установка и запуск -------------------------------------------------------------------------------------------
 
-def base_env(top):
+def base_env(top, store=None):
     env = O.sandbox_env(os.path.join(top, "t"), "serve")
     env.pop("PANTHEON_STATE", None)
     env.update({"HOME": os.path.join(top, "t"), "CI": "1", "NPM_CONFIG_USERCONFIG": "/dev/null",
-                "COREPACK_ENABLE_STRICT": "0", "COREPACK_HOME": home("store", "corepack")})
+                "COREPACK_ENABLE_STRICT": "0", "COREPACK_ENV_FILE": "0",
+                "COREPACK_HOME": os.path.join(store or home("store"), "corepack")})
     for k, v in (("manage_package_manager_versions", "false"), ("package_manager_strict", "false")):
         env["npm_config_" + k] = env["pnpm_config_" + k] = v
     return env
@@ -511,11 +528,11 @@ def kill_in(copy):
             os.kill(pid, signal.SIGKILL)
 
 
-def install(top):
+def install(top, store=None):
     argv = [PNPM, "install", "--frozen-lockfile", "--ignore-scripts", "--ignore-pnpmfile", "--store-dir",
-            home("store", "pnpm"), "--package-import-method=clone-or-copy"]
+            os.path.join(store or home("store"), "pnpm"), "--package-import-method=clone-or-copy"]
     out = os.path.join(top, "install.out")
-    code, note = _spawn(argv, profile(top), os.path.join(top, "c"), base_env(top), out, INSTALL_SEC)
+    code, note = _spawn(argv, profile(top, store=store), os.path.join(top, "c"), base_env(top, store), out, INSTALL_SEC)
     if code:
         raise Refused(f"зависимости не встали (код {code}{', ' + note if note else ''}): {O.tail(out)[-600:]}")
 
@@ -529,11 +546,11 @@ def key_fd(top, keys):
     return fd
 
 
-def execute(top, entry, body, args, keys):
+def execute(top, entry, body, args, keys, store=None):
     copy, pre = os.path.join(top, "c"), os.path.join(top, "preload.cjs")
     shutil.copyfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_env_preload.cjs"), pre)
     cwd = os.path.normpath(os.path.join(copy, entry["app"]))
-    env = base_env(top)
+    env = base_env(top, store)
     env["PATH"] = ":".join([os.path.join(cwd, "node_modules", ".bin"), os.path.join(copy, "node_modules", ".bin"),
                             env["PATH"]])
     tun, fd = Tunnels(entry["hosts"]), key_fd(top, keys)
@@ -606,9 +623,10 @@ def handle(st, qdir, window, rid, req):
     try:
         entry = admit(st, req, window)
         save_state(st)
-        for d in ("b", "c", "t"):
+        for d in ("b", "c", "t", "s"):
             os.mkdir(os.path.join(top, d), 0o700)
         os.makedirs(home("store"), mode=0o700, exist_ok=True)
+        store = os.path.join(top, "s") if req.get("pr") else None   # код PR общий склад main не пишет
         bare, copy = os.path.join(top, "b"), os.path.join(top, "c")
         if S()._git(bare, "init", "--quiet", "--bare", "--template=").returncode:
             raise Refused("свой репозиторий раннера не создан")
@@ -622,10 +640,10 @@ def handle(st, qdir, window, rid, req):
                 main_pin = fingerprint(entry, bare, main)[1]
         consent(st, req, entry, window, body, pin, main_pin, sha)
         checkout(bare, sha, copy)
-        install(top)
+        install(top, store)
         started, t0 = P.stamp(), time.monotonic()
         log(rid, req, window, "start", **info)
-        code, note = execute(top, entry, body, req.get("args", []), keys)
+        code, note = execute(top, entry, body, req.get("args", []), keys, store)
         path, hits = publish(rid, os.path.join(top, "out"), keys)
         res = {"state": "done", "code": code, "sha": sha, "started": started, "log": path, "tail": O.tail(path),
                "note": "; ".join(x for x in (note, f"ключ в выводе закрыт: {hits}" if hits else "") if x)}
