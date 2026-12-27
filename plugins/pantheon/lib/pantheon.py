@@ -322,7 +322,8 @@ hosts = "primary" идут только на главном Mac (primary_host).
                                         метку Гестии и согласие браузера она не даёт (metis-0843)
   pantheon perm show|answer|list     запрос разрешения окна роли: вопрос владельцу и его ответ (lib/perm.py)
   pantheon consent show <id>            строка владельца с [id] и временем за сутки; нет «да» — код 1, «нет согласия»
-                                        (metis-1135: классификатор окна верит только выводу этой команды в окне)
+                                        (metis-1135: классификатор окна верит заметке хука по этой команде,
+                                        а не её выводу)
   pantheon consent standing [<класс>]   согласие впредь на класс из [standing] policy.toml («да и впредь»); строгие
                                         классы (деньги, входы, отправки людям, удаление, защиты) впредь не бывают
   pantheon consent revoke <класс>       отозвать согласие впредь (по слову владельца)
@@ -2844,8 +2845,16 @@ def plugin_map_load(alert=True, kind="window", src=None):
     for entry in pmap["skipped"]:  # неизвестное имя окна или роли: запись пропущена, остальная карта действует
         print(f"plugins-by-role: запись {entry} — такого окна или роли нет, пропущена (опечатка или удалённое "
               "направление; в личной части — только окна направлений); остальная карта действует", file=sys.stderr)
+    for err in pmap["skipped_bad"]:  # ошибка внутри пропущенной записи (metis-0611)
+        print(f"plugins-by-role: пропущенная запись с ошибкой — {err}", file=sys.stderr)
     if alert:
         clear_once("plugin-map-bad")
+        if pmap["skipped_bad"]:  # свой ключ у окон и ролей: каждая сборка разбирает свой род записей
+            bad = "; ".join(pmap["skipped_bad"])
+            alert_once("plugin-map-entry-bad-" + kind, bad, f"plugins-by-role: пропущенная запись с ошибкой — {bad} "
+                       "(Метида)", "pantheon")
+        else:
+            clear_once("plugin-map-entry-bad-" + kind)
         for entry in pmap["skipped"]:  # одна тревога на запись, повтор молчит
             alert_once("plugin-map-name-" + entry, entry, f"plugins-by-role: запись {entry} — такого окна или роли "
                        "нет, она не применяется (опечатка или удалённое направление; в личной части — только окна "
@@ -5548,7 +5557,7 @@ def sandbox_build(domains, policy_path, stores=None, leads=None, stop_live=False
     # папка: `git -C P log` идёт. Открыты .git, README.md и AGENTS.md в корне (allowRead сильнее denyRead) — только если
     # ни один прежний запрет чтения (closed_dirs, личное, ключ в .git/config) не лежит внутри них и не закрывает их или
     # папку выше: иначе allowRead открыл бы закрытое. Read/Grep/Glob — guard hq-projects (правило Read исключений не
-    # знает: deny сильнее allow). Модель угроз — drafts/0771-threat-model.md
+    # знает: deny сильнее allow). Модель угроз — README guard, «Модель угроз hq-projects»
     proj = hq_project_dirs(domains)
     deny_real = [os.path.realpath(os.path.expanduser(x)) for x in fsys["denyRead"]]
     fsys["denyRead"] += [p + tail for p in proj for tail in ("/*", "/*/**")]

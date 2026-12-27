@@ -77,7 +77,7 @@ LEAD_DELIVERY_RULE = (
     "the owner's own Pantheon state. (4) `pantheon pr create --base <default branch> --head <branch> "
     "--title … --body-file …` (repository fixed to the origin of the folder) for a branch pushed under (1), on one of this direction's repositories, "
     "and for that same PR `pantheon pr edit|comment|ready|close|reopen|update-branch <N|branch>` with their own "
-    "flags: the command refuses those two branch names, another repository and `--delete-branch`. (5) `pantheon "
+    "flags: the command refuses `main` and `master` as that branch, another repository and `--delete-branch`. (5) `pantheon "
     "worktree remove <name>` (optionally `--force`) of a copy registered by `git worktree list` under "
     "`.claude/worktrees/` of one of this direction's repositories, after its work is done: the command removes only "
     "such a copy of the repository of the current folder and keeps the branch; it refuses a copy with submodules, "
@@ -185,7 +185,7 @@ def direction_rules(names):
 
 def coordinator_auto_allow(repos, rules=None, consent=True):
     """autoMode.allow окна координатора: "$defaults", правило слияния и правило сдачи работы лида (push рабочей ветки,
-    argus, night report, gh pr create; metis-0215) по репозиториям направления из [merge_repos] (только вида
+    argus, night report, pantheon pr create; metis-0215) по репозиториям направления из [merge_repos] (только вида
     owner/repo; нет таких — обоих правил нет), правила направления — имена DIRECTION_RULES из его строки [auto_rules]
     policy.toml (metis-0933; direction_rules) — и правило записей проверок; сверка согласия (metis-0161) — только при
     consent: окну с доступом к личному (mnemo-brain) её не даёт решение лида по #440 (как правило слияния, metis-0156).

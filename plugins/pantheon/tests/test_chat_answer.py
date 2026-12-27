@@ -756,6 +756,11 @@ for ans, want in (("А - Да", True), ("А – Да", True), ("Ё — да", Tr
 for ans, want in (("Да, кроме mt-dir", False), ("А — Да, только ветку fix", False), ("Да, если тесты зелёные", False),
                   ("Да, без --force", False), ("1. Да — частично", False), ("Да, but later", False),
                   ("Да, only main", False), ("Да, unless red", False), ("Да, except main", False),
+                  ("Да, за исключением mt-dir", False), ("Да, mt-dir пропусти", False), ("Да, пропустить тесты", False),
+                  ("Да, исключая main", False), ("Да — без пропусков", False),
+                  ("Да, пропуская тесты", False), ("Да, пропустив тесты", False), ("Да, исключив main", False),
+                  ("Да, except for main", False), ("Да, excluding main", False), ("Да, skipping tests", False),
+                  ("Да", True), ("да, пушить", True), ("Да — отправить", True),
                   ("Б — Да и впредь — класс push-pr", True), ("Да — запушить, ноутбук", True),
                   ("Да — только-что собранную", True)):
     got = P.consent_is_yes(f"вопрос: [x-1] Пушим?\nответ: {ans}")
@@ -827,6 +832,17 @@ except FileExistsError:
     excl = True
 check("1139: вторая метка restart-owner/<id>@<окно> — FileExistsError (O_EXCL)", excl)
 check("1139: owner_used видит окно по метке", "mt-dir" in W.owner_used("excl-1139"), W.owner_used("excl-1139"))
+# metis-1162: гонка двух `--only` — метку уже поставил другой, а owner_used её ещё не видел: restart_one → код 2
+saved = (W.RO.owner_used, W.RO.saved_agent, W.RO.saved_sid, P.agents_all)
+W.RO.owner_used = lambda qid: set()
+W.RO.saved_agent = lambda *a, **k: {"state": "blocked"}
+W.RO.saved_sid = lambda name: None
+P.agents_all = lambda: [{"name": "mt-dir", "id": "a1", "sessionId": "s1"}]
+try:
+    rc = W.RO.restart_one("mt-dir", "excl-1139", "текст", "cmd", "уже использовано", "израсходовано", "чьё", "кто")
+finally:
+    W.RO.owner_used, W.RO.saved_agent, W.RO.saved_sid, P.agents_all = saved
+check("1162: метка занята в момент owner_use (FileExistsError) → restart_one код 2", rc == 2, rc)
 P.write_atomic(P.path("word-launch-since"), f"{int(now - 3600)}\n")
 lq, lyes, _ = W.launch_question("metis-0711", "запустить", "alpha")
 zeus_write(("ответ в чате", f"вопрос: {lq}\nответ: {lyes}\nвариант: 1\nдословно: 1"))
