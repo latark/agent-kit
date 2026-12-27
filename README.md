@@ -1003,7 +1003,8 @@
 - `plugins/pantheon/lib/checkextra.py` — предупреждения `pantheon check` без путей; код выхода они не меняют.
   Источник слов владельца (`decisions.md`, `owner-log/zeus.md`, `owner-log/board.jsonl`) есть, но не читается — «не
   прочитан …» с причиной, в плановом проходе одна тревога `check-unread`: сверка с задачами по нему иначе пропускается
-  молча (metis-0511, metis-0456).
+  молча (metis-0511, metis-0456). Личный шаблон роли `~/.claude/agents/<имя>.tmpl` перекрывает общий целиком: нет строк
+  общего — «отстал», совпал — «лишний», только добавляет строки — молчит; тревога `check-roles` (metis-0257).
 - `plugins/pantheon/lib/moved.py` — перенос папок в `~/ai` (metis-0899): одна таблица `MOVES` старый путь → новый
   (agent-kit → `~/ai/agent-kit`, workshop → `~/ai/workshop`, finances → `~/ai/life/finances`) на обе команды.
   `pantheon migrate-paths <перенос>… [--dry-run]` — разовый запуск вручную после `mv` и «да» владельца на план;
