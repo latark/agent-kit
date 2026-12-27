@@ -507,6 +507,51 @@ def test_cap_skips_flagged_1680():
     check(all(map(os.path.exists, (*pair, c, d))) and not os.path.exists(b), "1680: удалено не то")
 
 
+def test_cap_stuck_flag_1680():
+    """Пара с флагом сама больше предела — предел недостижим: не удалено ничего, причина названа."""
+    e, _, _ = C.repo()
+    now = time.time() + 400 * DAY
+    pair = [big(e, "patches/a.patch", 9, now, 300 / GB), big(e, "untracked/a.tar.gz", 9, now, 300 / GB)]
+    rest = [big(e, f"untracked/{n}.tar.gz", days, now, 100 / GB) for n, days in (("b", 5), ("c", 4), ("d", 3))]
+    fields = ("st_ino", "st_ctime_ns", "st_size", "st_mode", "st_mtime", "st_ctime")
+    ino = os.stat(pair[0]).st_ino
+    with C.in_process(e) as watch:
+        real = os.stat
+
+        def flagged(*a, **kw):
+            st = real(*a, **kw)
+            return types.SimpleNamespace(**{k: getattr(st, k) for k in fields},
+                                         st_flags=stat.UF_IMMUTABLE if st.st_ino == ino else 0)
+
+        os.stat = flagged
+        try:
+            got = watch.WS.shrink(e.st("wt-archive"), now, cap=500)
+        finally:
+            os.stat = real
+    check(got[:3] == (0, 0, 900) and len(got[3]) == 1 and "a.patch" in got[3][0], f"1680: флаг сверх предела: {got}")
+    check(all(map(os.path.exists, pair + rest)), "1680: предел недостижим, а копии стёрты")
+
+
+def test_cap_stuck_folder_1680():
+    """untracked заперта и сама больше предела — патчи целы. Моложе суток в этот счёт не входит: патчи уходят."""
+    e, _, _ = C.repo()
+    now = time.time() + 400 * DAY
+    locked = big(e, "untracked/a.tar.gz", 9, now, 600 / GB)
+    patches = [big(e, f"patches/{n}.patch", days, now, 100 / GB) for n, days in (("b", 5), ("c", 4))]
+    folder = os.path.dirname(locked)
+    with C.in_process(e) as watch:
+        os.chmod(folder, 0o500)
+        try:
+            got = watch.WS.shrink(e.st("wt-archive"), now, cap=500)
+            check(got[:3] == (0, 0, 800) and len(got[3]) == 1 and "a.tar.gz" in got[3][0], f"1680: папка: {got}")
+            check(all(map(os.path.exists, patches)), "1680: папка заперта сверх предела, а патчи стёрты")
+            os.utime(locked, (now - 0.5 * DAY, now - 0.5 * DAY))
+            got = watch.WS.shrink(e.st("wt-archive"), now, cap=500)
+        finally:
+            os.chmod(folder, 0o700)
+    check(got == (2, 200, 600, []) and os.path.exists(locked), f"1680: молодая вошла в неудаляемое: {got}")
+
+
 @contextlib.contextmanager
 def passing(e, reqs):
     """Проход worktrees() в процессе: lock взят, тревоги — в список, заявки — reqs (кэши окон не читаются)."""
