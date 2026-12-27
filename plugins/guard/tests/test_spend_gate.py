@@ -77,6 +77,7 @@ ASK = [
     f"zsh -opipefail -c '{KILL}'", f"zsh -oextendedglob -c '{KILL}'", f"bash -oe pipefail -c '{KILL}'",
     f"echo '{KILL}' | bash -oe pipefail",
     "timeout 60 " + KILL, "sudo -u git " + KILL, "nohup timeout 60 " + KILL, "timeout 5 echo 5 | xargs vastai destroy instance",
+    f"watch echo x '; {KILL}'", f"watch echo x \\; {KILL}", f"watch -n 5 {KILL}",
     f"timeout 5 echo {KILL}; {KILL}", f"timeout 5 grep '{KILL}' a; {KILL}", "timeout 5 xargs " + KILL,
     f"timeout 5 find . -exec {KILL} \\;", "timeout 5 python3 -m " + KILL,
     "vastai execute 5 rm /x", 'vastai execute 5 "$NO_SUCH_CMD"',

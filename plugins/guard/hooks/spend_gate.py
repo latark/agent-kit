@@ -55,9 +55,10 @@ xargs
 """.split())
 # обёртки перед командой (metis-1594). bash_analysis пробует начать команду с каждого слова после них: `timeout 60 grep
 # -r vastai src` даёт и запись «vastai src». Все они есть в guard_rules._WRAPPERS (тест сверяет)
+# watch здесь нет: свои слова он склеивает и отдаёт sh -c, поэтому `watch echo x '; vastai …'` — не тихая команда
 PREFIX = frozenset("""
 sudo doas env command builtin exec nohup time nice timeout gtimeout caffeinate stdbuf unbuffer ionice setsid noglob
-nocorrect watch repeat chronic heavy
+nocorrect repeat chronic heavy
 """.split())
 STEP = re.compile(r"-.*|[\d.]+[smhd]?|\w+=.*", re.S)   # слова обёртки до команды: опция, число или срок, A=1
 NO_VALUE = re.compile(r"-\d+|--[\w-]+=.*|-[ioe](?:L|\d+)")   # после другой опции слово может быть её значением: sudo -u git
