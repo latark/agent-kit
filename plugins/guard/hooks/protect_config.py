@@ -661,14 +661,45 @@ def protected():
             [os.path.realpath(os.path.join(home, x)) for x in HOME_ITEMS])
 
 
-SKILLS_DIR = re.compile(r"[^\s'\"`;|&<>()=]*\.claude/skills(?![\w.-])", re.I)
+PATH_LEN = 4096  # знаков в пути: длиннее ядро не откроет (PATH_MAX: 1024 на macOS, 4096 на Linux)
+# только с начала слова и не длиннее PATH_LEN: иначе слово в 50 000 знаков разбирается квадратично (metis-1530)
+SKILLS_DIR = re.compile(r"(?<![^\s'\"`;|&<>()=])[^\s'\"`;|&<>()=]{0,%d}\.claude/skills(?![\w.-])" % PATH_LEN, re.I)
+
+
+def _moved_dirs(tool, tool_input, cwd):
+    """Папки, в которые переходит команда Bash (cd, chdir, pushd): относительный .claude/skills после них — уже оттуда.
+    Относительный cd считаем и от cwd, и от прошлого cd; неразобранное (cd "$D") пропускаем."""
+    out = []
+    cmds = G.bash_analysis(tool_input.get("command") or "", cwd)[1] if tool == "Bash" else ()
+    for t in [t for n, t in cmds if n in ("cd", "chdir", "pushd")][:20]:
+        x = next((w for w in t if isinstance(w, str) and w and not w.startswith("-")), "")
+        if x and len(x) <= PATH_LEN:
+            out += [G._expand(x, base) for base in dict.fromkeys([cwd, *out[-1:]])]
+    return out
+
+
+# `cd /папка && одна команда` из простых слов: не выполнился cd — не выполнится и команда, значит писать она может только
+# из новой папки. Кавычек, `$` (в том числе $OLDPWD), `~-`, `;`, `|`, `&`, `>`, шаблонов и второго && здесь нет
+CD_THEN = re.compile(r"[ \t]*cd[ \t]+(/[\w./@%+-]*)[ \t]*&&((?:[\w./@%+,:= \t-]|~/)+)\Z")
+
+
+def _cd_then(event, tool, tool_input, targets):
+    """Цели команды без тех, что возможны только из старой папки. Разбор Bash держит надмножество: cd добавляет папку, а
+    не заменяет, и `cd /p && cp a .claude/skills/x/y.md` судился ещё и как запись в навыки папки окна (metis-1530).
+    Только убирает: остаётся то, что есть и у той же команды, запущенной прямо из новой папки. Другая форма — как было."""
+    m = CD_THEN.match(tool_input.get("command") or "") if tool == "Bash" else None
+    if not m:
+        return targets
+    there = G.write_targets({**event, "cwd": m[1]}, tool, {**tool_input, "command": m[2]})[1]
+    return targets if G.UNRESOLVED in there else [p for p in targets if p in there]
 
 
 def _skill_roots(dirs=(), text=""):
     """Настоящие папки навыков, до которых путь после realpath уже не назовёт .claude/skills: сами папки skills и
-    цели ссылок в них. Смотрим ~/.claude/skills, <папка>/.claude/skills для dirs и всех папок над ними и папки
-    skills, названные в text (команда Bash). → [(папка, сам ли навык)]."""
+    цели ссылок в них. Смотрим ~/.claude/skills, <папка>/.claude/skills для dirs (окно, проект, цель, папки cd —
+    _moved_dirs) и всех папок над ними и папки skills, названные в text (команда Bash). → [(папка, сам ли навык)]."""
     tops = {os.path.join(G.HOME, ".claude", "skills")}
+    dirs = [d for d in dirs if d and len(d) <= PATH_LEN]
     for d in dirs:
         while d and os.path.join(d, ".claude", "skills") not in tops:
             tops.add(os.path.join(d, ".claude", "skills"))
@@ -1044,9 +1075,9 @@ def check_protect_config(event, tool, tool_input):
     targets = [p for p in targets if p != G.UNRESOLVED] + dirs
     prot = protected()
     named = os.path.join(cwd, tool_input.get("file_path") or tool_input.get("notebook_path") or "")
-    roots = _skill_roots([cwd, pdir, os.path.normpath(named)], tool_input.get("command") or "")
+    roots = _skill_roots([cwd, pdir, os.path.normpath(named), *_moved_dirs(tool, tool_input, cwd)], tool_input.get("command") or "")
     mk = tool == "Bash" and bool(MKDIR_ONLY.match(tool_input.get("command") or ""))
-    bad = [p for p in targets
+    bad = [p for p in _cd_then(event, tool, tool_input, targets)
            if G._inside(p, prot) or _settings_file(p, mk, roots=roots) or any(G._inside(x, [p]) for x in prot)]
     # metis-0841: навыки, команды и роли проекта в папках своего направления — координатору и лиду, если текст
     # не даёт прав и не запускает код (own_text_problem). Копии дерева, распаковка, git checkout и clone ниже судят

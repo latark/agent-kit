@@ -103,3 +103,9 @@ hermes-site = ["git-remote"]
 # файлу — свой путь. Негодную запись `pantheon domains build` называет в stderr и пропускает.
 [window_secrets]
 paths = ["~/.config/example-keys", "~/keys/backup.age"]
+
+# Службы launchd, которые направление может попросить перезапустить через Touch ID (metis-1563): `pantheon handoff touch`,
+# вид service-restart <имя>. Раздел — [services.<направление>], строка — имя = метка launchd. Службы нет в разделе своего
+# направления — отказ. Вносит владелец: `pantheon policy set services.<направление> <имя> <метка> --task ID`.
+[services.hermes-site]
+site-bot = "com.example.site-bot"
