@@ -1557,12 +1557,15 @@
 
 | Вид заявки | Аварийный путь |
 | --- | --- |
-| `pantheon merge request`, PR вне ядра | окна и так нет: сливает координатор metis-pantheon шлюзом guard или фраза «слей #N» |
-| `pantheon merge request`, PR ядра или с `--restart` | у ядра фраза не действует: `gh pr merge` в собственном терминале владельца, вне Claude Code (перезапуск окна `--restart` тогда не делается) |
+| `pantheon merge request`, PR вне ядра | окна и так нет: сливает координатор metis-pantheon шлюзом guard или фраза «слей #N <hex>» (hex — от 7 до 40 знаков, начало SHA заявки) |
+| `pantheon merge request --restart <окно>`, PR вне ядра | фраза «слей #N <hex>» сливает, но окно не перезапускает: тревога, перезапуск — по Touch ID |
+| `pantheon merge request`, PR ядра | фраза не действует: `gh pr merge` в собственном терминале владельца, вне Claude Code (перезапуск окна `--restart` тогда не делается) |
 | `pantheon merge request`, пачка из нескольких PR | фраза не действует; те же пути для каждого PR по отдельности |
 | обновление управляемых настроек guard (окно прав администратора) | команда `sudo install …` из карточки «Руками» |
-| `pantheon owner-edit propose`, `policy set`, `packs approve-agent`, `gate core-review` | «да» |
+| `pantheon owner-edit propose`, `policy set`, `packs approve-agent`, `gate core-review`, `grant request` | «да» в окне вопросов Зевса; если в тексте правки есть знаки Markdown, окно вопросов его не покажет, и вопрос — сообщением в чате |
 | `pantheon config request` | «да» |
+| `pantheon brew request` | «да» в окне вопросов или в чате; пояснение со знаками Markdown — только в чате |
+| `pantheon limit request` | «да» в окне вопросов или выбором варианта в чате; знаки Markdown в `--why` — отказ заявки; «да», данное позже суток после заявки, не действует |
 | `pantheon handoff touch worktree-remove` | нет |
 | `pantheon handoff touch deploy` | нет (окна нет только у выкладки с действующим закреплением) |
 | `pantheon handoff touch cdp-restart` | нет |
