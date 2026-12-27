@@ -11,7 +11,8 @@
 #
 # Основание — фактическое использование (шаблоны roles/*.tmpl): qmd зовут роли с частью {{> qmd}} (clio, apollo,
 # dev-*, argus, domain-coordinator, hq, palamedes, iris, hephaestus, prometheus, workshop); ни один шаблон не зовёт
-# computer-use, claude-in-chrome, Notion и jetbrains; Claude Docs — hq, domain-coordinator и ревизор momus;
+# computer-use, claude-in-chrome, Notion, jetbrains и claude-artifacts (одни описания — около 7 тыс. токенов на
+# старт); Claude Docs — hq, domain-coordinator и ревизор momus;
 # context7 — только писатели и проверяющие код. Субагент окна наследует его настройки, поэтому окно держит
 # объединение нужного ему самому и всем, кого оно зовёт.
 #
@@ -41,7 +42,8 @@ plugins = [
   "sentry@claude-plugins-official", "nvidia-skills@claude-plugins-official",
 ]
 # имя сервера в правиле mcp__<имя>
-mcp = ["qmd", "context7", "jetbrains", "computer-use", "claude-in-chrome", "plugin_Notion_notion", "claude_ai_Claude_Docs"]
+mcp = ["qmd", "context7", "jetbrains", "computer-use", "claude-in-chrome", "plugin_Notion_notion", "claude_ai_Claude_Docs",
+       "claude-artifacts"]
 
 # --- окна (ключ — имя файла окна без .json; «direction» — все окна направлений, у кого нет своей записи) ---
 
