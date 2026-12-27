@@ -1242,6 +1242,11 @@ def main():
     ):
         text = built_flat(role)
         check(f"{role}: {name} — нет: {[x for x in phrases if x not in text]}", all(x in text for x in phrases))
+    argus_role = built_flat("argus")
+    check("argus: пути узкого повтора по решению лида — в _ref, роль называет файл и условие, отказ чтения — полный круг",
+          all(x in argus_role for x in ("Получил такое — до проверки открой `~/.local/share/pantheon/current/roles/_ref/argus-wording.md` (Read)",
+                                        "причиной «порядок не прочитан — полный круг»"))
+          and "Эти пути ведут вернувшие argus" not in argus_role)
     check("metis-1323: нигде нет «или новый коммит»",
           not any("тот же argus или новый коммит" in built_flat(n) for n in everyone))
     rounds = " ".join(read(os.path.join(real, "_ref", "merge-rounds.md")).split())
