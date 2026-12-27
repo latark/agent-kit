@@ -1163,6 +1163,22 @@ class Job:
         self.ok, self.why, self.n = verdict(self.proc.returncode, self.out, self.timed_out, self.label)
 
 
+def positive(a, v):
+    """Число ключа -j/--jobs/--timeout больше нуля; --timeout ещё и конечное (nan и inf — таймаута нет), его отказ —
+    код 2, отказ -j — код 1."""
+    timeout = a == "--timeout"
+    try:
+        num, bad = (float(v) if timeout else int(v)), None
+    except ValueError:
+        num, bad = None, "не число"
+    if bad is None and (num <= 0 or timeout and not math.isfinite(num)):
+        bad = "нужно конечное число больше нуля" if timeout else "нужно больше нуля"
+    if bad:
+        print(f"run-tests: {a} {v} — {bad}", file=sys.stderr)
+        sys.exit(2 if timeout else 1)
+    return num
+
+
 def parse(argv):
     opts = {"jobs": None, "timeout": None, "log_dir": None, "dirs": [], "affected": False, "base": None, "only": None,
             "cache": False, "shard": None}
@@ -1193,17 +1209,7 @@ def parse(argv):
             elif a == "--base":
                 opts["base"] = v
             else:
-                timeout = a == "--timeout"
-                try:
-                    num, bad = (float(v) if timeout else int(v)), None
-                except ValueError:
-                    num, bad = None, "не число"
-                if bad is None and (num <= 0 or timeout and not math.isfinite(num)):
-                    bad = "нужно конечное число больше нуля" if timeout else "нужно больше нуля"
-                if bad:
-                    print(f"run-tests: {a} {v} — {bad}", file=sys.stderr)
-                    sys.exit(2 if timeout else 1)
-                opts["timeout" if timeout else "jobs"] = num
+                opts["timeout" if a == "--timeout" else "jobs"] = positive(a, v)
         elif a.startswith("-"):
             sys.exit(f"run-tests: неизвестный ключ {a}")
         else:
