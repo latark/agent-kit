@@ -2772,9 +2772,10 @@ def zeus_hold():
         if not os.path.exists(p):
             continue
         task, solo = quarantine_mark(p)
-        if held == ".sync-held" and solo and not task:
-            continue  # sync.sh держит правку без вопроса (синхронизировать пока не с кем): ответа не будет — не ждём
-        return "карантин правок ~/.claude ждёт ответа" + (f" на {task}" if task else "")
+        # вопрос уже открыт задачей на доске (metis-0235): метка и задача очистку переживают; solo — вопроса не будет
+        if task or (held == ".sync-held" and solo):
+            continue
+        return "карантин правок ~/.claude ждёт ответа"
     return None
 
 
