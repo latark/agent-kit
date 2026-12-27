@@ -295,12 +295,75 @@ def depends_cli_checks(env, home):
     check("0248 task set depends_on= (очистка) принято", r.returncode == 0, r.stderr)
 
 
+def pack_due_checks(env, home):
+    """metis-0756: срок задачи в пачке."""
+    pk = lambda **kw: ("", dict({"type": "story", "created": "2026-10-10", "due": "2026-10-30"}, **kw), "")
+    tk = lambda **kw: ("", dict({"type": "task", "status": "todo", "parent": "s"}, **kw), "")
+    W = T._packdue.window
+    check("0756 окно пачки: раннее из start и night, без них — created; конец — due",
+          W("s", {"s": pk(start="2026-10-20", night="2026-10-18")}) == ("2026-10-18", "2026-10-30")
+          and W("s", {"s": pk()}) == ("2026-10-10", "2026-10-30") and W("s", {"s": pk(due=None)}) is None
+          and W("t", {"t": tk()}) is None and W(None, {}) is None)
+    d = {"s": pk(), "old": tk(due="2026-10-01"), "none": tk(), "in": tk(due="2026-10-12"),
+         "late": tk(due="2026-11-20"), "closed": tk(due="2026-10-01", status="done")}
+    got = {i: T._packdue.inherited(d[i][1], d) for i in ("old", "none", "in", "late")}
+    check("0756 due пачки берут задача без срока и со сроком раньше начала пачки",
+          got == {"old": "2026-10-30", "none": "2026-10-30", "in": None, "late": None}, got)
+    moved = {"s": pk(), "a": tk(due="2026-10-01", parent=None)}
+    ch, note = T._packdue.on_set(moved, "a", {"parent": "s"}, "прикреплена")
+    check("0756 on_set: прикрепление меняет due и пишет прежний в note",
+          ch == {"parent": "s", "due": "2026-10-30"} and "был 2026-10-01" in note, (ch, note))
+    check("0756 on_set: названный due, та же пачка и правка без parent — без подмены",
+          T._packdue.on_set(moved, "a", {"parent": "s", "due": "2026-10-02"}, None)[0]["due"] == "2026-10-02"
+          and T._packdue.on_set(d, "old", {"parent": "s"}, None) == ({"parent": "s"}, None)
+          and T._packdue.on_set(d, "old", {"title": "x"}, None) == ({"title": "x"}, None))
+    ids = [i for i, _ in T._packdue.warnings(d)]
+    check("0756 предупреждение: открытая задача раньше начала или позже конца пачки", ids == ["late", "old"], ids)
+    after = T.due_ts("2026-10-20")
+    check("0756 просрочка задачи со сроком раньше пачки считается по сроку пачки",
+          T.overdue(d["old"][1], after) and not T.overdue(d["old"][1], after, d)
+          and T.overdue(d["old"][1], T.due_ts("2026-10-31"), d) and T.overdue(d["late"][1], T.due_ts("2026-11-21"), d))
+    one = {"s": pk(title="П", direction="x"), "old": tk(due="2026-10-01", title="З", direction="x", id="old")}
+    check("0756 счётчик «Просрочено» и раздел сводки — по сроку пачки",
+          T.project_counts(one, after, {"x"})["Просрочено"] == 0
+          and T.project_counts(one, T.due_ts("2026-10-31"), {"x"})["Просрочено"] == 1
+          and "срок 2026-10-30" in str(T._summary(one, T.due_ts("2026-10-31")))
+          and "срок 2026-10-01" not in str(T._summary(one, after)))
+    card, _ = T.render_card(one["old"][1], "", "x.md", after, ctx=T.card_ctx("old", one["old"][1], one, {}, {}, after))
+    check("0756 «Внимание» карточки: не «просрочено» до срока пачки",
+          "просрочено" not in (card["Внимание"] or []), card["Внимание"])
+    check("0756 card_ctx отдаёт срок пачки для «Внимания»",
+          T.card_ctx("old", d["old"][1], d, {}, {})["due"] == "2026-10-30")
+
+    sid, _ = new(env, "--type", "story", "--done-when", "пункт", "--title", "Пачка со сроком", "--due", "2026-10-30")
+    a, arel = new(env, "--title", "Старый срок", "--due", "2026-10-01", "--mode", "self")
+    r = run(env, "task", "attach", a, sid)
+    check("0756 task attach: due задачи — из пачки", r.returncode == 0 and head(home, arel).get("due") == "2026-10-30",
+          r.stderr + str(head(home, arel)))
+    b, brel = new(env, "--title", "Без срока", "--parent", sid, "--mode", "self")
+    check("0756 task new --parent: без --due срок пачки", head(home, brel).get("due") == "2026-10-30", head(home, brel))
+    r = run(env, "task", "set", a, "due=2026-10-20")
+    b2 = run(env, "task", "set", b, "due=2026-11-20")
+    out = run(env, "check").stdout
+    check("0756 check: due вне срока пачки — предупреждение только на задаче вне окна",
+          r.returncode == 0 and b2.returncode == 0 and f"{b}: due задачи вне срока её пачки" in out
+          and f"{a}: due задачи вне срока" not in out, out)
+    t = T.due_ts("2026-10-25")
+    out = run(env, "board", t=int(t)).stdout
+    check("0756 доска: срок задачи прошёл, срок пачки нет — тревоги «просрочена» нет", f"({a})" not in "".join(
+        ln for ln in out.splitlines() if "просрочена" in ln), out)
+    out = run(env, "board", t=int(T.due_ts("2026-10-31"))).stdout
+    check("0756 доска: после срока пачки — «просрочена» со сроком пачки",
+          any("просрочена" in ln and f"({a}), срок 2026-10-30" in ln for ln in out.splitlines()), out)
+
+
 def main():
     unit_checks()
     tmp, home, state, view, env = make()
     sid, a, b, c = story_checks(env, home)
     pult_checks(env, home, view, sid)
     depends_cli_checks(env, home)
+    pack_due_checks(env, home)
     print(f"\n{sum(results)} из {len(results)} прошли")
     return 0 if all(results) else 1
 
