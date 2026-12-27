@@ -2072,7 +2072,7 @@ def worktrees(agents, registry, doms, t):
         for root in seen:
             need_prune, blockers = _prune_state(root, ctx.live)
             for path, ex in blockers:
-                P.alert_once(f"watch-prune-{path}", "unreadable", f"запись копии {path.replace(P.HOME, '~')} "
+                P.alert_once(f"watch-prune-{path}", "unreadable", f"запись копии {P.tilde(path)} "
                              f"недоступна ({ex}) — prune отложен", "watch")
             if need_prune and not blockers:
                 # без --expire: git worktree prune по умолчанию убирает записи без папки сразу (срок
@@ -2092,7 +2092,7 @@ def worktrees(agents, registry, doms, t):
     if removed:
         P.alert_once("watch-wt-removed", today(t), f"уборка копий: убрано {len(removed)} — " + "; ".join(removed[:3])
                      + (f" и ещё {len(removed) - 3}" if len(removed) > 3 else "")
-                     + f"; журнал дня — {wt_archive('removed-' + today(t) + '.txt').replace(P.HOME, '~')}", "watch")
+                     + f"; журнал дня — {P.tilde(wt_archive('removed-' + today(t) + '.txt'))}", "watch")
 
 
 MAIN_COPY_LAG = 86400        # основная копия agent-kit отстала от origin/main дольше — тревога (metis-1027)
@@ -2472,7 +2472,7 @@ def sandbox_sweep(t):
     mb = sandbox_mb(root, force=bool(removed))
     if mb is not None and mb > cap:
         P.alert_once("watch-sandbox-cap", today(t), f"кэши песочниц {mb} МБ при потолке {cap} МБ даже после уборки "
-                     f"({root.replace(P.HOME, '~')}) — координатору: посмотреть, что держит место", "watch")
+                     f"({P.tilde(root)}) — координатору: посмотреть, что держит место", "watch")
     else:
         P.clear_once("watch-sandbox-cap")
 

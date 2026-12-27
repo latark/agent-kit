@@ -802,6 +802,11 @@ def test_worktree_message_home_sibling_1619():
     finally:
         p.HOME = old
     check("/Users/ab" in why and "~b" not in why, f"1619: сообщение о копии испорчено: {why!r}")
+    # метка уборки, тревога о записи копии и кэш песочницы (watch.py, metis-1619): сокращение через P.tilde
+    src = open(os.path.join(ROOT, "lib", "watch.py"), encoding="utf-8").read()
+    for snippet in ("wt_archive('removed-' + today(t) + '.txt').replace(P.HOME", "path.replace(P.HOME, '~')",
+                    "root.replace(P.HOME, '~')}) — координатору"):
+        check(snippet not in src, f"1619: в watch.py осталось {snippet!r} вместо P.tilde")
 
 
 if __name__ == "__main__":
