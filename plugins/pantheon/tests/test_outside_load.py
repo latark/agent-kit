@@ -321,15 +321,22 @@ LOAD[0] = 50.0
 n0 = ncalls()
 th = threading.Thread(target=O.run_test_queue)
 th.start()
-other = {}
-for _ in range(100):
+# metis-1217: после уступки заход сразу берёт набор снова, и run_test до wait_load пишет итог running (outside.py) —
+# одиночный снимок ловил его. Ждём не паузой, а устоявшегося состояния: узкая заявка кончилась, набор взят снова
+# (.req.json нет) и опять ждёт спада (queued без «вперёд пропущены»); при высоком load дальше он не уйдёт
+other, full_q, waiting = {}, {}, False
+deadline = time.monotonic() + 60   # только чтобы не виснуть, если условие не наступит
+while not waiting and th.is_alive() and time.monotonic() < deadline:
     other = O.load_result(QQ, RIDO) or {}
-    if other.get("state") not in (None, "queued"):
-        break
-    time.sleep(0.1)
-full_q = O.load_result(QQ, RIDF) or {}
+    if other.get("state") not in (None, "queued") and qread(RIDF) is None:
+        full_q = O.load_result(QQ, RIDF) or {}
+        why = full_q.get("why", "")
+        waiting = full_q.get("state") == "queued" and "жду спада нагрузки" in why and "вперёд пропущены" not in why
+    if not waiting:
+        time.sleep(0.1)
 check("1057: заход — заявка без ожидания идёт, пока раньше поданный полный набор ждёт спада",
-      other.get("state") == "failed" and full_q.get("state") == "queued" and ncalls() == n0, (other, full_q))
+      waiting and other.get("state") == "failed" and ncalls() == n0 and th.is_alive()
+      and any(e.get("id") == RIDF for e in events("test-defer")), (other, full_q, qread(RIDF), ncalls() - n0))
 LOAD[0] = 1.0
 th.join(30)
 full_q = O.load_result(QQ, RIDF) or {}
