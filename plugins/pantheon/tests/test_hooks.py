@@ -1119,14 +1119,53 @@ os.remove(auto_md)
 shutil.rmtree(os.path.join(home, "tr", "s-hqs"))
 
 # --- аддоны направления: субагенту — где прочитать правила (слово владельца 27.12) ---
-r = run("addons", {"hook_event_name": "SubagentStart", "agent_type": "dev-opus", "agent_id": "a1"},
-        PANTHEON_ADDONS=os.pathsep.join([home + "/projects/tool-a", home + "/projects/tool-b"]))
+ta, tb = home + "/projects/tool-a", home + "/projects/tool-b"
+for p in (ta, tb, ta + "/src", ta + "/.git/worktrees/w", home + "/wt/w/src"):
+    os.makedirs(p, exist_ok=True)
+for p, t in ((ta + "/CLAUDE.md", "@AGENTS.md"), (ta + "/AGENTS.md", "r"), (home + "/wt/w/AGENTS.md", "r"),
+             (home + "/wt/w/.git", "gitdir: " + ta + "/.git/worktrees/w\n")):
+    with open(p, "w") as fh:
+        fh.write(t)
+ADD = {"PANTHEON_ADDONS": os.pathsep.join([ta, tb])}
+r = run("addons", {"hook_event_name": "SubagentStart", "agent_type": "dev-opus", "agent_id": "a1"}, **ADD)
 got = (json.loads(r.stdout or "{}").get("hookSpecificOutput") or {})
 check("SubagentStart: названы папки аддонов и их CLAUDE.md, AGENTS.md", got.get("hookEventName") == "SubagentStart"
       and all(x in got.get("additionalContext", "") for x in ("projects/tool-a", "projects/tool-b", "CLAUDE.md",
                                                                "AGENTS.md")), (r.stdout, r.stderr))
 r = run("addons", {"hook_event_name": "SubagentStart", "agent_type": "dev-opus", "agent_id": "a1"})
 check("SubagentStart: аддонов нет — ни слова", r.returncode == 0 and not r.stdout.strip(), r.stdout)
+
+# --- правка в аддоне — после чтения его правил ---
+def gate(path, agent="a1", event="PreToolUse", tool="Edit"):
+    ev = {"hook_event_name": event, "tool_name": tool, "session_id": "s-add", "cwd": home, "tool_input": {"file_path": path}}
+    r = run("addon-gate", dict(ev, agent_id=agent) if agent else ev, **ADD)
+    return (json.loads(r.stdout or "{}").get("hookSpecificOutput") or {}).get("permissionDecisionReason", "") + r.stderr
+
+
+def readf(path, agent="a1"):
+    return gate(path, agent, "PostToolUse", "Read")
+
+
+g = gate(ta + "/src/a.py")
+check("правка в аддоне без чтения правил — отказ, названы оба файла", "tool-a/CLAUDE.md" in g and "tool-a/AGENTS.md" in g, g)
+check("правка вне аддона и в аддоне без файлов правил — без отказа",
+      not gate(home + "/projects/alpha/x.py") and not gate(tb + "/x.py"))
+readf(ta + "/CLAUDE.md")
+g = gate(ta + "/src/a.py")
+check("прочитан один файл — просит только второй", "AGENTS.md" in g and "CLAUDE.md" not in g, g)
+g = gate(home + "/wt/w/src/a.py")
+check("worktree аддона вне его папки — хук действует тоже, путь — в самой worktree", "wt/w/AGENTS.md" in g, g)
+readf(ta + "/AGENTS.md")
+check("прочитаны оба — правка идёт, и в worktree тоже", not gate(ta + "/src/a.py") and not gate(home + "/wt/w/src/a.py"))
+check("чтение одного агента другому не засчитано", gate(ta + "/src/a.py", "a2") and gate(ta + "/src/a.py", None))
+for f in ("/CLAUDE.md", "/AGENTS.md"):
+    readf(ta + f, None)
+ok = not gate(ta + "/src/a.py", None)
+run("start", {"hook_event_name": "SessionStart", "session_id": "s-add", "source": "resume"}, **ADD)
+ok2 = not gate(ta + "/src/a.py", None)
+run("start", {"hook_event_name": "SessionStart", "session_id": "s-add", "source": "compact"}, **ADD)
+check("после сжатия главная сессия читает правила заново, после resume — нет, субагент — нет",
+      ok and ok2 and gate(ta + "/src/a.py", None) and not gate(ta + "/src/a.py"), (ok, ok2))
 
 # --- /add-dir у штаба (SEC-26) ------------------------------------------------------
 r = run("dir-added", {"hook_event_name": "DirectoryAdded", "agent_type": "hq", "directory": home + "/projects/alpha",
