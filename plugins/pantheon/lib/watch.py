@@ -94,6 +94,10 @@ ZT = _load_beside("zeus_tail")        # несохранённый разгов�
 GA = _load_beside("ghost_ask")        # вопрос владельцу из умершего окна (metis-1564)
 RO = _load_beside("restart_owner")    # перезапуск окон по «да» владельца (metis-1143)
 SW = _load_beside("sandbox_walk")     # возраст записей кэша песочниц, память обходов (metis-1243)
+WS = _load_beside("wt_safe")          # уборка копий: что нельзя сохранить (metis-1629)
+ST = _load_beside("wt_storm")         # разрастание копий: число и объём по репозиториям (metis-0619)
+_open_paths, _open_dir, _unlock_tree = SW.open_paths, SW.open_dir, SW.unlock_tree
+_du_mb, _top_sig = SW.du_mb, SW.top_sig
 base_session, _opt, RESTART_USAGE = RO.base_session, RO._opt, RO.RESTART_USAGE
 owner_named, owner_used, owner_use, restart_only = RO.owner_named, RO.owner_used, RO.owner_use, RO.restart_only
 restart_target_problem, restart_merged = RO.restart_target_problem, RO.restart_merged  # их зовёт merge.py
@@ -432,6 +436,8 @@ def _watch(dry=False):
               ("виновники памяти", lambda: P.culprits_mod().watch_check(agents, t)),
               ("askpass висит", lambda: P.culprits_mod().askpass_check()),  # metis-0341
               ("worktree", lambda: worktrees(agents, reg, doms, t)),
+              ("число копий", lambda: ST.check(
+                  P, P.wt_roots([f for fs in doms.values() if isinstance(fs, list) for f in fs]), _du_mb, t)),
               ("основная копия agent-kit", lambda: main_copy(t)),
               ("кэши песочниц", lambda: sandbox_sweep(t)),
               ("версия Claude Code", lambda: cc_version(t)),
@@ -1310,7 +1316,7 @@ def _base_ref(root):
 
 WALK_LIMIT = 5000
 LINK_SKIP = ("node_modules", ".next", ".venv", "venv", ".turbo", ".cache")   # зависимости и сборка: большие, считаются отдельно (metis-0616)
-DEPS_LIMIT = 300000                     # записей внутри LINK_SKIP; больше — «не знаю» (None), копия не удаляется
+DEPS_LIMIT = 300000                     # записей внутри IGNORED_SKIP; больше — «не знаю» (None), копия не удаляется
 
 
 class _OutOfTime(Exception):
@@ -1343,7 +1349,7 @@ def _own_target(target, repo):
 
 def outward_links(wt, deadline=None, repo=None, limit=None):
     """Символические ссылки копии, чья цель (realpath) лежит вне неё. Обход без перехода по ссылкам, папку .git
-    копии пропускаем; цель в основной копии repo или у интерпретатора uv (_own_target, metis-1468) — не наружу. Записи внутри LINK_SKIP (node_modules, .next, .venv и т. п.; у слитой копии BA ~45 тыс. файлов) считаются отдельно, под
+    копии пропускаем; цель в основной копии repo или у интерпретатора uv (_own_target, metis-1468) — не наружу. Записи внутри IGNORED_SKIP (зависимости и сборка: node_modules, dist, target; у слитой копии BA ~45 тыс. файлов) считаются отдельно, под
     DEPS_LIMIT, остальные — под limit (по умолчанию WALK_LIMIT). Превышение любого лимита — копия считается небезопасной (None, «не знаю»)
     и не удаляется. Возвращает (число, первая как (путь относительно копии, цель)) или None. deadline вышел посреди
     обхода — _OutOfTime (metis-1236: обход node_modules под нагрузкой диска не держит проход до таймаута)."""
@@ -1353,7 +1359,7 @@ def outward_links(wt, deadline=None, repo=None, limit=None):
         _over(deadline)
         if d == root and ".git" in dirs:
             dirs.remove(".git")
-        inside = any(part in LINK_SKIP for part in os.path.relpath(d, root).split(os.sep))
+        inside = any(part in IGNORED_SKIP for part in os.path.relpath(d, root).split(os.sep))
         for name in dirs + files:
             if inside:
                 deps += 1
@@ -1439,10 +1445,11 @@ SAVE_MAX_FILES = 2000       # файлов в архив копии больше
 CMD_MAX_MB = 5120           # пределы для `pantheon wt done` (metis-1562): тревога называет эту команду, поэтому она
 CMD_MAX_FILES = 50000       # убирает и то, что проход сам не берёт; сверх — отказ с причиной, копия цела
 # игнорируемое (.gitignore), которое при уборке не сохраняем: зависимости, сборка, кэши; остальное (.env.local и т. п.)
-# идёт в архив копии вместе с неотслеживаемым (metis-0835, D2)
+# идёт в архив копии вместе с неотслеживаемым (metis-0835, D2). Сюда — только то, что инструмент соберёт заново: .idea
+# нельзя, в .idea/shelf лежат отложенные правки JetBrains, единственная копия (metis-0912)
 IGNORED_SKIP = LINK_SKIP + ("dist", "build", "out", ".output", "coverage", "target", "__pycache__", ".pytest_cache",
                             ".mypy_cache", ".ruff_cache", ".parcel-cache", ".svelte-kit", ".nuxt", ".vercel", ".tox",
-                            ".gradle", ".DS_Store")
+                            ".gradle", ".DS_Store", "playwright-report", "test-results")
 WT_BUDGET = 120.0           # с на уборку копий за проход (metis-1236): срок прохода 600 с, после копий ещё ~20 проверок
 WT_DEFERRED = "wt-deferred.json"   # STATE: копии, до которых проход не дошёл по сроку, — следующий начинает с них
 
@@ -1600,8 +1607,12 @@ def merged_why(root, head, branch, base, ctx):
 
 
 def _git_bytes(*args, env=None, timeout=120):
+    """git с байтовым выводом; не запустился или не уложился в срок — код 124: вызывающий копию не трогает (metis-1629)."""
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", **(env or {}))
-    return subprocess.run(["git", *GIT_SAFE, *args], capture_output=True, timeout=timeout, env=env)
+    try:
+        return subprocess.run(["git", *GIT_SAFE, *args], capture_output=True, timeout=timeout, env=env)
+    except (OSError, subprocess.SubprocessError) as e:
+        return subprocess.CompletedProcess(args, 124, b"", str(e).encode())
 
 
 def _untracked(wt, env, max_files=SAVE_MAX_FILES):
@@ -1678,9 +1689,6 @@ def _tar_regular(tf, src, arc, budget):
     return n
 
 
-DIFF_HEAD = ("HEAD", "--binary", "--no-ext-diff", "--no-textconv")
-
-
 def _same_as_head(wt, env, porcelain):
     """Копия без правок (metis-1244): status пуст или в нём только отслеживаемое, а файлы совпали с HEAD (статус MM:
     правку проиндексировали и вернули файл как был) — её убирают как чистую, индекс сохраняет wt_save. Неотслеживаемое
@@ -1688,7 +1696,7 @@ def _same_as_head(wt, env, porcelain):
     rows = porcelain.splitlines()
     if not rows or any(x.startswith("??") for x in rows):
         return not rows
-    d = _git_bytes("-C", wt, "diff", *DIFF_HEAD, "--ignore-submodules=all", env=env)
+    d = _git_bytes("-C", wt, "diff", *WS.DIFF_HEAD, env=env)
     return d.returncode == 0 and not d.stdout
 
 
@@ -1701,11 +1709,9 @@ def wt_save(wt, env, clean=False, full=False):
     грязный, а патч и список пусты) — тогда копию не убираем, недописанные файлы архива снимаются. full (`wt done`,
     metis-1562) — пределы CMD_MAX_FILES и CMD_MAX_MB вместо SAVE_MAX_FILES и UNTRACKED_MAX_MB, сжатие быстрое."""
     max_files, max_mb = (CMD_MAX_FILES, CMD_MAX_MB) if full else (SAVE_MAX_FILES, UNTRACKED_MAX_MB)
-    d = _git_bytes("-C", wt, "diff", *DIFF_HEAD, env=env)
-    if d.returncode == 0 and not d.stdout:
-        d = _git_bytes("-C", wt, "diff", "--cached", *DIFF_HEAD, env=env)
-    if d.returncode != 0:
-        return False, "git diff HEAD не прошёл"
+    diff, why = WS.patch(_git_bytes, wt, env)
+    if diff is None:
+        return False, why
     files = _untracked(wt, env, max_files)
     if files is None:
         return False, "список неотслеживаемого не прочитан"
@@ -1721,13 +1727,13 @@ def wt_save(wt, env, clean=False, full=False):
     stem = _free_stem(os.path.basename(wt))
     made = []
     try:
-        if d.stdout:
+        if diff:
             p = wt_archive("patches", stem + ".patch")
             os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
             fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             made.append(p)
             with os.fdopen(fd, "wb") as fh:
-                fh.write(d.stdout)
+                fh.write(diff)
         if files:
             p = wt_archive("untracked", stem + ".tar.gz")
             os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
@@ -1841,7 +1847,7 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     bad = unsafe_config(wt, env, root)
     if bad:
         return late, f"конфигурация git: {bad}"
-    st = _git("-C", wt, "status", "--porcelain", "--ignore-submodules=all", env=env)
+    st = _git("-C", wt, "status", "--porcelain", "--ignore-submodules=dirty", env=env)
     if st.returncode != 0:
         return late, "git status не прошёл"
     clean = _same_as_head(wt, env, st.stdout)
@@ -1872,9 +1878,7 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     walk = QUIET_LIMIT if requested else WALK_LIMIT
     out = outward_links(wt, deadline, repo=root, limit=walk)
     if out is None or out[0]:
-        what = ("обход длиннее лимита (%d / %d записей)" % (walk, DEPS_LIMIT) if out is None else
-                "ссылки наружу (%d, первая: %s → %s)" % (out[0], out[1][0], P.tilde(out[1][1])))
-        return "keep", f"в ней {what}"
+        return "keep", f"в ней {_outward_text(wt, out, walk, deadline)}"
     archive = branch is None and not empty and not on_origin
     if dry:
         return "plan", (f"убрал бы: {kind}, {age / 24:.1f} дн." + (", lock субагента снять" if am else "")
@@ -1905,6 +1909,14 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     return "removed", f"{name} ({kind}" + (f", ветка {branch}" if branch else "") + \
         (", архив: " + ", ".join(os.path.basename(x) for x in saved) if saved else "") + \
         ("" if j else ", журнал не записан") + ")"
+
+
+def _outward_text(wt, out, walk, deadline):
+    """Почему outward_links не пускает: ссылки наружу или длинный обход — с местом (metis-0912), иначе не видно, что убрать."""
+    if out is not None:
+        return "ссылки наружу (%d, первая: %s → %s)" % (out[0], out[1][0], P.tilde(out[1][1]))
+    where = WS.why_long(wt, walk, DEPS_LIMIT, IGNORED_SKIP, lambda: _over(deadline))
+    return "обход длиннее лимита (%d / %d записей)" % (walk, DEPS_LIMIT) + (f": {where}" if where else "")
 
 
 def _dur(sec):
@@ -1955,9 +1967,21 @@ def _req_open(d):
     return fd
 
 
+def _req_read(dfd, n):
+    """(path, time) заявки n папки dfd; не файл заявки, ссылка или не JSON-объект — (None, None)."""
+    data = None
+    if REQ_FILE.fullmatch(n):
+        with contextlib.suppress(OSError, ValueError):
+            fd = os.open(n, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+            with os.fdopen(fd, "rb") as fh:
+                if stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                    data = json.loads(fh.read(REQ_MAX + 1)[:REQ_MAX] or b"null")
+    return (data.get("path"), data.get("time")) if isinstance(data, dict) else (None, None)
+
+
 def wt_requests(doms, t):
     """Заявки `pantheon wt done` → {путь копии: [(папка заявок, имя файла)]}. Битые, подложенные (ссылка, не обычный
-    файл), старше WT_REQ_DAYS и на копию вне папок, которые этой папке заявок можно, снимаются сразу. Папка и файлы —
+    файл), старше WT_REQ_DAYS и на копию вне папок, которые этой папке заявок можно, снимаются сразу; последняя, если копия есть, — с тревогой (metis-0912). Папка и файлы —
     через fd папки (O_NOFOLLOW): подменённая ссылкой папка пропускается. Имена с точки — недописанные заявки окна, их
     не трогаем."""
     out = {}
@@ -1965,31 +1989,30 @@ def wt_requests(doms, t):
         dfd = _req_open(d)
         if dfd is None:
             continue
+        foreign = []
         try:
             for n in os.listdir(dfd):
                 if n.startswith("."):
                     continue
-                data = None
-                if REQ_FILE.fullmatch(n):
-                    with contextlib.suppress(OSError, ValueError):
-                        fd = os.open(n, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
-                        with os.fdopen(fd, "rb") as fh:
-                            if stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
-                                data = json.loads(fh.read(REQ_MAX + 1)[:REQ_MAX] or b"null")
-                wt = data.get("path") if isinstance(data, dict) else None
-                when = data.get("time") if isinstance(data, dict) else None
+                wt, when = _req_read(dfd, n)
                 ok = (isinstance(wt, str) and isinstance(when, (int, float)) and t - when <= WT_REQ_DAYS * 86400
                       and any(os.path.dirname(os.path.realpath(wt)) == os.path.join(r, ".claude", "worktrees")
                               for r in roots))
                 if ok:
                     out.setdefault(os.path.realpath(wt), []).append((d, n))
                 else:
+                    if WS.foreign(wt, when, t, WT_REQ_DAYS):
+                        foreign.append((wt, when))
                     with contextlib.suppress(OSError):
                         os.unlink(n, dir_fd=dfd)
         except OSError:
             pass
         finally:
             os.close(dfd)
+        if foreign:
+            window = os.path.basename(os.path.dirname(d))
+            P.alert_once(f"watch-wt-foreign-{window}", repr(sorted(foreign)),
+                         WS.foreign_text(window, [p for p, _ in foreign]), "watch")
     return out
 
 
@@ -2325,63 +2348,23 @@ def sandbox_root():
     return os.path.join(P.HOME, "Library", "Caches", "pantheon-sandbox")
 
 
-def _open_paths():
-    """Пути, которые сейчас держат процессы (lsof -Fn: файлы, cwd, сокеты), или None, если lsof не ответил —
-    тогда ничего не удаляем."""
-    try:
-        r = subprocess.run(["lsof", "-nP", "-Fn"], capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if not r.stdout:
-        return None
-    return {ln[1:] for ln in r.stdout.splitlines() if ln.startswith("n/")}
-
-
 def _tree_newer(path, lim):
     """Менялось ли что-то в записи (сама, любая вложенная) позже lim (lib/sandbox_walk.py)."""
     return SW.walk(path, lim)[0] is not None
 
 
-def _open_dir(name, dir_fd=None):
-    """Открыть папку без перехода по ссылке (O_NOFOLLOW): ссылка вместо папки — OSError."""
-    return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
-
-
-def _unlock_tree(name, dir_fd, depth=0):
-    """metis-1379, metis-1423: тесты оставляют в кэше папки без права записи и чтения (0o555, 0o500, 0o000): rmtree в
-    них падает EACCES. Возвращает владельцу rwx на папке и на всех вложенных за один проход: права снимаются ДО
-    открытия папки (os.fwalk открывал потомка раньше, чем доходил до chmod, и 0o000 снималась по уровню за проход).
-    Идём по дескрипторам, ссылки не трогаем: цель ссылки чужая. Ошибки глотаем: что не открылось, удалит повторный
-    rmtree или останется в счёте."""
-    if depth > 200:
-        return
-    try:
-        if not stat.S_ISDIR(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode):
-            return
-        os.chmod(name, 0o700, dir_fd=dir_fd, follow_symlinks=False)
-        fd = _open_dir(name, dir_fd)
-    except OSError:
-        return
-    try:
-        for entry in os.listdir(fd):
-            _unlock_tree(entry, fd, depth + 1)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
-
-
 def sandbox_clean(root, t, opened, days=None, memo=None):
     """Убирает в <root>/<окно>/{tmp,npm,corepack,logs} прямые записи старше days дней, которых не держит процесс
     (opened — множество путей из lsof). Окно может подменить папку ссылкой между проверкой и удалением (проход идёт
-    вне песочницы), поэтому корень, окно и часть открываются по дескрипторам с O_NOFOLLOW, а запись удаляется
+    вне песочницы), поэтому корень (сам — ссылка: ничего не удаляем, metis-0637; ссылки выше него — ваши, HOME бывает
+    за ссылкой), окно и часть открываются по дескрипторам с O_NOFOLLOW, а запись удаляется
     относительно дескриптора части (rmtree/unlink с dir_fd): подмена уже ничего не перенаправит. Запись-ссылку
     снимаем саму, цель не трогаем. Возраст и список читаем по пути — это только чтение. memo — память обходов
     (metis-1243). Возвращает (убрано записей, не удалось убрать)."""
     days = SANDBOX_DAYS if days is None else days
     lim = t - days * 86400
     removed, failed = 0, 0
-    root = os.path.realpath(root)
+    root = os.path.join(os.path.realpath(os.path.dirname(root)), os.path.basename(root))
     held, newer = SW.held(root, opened), memo.newer if memo else _tree_newer
     try:
         root_fd = _open_dir(root)
@@ -2432,22 +2415,6 @@ def sandbox_clean(root, t, opened, days=None, memo=None):
 SANDBOX_DU_TTL = 6 * 3600         # размер кэша пересчитываем не чаще (metis-1007): du по 6,6 ГБ — 30+ с диска на каждом проходе
 
 
-def _du_mb(root):
-    try:
-        r = subprocess.run(["du", "-sk", root], capture_output=True, text=True, timeout=120)
-        return int(r.stdout.split()[0]) // 1024
-    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
-        return None
-
-
-def _top_sig(root):
-    """Отпечаток верхнего уровня кэша: имена папок окон и их mtime (не глубже)."""
-    try:
-        return sorted([e.name, int(e.stat(follow_symlinks=False).st_mtime)] for e in os.scandir(root))
-    except OSError:
-        return None
-
-
 def sandbox_mb(root, force=False):
     """Размер кэша песочниц, МБ, или None. Полный du — не на каждом проходе: прошлый размер берётся из кэша
     (STATE/sandbox-size.json), пока он моложе SANDBOX_DU_TTL, верхний уровень кэша (имена и mtime папок окон) не
@@ -2472,8 +2439,14 @@ def sandbox_mb(root, force=False):
 
 def sandbox_sweep(t):
     """Плановая уборка кэшей окон ролей (в песочнице окна удалить чужое нельзя, дежурный — вне неё). Потолок —
-    SANDBOX_CAP_MB (env PANTHEON_SANDBOX_CAP_MB): после уборки больше — тревога раз в день."""
+    SANDBOX_CAP_MB (env PANTHEON_SANDBOX_CAP_MB): после уборки больше — тревога раз в день. Корень кэша — ссылка:
+    чужая папка, ничего не удаляем и не считаем, тревога с причиной (metis-0637)."""
     root = sandbox_root()
+    if os.path.islink(root):
+        P.alert_once("watch-sandbox-link", "link", f"кэши песочниц: {P.tilde(root)} — ссылка, а не папка: уборку не "
+                     "делаю, ничего не удалено — координатору: выяснить, кто подменил, и вернуть папку", "watch")
+        return
+    P.clear_once("watch-sandbox-link")
     if not os.path.isdir(root):
         return
     opened = _open_paths()
@@ -2772,9 +2745,10 @@ def zeus_hold():
         if not os.path.exists(p):
             continue
         task, solo = quarantine_mark(p)
-        if held == ".sync-held" and solo and not task:
-            continue  # sync.sh держит правку без вопроса (синхронизировать пока не с кем): ответа не будет — не ждём
-        return "карантин правок ~/.claude ждёт ответа" + (f" на {task}" if task else "")
+        # вопрос уже открыт задачей на доске (metis-0235): метка и задача очистку переживают; solo — вопроса не будет
+        if task or (held == ".sync-held" and solo):
+            continue
+        return "карантин правок ~/.claude ждёт ответа"
     return None
 
 
