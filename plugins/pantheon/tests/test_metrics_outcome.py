@@ -235,9 +235,11 @@ def idle():
     put(tmp, ".claude/projects/-w/s2.jsonl", records)
     put(tmp, ".claude/projects/-w/s1/subagents/agent-a.jsonl", [turn(T - 30, "peer"), msg(T - 29, 9.0)])
     check("простой: копия сессии и транскрипт субагента счёта не меняют", lines(ctx)[peer] == out[peer], lines(ctx)[peer])
+    put(tmp, ".claude/projects/-w/s2.jsonl", [])  # иначе расход копии войдёт в суммы проверок ниже
     old = {"type": "user", "timestamp": M.iso(T - 20), "message": {"content": "ввод старого формата"}}
+    out = run(turn(T - 100, "peer"), msg(T - 90, 1.0), old, msg(T - 10, 5.0))
     check("простой: ввод без turnOrigin кончает ход сообщения сессии",
-          run(turn(T - 100, "peer"), msg(T - 90, 1.0), old, msg(T - 10, 5.0))[peer].endswith("≈ $1.00"))
+          out[peer] == "ходов 1, 100 тыс. токенов, ≈ $1.00", out[peer])
 
     status = lambda at, **kw: service(at, type="attachment", attachment={"type": "goal_status", "met": False, **kw})
     out = run(msg(T - 99), status(T - 90, sentinel=True), status(T - 80), status(T - 70), status(T - 9 * 86400))
