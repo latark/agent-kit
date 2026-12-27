@@ -891,8 +891,11 @@ def test_alert_command_removes_big_and_many_1562():
     for w in (big, many, walk, huge):
         check(os.path.isdir(w), f"1562: проход без команды убрал {os.path.basename(w)}")
         line = [ln for ln in e.alerts().splitlines() if f"{os.path.basename(w)} (g-dir) не убрана" in ln]
-        check(len(line) == 1 and "координатору: pantheon wt done " in line[0] and "вручную" not in line[0],
+        check(len(line) == 1 and "pantheon wt done " in line[0] and "вручную" not in line[0],
               f"1562: тревога без команды: {line}")
+        # metis-1583: голая команда — только там, где она сработает; сверх пределов самой команды — сначала что устранить
+        bare = bool(line) and "координатору: pantheon wt done " in line[0]
+        check(bare == (w != huge), f"1583: {os.path.basename(w)}: не тот совет: {line}")
     for w in (big, many, walk):
         name = os.path.basename(w)
         line = next(ln for ln in e.alerts().splitlines() if f"{name} (g-dir) не убрана" in ln)
@@ -1086,7 +1089,7 @@ def test_alert_command_quotes_space_1562():
     e.run("watch", t=T0)
     line = [ln for ln in e.alerts().splitlines() if "w sp (g-dir) не убрана" in ln]
     check(len(line) == 1, f"1562: нет тревоги о копии с пробелом: {e.alerts()[-300:]}")
-    args = shlex.split(line[0].split("координатору: pantheon wt done ", 1)[1]) if line else []
+    args = shlex.split(line[0].split("pantheon wt done ", 1)[1]) if line else []
     check(args[:1] == [wt], f"1562: путь с пробелом не одним аргументом: {args}")
     g("config", "--unset", "lfs.url")
     r = e.run("wt", "done", *args[:1], t=T0)

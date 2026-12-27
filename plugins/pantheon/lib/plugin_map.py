@@ -40,7 +40,9 @@ def load(path, windows=None, roles=None):
     ролей (None — не сверять): запись [window.X] или [role.X] с неизвестным именем пропускается (не применяется) и
     попадает в out["skipped"] как «[window.X]»; остальная карта действует. Отвергать всю карту нельзя: одна опечатка
     или удалённое из реестра направление сняла бы ограничения со всех окон и ролей (fail-open). Ключи и значения пропущенной
-    записи всё равно проверяются: ошибка — строка в out["skipped_bad"] (metis-0611), карта тоже остаётся в силе."""
+    записи всё равно проверяются: ошибка — строка в out["skipped_bad"] (metis-0611), карта тоже остаётся в силе.
+    Задан один список из двух — сборка этого рода (окна или роли): битая запись другого рода ей не нужна, она тоже
+    уходит в out["skipped_bad"], а не отвергает карту. Своя битая запись с известным именем — ValueError."""
     try:
         with open(path, "rb") as fh:
             raw = tomllib.load(fh)
@@ -63,13 +65,18 @@ def load(path, windows=None, roles=None):
         section = raw.get(kind, {})
         if not isinstance(section, dict):
             raise ValueError(f"карта плагинов: [{kind}] — таблица")
-        known = windows if kind == "window" else roles
+        known, other = (windows, roles) if kind == "window" else (roles, windows)
         for name, entry in section.items():
             if known is not None and name not in known:
                 out["skipped"].append(f"[{kind}.{name}]")
                 _check_skipped(out, kind, name, entry, keys)
                 continue
-            out[kind][name] = _entry(out, kind, name, entry, keys)
+            try:
+                out[kind][name] = _entry(out, kind, name, entry, keys)
+            except ValueError as e:
+                if known is not None or other is None:
+                    raise
+                out["skipped_bad"].append(str(e))
     return out
 
 

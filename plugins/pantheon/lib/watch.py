@@ -67,7 +67,6 @@ import random
 import shutil
 import stat
 import re
-import shlex
 import subprocess
 import sys
 import tarfile
@@ -94,6 +93,7 @@ ZT = _load_beside("zeus_tail")        # несохранённый разгов�
 GA = _load_beside("ghost_ask")        # вопрос владельцу из умершего окна (metis-1564)
 RO = _load_beside("restart_owner")    # перезапуск окон по «да» владельца (metis-1143)
 SW = _load_beside("sandbox_walk")     # возраст записей кэша песочниц, память обходов (metis-1243)
+WTK = _load_beside("wt_keep")         # совет тревоги о неубранной копии (metis-1583)
 WS = _load_beside("wt_safe")          # уборка копий: что нельзя сохранить (metis-1629)
 OL = _load_beside("owner_log_keep")   # срок журналов ваших слов, общий с копиями (COMM-10, metis-1028)
 ST = _load_beside("wt_storm")         # разрастание копий: число и объём по репозиториям (metis-0619)
@@ -1622,16 +1622,6 @@ def _untracked(wt, env, max_files=SAVE_MAX_FILES):
     return WS.untracked(_git_bytes, wt, env, LINK_SKIP, IGNORED_SKIP, max_files)
 
 
-def _free_stem(name):
-    """Имя архива копии: <имя>, <имя>-2, …: прежний патч и архив той же копии не затираем."""
-    for i in range(1, 100):
-        stem = name if i == 1 else f"{name}-{i}"
-        if not (os.path.lexists(wt_archive("patches", stem + ".patch"))
-                or os.path.lexists(wt_archive("untracked", stem + ".tar.gz"))):
-            return stem
-    return f"{name}-{int(time.time())}"
-
-
 class _TooBig(Exception):
     """Прочитанное неотслеживаемое превысило UNTRACKED_MAX_MB."""
 
@@ -1664,6 +1654,13 @@ def _tar_regular(tf, src, arc, budget):
     return n
 
 
+def _save_files(wt, env, full):
+    """Неотслеживаемое и игнорируемое копии для архива и пределы на него → (файлы, отказ или None, предел МБ)."""
+    max_files, max_mb = (CMD_MAX_FILES, CMD_MAX_MB) if full else (SAVE_MAX_FILES, UNTRACKED_MAX_MB)
+    files = _untracked(wt, env, max_files)
+    return files, WS.over_limits(files, max_files, max_mb), max_mb
+
+
 def _same_as_head(wt, env, porcelain):
     """Копия без правок (metis-1244): status пуст или в нём только отслеживаемое, а файлы совпали с HEAD (статус MM:
     правку проиндексировали и вернули файл как был) — её убирают как чистую, индекс сохраняет wt_save. Неотслеживаемое
@@ -1683,23 +1680,13 @@ def wt_save(wt, env, clean=False, full=False):
     архив не собрался, файлов больше SAVE_MAX_FILES или больше UNTRACKED_MAX_MB, у грязной сохранить нечего (status
     грязный, а патч и список пусты) — тогда копию не убираем, недописанные файлы архива снимаются. full (`wt done`,
     metis-1562) — пределы CMD_MAX_FILES и CMD_MAX_MB вместо SAVE_MAX_FILES и UNTRACKED_MAX_MB, сжатие быстрое."""
-    max_files, max_mb = (CMD_MAX_FILES, CMD_MAX_MB) if full else (SAVE_MAX_FILES, UNTRACKED_MAX_MB)
     diff, why = WS.patch(_git_bytes, wt, env)
     if diff is None:
         return False, why
-    files = _untracked(wt, env, max_files)
-    if files is None:
-        return False, "список неотслеживаемого не прочитан"
-    total = 0
-    for p, _ in files:
-        with contextlib.suppress(OSError):
-            total += os.lstat(p).st_size
-    if len(files) > max_files:
-        return False, f"неотслеживаемых и игнорируемых файлов больше {max_files} — архив не собираю"
-    if total > max_mb * 1024 * 1024:
-        return False, (f"неотслеживаемого и игнорируемого {total / 1048576:.0f} МБ — больше предела "
-                       f"{max_mb} МБ")
-    stem = _free_stem(os.path.basename(wt))
+    files, why, max_mb = _save_files(wt, env, full)
+    if why:
+        return False, why
+    stem = WS.free_stem(wt_archive(), os.path.basename(wt))
     made = []
     try:
         if diff:
@@ -2030,6 +2017,18 @@ def _in_worktrees(wt):
     return os.sep + os.path.join(".claude", "worktrees") + os.sep in wt + os.sep
 
 
+def _wt_decide(root, wt, block, ctx, requested, limit, short):
+    """wt_one → (вердикт, текст, совет). Совет — для «keep» (metis-1583): `wt done` советуем голой, только если она
+    пройдёт — её проверки всухую, патч (WS.patch) и пределы её архива."""
+    verdict, text = wt_one(root, wt, block, ctx, requested=requested, deadline=limit)
+
+    def passes():
+        dry = wt_one(root, wt, block, ctx, requested=True, dry=True, deadline=limit)[0]
+        env = wt_env(root, wt)
+        return dry == "plan" and WS.patch(_git_bytes, wt, env)[0] is not None and _save_files(wt, env, True)[1] is None
+    return verdict, text, verdict == "keep" and WTK.advice(text, requested, passes, root, wt, short)
+
+
 def _root_in_time(root, fn, *args):
     """fn(*args) с git репозитория root; git не ответил в срок — тревога и None: репозиторий ждёт следующего прохода,
     остальные идут дальше (metis-1649)."""
@@ -2057,6 +2056,7 @@ def worktrees(agents, registry, doms, t):
     сразу), слитые (через сутки), неслитые (ветка остаётся) и грязные (сначала патч и архив) — без живой сессии,
     процесса и субагента в копии. Заявки `pantheon wt done` (wt_requests) — без сроков, с теми же проверками; занятая
     копия ждёт в заявке. Пора, но нельзя (ссылки наружу, чужой lock, архив не собрался …) — тревога координатору.
+    Архив старше срока и сверх предела убирает WS.expire_told.
     Убранное — строкой в STATE/wt-archive/removed-<день>.txt, в alerts.md — одна сводка в день.
     Копии вне .claude/worktrees (кроме основного checkout) — только тревога после WORKTREE_DAYS без сессии, никогда
     не удаляются. Папки реестра (directions.toml, по realpath) — не копии: ни тревоги, ни уборки (metis-1468). Записи с пропавшей папкой чистит один `git worktree prune` на репозиторий; решает _prune_state по пути из gitdir,
@@ -2114,7 +2114,7 @@ def worktrees(agents, registry, doms, t):
                 continue
             req = reqs.pop(wt, None)
             try:
-                verdict, text = wt_one(root, wt, block, ctx, requested=bool(req), deadline=deadline if ran else None)
+                verdict, text, todo = _wt_decide(root, wt, block, ctx, bool(req), deadline if ran else None, short)
             except _OutOfTime:
                 if req:
                     reqs[wt] = req
@@ -2128,14 +2128,13 @@ def worktrees(agents, registry, doms, t):
                 _drop(req)
             elif verdict == "keep":
                 # отказ по заявке — своим ключом: иначе та же причина, что уже в alerts.md, промолчала бы
-                arg = short if re.fullmatch(r"[\w./~-]+", short) else shlex.quote(wt)
                 P.alert_once(f"watch-wt-{'req-' if req else ''}{wt}", text, f"копия {short} ({name}) не убрана: "
-                             f"{text} — координатору: pantheon wt done {arg}", "watch")
+                             f"{text} — координатору: {todo}", "watch")
                 _drop(req)
         for root in seen:
             if _root_in_time(root, _prune, root, ctx.live):
                 P.clear_once(f"watch-wt-git-{root}")
-        WS.expire_told(wt_archive(), t, P)  # срок хранения архива (metis-1649)
+        WS.expire_told(wt_archive(), t, P)  # срок и предел архива (metis-1649, metis-1583)
         if deferred:
             P.write_json(P.path(WT_DEFERRED), deferred)
             print(f"уборка копий: срок {budget:g} с вышел за {time.monotonic() - start:.0f} с — отложено "

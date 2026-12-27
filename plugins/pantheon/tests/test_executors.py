@@ -382,6 +382,11 @@ def tests():
     h0 = head(wt)
     remote0 = git(BARE, "show-ref").stdout
     open(GITLOG, "w").close()
+    # metis-0374: папка с предсказуемым именем, заведённая заранее (здесь — ссылка), обёртке не нужна
+    planted = os.path.join(TMPD, "planted-0374")
+    os.makedirs(planted, exist_ok=True)
+    wt_br = git(wt, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    os.symlink(planted, os.path.join(TMPD, "tmp-codex-" + re.sub(r"[^\w.-]+", "-", wt_br).strip("-")))
     r = exec_codex(wt)
     lines = r.stdout.splitlines()
     m = re.match(r"^исполнитель: codex 0\.130\.0, вид: code, модель: gpt-6\.2-sol, effort: medium, лог: (\S+)$",
@@ -398,7 +403,10 @@ def tests():
           noted and {k: noted[-1].get(k) for k in ("session", "worktree", "kind", "log")}
           == {"session": "codex-session-1", "worktree": os.path.realpath(wt), "kind": "code", "log": log}
           and stat.S_IMODE(os.stat(runs_p).st_mode) == 0o600, noted)
-    check("лог JSONL — в $TMPDIR/tmp-codex-<ветка>/ и содержит события",
+    check("0374: в заранее заведённую папку tmp-codex-<ветка> ничего не записано, своя папка — 0700",
+          log and not os.listdir(planted) and stat.S_IMODE(os.stat(os.path.dirname(log)).st_mode) == 0o700,
+          (log, os.listdir(planted)))
+    check("лог JSONL — в $TMPDIR/tmp-codex-<ветка>-XXXXXXXX/ и содержит события",
           log.startswith(os.path.join(TMPD, "tmp-codex-task-")) and '"turn.completed"' in open(log).read()
           if log else False, log)
     rep = next((x.split(": ", 1)[1] for x in lines if x.startswith("отчёт: ")), "")
