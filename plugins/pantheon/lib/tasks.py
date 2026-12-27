@@ -30,6 +30,9 @@ _tail = _ilu.module_from_spec(_spec)
 _spec.loader.exec_module(_tail)
 inbox_orphans, review_debts, file_tails, plain_tails = _tail.inbox_orphans, _tail.review_debts, _tail.file_tails, _tail.plain_tails
 D_FINDING_RE, READ_CHARS, Hold = _tail.D_FINDING_RE, _tail.READ_CHARS, _tail.Hold
+_spec = _ilu.spec_from_file_location("pantheon_packdue", os.path.join(os.path.dirname(os.path.abspath(__file__)), "packdue.py"))
+_packdue = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(_packdue)
 
 SCHEMA_VERSION = 1
 TYPES = ("task", "stage", "project", "story")
@@ -724,8 +727,9 @@ def due_text(v):
     return f"{v[8:10]}.{v[5:7]}" + (f" {v[11:16]}" if "T" in v and len(v) >= 16 else "")
 
 
-def overdue(h, t):
-    d = due_ts(h.get("due"))
+def overdue(h, t, tasks=None):
+    """tasks — все задачи: у задачи пачки просрочка считается по сроку пачки (metis-0756)."""
+    d = due_ts(h.get("due") if tasks is None else _packdue.effective(h, tasks, due_ts))
     return d is not None and t > d and h.get("status") not in ("done", "dropped")
 
 
@@ -969,6 +973,7 @@ def task_new(pantheon, t, direction, title, project=None, actor="агент", te
         head["owner"] = "zeus" if direction == "inbox" else direction
     if head.get("question"):
         head["question_at"] = now_iso(t)
+    _packdue.on_new(head, lambda: load_tasks(pantheon, WORK_TYPES))  # metis-0756
     errs, _ = check_head(head)
     if head.get("batch") and not mode_decided(head):
         errs.append(NO_MODE_BATCH)
@@ -1070,6 +1075,7 @@ def task_set(pantheon, t, tid, changes, note=None, actor="агент", precheck=
         bad = keep_outside_problem(tasks, tid, changes["keep_outside"])
         if bad:
             raise ValueError(f"{tid}: {bad}")
+    changes, note = _packdue.on_set(tasks, tid, changes, note)  # metis-0756
     with dir_lock(os.path.dirname(tasks[tid][0])):
         return _task_set_locked(tasks[tid][0], t, tid, changes, note, actor, precheck, body, keep_updated, force,
                                 pantheon)
@@ -1328,6 +1334,7 @@ def board_problems(tasks, t, night_end="08:00", open_prs=None):
             warns.append((tid, f"{bad}; поправить — pantheon task attach {tid} <пачка> или task set {tid} parent="))
     warns += [(tid, f"хвост в журнале без задачи: {ln}") for tid, ln in tail_lines(tasks, t)]  # metis-0504, не блок
     warns += pack_title_warns(tasks)  # metis-0505
+    warns += _packdue.warnings(tasks)  # metis-0756
     return errs, warns
 
 
@@ -1851,7 +1858,7 @@ def card_ctx(tid, head, tasks, names, cross, t=None, night_end="08:00", open_prs
     ctx = {"waits": [id_link(i, names) for i in open_deps(head, tasks)],
            "cross": [id_link(i, names) for i in cross.get(tid) or []],
            "outcome": [id_link(i, names) for i in (outs or {}).get(tid) or []],
-           "links": links or ([], []), "tails": [str(x) for x in (tails or {}).get(tid) or [] if x]}
+           "links": links or ([], []), "due": _packdue.effective(head, tasks, due_ts), "tails": [str(x) for x in (tails or {}).get(tid) or [] if x]}
     if t is not None:
         ctx["flags"] = extra_attention(head, tasks[tid][2] if tid in tasks else "", tasks, t, night_end, open_prs)
         mw = merged_wait(head, tasks[tid][2] if tid in tasks else "", links, pr_days)
@@ -2222,7 +2229,7 @@ def project_counts(tasks, t, directions):
             continue
         c["Открыто"] += 1
         c["В работе"] += h.get("status") == "doing"
-        c["Просрочено"] += overdue(h, t)
+        c["Просрочено"] += overdue(h, t, tasks)
         c["Пересечений"] += tid in cross
     return {k: int(v) for k, v in c.items()}
 
@@ -2833,7 +2840,7 @@ def render_card(head, body, src_rel, t, conflict=None, notes=None, logged=None, 
     direction = head.get("direction") or "inbox"
     closed = head.get("status") in ("done", "dropped")
     card = {"Статус": lab, "Проект": f"{project_mark(proj, marks)} {proj}".strip(),
-            "Внимание": (attention(head, t, conflict, long_wait) or []) + list(ctx.get("flags") or []) or None,
+            "Внимание": (attention(dict(head, due=ctx.get("due") or head.get("due")), t, conflict, long_wait) or []) + list(ctx.get("flags") or []) or None,
             # «Срок» — свойство-дата Bases: только дата; время срока — в выноске карточки
             "Приоритет": prio if isinstance(prio, int) and not isinstance(prio, bool) else None,
             "Срок": _date(head.get("due"), 10),
@@ -3476,8 +3483,8 @@ def _summary(tasks, t, inbox=None, names=None, long_ids=None, queue=None, accept
                 line += " · ⏳ долго ждёт"
             since = ts_of(h.get("question_at")) or ts_of(h.get("created")) or t
             wait.append((due_ts(h.get("due")) or float("inf"), since, tid, line))
-        if overdue(h, t):
-            rows["overdue"].append(f"{name} · срок {h['due']}")
+        if overdue(h, t, tasks):
+            rows["overdue"].append(f"{name} · срок {_packdue.effective(h, tasks, due_ts)}")
         if tid in (accept or {}) and h.get("status") == "review":
             rows["accept"].append(f"{name} · {one_line(accept[tid])}")
         if h.get("status") == "doing":
@@ -4205,8 +4212,8 @@ def board_sync(pantheon, board, state_path, log_path, t, alert=None, notify=None
     for tid, (_, h, _) in (tasks.items() if primary else []):
         if h.get("status") == "doing" and (h.get("updated") or "") < now_iso(t - 3 * 86400):
             alert(f"stale-{tid}", h.get("updated"), f"задача застряла: {h.get('title')} ({tid}) — в работе без движения с {h.get('updated', '')[:10]}", "board")
-        if overdue(h, t):
-            alert(f"overdue-{tid}", h["due"], f"просрочена: {h.get('title')} ({tid}), срок {h['due']}", "board")
+        if overdue(h, t, tasks):
+            alert(f"overdue-{tid}", d := _packdue.effective(h, tasks, due_ts), f"просрочена: {h.get('title')} ({tid}), срок {d}", "board")
 
     # 5б. застрявший открытый PR — одна тревога владельцу задачи на repo#N (metis-1170)
     if primary:
