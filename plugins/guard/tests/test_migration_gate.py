@@ -71,6 +71,14 @@ def t_loss(h):
              True),
             ("правка: убранная строка не в счёт",
              {**_file("x", "modified"), "patch": "@@ -1 +1 @@\n-drop table a;\n+select 1;"}, False),
+            ("переименована с правкой: DROP ниже видимого куска",
+             {"filename": FILE, "previous_filename": "supabase/migrations/0_x.sql", "status": "renamed", "additions": 1,
+              "deletions": 1, "patch": "@@ -1,3 +1,3 @@\n--- старая шапка\n+-- новая шапка\n create table b (id int);"}, True),
+            ("DO с комментарием перед телом", _file("do -- чистка\n$$ begin delete from a; end $$;"), True),
+            ("DO в обычных кавычках", _file("do 'begin delete from a; end';"), True),
+            ("имя в кавычках без пробела", _file('drop table"a";'), True),
+            ("схема и имя в кавычках", _file('update "public"."a" set b = 1;'), True),
+            ("MERGE … THEN DELETE", _file("merge into a using b on a.i = b.i when matched then delete;"), True),
             ("пустой новый файл", {"filename": FILE, "status": "added", "additions": 0}, False),
             ("дифф не показан", {"filename": FILE, "status": "added", "additions": 9000}, True),
             ("дифф показан не весь", {**_file("select 1;"), "additions": 5}, True)):
@@ -103,6 +111,8 @@ def t_answer(h):
     for name, text, kw in (
             ("ответа нет", q, {}), ("«нет»", q + "\nответ: Нет", {}),
             ("«да» с оговоркой", q + "\nответ: Да, но не сегодня", {}),
+            ("«да» с условием в заметке", yes + "\nзаметка: только после копии таблицы, пока не сливай", {}),
+            ("вопрос не о слиянии", yes.replace("Слить", "Отложить"), {}),
             ("ввод без пометки", yes, {"note": ""}), ("свой текст", yes, {"note": "окно вопросов, свой текст"}),
             ("другой PR", yes.replace("#5", "#55"), {}), ("другой репозиторий", yes.replace(repo, "x-" + repo), {}),
             ("другой SHA", yes.replace(sha[:12], "f" * 12), {}), ("без SHA", yes.replace(f" ({sha[:12]})", ""), {}),

@@ -393,6 +393,7 @@ MIGRATION_FILE = re.compile(r"(?:.*/)?supabase/migrations/.+\.sql", re.I | re.S)
 # незакрытое тянется до конца: иначе поиск конца шёл бы заново с каждого начала
 SQL_TOKEN = re.compile(r"""--[^\n]*|/\*.*?(?:\*/|\Z)|\be'(?:\\.|''|[^'\\])*(?:'|\Z)|'(?:''|[^'])*(?:'|\Z)"""
                        r"""|"(?:""|[^"])*(?:"|\Z)|(?<![\w$])\$((?:[^\W\d]\w*)?)\$.*?(?:\$\1\$|\Z)""", re.I | re.S)
+SQL_COMMENT = re.compile(r"--[^\n]*|/\*.*?\*/", re.S)
 SQL_DO = re.compile(r"\bdo(?:\s+language\s+\w+)?\s*$", re.I)
 SQL_UPDATE = re.compile(r"\bupdate\s+(?:only\s+)?[\w.]+(?:\s*\*)?(?:\s+(?:as\s+)?\w+)?\s+set\b", re.I)
 # узкий список (metis-1438): строки или таблица пропадают. DROP POLICY, FUNCTION, TRIGGER, INDEX, VIEW, CONSTRAINT,
@@ -406,6 +407,7 @@ SQL_LOSS = (
      re.compile(r"\bdrop\s+(?!(?:constraint|default|expression|identity|not\s+null)\b)\w", re.I)),
     ("TRUNCATE", re.compile(r"\btruncate\s+(?!(?:on|or)\b)\w", re.I)),
     ("DELETE", re.compile(r"\bdelete\s+from\b", re.I)),
+    ("DELETE", re.compile(r"\bmerge\s+into\b", re.I), re.compile(r"\bthen\s+delete\b", re.I)),
 )
 
 
@@ -415,10 +417,15 @@ def sql_plain(sql, code=False):
     def one(m):
         t = m.group(0)
         if t[0] == '"':
-            return "q_" + re.sub(r"\W", "_", t[1:-1])
-        if t[0] == "$" and (code or SQL_DO.search(m.string[max(0, m.start() - 60):m.start()])):
+            gap = " " if re.match(r"\w", m.string[max(0, m.start() - 1):]) and m.start() else ""   # drop table"a"
+            return gap + "q_" + re.sub(r"\W", "_", t[1:-1])
+        before = SQL_COMMENT.sub(" ", m.string[max(0, m.start() - 300):m.start()])   # do -- пояснение, дальше тело
+        if t[0] == "$" and (code or SQL_DO.search(before)):
             n = len(m.group(1)) + 2
             return f" {sql_plain(t[n:-n], True)} "
+        if t[0] == "'" and not code and SQL_DO.search(before):   # тело DO в обычных кавычках
+            body = t[1:-1].replace("''", "'")
+            return f" {sql_plain(body, True)} "
         return f" {t} " if code and t[0] in "'eE" else " '' " if t[0] in "'eE$" else " "
     return SQL_TOKEN.sub(one, sql)
 
@@ -447,7 +454,7 @@ def sql_loss(text):
 def migration_loss(files):
     """Миграции PR, которые удаляют данные (metis-1438) → [«<файл>: DROP TABLE, DELETE»] по записям REST pulls/N/files.
     Новый файл виден целиком, и комментарии, строки и тела функций в нём не в счёт; у правки видны куски — смотрим их
-    как есть. Дифф не показан — тоже в списке: что внутри, неизвестно. Удалённый файл базу не меняет."""
+    как есть. Дифф не показан или файл переименован — тоже в списке: что внутри, неизвестно. Удалённый файл базу не меняет."""
     out = []
     for f in files:
         name, patch, plus = f.get("filename"), f.get("patch"), f.get("additions")
@@ -457,7 +464,8 @@ def migration_loss(files):
         added = sum(r.startswith("+") for r in rows)
         if not rows and plus == 0 and f.get("status") == "added":
             continue   # пустой файл
-        if not rows or isinstance(plus, int) and plus != added:
+        # у переименования видны только куски вокруг правки, а под новым именем база накатит файл целиком
+        if not rows or isinstance(plus, int) and plus != added or f.get("status") in ("renamed", "copied"):
             out.append(f"{name}: дифф не виден")
             continue
         new = "\n".join(";" if r.startswith("@@") else r[1:] for r in rows if r[:1] in ("+", " ", "@"))

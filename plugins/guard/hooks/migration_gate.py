@@ -4,7 +4,7 @@
 уже поздно. Поэтому PR с такой миграцией (migration_loss) шлюз пускает только с согласием владельца; «принять» argus,
 talos или Зевса его не заменяет. Согласие — одно из двух:
 - «да» на вопрос с [id] (окно вопросов или варианты в чате; запись owner-log/*.md): вопрос называет <repo>#N, начало
-  SHA и миграцию, ответу не больше суток, решает последний ответ (owner_said_yes);
+  SHA и миграцию, ответу не больше суток, решает последний ответ, «да» с заметкой — не согласие (owner_said_yes);
 - строка merge-approve этого PR и SHA (owner_approved в merge_gate.py): Touch ID, окно называет, что удаляется.
 Прочие миграции (CREATE, ADD COLUMN, политики, функции) вопроса не требуют. Признак — по тексту диффа, а не разбор SQL:
 DELETE в теле функции, которую миграция сама же и вызывает, он не увидит.
@@ -31,6 +31,7 @@ MIGRATION_FILE = re.compile(r"(?:.*/)?supabase/migrations/.+\.sql", re.I | re.S)
 # незакрытое тянется до конца: иначе поиск конца шёл бы заново с каждого начала
 SQL_TOKEN = re.compile(r"""--[^\n]*|/\*.*?(?:\*/|\Z)|\be'(?:\\.|''|[^'\\])*(?:'|\Z)|'(?:''|[^'])*(?:'|\Z)"""
                        r"""|"(?:""|[^"])*(?:"|\Z)|(?<![\w$])\$((?:[^\W\d]\w*)?)\$.*?(?:\$\1\$|\Z)""", re.I | re.S)
+SQL_COMMENT = re.compile(r"--[^\n]*|/\*.*?\*/", re.S)
 SQL_DO = re.compile(r"\bdo(?:\s+language\s+\w+)?\s*$", re.I)
 SQL_UPDATE = re.compile(r"\bupdate\s+(?:only\s+)?[\w.]+(?:\s*\*)?(?:\s+(?:as\s+)?\w+)?\s+set\b", re.I)
 # узкий список (metis-1438): строки или таблица пропадают. DROP POLICY, FUNCTION, TRIGGER, INDEX, VIEW, CONSTRAINT,
@@ -44,6 +45,7 @@ SQL_LOSS = (
      re.compile(r"\bdrop\s+(?!(?:constraint|default|expression|identity|not\s+null)\b)\w", re.I)),
     ("TRUNCATE", re.compile(r"\btruncate\s+(?!(?:on|or)\b)\w", re.I)),
     ("DELETE", re.compile(r"\bdelete\s+from\b", re.I)),
+    ("DELETE", re.compile(r"\bmerge\s+into\b", re.I), re.compile(r"\bthen\s+delete\b", re.I)),
 )
 
 
@@ -53,10 +55,15 @@ def sql_plain(sql, code=False):
     def one(m):
         t = m.group(0)
         if t[0] == '"':
-            return "q_" + re.sub(r"\W", "_", t[1:-1])
-        if t[0] == "$" and (code or SQL_DO.search(m.string[max(0, m.start() - 60):m.start()])):
+            gap = " " if re.match(r"\w", m.string[max(0, m.start() - 1):]) and m.start() else ""   # drop table"a"
+            return gap + "q_" + re.sub(r"\W", "_", t[1:-1])
+        before = SQL_COMMENT.sub(" ", m.string[max(0, m.start() - 300):m.start()])   # do -- пояснение, дальше тело
+        if t[0] == "$" and (code or SQL_DO.search(before)):
             n = len(m.group(1)) + 2
             return f" {sql_plain(t[n:-n], True)} "
+        if t[0] == "'" and not code and SQL_DO.search(before):   # тело DO в обычных кавычках
+            body = t[1:-1].replace("''", "'")
+            return f" {sql_plain(body, True)} "
         return f" {t} " if code and t[0] in "'eE" else " '' " if t[0] in "'eE$" else " "
     return SQL_TOKEN.sub(one, sql)
 
@@ -85,7 +92,7 @@ def sql_loss(text):
 def migration_loss(files):
     """Миграции PR, которые удаляют данные (metis-1438) → [«<файл>: DROP TABLE, DELETE»] по записям REST pulls/N/files.
     Новый файл виден целиком, и комментарии, строки и тела функций в нём не в счёт; у правки видны куски — смотрим их
-    как есть. Дифф не показан — тоже в списке: что внутри, неизвестно. Удалённый файл базу не меняет."""
+    как есть. Дифф не показан или файл переименован — тоже в списке: что внутри, неизвестно. Удалённый файл базу не меняет."""
     out = []
     for f in files:
         name, patch, plus = f.get("filename"), f.get("patch"), f.get("additions")
@@ -95,7 +102,8 @@ def migration_loss(files):
         added = sum(r.startswith("+") for r in rows)
         if not rows and plus == 0 and f.get("status") == "added":
             continue   # пустой файл
-        if not rows or isinstance(plus, int) and plus != added:
+        # у переименования видны только куски вокруг правки, а под новым именем база накатит файл целиком
+        if not rows or isinstance(plus, int) and plus != added or f.get("status") in ("renamed", "copied"):
             out.append(f"{name}: дифф не виден")
             continue
         new = "\n".join(";" if r.startswith("@@") else r[1:] for r in rows if r[:1] in ("+", " ", "@"))
@@ -122,7 +130,8 @@ def owner_said_yes(state_dir, repo, pr, sha, now=None):
     или это ссылка — нет: в нём могло быть более позднее «нет»."""
     t_now = time.time() if now is None else now
     root = os.path.join(state_dir, "owner-log")
-    names = re.compile(r"(?<![\w./-])" + re.escape(repo) + r"#" + str(int(pr)) + r"(?!\d)", re.I)
+    names = re.compile(r"вопрос:\s*\[[a-z0-9][a-z0-9-]{0,40}\]\s*Слить\s+" + re.escape(repo) + "#" + str(int(pr))
+                       + r"(?!\d)", re.I)
     last = None
     for path in [] if os.path.islink(root) else sorted(glob.glob(os.path.join(glob.escape(root), "*.md"))):
         try:
@@ -135,12 +144,13 @@ def owner_said_yes(state_dir, repo, pr, sha, now=None):
         for m, after in zip(heads, [h.start() for h in heads[1:]] + [len(text)], strict=True):
             q, cut, _ = text[m.end():after].strip().partition("\nответ:")
             if m.group(2).strip() not in ANSWER_HEADS or not cut or "миграц" not in q.lower() \
-                    or not re.match(r"вопрос:\s*\[[a-z0-9][a-z0-9-]{0,40}\]", q) or not names.search(q) \
+                    or not names.match(q) \
                     or not any(sha.startswith(x) for x in re.findall(r"(?<!\w)[0-9a-f]{7,40}(?!\w)", q)):
                 continue
             if last is None or m.group(1) >= last[0]:
                 last = m.group(1), text[m.end():after]
-    if last is None or not consent_is_yes(last[1]):
+    # заметка к варианту — слова владельца: в ней бывает условие («только после копии»), а не простое «да»
+    if last is None or not consent_is_yes(last[1]) or re.search(r"^заметка:[ \t]*\S", last[1], re.M):
         return False
     try:
         t = time.mktime(time.strptime(last[0], "%Y-%m-%d %H:%M:%S"))
@@ -162,5 +172,5 @@ def problem(repo, pr, sha, files, count, approved):
     return (f"миграция {repo}#{pr} удаляет данные ({'; '.join(loss)[:600]}), а после слияния она накатится сама: нужно "
             "«да» владельца до слияния, «принять» argus и Зевса его не заменяет (metis-1438). Спроси вопросом с [id]: "
             f"«[<id>] Слить {repo}#{pr} ({sha[:12]}) — миграция удалит данные: <что именно и есть ли копия>?», варианты "
-            "«Да, слить» и «Нет». После «да» повтори слияние (ответ действует сутки и только на этот коммит). Или "
-            f"`pantheon merge request {pr} -R {repo}` — Touch ID")
+            "«Да, слить» и «Нет». После «да» повтори слияние (ответ действует сутки и только на этот коммит). "
+            f"Репозиторий из [merge_repos] — можно и `pantheon merge request {pr} -R {repo}`: Touch ID")
