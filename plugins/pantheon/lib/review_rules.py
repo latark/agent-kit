@@ -393,8 +393,7 @@ MIGRATION_FILE = re.compile(r"(?:.*/)?supabase/migrations/.+\.sql", re.I | re.S)
 # незакрытое тянется до конца: иначе поиск конца шёл бы заново с каждого начала
 SQL_TOKEN = re.compile(r"""--[^\n]*|/\*.*?(?:\*/|\Z)|\be'(?:\\.|''|[^'\\])*(?:'|\Z)|'(?:''|[^'])*(?:'|\Z)"""
                        r"""|"(?:""|[^"])*(?:"|\Z)|(?<![\w$])\$((?:[^\W\d]\w*)?)\$.*?(?:\$\1\$|\Z)""", re.I | re.S)
-SQL_COMMENT = re.compile(r"--[^\n]*|/\*.*?\*/", re.S)
-SQL_DO = re.compile(r"\bdo(?:\s+language\s+\w+)?\s*$", re.I)
+SQL_DO = re.compile(r"\bdo(?:\s+language\s+(?:\w+|''))?\s*$", re.I)
 SQL_UPDATE = re.compile(r"\bupdate\s+(?:only\s+)?[\w.]+(?:\s*\*)?(?:\s+(?:as\s+)?\w+)?\s+set\b", re.I)
 # узкий список (metis-1438): строки или таблица пропадают. DROP POLICY, FUNCTION, TRIGGER, INDEX, VIEW, CONSTRAINT,
 # DEFAULT, NOT NULL данных не удаляют. Второе выражение ищем после первого
@@ -413,21 +412,31 @@ SQL_LOSS = (
 
 def sql_plain(sql, code=False):
     """SQL без комментариев, строк и тел функций; имя в кавычках — слово q_…. Тело DO выполняется сразу, поэтому
-    остаётся со строками (code): в них бывает EXECUTE 'drop table …'."""
-    def one(m):
-        t = m.group(0)
+    остаётся со строками (code): в них бывает EXECUTE 'drop table …'. DO ищется в уже очищенном тексте перед телом."""
+    out, tail, last = [], "", 0
+    for m in SQL_TOKEN.finditer(sql):
+        t, gap = m.group(0), sql[last:m.start()]
+        last = m.end()
+        tail = re.sub(r"\s+", " ", tail + gap)[-300:]
+        do = not code and SQL_DO.search(tail)
         if t[0] == '"':
-            gap = " " if re.match(r"\w", m.string[max(0, m.start() - 1):]) and m.start() else ""   # drop table"a"
-            return gap + "q_" + re.sub(r"\W", "_", t[1:-1])
-        before = SQL_COMMENT.sub(" ", m.string[max(0, m.start() - 300):m.start()])   # do -- пояснение, дальше тело
-        if t[0] == "$" and (code or SQL_DO.search(before)):
+            # drop table"a"cascade — слова раздельно, "public"."a" — вместе
+            new = (" " if re.search(r"\w$", gap) else "") + "q_" + re.sub(r"\W", "_", t[1:-1]) \
+                + (" " if re.match(r"\w", sql[last:last + 1]) else "")
+        elif t[0] == "$":
             n = len(m.group(1)) + 2
-            return f" {sql_plain(t[n:-n], True)} "
-        if t[0] == "'" and not code and SQL_DO.search(before):   # тело DO в обычных кавычках
-            body = t[1:-1].replace("''", "'")
-            return f" {sql_plain(body, True)} "
-        return f" {t} " if code and t[0] in "'eE" else " '' " if t[0] in "'eE$" else " "
-    return SQL_TOKEN.sub(one, sql)
+            new = f" {sql_plain(t[n:-n], True)} " if code or do else " '' "
+        elif t[0] in "'eE":
+            new = f" {t} " if code else " '' "
+            if do and "\\" in t:
+                new = " ; delete from q_do ; "   # тело DO с экранированием не прочитать — считаем, что удаляет
+            elif do:
+                new = " " + sql_plain(t[t.index("'") + 1:-1].replace("''", "'"), True) + " "
+        else:
+            new = " "
+        out += [gap, new]
+        tail += new
+    return "".join(out) + sql[last:]
 
 
 def sql_loss(text):
@@ -470,7 +479,7 @@ def migration_loss(files):
             continue
         new = "\n".join(";" if r.startswith("@@") else r[1:] for r in rows if r[:1] in ("+", " ", "@"))
         got = sql_loss(sql_plain(new) if f.get("status") == "added" else
-                       re.sub(r"--[^\n]*", " ", new).replace('"', ""))
+                       re.sub(r"\s*\.\s*", ".", re.sub(r'--[^\n]*|"', " ", new)))
         if got:
             out.append(f"{name}: {', '.join(got)}")
     return out

@@ -76,6 +76,15 @@ def t_loss(h):
               "deletions": 1, "patch": "@@ -1,3 +1,3 @@\n--- старая шапка\n+-- новая шапка\n create table b (id int);"}, True),
             ("DO с комментарием перед телом", _file("do -- чистка\n$$ begin delete from a; end $$;"), True),
             ("DO в обычных кавычках", _file("do 'begin delete from a; end';"), True),
+            ("DO после строки с «--»", _file("select '--'; do $$ begin delete from a; end $$;"), True),
+            ("DO после длинного комментария", _file("do /*" + "x" * 900 + "*/ $$ begin delete from a; end $$;"), True),
+            ("DO language 'plpgsql'", _file("do language 'plpgsql' $$ begin delete from a; end $$;"), True),
+            ("DO E'…'", _file("do E'begin delete from a; end';"), True),
+            ("DO E'…' с экранированием", _file("do E'begin \\x64elete from a; end';"), True),
+            ("строка со словом delete — не в счёт", _file("select 'delete from a', E'drop table \\n a';"), False),
+            ("имя в кавычках вплотную к словам", _file('drop type"a"cascade;'), True),
+            ("правка: имя вплотную", _file('drop table"a";', status="modified"), True),
+            ("правка: схема и имя", _file('update "public"."a" set b = 1;', status="modified"), True),
             ("имя в кавычках без пробела", _file('drop table"a";'), True),
             ("схема и имя в кавычках", _file('update "public"."a" set b = 1;'), True),
             ("MERGE … THEN DELETE", _file("merge into a using b on a.i = b.i when matched then delete;"), True),
@@ -121,6 +130,13 @@ def t_answer(h):
         check(f"{name} — не согласие", said((text, kw)) is False)
     check("после «да» — «нет»: решает последний", not said((yes, {"shift": -60}), (q + "\nответ: Нет", {"name": "a"})))
     check("после «нет» — «да»: согласие", said((q + "\nответ: Нет", {"shift": -60, "name": "z"}), (yes, {"name": "a"})))
+    for name, text, kw in (
+            ("«да» на «Отложить»", yes.replace("Слить", "Отложить"), {}),
+            ("«нет» на вопрос другими словами", f"вопрос: [a-1] Точно сливаем {repo}#5?\nответ: Нет", {}),
+            ("свой текст", q + "\nответ: подожди", {"note": "окно вопросов, свой текст"})):
+        check(f"после «да» — {name}: согласие снято", not said((yes, {"shift": -60}), (text, {**kw, "name": "a"})))
+    check("после «да» — ответ о другом PR: согласие в силе",
+          said((yes, {"shift": -60}), (q.replace("#5", "#6") + "\nответ: Нет", {"name": "a"})))
     said((yes, {}))
     os.symlink("/nonexistent", os.path.join(state, "owner-log", "b.md"))
     check("журнал-ссылка — не согласие", M.owner_said_yes(state, repo, 5, sha) is False)

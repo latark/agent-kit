@@ -31,8 +31,7 @@ MIGRATION_FILE = re.compile(r"(?:.*/)?supabase/migrations/.+\.sql", re.I | re.S)
 # незакрытое тянется до конца: иначе поиск конца шёл бы заново с каждого начала
 SQL_TOKEN = re.compile(r"""--[^\n]*|/\*.*?(?:\*/|\Z)|\be'(?:\\.|''|[^'\\])*(?:'|\Z)|'(?:''|[^'])*(?:'|\Z)"""
                        r"""|"(?:""|[^"])*(?:"|\Z)|(?<![\w$])\$((?:[^\W\d]\w*)?)\$.*?(?:\$\1\$|\Z)""", re.I | re.S)
-SQL_COMMENT = re.compile(r"--[^\n]*|/\*.*?\*/", re.S)
-SQL_DO = re.compile(r"\bdo(?:\s+language\s+\w+)?\s*$", re.I)
+SQL_DO = re.compile(r"\bdo(?:\s+language\s+(?:\w+|''))?\s*$", re.I)
 SQL_UPDATE = re.compile(r"\bupdate\s+(?:only\s+)?[\w.]+(?:\s*\*)?(?:\s+(?:as\s+)?\w+)?\s+set\b", re.I)
 # узкий список (metis-1438): строки или таблица пропадают. DROP POLICY, FUNCTION, TRIGGER, INDEX, VIEW, CONSTRAINT,
 # DEFAULT, NOT NULL данных не удаляют. Второе выражение ищем после первого
@@ -51,21 +50,31 @@ SQL_LOSS = (
 
 def sql_plain(sql, code=False):
     """SQL без комментариев, строк и тел функций; имя в кавычках — слово q_…. Тело DO выполняется сразу, поэтому
-    остаётся со строками (code): в них бывает EXECUTE 'drop table …'."""
-    def one(m):
-        t = m.group(0)
+    остаётся со строками (code): в них бывает EXECUTE 'drop table …'. DO ищется в уже очищенном тексте перед телом."""
+    out, tail, last = [], "", 0
+    for m in SQL_TOKEN.finditer(sql):
+        t, gap = m.group(0), sql[last:m.start()]
+        last = m.end()
+        tail = re.sub(r"\s+", " ", tail + gap)[-300:]
+        do = not code and SQL_DO.search(tail)
         if t[0] == '"':
-            gap = " " if re.match(r"\w", m.string[max(0, m.start() - 1):]) and m.start() else ""   # drop table"a"
-            return gap + "q_" + re.sub(r"\W", "_", t[1:-1])
-        before = SQL_COMMENT.sub(" ", m.string[max(0, m.start() - 300):m.start()])   # do -- пояснение, дальше тело
-        if t[0] == "$" and (code or SQL_DO.search(before)):
+            # drop table"a"cascade — слова раздельно, "public"."a" — вместе
+            new = (" " if re.search(r"\w$", gap) else "") + "q_" + re.sub(r"\W", "_", t[1:-1]) \
+                + (" " if re.match(r"\w", sql[last:last + 1]) else "")
+        elif t[0] == "$":
             n = len(m.group(1)) + 2
-            return f" {sql_plain(t[n:-n], True)} "
-        if t[0] == "'" and not code and SQL_DO.search(before):   # тело DO в обычных кавычках
-            body = t[1:-1].replace("''", "'")
-            return f" {sql_plain(body, True)} "
-        return f" {t} " if code and t[0] in "'eE" else " '' " if t[0] in "'eE$" else " "
-    return SQL_TOKEN.sub(one, sql)
+            new = f" {sql_plain(t[n:-n], True)} " if code or do else " '' "
+        elif t[0] in "'eE":
+            new = f" {t} " if code else " '' "
+            if do and "\\" in t:
+                new = " ; delete from q_do ; "   # тело DO с экранированием не прочитать — считаем, что удаляет
+            elif do:
+                new = " " + sql_plain(t[t.index("'") + 1:-1].replace("''", "'"), True) + " "
+        else:
+            new = " "
+        out += [gap, new]
+        tail += new
+    return "".join(out) + sql[last:]
 
 
 def sql_loss(text):
@@ -108,7 +117,7 @@ def migration_loss(files):
             continue
         new = "\n".join(";" if r.startswith("@@") else r[1:] for r in rows if r[:1] in ("+", " ", "@"))
         got = sql_loss(sql_plain(new) if f.get("status") == "added" else
-                       re.sub(r"--[^\n]*", " ", new).replace('"', ""))
+                       re.sub(r"\s*\.\s*", ".", re.sub(r'--[^\n]*|"', " ", new)))
         if got:
             out.append(f"{name}: {', '.join(got)}")
     return out
@@ -126,11 +135,12 @@ def consent_is_yes(body):
     return bool(CONSENT_YES.match(text)) and not CONSENT_NO.search(ans) and not CONSENT_BUT.search(ans)
 
 def owner_said_yes(state_dir, repo, pr, sha, now=None):
-    """Последний ответ владельца на вопрос о миграции этого PR и SHA — «да» не старше ANSWER_TTL. Журнал не читается
+    """Последний ответ владельца об этом PR — «да» на вопрос о миграции этого SHA, не старше ANSWER_TTL. Журнал не читается
     или это ссылка — нет: в нём могло быть более позднее «нет»."""
     t_now = time.time() if now is None else now
     root = os.path.join(state_dir, "owner-log")
-    names = re.compile(r"вопрос:\s*\[[a-z0-9][a-z0-9-]{0,40}\]\s*Слить\s+" + re.escape(repo) + "#" + str(int(pr))
+    named = re.compile(r"(?<![\w./-])" + re.escape(repo) + "#" + str(int(pr)) + r"(?!\d)", re.I)
+    asks = re.compile(r"вопрос:\s*\[[a-z0-9][a-z0-9-]{0,40}\]\s*Слить\s+" + re.escape(repo) + "#" + str(int(pr))
                        + r"(?!\d)", re.I)
     last = None
     for path in [] if os.path.islink(root) else sorted(glob.glob(os.path.join(glob.escape(root), "*.md"))):
@@ -143,12 +153,14 @@ def owner_said_yes(state_dir, repo, pr, sha, now=None):
         heads = list(LOG_HEAD.finditer(text))
         for m, after in zip(heads, [h.start() for h in heads[1:]] + [len(text)], strict=True):
             q, cut, _ = text[m.end():after].strip().partition("\nответ:")
-            if m.group(2).strip() not in ANSWER_HEADS or not cut or "миграц" not in q.lower() \
-                    or not names.match(q) \
-                    or not any(sha.startswith(x) for x in re.findall(r"(?<!\w)[0-9a-f]{7,40}(?!\w)", q)):
+            note = m.group(2).strip()
+            if not note.startswith(ANSWER_HEADS) or not cut or not named.search(q):
                 continue
+            # согласие — только ответ на вопрос о слиянии этого SHA; любой более поздний ответ об этом PR его снимает
+            fits = note in ANSWER_HEADS and "миграц" in q.lower() and asks.match(q) \
+                and any(sha.startswith(x) for x in re.findall(r"(?<!\w)[0-9a-f]{7,40}(?!\w)", q))
             if last is None or m.group(1) >= last[0]:
-                last = m.group(1), text[m.end():after]
+                last = m.group(1), text[m.end():after] if fits else ""
     # заметка к варианту — слова владельца: в ней бывает условие («только после копии»), а не простое «да»
     if last is None or not consent_is_yes(last[1]) or re.search(r"^заметка:[ \t]*\S", last[1], re.M):
         return False
