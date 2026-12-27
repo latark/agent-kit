@@ -6227,24 +6227,39 @@ def hard(check, *args):
 def _post_bash(event):
     """PostToolUse Bash хука плагина: журнал шлюза слияния, затем роли проекта после хода (metis-0883) — файл
     .claude/agents своей папки, изменённый командой мимо Write/Edit, судит тот же _text_risk; находка — decision
-    block с причиной агенту. Сбой этой проверки — в журнал сбоев: команда уже выполнена, ход не ломаем."""
+    block с причиной агенту. На stdout — не больше одного JSON: в него же идёт «записи нет» от record (metis-0682).
+    Сбой или срок record блок не отменяет: есть находка — он в блоке строкой, нет — код 2, как прежде. Сбой
+    agents_after — в журнал сбоев: команда уже выполнена, ход не ломаем."""
+    notes, failure, found = [], None, None
     if "push" not in OFF:
         try:
-            _mg().record(event)
+            _mg().record(event, notes)
+        except HookTimeout as e:
+            failure = e
+            set_deadline(1)  # срок вышел — на роли секунда из запаса до таймаута хука
         except Exception as e:
             log_failure("record", e)
-            raise HookFailure(f"guard: запись журнала шлюза слияния не сделана ({type(e).__name__}) — команда "
-                              "выполнена, но её запись (тесты или вердикт) шлюз слияния не увидит. Повтори команду или "
-                              "сообщи координатору.", logged=True) from e
+            failure = HookFailure(f"guard: запись журнала шлюза слияния не сделана ({type(e).__name__}) — команда "
+                                  "выполнена, но её запись (тесты или вердикт) шлюз слияния не увидит. Повтори команду "
+                                  "или сообщи координатору.", logged=True)
     if "protect-config" not in OFF:
         try:
             found = protect_config.agents_after(event)
         except Exception as e:
             log_failure("agents_after", e)
-            found = None
-        if found:
-            print(json.dumps({"decision": "block", "reason": protect_config.agents_after_reason(found)},
-                             ensure_ascii=False))
+    if failure and not found:
+        raise failure
+    out = {}
+    if found:
+        out = {"decision": "block", "reason": protect_config.agents_after_reason(found)}
+        if failure:
+            notes.append(str(failure))
+    if notes:
+        text = " ".join(notes)
+        out["systemMessage"] = text
+        out["hookSpecificOutput"] = {"hookEventName": "PostToolUse", "additionalContext": text}
+    if out:
+        print(json.dumps(out, ensure_ascii=False))
 
 
 def main(raw=None):
