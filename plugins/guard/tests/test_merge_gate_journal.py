@@ -133,6 +133,13 @@ def t_admin_auto(h):
          "GH_REPO")
     gate("GH_CONFIG_DIR=… gh pr merge — отказ", f"GH_CONFIG_DIR=/tmp/x gh pr merge 3 --match-head-commit {sha}",
          "GH_")
+    # те же переменные из окружения окна (metis-0312): по отказу на каждую; GH_TOKEN от репозитория не уводит
+    ok = f"gh pr merge 3 --match-head-commit {sha}"
+    for var in ("GH_REPO", "GH_HOST", "GH_CONFIG_DIR"):
+        d, r = h.pre(ok, extra_env={var: "x"})
+        check(f"{var} в окружении роли — отказ", d == "deny" and f"без {var} в окружении" in r, r)
+    merge_case("GH_TOKEN в окружении роли — проходит", h.pre(ok, extra_env={"GH_TOKEN": "x"}), True)
+    merge_case("пустая GH_REPO в окружении роли — проходит", h.pre(ok, extra_env={"GH_REPO": ""}), True)
     gate("gh --hostname github.com pr merge 1 — отказ", f"gh --hostname github.com pr merge 3 --match-head-commit {sha}",
          "--hostname")
     gate("gh --hostname=github.com pr merge 1 — отказ", f"gh --hostname=github.com pr merge 3 --match-head-commit {sha}",
