@@ -170,32 +170,45 @@ def data_guard():
 
 
 # metis-1544: git-crypt не даёт сжать версии, и большой файл передачи дел, коммиченный каждые 5 минут, растил .git на
-# десятки МБ в сутки. Изменённый файл больше BIG_BYTES уходит в коммит не чаще раза в BIG_EVERY; последняя версия ждёт
-# в рабочей копии. alerts.md не в счёт: у него своя ротация (ALERTS_MAX_BYTES).
+# десятки МБ в сутки. Изменённый файл больше BIG_BYTES уходит в коммит не чаще раза в BIG_EVERY, больше MID_BYTES и до
+# BIG_BYTES включительно — не чаще раза в MID_EVERY; последняя версия ждёт в рабочей копии. alerts.md — только средняя
+# ступень при любом размере: у него своя ротация (ALERTS_MAX_BYTES).
 BIG_BYTES = 300 * 1024
 BIG_EVERY = 86400
+MID_BYTES = 100 * 1024
+MID_EVERY = 10800
 
 
-def _big_size(rel):
-    """Размер обычного файла плана, если он больше BIG_BYTES, иначе 0."""
-    if rel == "alerts.md":
-        return 0
+def _file_size(rel):
+    """Размер обычного файла плана, иначе 0."""
     try:
         st = os.lstat(os.path.join(P.PANTHEON, rel))
     except OSError:
         return 0
-    return st.st_size if stat.S_ISREG(st.st_mode) and st.st_size > BIG_BYTES else 0
+    return st.st_size if stat.S_ISREG(st.st_mode) else 0
+
+
+def _every(rel):
+    """Не чаще раза во сколько секунд коммитить изменённый файл; 0 — каждый проход."""
+    size = _file_size(rel)
+    if size > BIG_BYTES and rel != "alerts.md":
+        return BIG_EVERY
+    return MID_EVERY if size > MID_BYTES else 0
+
+
+def _committed_within(rel, every):
+    since = f"--since=@{int(P.now() - every)}"
+    return bool(P.git("log", "-1", "--format=%H", since, "--", f":(top,literal){rel}", check=False).stdout.strip())
 
 
 def _big_deferred():
-    """Изменённые большие файлы, которые этот проход не коммитит: их уже коммитили меньше BIG_EVERY назад. Новый файл
-    (его нет в HEAD) не откладывается. Идёт слияние — не откладываем ничего: его коммит должен быть целым."""
+    """Изменённые большие файлы, которые этот проход не коммитит: их уже коммитили меньше срока своей ступени (_every)
+    назад. Новый файл (его нет в HEAD) не откладывается. Идёт слияние — не откладываем ничего: его коммит должен быть
+    целым."""
     if os.path.exists(os.path.join(P.PANTHEON, ".git", "MERGE_HEAD")):
         return []
     out = P.git("diff", "--name-only", "--no-renames", "--diff-filter=M", "-z", "HEAD", check=False).stdout
-    since = f"--since=@{int(P.now() - BIG_EVERY)}"
-    return [rel for rel in filter(None, out.split("\0")) if _big_size(rel)
-            and P.git("log", "-1", "--format=%H", since, "--", f":(top,literal){rel}", check=False).stdout.strip()]
+    return [rel for rel in filter(None, out.split("\0")) if (every := _every(rel)) and _committed_within(rel, every)]
 
 
 def _commit_local(skip):
@@ -238,8 +251,8 @@ def check_big_files(quiet):
         print(f"предупреждение · большой файл · проверка больших файлов не прошла: {why}")
         return found
     for rel in filter(None, ls.stdout.split("\0")):
-        size = _big_size(rel)
-        if size:
+        size = _file_size(rel)
+        if size > BIG_BYTES and rel != "alerts.md":
             found.append(rel)
             print(f"предупреждение · большой файл · {rel}: {size // 1024} КБ при пороге {BIG_BYTES // 1024} КБ — "
                   "плановый проход коммитит его не чаще раза в сутки; сократить, старое — в archive/")
@@ -272,7 +285,7 @@ def commit():
     """commit → fetch и слияние без rebase → push, как Obsidian Git. Слияние шифрованных файлов — git-crypt-merge.sh
     (дописываемые файлы — объединением). Без сети — код TEMPFAIL и тишина; тревога, только если синхронизации
     нет дольше 6 часов. Конфликт — слияние отменяется, тревога одна на каждый новый коммит другого Mac.
-    Изменённый файл больше BIG_BYTES — не чаще раза в BIG_EVERY (_big_deferred).
+    Изменённый файл больше MID_BYTES — не чаще раза в MID_EVERY, больше BIG_BYTES — в BIG_EVERY (_big_deferred).
     Под pantheon-git берётся и P.BOARD_LOCK (блокировка в hq-rw, его держит `pantheon board archive`): не взят за
     HQ_LOCK_WAIT — TEMPFAIL без коммита (metis-0882)."""
     if not os.path.isdir(os.path.join(P.PANTHEON, ".git")):
