@@ -6,8 +6,8 @@ allowLocalBinding не открываем (отказ 15.10). Поэтому о�
 вне окна — как `pantheon outside` (lib/outside.py) и `pantheon read` (lib/read.py). Роль видит только итог.
 
 Команды (окно роли и ваша сессия; в окне — только из окон списка `windows` в reads.toml, по умолчанию hq: доступ даёт
-окно, а не роль — Зевс и любой его субагент, charon лишь назначен для этого; сужение до charon — metis-0762; ваши сессии
-вне окна — всегда). Модель угроз по классам — drafts/0760-threat-model.md направления metis-pantheon:
+окно, а не роль — читают Зевс и любой его субагент, а click, type, submit и delete guard открывает только charon
+(metis-0762); ваши сессии вне окна — всегда). Модель угроз по классам — drafts/0760-threat-model.md направления metis-pantheon:
 
   pantheon browser health [--browser chrome|comet]       жив ли демон и подключён ли браузер (без пароля)
   pantheon browser open URL [--task ID]                  открыть адрес в рабочей вкладке демона

@@ -3495,7 +3495,8 @@ GRANT_WRITE_DENY = ("/.git/config", "/.git/hooks", "/**/.git/config", "/**/.git/
 GIT_CODE = ("/**/.git/config.worktree", "/**/.git/worktrees/*/config.worktree", "/**/*.git/config", "/**/*.git/hooks")
 GRANT_WRITE_DENY += GIT_CODE + ("/.husky", "/**/.husky")
 # Свои папки окна (folders) — только корень: настройки проекта Claude Code берёт из папки запуска, из --add-dir и
-# вложенных — нет (пробы F8, metis-0933), EnterWorktree окнам закрыт. В корне — и сессии владельца без песочницы.
+# вложенных — нет (пробы F8, metis-0933), EnterWorktree с name окнам закрыт, а с path идёт только в копии
+# .claude/worktrees своих репозиториев (metis-1225). В корне — и сессии владельца без песочницы.
 # Копии .claude/worktrees/* открыты: «настрой проект» (project-tools apply) идёт там → PR → ревью → слияние → git pull
 # (metis-1221, решение владельца 15.11 «Да, корень + PR», «и .mcp.json тоже»). Остаток — README guard
 ROOT_SETTINGS = ("/.claude/settings.json", "/.claude/settings.local.json", "/.mcp.json")
