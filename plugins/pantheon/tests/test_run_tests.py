@@ -482,7 +482,8 @@ def qmain(quarantine, files, plugin="pantheon"):
 QL = "pantheon/test_flaky.py"
 BAD = "import sys\nprint('ok   a')\nsys.exit(1)\n"
 TODAY = datetime.date.today()
-LIVE = {QL: ("metis-1359", "2099-01-01")}
+LAST = (TODAY + datetime.timedelta(days=7)).isoformat()  # самый дальний допустимый срок (metis-1371)
+LIVE = {QL: ("metis-1359", LAST)}
 rc, out = qmain(LIVE, {"test_flaky.py": BAD, "test_fine.py": OK2})
 check("карантин: файл из списка упал — строка «карантин … задача», итог «карантин 1», код 0",
       rc == 0 and f"карантин {QL}" in out and "задача metis-1359" in out and "FAIL 0, карантин 1" in out, (rc, out))
@@ -501,10 +502,10 @@ rc, out = qmain({QL: ("metis-1359", "2020-01-01")}, {"test_flaky.py": OK2})
 check("карантин просрочен, а файл зелёный — код 0, строки FAIL нет", rc == 0 and "FAIL 0;" in out, (rc, out))
 check("Q.TTL_DAYS — 7, Q.MAX — 5 (решение 27.11)", (R.Q.TTL_DAYS, R.Q.MAX) == (7, 5))
 # metis-1359: лимит записей
-five = {f"pantheon/test_q{i}.py": ("metis-1359", "2099-01-01") for i in range(5)}
+five = {f"pantheon/test_q{i}.py": ("metis-1359", LAST) for i in range(5)}
 rc, out = qmain(five, {"test_fine.py": OK2})
 check("карантин: 5 записей — лимит не сработал, прогон идёт", rc == 0 and "файлов 1, ok 1" in out, (rc, out))
-rc, out = qmain({**five, "pantheon/test_q5.py": ("metis-1359", "2099-01-01")}, {"test_fine.py": OK2})
+rc, out = qmain({**five, "pantheon/test_q5.py": ("metis-1359", LAST)}, {"test_fine.py": OK2})
 check("карантин: 6 записей — отказ, код 2, причина последней строкой, ни один файл не гонялся",
       rc == 2 and out.strip().splitlines()[-1].startswith("run-tests: карантин: записей 6, больше 5")
       and "ok   " not in out and "итого" not in out, (rc, out))
@@ -514,6 +515,12 @@ check("карантин: запись не (задача, срок) — отка
 for bad in (("metis-1", "2099-01-01"), ("metis-1359", "завтра"), ("metis-1359", None)):
     rc, out = qmain({QL: bad}, {"test_fine.py": OK2})
     check(f"карантин: запись {bad} — отказ, код 2", rc == 2 and "карантин: запись" in out, (rc, out))
+# metis-1371: срок не дальше сегодня + TTL_DAYS
+for far in ((TODAY + datetime.timedelta(days=8)).isoformat(), "2099-01-01"):
+    rc, out = qmain({QL: ("metis-1359", far)}, {"test_fine.py": OK2})
+    check(f"карантин: срок {far} дальше сегодня + TTL_DAYS — отказ, код 2, ни один файл не гонялся",
+          rc == 2 and out.strip().splitlines()[-1].startswith(f"run-tests: карантин: запись {QL} — срок {far} дальше")
+          and "ok   " not in out, (rc, out))
 
 
 # --- --affected: карта affected-map.json и выбор по ней (metis-0451) ---
