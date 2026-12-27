@@ -648,18 +648,25 @@ def main():
     # metis-1122 (hermes-0069): задача на проверке с acceptance=принято снята с цели окна; «вернуть» и без приёмки — в цели
     check("goal_state: review + acceptance=принято — снята; review + вернуть и review без приёмки — в цели (hermes-0069)",
           gs_({"id": "hermes-0069", "status": "review", "acceptance": "принято"})
-          == (True, "на проверке и принята (acceptance=принято)")
+          == (True, "на проверке и принята (acceptance=принято, кто поставил, не записано)")
+          and gs_({"status": "review", "acceptance": "принято", "accepted_by": "w"}, None, "w")
+          == (True, "на проверке и принята (acceptance=принято, поставило само это окно w)")
+          and gs_({"status": "review", "acceptance": "принято", "accepted_by": "zeus"}, None, "w")
+          == (True, "на проверке и принята (acceptance=принято, поставил zeus)")
           and gs_({"id": "hermes-0069", "status": "review", "acceptance": "вернуть"}) == (False, "на проверке")
           and gs_({"id": "hermes-0069", "status": "doing", "acceptance": "принято"}) == (False, "в работе"))
     gr = fresh()
     run(env5, "task", "set", gr, "status=review")
     held = goal(gr)
-    run(env5, "task", "set", gr, "acceptance=принято")
+    run(dict(env5, PANTHEON_SESSION="zeus"), "task", "set", gr, "acceptance=принято")
     took = goal(gr)
+    forged = run(env5, "task", "set", gr, "accepted_by=metis")
+    check("accepted_by руками не ставится — отказ (metis-1132)", forged.returncode != 0 and "accepted_by" in forged.stderr,
+          (forged.returncode, forged.stderr))
     check("task goal: review — «остаётся — на проверке»; после acceptance=принято — «снята — на проверке и принята»",
           held.stdout.strip() == f"{gr}: {T.GOAL_IN} — на проверке"
           and took.returncode == 0 and took.stdout.strip() == f"{gr}: {T.GOAL_OUT} — на проверке и принята "
-          "(acceptance=принято)", (held.stdout, held.stderr, took.stdout, took.stderr))
+          "(acceptance=принято, поставил zeus)", (held.stdout, held.stderr, took.stdout, took.stderr))
 
     # чистые функции
     desc = T.has_description

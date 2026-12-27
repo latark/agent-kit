@@ -142,8 +142,9 @@ s.write(os.path.join(s.tasks, "alpha-0010.md"), "---\nстрока без клю
 s.card("alpha-0010")
 s.write(os.path.join(s.board, "Новая.md"), "просто текст\n")
 s.card("alpha-0088", name="Сводка")
-a = s.quiet()
-text = a[0] if len(a) == 1 else ""
+s.quiet()
+a = s.quiet(T0 + 300)  # «без файла» называется со второго прохода, остальные — с первого
+text = " ".join(a) if len(a) == 2 else ""
 check("карточка без файла", "карточка «Сирота» — файла задачи alpha-0077 нет" in text, a)
 check("файл без шапки", "alpha-0009.md — файл без шапки" in text, a)
 check("второй файл с тем же id", f"тот же id {tid}" in text, a)
@@ -156,11 +157,35 @@ s = Stand("many")
 for i in range(13):
     s.card("alpha-%04d" % (100 + i))
 a = s.quiet()
-check("названы 12, остаток посчитан", len(a) == 1 and a[0].count("файла задачи") == 12 and "и ещё 1" in a[0], a)
+check("первый проход: карточки без файла ждут", not a and "Traceback" not in s.out(), (a, s.out()))
 a = s.quiet(T0 + 300)
-check("остаток — следующим проходом", len(a) == 2 and a[1].count("файла задачи") == 1, a)
+check("названы 12, остаток посчитан", len(a) == 1 and a[0].count("файла задачи") == 12 and "и ещё 1" in a[0], a)
 a = s.quiet(T0 + 600)
+check("остаток — следующим проходом", len(a) == 2 and a[1].count("файла задачи") == 1, a)
+a = s.quiet(T0 + 900)
 check("всё названо — молчит", len(a) == 2, a)
+
+# карточка без файла мигнула (видна один проход) — тревоги нет; два прохода подряд — есть
+s = Stand("blink")
+card = s.card("alpha-0077")
+a = s.quiet()
+check("один проход: тревоги нет", not a and "Traceback" not in s.out(), (a, s.out()))
+os.remove(card)
+s.quiet(T0 + 300)
+s.card("alpha-0077")
+a = s.quiet(T0 + 600)
+check("проходы не подряд: тревоги нет", not a and "Traceback" not in s.out(), (a, s.out()))
+a = s.quiet(T0 + 900)
+check("два прохода подряд: тревога", len(a) == 1 and "файла задачи alpha-0077 нет" in a[0], (a, s.out()))
+
+# id списком в шапке задачи и карточки — check не падает, остальные находки названы
+s = Stand("listid")
+s.write(os.path.join(s.tasks, "alpha-0009.md"), "---\ntype: task\nid: [x]\n---\n")
+s.write(os.path.join(s.board, "Список.md"), "---\nid: [y]\n---\n")
+s.write(os.path.join(s.tasks, "alpha-0010.md"), "текст без шапки\n")
+a = s.quiet()
+check("id списком: check не падает, сверка идёт дальше",
+      "Traceback" not in s.out() and len(a) == 1 and "alpha-0010.md — файл без шапки" in a[0], (a, s.out()))
 
 # доски нет — молча
 s = Stand("noboard", board=False)
@@ -185,7 +210,7 @@ check("cardcheck.json не записать: тревоги нет, причин
 
 # пробный прогон без тревог не запоминает названное
 s = Stand("dry")
-s.card("alpha-0077")
+s.write(os.path.join(s.tasks, "alpha-0009.md"), "текст без шапки\n")
 del s.env["PANTHEON_ALERTS_IN_DRYRUN"]
 s.run("check", "--quiet")
 check("пробный прогон: cardcheck.json не пишется",

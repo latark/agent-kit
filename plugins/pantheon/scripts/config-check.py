@@ -20,12 +20,14 @@
 
 Слитый выпуск (metis-0209, вариант А; решено владельцем 23.10): файл, побайтно равный файлу plugins/pantheon или
 plugins/guard в вершине refs/remotes/origin/main клона agent-kit (~/.claude/plugins/marketplaces/agent-kit), проходит
-без флагов и без карточки, если эту вершину или её родителя слил владелец (SHA из STATE/logs/merge.jsonl с событием
-merged или из STATE/owner-log/merge-approve.log — Touch ID). Клон мелкий (depth 1), но id родителей есть в самом
-объекте коммита: слияние `--merge` даёт вершину со слитой головой PR вторым родителем. Вершина — коммит выпуска
-workflow release (metis-0512) поверх слитого владельцем коммита — тоже доверена, если меняет только строки version в
-plugins/*/.claude-plugin/plugin.json и .claude-plugin/releases.json (объект родителя догружается `git fetch --depth 2`
-вершины; без сети — карточки как раньше). Путь в ~/.claude должен
+без флагов и без карточки, если эту вершину слил владелец (release_tip). Слил коммит (_merged) — значит: SHA самого
+коммита или, у merge-коммита, любого родителя, кроме первого, есть в журнале владельца (STATE/logs/merge.jsonl с
+событием merged или STATE/owner-log/merge-approve.log — Touch ID). Первый родитель не в счёт: прямой коммит поверх
+слитой головы не доверен. Клон мелкий (depth 1), но id родителей есть в самом объекте коммита: слияние `--merge` даёт
+вершину со слитой головой PR вторым родителем. Вершина — коммит выпуска workflow release (metis-0512) с одним
+родителем, которого владелец слил в том же смысле, — тоже доверена, если меняет только строки version в
+plugins/*/.claude-plugin/plugin.json и файл .claude-plugin/releases.json (объект родителя догружается
+`git fetch --depth 2` вершины; без сети — карточки как раньше). Путь в ~/.claude должен
 совпасть с путём внутри плагина целиком (hooks/guard.py — plugins/guard/hooks/guard.py); tests/ не доверены.
 Старый выпуск (не текущая вершина), не слит, отличие в байт, другой путь, удаление, ключ в тексте — флаги как раньше.
 Пути — только от HOME; переменных окружения проверка не читает.
@@ -36,8 +38,11 @@ plugins/*/.claude-plugin/plugin.json и .claude-plugin/releases.json (объек
 файла с флагом — что он делает, сколько строк, кто его изменил (сессия Claude по её записи в ~/.claude/projects:
 папка, время, инструмент; «не сессия Claude» — главный признак атаки, как у Cisco: правку сделала программа;
 читаются только SCAN_SESSIONS свежих записей по SCAN_BYTES с конца — не всё просмотрено, так и сказано: «автор не
-найден в последних N сессиях»; упоминание файла в команде Bash при неполном просмотре идёт с оговоркой «лишь
-упоминание»), и
+найден в последних N сессиях»). Автор — только явная правка: Edit, Write, MultiEdit, NotebookEdit или запись в файл
+из Bash (>, >>, tee, цель cp/mv/install, sed -i, open(…, 'w') и write_text в python -c). Команда, которая файл только
+читает (cat, grep, diff, shasum, git diff/show и т. п.), автором не делает: «читала, правки не видно». Команда, которую
+так не разобрать, — «трогала файл, правка не подтверждена» (при неполном просмотре — с оговоркой «лишь упоминание»).
+Это подсказка владельцу, а не защита, и
 текст карточки для доски с советом. Сбой самой проверки — код 3 (вызывающий держит всё).
 """
 import contextlib
@@ -46,6 +51,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -227,7 +233,7 @@ def _release_commit(clone, tip, parent):
 
 def release_tip(clone):
     """SHA вершины main клона agent-kit, если её слил владелец, иначе None. Слил — значит:
-    - вершина сама или голова PR (второй родитель merge-коммита) в журнале владельца;
+    - вершина сама или любой её родитель, кроме первого (у merge-коммита это голова PR), в журнале владельца;
     - или вершина — коммит выпуска workflow release (metis-0512) с одним родителем, которого слил владелец (как
       выше), и коммит меняет только строки version в plugin.json плагинов и .claude-plugin/releases.json.
 
@@ -534,6 +540,119 @@ def tail_lines(path):
     return data.decode("utf-8", "replace").split("\n"), size > SCAN_BYTES
 
 
+# Что команда Bash сделала с файлом (metis-0204): больше число — сильнее. Разбор нарочно простой: чего не понял — TOUCH.
+READ, TOUCH, WRITE = 1, 2, 3
+SHELL_TOKEN = re.compile(r"""(?P<op>\d*>&\d*|&>>?|\d*>>?\|?|<<<|<<-?|<|\|\||&&|[;|&()\n])"""
+                         r"""|(?P<comment>(?<![^\s;|&()])#[^\n]*)"""
+                         r"""|(?P<word>(?:[^\s'"\\;|&<>()]|\\.|'[^']*'|"(?:\\.|[^"\\])*")+)""", re.S)
+HEREDOC = re.compile(r"""(?<!<)<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1([^\n]*)\n(.*?)^\t*\2[ \t]*$""", re.S | re.M)
+READERS = frozenset("cat head tail less more grep egrep fgrep rg diff cmp shasum sha1sum sha256sum md5 md5sum wc ls "
+                    "stat file jq nl od strings cut readlink realpath du test [ [[ sed awk".split())
+GIT_READERS = frozenset("diff show log status blame ls-files cat-file hash-object grep".split())
+WRAPPERS = frozenset("sudo command env nohup time nice heavy then do else if elif while until ! {".split())
+
+
+def _mentions(text, aliases):
+    """Есть ли в тексте сам файл, а не только похожий путь (x.sh.bak — не x.sh)."""
+    return any(re.search(re.escape(a) + r"(?![\w/-]|\.\w)", text) for a in aliases)
+
+
+def _segments(command):
+    """Простые команды строки → [(слова, цели перенаправлений вывода)]; None — кавычки не разобрать."""
+    out, words, targets, redirect, pos = [], [], [], None, 0
+    for m in SHELL_TOKEN.finditer(command + "\n"):
+        if command[pos:m.start()].strip():
+            return None
+        pos = m.end()
+        op, word = m.group("op"), m.group("word")
+        if m.group("comment") is not None:
+            continue
+        if word is not None:
+            parts = shlex.split(word)
+            text = parts[0] if parts else ""
+            if redirect is None:
+                words.append(text)
+            elif ">" in redirect:
+                targets.append(text)
+            else:
+                words.append(text)  # < файл и <<< строка — ввод команды
+            redirect = None
+        elif "<" in op or (">" in op and not re.fullmatch(r"\d*>&\d*", op)):
+            redirect = op
+        elif ">" not in op:
+            out.append((words, targets))
+            words, targets, redirect = [], [], None
+    if command[pos:].strip():
+        return None
+    return out
+
+
+def _python_writes(code, aliases):
+    for a in map(re.escape, aliases):
+        name = rf"""(?:os\.path\.expanduser\(\s*)?["']{a}["']\s*\)?"""
+        if re.search(rf"""open\(\s*{name}\s*,\s*(?:mode\s*=\s*)?["'](?:[wax]|r\+|rb\+)""", code) or \
+                re.search(rf"""Path\(\s*["']{a}["']\s*\)(?:\.expanduser\(\))?\.write_(?:text|bytes)\(""", code):
+            return True
+    return False
+
+
+def _git_reads(args):
+    while args and args[0].startswith("-"):
+        args = args[2:] if args[0] in ("-C", "-c") else args[1:]
+    return bool(args) and args[0] in GIT_READERS and not (args[0] == "hash-object" and "-w" in args)
+
+
+def _segment_level(words, targets, aliases):
+    """Что простая команда сделала с файлом: WRITE, TOUCH, READ или None (файла в ней нет)."""
+    if any(t in aliases for t in targets):
+        return WRITE
+    if not any(_mentions(w, aliases) for w in words):
+        return None
+    while words and (words[0] in WRAPPERS or re.match(r"[A-Za-z_]\w*=", words[0])):
+        words = words[1:]
+    if not words:
+        return TOUCH  # путь ушёл в переменную — что с ним дальше, не видно
+    head, args = os.path.basename(words[0]), words[1:]
+    exact = any(a in aliases for a in args)
+    plain = [a for a in args if not a.startswith("-")]
+    if head == "tee" and exact or head in ("cp", "mv", "install") and plain[1:] and plain[-1] in aliases:
+        return WRITE
+    if head == "sed" and any(re.match(r"-[nEr]*i|--in-place", a) for a in args):
+        return WRITE if exact else TOUCH
+    if head.startswith("python") and "-c" in args[:-1]:
+        return WRITE if _python_writes(args[args.index("-c") + 1], aliases) else TOUCH
+    if any(a == f"--output={x}" for a in args for x in aliases):
+        return WRITE
+    if head in ("sed", "awk") and not exact:
+        return TOUCH  # путь внутри программы sed/awk (w файл, print > файл)
+    if head in ("cp", "install") or head in READERS or head == "git" and _git_reads(args):
+        return READ
+    return TOUCH
+
+
+def bash_level(command, aliases):
+    """Что команда Bash сделала с файлом: WRITE, TOUCH, READ или None (названа лишь похожая на него строка)."""
+    if not _mentions(command, aliases):
+        return None
+    bodies = []
+
+    def cut(m):
+        bodies.append(m.group(4))
+        return "<<HEREDOC" + m.group(3) + "\n"
+
+    segments = _segments(HEREDOC.sub(cut, command))
+    if segments is None:
+        return TOUCH
+    levels = [_segment_level(words, targets, aliases) for words, targets in segments]
+    if any("xargs" in words for words, _ in segments):
+        levels.append(TOUCH)  # список из прочитанного уходит другой команде
+    for body in bodies:
+        if _mentions(body, aliases):  # тело heredoc: читателю это данные, остальным — возможно, код
+            heads = [os.path.basename(w[0]) for w, _ in segments if "HEREDOC" in w]
+            levels.append(READ if heads and all(h in READERS for h in heads) else TOUCH)
+    return max((x for x in levels if x), default=TOUCH)
+
+
 def tool_hits(line, abs_path):
     """Вызовы инструментов в строке записи, которые правят или называют файл."""
     tilde = abs_path.replace(os.path.expanduser("~"), "~", 1)
@@ -551,13 +670,16 @@ def tool_hits(line, abs_path):
         if not isinstance(c, dict) or c.get("type") != "tool_use":
             continue
         inp, name = c.get("input") or {}, c.get("name")
-        strong = name in ("Edit", "Write", "MultiEdit", "NotebookEdit") and abs_path in (
-            inp.get("file_path"), inp.get("notebook_path"))
-        weak = name == "Bash" and (abs_path in str(inp.get("command")) or tilde in str(inp.get("command")))
-        if strong or weak:
+        level = None
+        if name in ("Edit", "Write", "MultiEdit", "NotebookEdit") and abs_path in (
+                inp.get("file_path"), inp.get("notebook_path")):
+            level = WRITE
+        elif name == "Bash":
+            level = bash_level(str(inp.get("command")), (abs_path, tilde))
+        if level:
             hits.append({"sid": str(d.get("sessionId") or "")[:8], "cwd": d.get("cwd") or "",
                          "ts": str(d.get("timestamp") or ""), "tool": name, "sub": bool(d.get("agentId")),
-                         "strong": strong})
+                         "level": level})
     return hits
 
 
@@ -590,16 +712,16 @@ def changed_since(abs_path, days):
 def who_changed(abs_paths, days=14):
     """Кто последним правил файлы — по записям сессий в ~/.claude/projects.
     Смотрятся только записи, которые менялись не раньше самого файла: если после сессии файл правил кто-то
-    ещё (программа, скрипт), сессия уже не последний автор. Правка инструментом (Edit, Write, MultiEdit,
-    NotebookEdit) важнее упоминания файла в команде Bash. Читается не всё (metis-1113: записей 12 ГБ):
+    ещё (программа, скрипт), сессия уже не последний автор. Явная правка (инструментом или записью из Bash) важнее
+    неразобранной команды, а та — чтения (hit["level"]: WRITE > TOUCH > READ). Читается не всё (metis-1113: 12 ГБ):
     SCAN_SESSIONS самых свежих сессий и SCAN_BYTES с конца каждой, один проход на все файлы.
     → {путь: (hit или None, сколько сессий смотрели, осталось ли непросмотренное)};
-    hit — {"sid", "title", "cwd", "ts", "tool", "sub", "strong"}."""
+    hit — {"sid", "title", "cwd", "ts", "tool", "sub", "level"}; level не WRITE — это не автор."""
     if not abs_paths:
         return {}
     since = {p: changed_since(p, days) for p in abs_paths}
     files = session_files(min(since.values()))
-    best = {p: {True: None, False: None} for p in abs_paths}
+    best = {p: {} for p in abs_paths}
     seen = dict.fromkeys(abs_paths, 0)
     cut = {p: any(m >= since[p] for m, _ in files[SCAN_SESSIONS:]) for p in abs_paths}
     for mtime, f in files[:SCAN_SESSIONS]:
@@ -616,10 +738,10 @@ def who_changed(abs_paths, days=14):
             cut[p] = cut[p] or truncated
             for h in hits[p]:
                 h["title"] = title
-                cur = best[p][h["strong"]]
+                cur = best[p].get(h["level"])
                 if cur is None or h["ts"] > cur["ts"]:
-                    best[p][h["strong"]] = h
-    return {p: (best[p][True] or best[p][False], seen[p], cut[p]) for p in abs_paths}
+                    best[p][h["level"]] = h
+    return {p: (best[p][max(best[p])] if best[p] else None, seen[p], cut[p]) for p in abs_paths}
 
 
 def local_time(ts):
@@ -640,6 +762,14 @@ def not_found(exists, seen, cut):
     return f"не сессия Claude: {miss} — правку сделала программа или скрипт"
 
 
+def describe(hit):
+    """Сессия из записи → (название, «когда и чем», полная строка)."""
+    name = f"«{hit['title']}» ({hit['sid']})" if hit["title"] else hit["sid"]
+    how = f"{local_time(hit['ts'])}, {hit['tool'] if hit['tool'] != 'Bash' else 'команда Bash'}"
+    cwd = hit["cwd"].replace(os.path.expanduser("~"), "~")
+    return name, how, f"сессия Claude {name}{', субагент' if hit['sub'] else ''} в {cwd}, {how}"
+
+
 def unknown_advice(unknown):
     """unknown — по файлу без автора: осталось ли непросмотренное."""
     if not unknown:
@@ -655,23 +785,23 @@ def explain(repo, flags, stats):
         files.setdefault(fl["file"], {"kinds": [], "reasons": []})
         files[fl["file"]]["kinds"].append(fl["kind"])
         files[fl["file"]]["reasons"].append(fl["reason"])
-    home = os.path.expanduser("~")
     unknown, rows, sessions = [], [], {}
     authors = who_changed([os.path.join(repo, path) for path in files])
     for path, info in files.items():
         w, seen, cut = authors[os.path.join(repo, path)]
         add, rem = stats.get(path, ("?", "?"))
         info.update(role=file_role(path), added=add, removed=rem)
-        if w:
-            name = f"«{w['title']}» ({w['sid']})" if w["title"] else w["sid"]
-            how = w["tool"] if w["strong"] else "команда Bash"
-            if cut and not w["strong"]:  # в how, а не в who: строка «когда:» при одной сессии берётся отсюда
-                how += " (лишь упоминание; просмотрено не всё — правка могла быть за пределом просмотра)"
-            info["who"] = (f"сессия Claude {name}{', субагент' if w['sub'] else ''} в {w['cwd'].replace(home, '~')}, "
-                           f"{local_time(w['ts'])}, {how}")
-            sessions[path] = (name, f"{local_time(w['ts'])}, {how}")
+        if w and w["level"] == WRITE:
+            name, how, info["who"] = describe(w)
+            sessions[path] = (name, how)
+        elif w and w["level"] == TOUCH:  # не автор, но и «не сессия Claude» сказать нельзя
+            info["who"] = f"{describe(w)[2]} — трогала файл, правка не подтверждена"
+            if cut:
+                info["who"] += " (лишь упоминание; просмотрено не всё — правка могла быть за пределом просмотра)"
         else:
             info["who"] = not_found(os.path.exists(os.path.join(repo, path)), seen, cut)
+            if w:
+                info["who"] += f"; {describe(w)[2]} — читала, правки не видно"
             unknown.append(cut)
         rows.append((path, info, "; ".join(dict.fromkeys(info["reasons"]))[:300]))
     # одна сессия на все файлы — «кто» один раз сверху, а не в каждой строке

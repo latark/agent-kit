@@ -7,7 +7,9 @@
 - живая задача с исправной шапкой, а карточки нет (доска стоит или не смогла записать);
 - карточка с id, у которой нет ни файла задачи, ни заявки (правленую владельцем доска не убирает).
 Битую шапку называет «check-problems». Файл и карточка моложе CARD_GRACE не в счёт: доска ещё не прошла.
-Тревога — один раз на находку: названные — в STATE/cardcheck.json, ушедшая находка из него выбывает.
+Тревога — один раз на находку: названные — в STATE/cardcheck.json, ушедшая находка из него выбывает. Карточка без
+файла называется, только если видна два прохода подряд (ждущая — там же, с приставкой «wait:»): файл мигает на миг.
+id берётся только строкой: список в шапке (`id: [x]`) проход не роняет.
 
 P — модуль pantheon: его ставит pantheon._attach до выполнения файла, поэтому своего `P = …` здесь нет.
 """
@@ -44,7 +46,7 @@ def _cards(T):
         p = os.path.join(P.BOARD, n)
         if n.endswith(".md") and not n.startswith((".", "_")) and n not in NOT_CARDS:
             cid = (_head(T, p) or {}).get("id")
-            if cid:
+            if isinstance(cid, str) and cid:
                 out.setdefault(cid, p)
     return out
 
@@ -71,7 +73,8 @@ def _found(T, t):
     out, ids, known = {}, {}, set(T.inbox_items(P.PANTHEON))
     for p in sorted(T.task_files(P.PANTHEON)):
         head = _head(T, p)
-        known.add((head or {}).get("id") or os.path.basename(p)[:-3])  # битый файл — тоже файл: id по имени
+        tid = (head or {}).get("id")
+        known.add(tid if isinstance(tid, str) and tid else os.path.basename(p)[:-3])  # битый файл — тоже файл: id по имени
         hit = None if head is None else _problem(T, p, head, cards, ids, t)
         if hit and _old(p, t):
             out[hit[0]] = hit[1]
@@ -100,9 +103,11 @@ def cards_check(T, quiet):
     with P.lock("cardcheck"):
         seen = P.read_json(state, [])
         seen = set(seen) if isinstance(seen, list) else set()
-        fresh = [k for k in found if k not in seen]
+        new = [k for k in found if k not in seen]
+        fresh = [k for k in new if not k.startswith("nofile:") or "wait:" + k in seen]
         shown = fresh[:SHOWN]  # остальные — следующим проходом
-        keep = sorted((seen & set(found)) | set(shown))
+        waiting = {"wait:" + k for k in new if k.startswith("nofile:") and k not in shown}
+        keep = sorted((seen & set(found)) | set(shown) | waiting)
         dry = os.environ.get("PANTHEON_DRYRUN") == "1" and not os.environ.get("PANTHEON_ALERTS_IN_DRYRUN")
         if set(keep) != seen and not dry:  # запись раньше тревоги: сбой записи не даёт тревогу каждый проход
             try:

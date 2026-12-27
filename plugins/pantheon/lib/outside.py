@@ -36,7 +36,7 @@
                                          если он равен ветке по умолчанию origin; --merge — слить её SHA (lib/claude_sync.py)
   pantheon outside status [ID]           итог заявки: состояние, код, адрес, хвост журнала (без ID — последние)
   pantheon outside stop ID [--wait С]    снять свою заявку и дождаться итога (20 с): сервер гаснет раньше срока,
-                                         тест в очереди своего окна снимается сразу (итог stopped только в своей
+                                         тест, run --env, migrate в очереди — сразу (итог stopped только в своей
                                          папке, STATE окно не пишет), идущий тест гасит проход (TERM, через 5 с KILL
                                          группе; место heavy освобождается) — итог stopped, записи tests и строки
                                          full.jsonl нет. Чужую заявку — нет: код 1 «не из этого окна» (metis-0873)
@@ -4516,18 +4516,18 @@ def _known(q, rid):
 
 
 def _cancel_queued_test(q, rid):
-    """Тест, ещё лежащий заявкой в своей папке q, снимается: заявка удалена, итог stopped (metis-0706). Окно пишет итог
+    """Тест, run --env или supabase migrate (metis-1603), ещё лежащий заявкой в своей папке q: удалён, итог stopped. Окно пишет итог
     только в свой qdir: STATE окну закрыт, в нём пишет один проход (metis-0873); терминал владельца — save_result.
-    True — снят; False — не тест, не здесь или проход уже взял (тогда снимает метка «стоп»); None — итог не записать
+    True — снят; False — вид другой, не здесь или проход уже взял (тогда снимает метка «стоп»); None — итог не записать
     (STATE закрыт), заявка возвращена и осталась в очереди, причина выведена."""
     dfd = _open_dir(q)
     if dfd is None:
         return False
     try:
         req = _parse(_read_in(dfd, rid + ".req.json"))
-        if not isinstance(req, dict) or req.get("kind") != "test" or not _take_in(dfd, rid + ".req.json"):
+        if not isinstance(req, dict) or req.get("kind") not in ("test", *KIND_MODS) or not _take_in(dfd, rid + ".req.json"):
             return False
-        res = {"state": "stopped", "kind": "test", "why": "отменена до запуска", "record": False,
+        res = {"state": "stopped", "kind": req["kind"], "why": "отменена до запуска", "record": False,
                **{k: req[k] for k in ("sha", "dir") if req.get(k)}}
         if q == root("queue"):
             try:
@@ -4544,7 +4544,7 @@ def _cancel_queued_test(q, rid):
     finally:
         os.close(dfd)
     log_event(id=rid, kind="stop", why="отменена до запуска")
-    print(f"{rid}: тест был в очереди — снят, итог stopped")
+    print(f"{rid}: {'тест был' if req['kind'] == 'test' else 'заявка ' + req['kind'] + ' была'} в очереди, снято — итог stopped")
     return True
 
 
