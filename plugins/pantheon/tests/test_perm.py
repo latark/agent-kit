@@ -399,6 +399,17 @@ for label, ev in (("Upstash", cloud()), ("Vast", cloud("mcp__vast-ai__create_ins
     check(f"MCP {label}: вход показан весь, «Разрешить» → allow", allowed(r) and r[6].get("exact") is True, r[:4] + (r[6],))
     check(f"MCP {label}: в вопросе инструмент, вход и совет про деньги", ev["tool_name"] in q and "тратит деньги" in q
           and all(k in q for k in ev["tool_input"]), q)
+WIDE = cloud("mcp__plugin_upstash_upstash__redis_database_run_redis_commands", command="DEL a")
+
+
+def wide_named(r):
+    """Имя инструмента длиннее 60 знаков показано целиком, «Разрешить» доходит (metis-1582)."""
+    return allowed(r) and f"разрешение: {WIDE['tool_name']} — " in r[6].get("question", "")
+
+
+r = scenario(win(), ev=WIDE)
+check("MCP: имя инструмента в 62 знака не обрывается, «Разрешить» → allow",
+      len(WIDE["tool_name"]) == 62 and wide_named(r), (len(WIDE["tool_name"]), r[:4], r[6]))
 r = scenario(win("Отказать"), ev=cloud())
 check("MCP Upstash: «Отказать» → deny", (r[1] or {}).get("behavior") == "deny", r[:4])
 CLOUD_NOT = {
@@ -844,6 +855,8 @@ MUTANTS = (
          "другой инструмент с полем command"]))),
     ("    if call:   #", "    if False:   #",
      "MCP Upstash: «Разрешить» → allow", lambda m: allowed(scenario(win(), run_py=m, ev=cloud()))),
+    ('NAME = re.compile(r"[A-Za-z0-9_.:-]{1,128}")', 'NAME = re.compile(r"[A-Za-z0-9_.:-]{1,60}")',
+     "MCP: имя в 62 знака", lambda m: wide_named(scenario(win(), run_py=m, ev=WIDE))),
     ("return len(call) <= CMD_MAX and shown(call) and _text(call, len(call)) == call", "return True",
      "MCP: показано не всё", lambda m: all(not_exact(scenario(win(), run_py=m, ev=CLOUD_NOT[k])) for k in (
          "вход длиннее показа", "вход с секретом", "невидимое во входе"))),

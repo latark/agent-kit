@@ -758,10 +758,14 @@ SERVICES_HOW = "`pantheon policy set services.<направление> <имя> 
 
 def facts_service(name, win):
     """Служба по имени из [services.<win>] policy.toml. win — окно по месту папки заявки, None — не окно роли. Нет
-    реестра, имени или годной метки, служба чужого направления — отказ (fail-closed)."""
+    реестра, имени или годной метки, битый policy.toml, служба чужого направления — отказ (fail-closed)."""
     if not win:
         raise Refuse("bad", "service-restart — только из окна направления: по окну видно, чья служба")
-    reg = P.merge_mod().policy_doc().get("services") if P is not None else None
+    try:
+        reg = P.merge_mod().policy_doc(quiet=FileNotFoundError).get("services") if P is not None else None
+    except (OSError, ValueError) as e:
+        raise Refuse("bad", f"реестр не читается: policy.toml битый или недоступен ({type(e).__name__}); "
+                     "чинит владелец") from None
     reg = {w: s for w, s in reg.items() if isinstance(s, dict)} if isinstance(reg, dict) else {}
     if name not in reg.get(win, {}):
         other = sorted(w for w, s in reg.items() if name in s)
