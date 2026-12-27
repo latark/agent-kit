@@ -218,6 +218,7 @@ WINDOW_FS = {
     "pantheon/test_outside_tree.py", "pantheon/test_outside_cancel.py",   # части test_outside.py (metis-0750)
     "pantheon/test_outside_test_keys.py",   # ключи тестов outside (metis-1016): git init в _outside_common
     "pantheon/test_outside_secret.py",   # pantheon secret (metis-1135): git init в _outside_common
+    "pantheon/test_outside_run.py",   # run --env (metis-1287): git init в _outside_common
     "pantheon/test_watch_zeus.py", "pantheon/test_watch_stop.py", "pantheon/test_watch_oneshot.py",   # части test_watch.py
     "pantheon/test_watch_sandbox.py", "pantheon/test_watch_infra.py", "pantheon/test_watch_nudge.py",   # (план 1.0, Т2)
     "pantheon/test_watch_respawn.py", "pantheon/test_watch_ghost.py", "pantheon/test_watch_agents.py",
@@ -227,7 +228,7 @@ WINDOW_FS = {
 WINDOW_NOT_TMP = set(MERGE_GATE_PARTS)
 WINDOW_SKIP_CODE = 4  # не 3: 3 — «нечего гонять», CI в --affected считает его зелёным; пропуск окна зелёным быть не должен
 # Файлы, чьи случаи поднимают серверы на локальных портах: в окне без bind пропускаются строкой.
-WINDOW_BIND = {"pantheon/test_outside.py"}
+WINDOW_BIND = {"pantheon/test_outside.py", "pantheon/test_outside_run.py"}
 # Команды macOS, которых нет на Linux: заглушка с выводом, при котором код идёт обычным путём.
 STUBS = {"ioreg": "exit 0", "pmset": 'echo "Now drawing from AC Power"', "scutil": "echo linux-host"}
 PLATFORM = os.environ.get("RUN_TESTS_PLATFORM") or sys.platform
