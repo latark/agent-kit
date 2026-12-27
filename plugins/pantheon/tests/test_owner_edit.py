@@ -1096,6 +1096,31 @@ finally:
     OE.tomllib = real
 check("1520: массив на 400 строк — начало ищется одним проходом (разборов меньше 10)",
       keys == [None, None] + ["repos"] * 401 + [None] and len(loads) < 10, (len(loads), keys[:4], keys[-4:]))
+# metis-1624: правило — вся русская фраза в строке TOML читаема, а не только однобуквенный предлог после русского слова
+ph = ("как есть", "срок оплаты счёта", "Все файлы", "отчёты (с банком)", "Готово. С отчётом",
+      "доступ к GitHub с паролем", "а с отчётом", "отчёт GitHub, а не архив")
+got = [OE.mark_toml(f'why = "{p}"') for p in ph]
+check("1624: русская фраза в TOML — без \\u", got == [f'why = "{p}"' for p in ph], got)
+esc_only = {"срок": "\\u0441\\u0440\\u043e\\u043a", "cat а файл": "cat \\u0430 файл",
+            "счёт ЕНС": "счёт \\u0415\\u041d\\u0421", "файл ~/сор": "файл ~/\\u0441\\u043e\\u0440"}
+got = {k: OE.mark_toml(k) for k in esc_only}
+check("1624: слово без русской фразы, заглавные и путь — по-прежнему \\u", got == esc_only, got)
+for head in (" Можно:", "Можно", " Можно", "**Можно**"):
+    pl = OE.part_lists(f"Нельзя:\n- пушить\n{head}\n- читать\n")
+    check(f"1624: «{head}» левее текста пункта — заголовок нового списка", pl == [None, "Нельзя:", None, head.strip()], pl)
+pl = OE.part_lists("Нельзя:\n- пушить\n  В main:\n")
+check("1624: строка с отступом текста пункта — его продолжение", pl[2] == "Нельзя: › - пушить", pl)
+for item in ('  "a}]",\n', "  {k = 1},\n", '  ["a"],\n', '  """a]""",  # ]\n'):
+    big = ["repos = [\n", *[item] * 100, "]\n", "x = 1\n"]
+    loads = []
+    OE.tomllib = type("T", (), {"TOMLDecodeError": real.TOMLDecodeError,
+                                "loads": staticmethod(lambda s: (loads.append(1), real.loads(s))[1])})
+    try:
+        keys = OE.array_keys(big)
+    finally:
+        OE.tomllib = real
+    check(f"1624: массив из строк {item.strip()} — не разбирается на каждой строке",
+          keys == [None] + ["repos"] * 101 + [None] and len(loads) < 10, (len(loads), keys[:3], keys[-3:]))
 # metis-0918: подложенный ключ-проба (в тексте не виден — \u005f) не сбивает подпись раздела
 planted = '[a]\n"oe\\u005fprobe" = 1\n[b]\nk = 1\n'
 check("0918: подложенный oe_probe в первой таблице — подпись второго раздела своя",
