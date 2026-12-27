@@ -3991,7 +3991,7 @@ def pending_serve():
 
 def pending_env(kind="run-env"):   # заявки `run --env` (metis-1287) и `supabase migrate` (metis-1133)
     return bool(_queued_ids((kind,)))
-def pending_migrate(): return pending_env("supabase-migrate") or os.path.lexists(root("migrate-live.json"))   # прерван
+def pending_migrate(): return sub_mod("migrate").pending()   # заявка, прерванная или потерянная (metis-1596)
 
 
 def pending():
@@ -4572,7 +4572,7 @@ def _known(q, rid):
     return (res if isinstance(res, dict) else None), rid in servers(), rid in {r for r, _ in _queued_ids()}
 
 
-def _cancel_queued_test(q, rid):
+def _cancel_queued_test(q, rid, kinds=("test", *KIND_MODS)):
     """Тест, run --env или supabase migrate (metis-1603), ещё лежащий заявкой в своей папке q: удалён, итог stopped. Окно пишет итог
     только в свой qdir: STATE окну закрыт, в нём пишет один проход (metis-0873); терминал владельца — save_result.
     True — снят; False — вид другой, не здесь или проход уже взял (тогда снимает метка «стоп»); None — итог не записать
@@ -4582,7 +4582,7 @@ def _cancel_queued_test(q, rid):
         return False
     try:
         req = _parse(_read_in(dfd, rid + ".req.json"))
-        if not isinstance(req, dict) or req.get("kind") not in ("test", *KIND_MODS) or not _take_in(dfd, rid + ".req.json"):
+        if not isinstance(req, dict) or req.get("kind") not in kinds or not _take_in(dfd, rid + ".req.json"):
             return False
         res = {"state": "stopped", "kind": req["kind"], "why": "отменена до запуска", "record": False,
                **{k: req[k] for k in ("sha", "dir") if req.get(k)}}
@@ -4638,7 +4638,7 @@ def cmd_stop(args):
     if not _mine(q, rid):   # metis-0873: снимает только своё окно и терминал владельца; чужую метку проход не возьмёт
         print(f"{rid}: заявка не из этого окна — снять её может только окно, подавшее заявку, или владелец")
         return 1
-    cancelled = _cancel_queued_test(q, rid) if queued else False
+    cancelled = sub_mod("migrate").stop(q, rid, res, queued)   # тест или миграция в очереди (metis-1596)
     if cancelled is None:
         return 1
     if cancelled:

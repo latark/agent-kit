@@ -5,11 +5,18 @@
 Всё во временных папках: launchd не трогается (PANTHEON_DRYRUN — решения пишутся в dryrun.log), qmd подменён
 скриптом, который записывает свои аргументы.
 """
+import contextlib
+import importlib.util
+import io
 import json
 import os
+import signal
+import sqlite3
 import stat
 import subprocess
 import sys
+import time
+import types
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _py311 import PY311  # CLI pantheon — только на Python 3.11+
 import tempfile
@@ -154,6 +161,143 @@ def fake_qmd(tmp):
                        "\"$PWD\" >> \"$FAKE_LOG\"\n")
     os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
     return p
+
+
+def load_qmd():
+    spec = importlib.util.spec_from_file_location("qmd_under_test", os.path.join(HERE, "lib", "qmd.py"))
+    qmd = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(qmd)
+    return qmd
+
+
+def wait_for(cond, sec):
+    end = time.monotonic() + sec
+    while not cond():
+        if time.monotonic() > end:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def gone(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+def child_pid(path):
+    return int(open(path).read()) if os.path.exists(path) and open(path).read().endswith("\n") else 0
+
+
+def forking_qmd(tmp):
+    """Как настоящий qmd: обёртка ждёт дочерний процесс. Он глух к SIGTERM и сам кончается через ~20 с."""
+    p, pidfile = os.path.join(tmp, "forkqmd"), os.path.join(tmp, "child.pid")
+    open(p, "w").write("#!/bin/sh\n(trap '' TERM; i=0; while [ $i -lt 100 ]; do sleep 0.2; i=$((i+1)); done) &\n"
+                       f"echo $! > '{pidfile}'\nwait\n")
+    os.chmod(p, 0o755)
+    return p, pidfile
+
+
+def test_stop_group():
+    """metis-1643: таймаут и SIGTERM от jobs.py гасят и дочерний процесс qmd, а не только обёртку."""
+    with tempfile.TemporaryDirectory() as tmp:
+        qmd = load_qmd()
+        binary, pidfile = forking_qmd(tmp)
+        try:
+            qmd.run_group([binary], dict(os.environ), tmp, 1)
+            timed_out = False
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        pid = child_pid(pidfile)
+        check("таймаут: дочерний процесс qmd погашен", timed_out and pid and wait_for(lambda: gone(pid), 2), str(pid))
+        check("обработчик SIGTERM возвращён", signal.getsignal(signal.SIGTERM) == signal.SIG_DFL)
+    with tempfile.TemporaryDirectory() as tmp:
+        home, pan, state = setup(tmp, qmd_toml=QMD_TOML)
+        binary, pidfile = forking_qmd(tmp)
+        env = {"PATH": os.environ["PATH"], "HOME": home, "PANTHEON_HOME": pan, "PANTHEON_STATE": state,
+               "PANTHEON_NO_NOTIFY": "1", "PANTHEON_QMD_BIN": binary}
+        proc = subprocess.Popen([PY311, "-I", RUN_PY, "qmd", "update"], env=env, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.PIPE, text=True, start_new_session=True)  # как jobs.py
+        wait_for(lambda: child_pid(pidfile), 20)
+        pid = child_pid(pidfile)
+        os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            code = proc.wait(timeout=5)  # столько jobs.py ждёт до SIGKILL
+        except subprocess.TimeoutExpired:
+            code = None
+            proc.kill()
+        check("SIGTERM задаче: дочерний процесс qmd погашен", pid and wait_for(lambda: gone(pid), 1), str(pid))
+        err = proc.stderr.read()
+        check("SIGTERM задаче: код 143 и причина", code == 143 and "сигнал 15" in err, f"{code} {err}")
+
+
+def test_embed_cleanup():
+    """metis-1643: векторы старых версий убирает qmd cleanup — после удачного embed, раз в сутки, в пределах срока."""
+    with tempfile.TemporaryDirectory() as tmp:
+        home, pan, state = setup(tmp, qmd_toml=QMD_TOML)
+        flog, binary = os.path.join(tmp, "fake.log"), os.path.join(tmp, "fakeqmd")
+        open(binary, "w").write('#!/bin/sh\necho "$3" >> "$FAKE_LOG"\n[ "$3" = "$FAKE_FAIL" ] && exit 7\nexit 0\n')
+        os.chmod(binary, 0o755)
+
+        def embed(at, fail=""):
+            open(flog, "w").close()
+            r = run(home, pan, state, "qmd", "embed", extra={
+                "PANTHEON_QMD_BIN": binary, "FAKE_LOG": flog, "FAKE_FAIL": fail, "PANTHEON_NOW": str(at)})
+            return r, open(flog).read().split()
+
+        r, calls = embed(T0, fail="embed")
+        check("embed упал — уборки нет, код его", r.returncode == 7 and calls == ["embed"], f"{r.returncode} {calls}")
+        db = os.path.join(home, ".cache", "qmd", "index.sqlite")
+        os.makedirs(os.path.dirname(db))
+        with contextlib.closing(sqlite3.connect(db)) as con, con:
+            con.execute("CREATE TABLE vectors_vec_chunks (chunk_id INTEGER)")
+            con.executemany("INSERT INTO vectors_vec_chunks VALUES (?)", [(1,), (2,), (3,)])
+        r, calls = embed(T0)
+        check("после удачного embed — cleanup", r.returncode == 0 and calls == ["embed", "cleanup"], f"{r.stderr} {calls}")
+        check("число блоков до и после уборки — в журнале", "до уборки: 3, после: 3" in r.stdout, r.stdout)
+        os.remove(db)
+        r, calls = embed(T0 + 3600)
+        check("через час cleanup не повторяется", r.returncode == 0 and calls == ["embed"], str(calls))
+        r, calls = embed(T0 - 3600)
+        check("отметка из будущего уборку не запирает", calls == ["embed", "cleanup"], str(calls))
+        check("базы нет — причина вместо числа, код 0, файл не создан", r.returncode == 0
+              and "неизвестно (" in r.stdout and not os.path.exists(db), f"{r.returncode} {r.stdout}")
+        r, calls = embed(T0 + 86400, fail="cleanup")
+        check("сбой cleanup: код не 0 и причина последней строкой", r.returncode == 7 and calls == ["embed", "cleanup"]
+              and "qmd cleanup: код 7" in (r.stderr.strip().splitlines() or [""])[-1], f"{r.returncode} {r.stderr}")
+        r, calls = embed(T0 + 90000)
+        check("после сбоя cleanup не повторяется каждый час", r.returncode == 0 and calls == ["embed"], str(calls))
+
+
+def test_embed_cleanup_time():
+    """Срок задачи общий: долгий embed откладывает уборку, а зависшая уборка — код 1, а не трассировка."""
+    qmd = load_qmd()
+    with tempfile.TemporaryDirectory() as tmp:
+        qmd.set_core(types.SimpleNamespace(STATE=tmp, HOME=tmp, now=lambda: T0,
+                                           write_atomic=lambda p, text: open(p, "w").write(text)))
+        clock, calls = [0.0], []
+        qmd.time = types.SimpleNamespace(monotonic=lambda: clock[0])
+
+        def fake(args, timeout=None):
+            calls.append((args[0], timeout))
+            if args[0] == "cleanup":
+                raise subprocess.TimeoutExpired(args, timeout)
+            clock[0] += spent
+            return 0
+
+        qmd.run = fake
+        spent = qmd.EMBED_LIMIT - qmd.CLEANUP_MIN + 1
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = qmd.embed()
+        check("долгий embed: уборка отложена, отметки нет", code == 0 and [c[0] for c in calls] == ["embed"]
+              and "отложена" in out.getvalue() and qmd.cleanup_due(), f"{code} {calls}")
+        spent, calls[:] = 100, []
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code = qmd.embed()
+        check("зависшая уборка: остаток срока, код 1 и причина", code == 1 and "не уложился" in err.getvalue()
+              and calls == [("embed", qmd.EMBED_LIMIT), ("cleanup", qmd.EMBED_LIMIT - 100)], f"{code} {calls}")
 
 
 def test_qmd_config():
@@ -631,6 +775,9 @@ def test_pause_drops_only_own_old():
 
 if __name__ == "__main__":
     test_services()
+    test_stop_group()
+    test_embed_cleanup()
+    test_embed_cleanup_time()
     test_qmd_config()
     test_hook()
     test_where()

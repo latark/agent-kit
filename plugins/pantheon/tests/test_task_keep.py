@@ -398,6 +398,13 @@ def main():
     r = run(env4, "check", "--quiet")
     check("тик: decisions.md не читается — seen не создан, тревоги нет", r.returncode == 0 and not os.path.exists(seen4)
           and "без задачи" not in alerts_of(home4), (r.stderr, os.path.exists(seen4)))
+    # metis-0511: пропуск не молчит — предупреждение в выводе и одна тревога, пока причина та же
+    r2 = run(env4, "check", "--quiet", t=T0 + 30)
+    r3 = run(env4, "check", t=T0 + 40)
+    check("тик: decisions.md не читается — предупреждение с причиной (--quiet молчит), тревога одна на два прохода",
+          "не прочитан decisions.md (" in r3.stdout and r2.returncode == 0
+          and not any("предупреждение · не прочитан" in x.stdout for x in (r, r2))
+          and alerts_of(home4).count("не прочитан decisions.md") == 1, (r.stdout[-300:], alerts_of(home4)))
     os.rmdir(dec4)
     open(dec4, "w", encoding="utf-8").write("- 24.10 09:00 — владелец: давнее [zeus-a-one]\n- 24.10 09:01 — владелец: давнее [zeus-a-two]\n")
     run(env4, "check", "--quiet", t=T0 + 60)
@@ -452,6 +459,24 @@ def main():
           (r.stdout[-300:], read(seen4)))
     run(env4, "check", "--quiet", t=T0 + 480)
     check("тик: настоящий проход после сухого называет этот id", alerts_of(home4).count("zeus-d-dry") == 1, alerts_of(home4))
+    run(env4, "check", "--quiet", t=T0 + 500)
+    check("тик: decisions.md снова читается — предупреждения нет",
+          "не прочитан decisions.md" not in run(env4, "check", t=T0 + 501).stdout)
+    # metis-0511: тревога не записалась (каталог на месте alerts.md) — seen возвращён, следующий проход называет id
+    open(dec4, "a", encoding="utf-8").write("- 24.10 09:33 — владелец: ещё [zeus-e-noalert]\n")
+    al4 = os.path.join(home4, "alerts.md")
+    os.rename(al4, al4 + ".bak")
+    os.mkdir(al4)
+    r = run(env4, "check", "--quiet", t=T0 + 540)
+    os.rmdir(al4)
+    os.rename(al4 + ".bak", al4)
+    check("тик: тревога не записана — id не отмечен показанным, проход не молчит (код не 0)",
+          r.returncode != 0 and "zeus-e-noalert" not in read(seen4) and "zeus-d-dry" in read(seen4),
+          (r.returncode, r.stderr[-300:], read(seen4)))
+    run(env4, "check", "--quiet", t=T0 + 600)
+    run(env4, "check", "--quiet", t=T0 + 660)
+    check("тик: после сбоя записи тревоги id назван следующим проходом ровно один раз",
+          alerts_of(home4).count("zeus-e-noalert") == 1, alerts_of(home4))
     # b2 1: пустые --option не варианты
     tmp5, home5, state5, env5 = make()
     r = run(env5, "task", "new", "--direction", "metis-pantheon", "--title", "В", "--question", "Что?", "--why", "потому",
@@ -461,6 +486,15 @@ def main():
     check("is_full_question: пустые варианты не считаются",
           not T.is_full_question({"question": "?", "why": "w", "options": ["", " "]})
           and T.is_full_question({"question": "?", "why": "w", "options": ["А", "Б", ""]}))
+    # metis-0511: --why из пробелов — отказ, с текстом и без
+    ab = ("--question", "Что?", "--why", "  ", "--option", "А — да", "--option", "Б — нет")
+    r, r2 = new(env5, *ab), new(env5, "--body", "Цель и готово", *ab)
+    check("task new: --why из пробелов — отказ 2 с причиной последней строкой, файл не создан (с текстом и без)",
+          all(x.returncode == 2 and "--why пустой" in x.stderr.strip().splitlines()[-1] for x in (r, r2))
+          and tasks_of(home5) == [], (r.returncode, r2.returncode, r2.stderr))
+    check("is_full_question: причина и вопрос из пробелов — не полный вопрос",
+          not T.is_full_question({"question": "?", "why": " \t", "options": ["А", "Б"]})
+          and not T.is_full_question({"question": " ", "why": "w", "options": ["А", "Б"]}))
     # п. 7: вопрос с текстом, но без --why или вариантов — предупреждение, не отказ
     r = new(env5, "--body", "Цель и готово", "--question", "Что?")
     r2 = new(env5, "--body", "Цель и готово", "--question", "Что?", "--why", "потому", "--option", "А — да", "--option", "Б — нет")
