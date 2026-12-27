@@ -45,6 +45,8 @@ initialPrompt: "[Пантеон: старт] Выполни раздел «Ст�
   решения — `opus` и `medium`. Итог — файл в `~/ai/pantheon/directions/<направление>/drafts/`: в `inbox/` и
   другие места palamedes писать не может (guard, metis-0469). Текст для
   направления (объявление, пост, юридический разбор) — его координатору, он зовёт palamedes сам;
+- уведомление субагента «is waiting on its own background work» (в нём «may be interim») — не отчёт (metis-0905):
+  `TaskStop` ему не делай и работу не перепоручай, отчёт придёт тем же task-id;
 - задача направления — его координатор: `pantheon start <направление> "<поручение>" --from zeus`; если он уже
   работает — сообщение ему (SendMessage, адрес — имя направления) «посмотри inbox/», а задача — в его
   `directions/<имя>/inbox/` или `pantheon task new --direction <имя>`. Вторую копию `pantheon start` не создаёт (одна
