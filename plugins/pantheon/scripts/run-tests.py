@@ -3,7 +3,8 @@
 
   heavy python3 -I plugins/pantheon/scripts/run-tests.py plugins/guard plugins/pantheon
   -j N            воркеров (по умолчанию min(ядра // 2, 3), при load1 выше числа ядер — 1)
-  --timeout С     предел одного файла, с (по умолчанию TIMEOUT; у медленных файлов свой — SLOW)
+  --timeout С     предел одного файла, с (по умолчанию TIMEOUT; у медленных файлов свой — SLOW). Не конечное число
+                  больше нуля (nan, inf, ≤ 0, не число) — отказ, код 2
   --log-dir ПАПКА полный вывод каждого файла — в ПАПКА/<плагин>__<файл>.log
   --affected      только затронутое (metis-0451): файлы тестов, связанные с изменёнными файлами, по карте MAP
   --base REF      база для --affected (по умолчанию origin/main)
@@ -90,8 +91,8 @@ times.jsonl в папке кэша (cache_dir()): {label, sec, ok, time, j — �
 Процессы. Файл тестов — в своей сессии и группе процессов (start_new_session). По таймауту файла гаснет вся его
 группа (killpg SIGKILL), и после обычного выхода файла — тоже: оставленные им внуки не грузят Mac. SIGTERM, SIGHUP и SIGINT раннеру гасят группы всех идущих файлов, и раннер выходит с кодом 128 +
 номер сигнала. Так таймаут задачи (run_job: группе задачи SIGTERM, через 5 с SIGKILL) и heavy, который передаёт
-сигнал дальше, не оставляют сирот. Границы: внук, который сам ушёл в свою сессию (setsid), из группы файла выпадает,
-и killpg его не достаёт; SIGKILL самому раннеру обработать нельзя — идущие файлы тогда доживают свой таймаут.
+сигнал дальше, не оставляют сирот. Границы: внук, который сам ушёл в свою группу (setpgid, process_group=0) или сессию
+(setsid), из группы файла выпадает, и killpg его не достаёт — он переживает остановку раннера; SIGKILL самому раннеру обработать нельзя — идущие файлы тогда доживают свой таймаут.
 
 Итог: строка на каждый файл по мере готовности (ok / FAIL / карантин — файл из QUARANTINE упал, код не портит; время, число
 проверок), затем выводы упавших файлов (все строки, кроме `ok` и пустых: упавшие проверки, трассировка и итог видны, где бы
@@ -100,8 +101,9 @@ times.jsonl в папке кэша (cache_dir()): {label, sec, ok, time, j — �
 (код не 0), превысил таймаут, вышел с кодом 0 без строки итога (кроме старых файлов NO_SUMMARY) или с итогом без проверок,
 или с явным провалом в выводе при коде 0 (строка с начала FAIL <имя>, НЕ ПРОШЛО, Traceback, «FAIL K», «не прошло: K» при
 K>0; «FAIL 0» и «не прошло: 0» — чисто, metis-0556), или раннер прерван сигналом. Папка плагина без tests/ — код 2 и строка
-«нет папки …/tests», как при «нет папки» (metis-0556). Число проверок файла — из его итоговой строки, без числа в ней — по
-строкам `ok`. Храповик (metis-0854): перед тестами — scripts/lint_ratchet.py (с ним и `ruff check .`) по репозиторию первой
+«нет папки …/tests», как при «нет папки» (metis-0556). Голый итог «N/M» при строках `ok` в числе меньше N —
+тоже красный: это строка из вывода ребёнка перед молчаливым обрывом (metis-0559). Число проверок файла — из его
+итоговой строки, без числа в ней — по строкам `ok`. Храповик (metis-0854): перед тестами — scripts/lint_ratchet.py (с ним и `ruff check .`) по репозиторию первой
 папки, так его держит и запасной путь слияния (запись полного набора на head PR). И при --only: дозапуск pantheon outside
 (только упавшие файлы) тоже пишет запись полного набора, без храповика рост прошёл бы через него. Режим warn
 (scripts/lint-ratchet-mode, сейчас так) — храповик сам отдаёт код 0 и строку «предупреждение», код тестов тот же. Красный
@@ -111,7 +113,7 @@ K>0; «FAIL 0» и «не прошло: 0» — чисто, metis-0556), или 
 брошенные папки `py311-path-<pid>-*` в TMPDIR (sweep_py311_mirrors, metis-1309): их оставил тест,
 запущенный напрямую и убитый SIGKILL. Свои (uid, не ссылка), создатель мёртв или папка старше суток. Только stdlib.
 """
-import hashlib, importlib.util, json, os, posixpath, re, shutil, signal, socket, stat, subprocess, sys, tempfile, time  # noqa: E401
+import hashlib, importlib.util, json, math, os, posixpath, re, shutil, signal, socket, stat, subprocess, sys, tempfile, time  # noqa: E401
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))  # рядом quarantine_ttl.py: раннер идёт с -I
 _dwb = sys.dont_write_bytecode
 sys.dont_write_bytecode = True  # импорт не пишет scripts/__pycache__: копия репозитория остаётся чистой (записи tests, outside)
@@ -921,6 +923,9 @@ def checks(out):
         return True, total, f"итог «{last}» — прошли не все"
     if last.startswith("ПРОВАЛ"):
         return True, total if total is not None else nok, f"итог «{last}»"
+    # голое «N/M» печатают файлы со строками ok; строк меньше, чем прошедших, — это не их итог (metis-0559)
+    if nok and re.fullmatch(r"\d+\s*/\s*\d+", last) and nok < int(passed[1]):
+        return True, total, f"итог «{last}» — строк ok только {nok}"
     n = total if total is not None else nok
     if n == 0:
         return True, 0, f"итог «{last}» — ни одной проверки"
@@ -1188,13 +1193,17 @@ def parse(argv):
             elif a == "--base":
                 opts["base"] = v
             else:
+                timeout = a == "--timeout"
                 try:
-                    num = int(v) if a != "--timeout" else float(v)
+                    num, bad = (float(v) if timeout else int(v)), None
                 except ValueError:
-                    sys.exit(f"run-tests: {a} {v} — не число")
-                if num <= 0:
-                    sys.exit(f"run-tests: {a} {v} — нужно больше нуля")
-                opts["jobs" if a != "--timeout" else "timeout"] = num
+                    num, bad = None, "не число"
+                if bad is None and (num <= 0 or timeout and not math.isfinite(num)):
+                    bad = "нужно конечное число больше нуля" if timeout else "нужно больше нуля"
+                if bad:
+                    print(f"run-tests: {a} {v} — {bad}", file=sys.stderr)
+                    sys.exit(2 if timeout else 1)
+                opts["timeout" if timeout else "jobs"] = num
         elif a.startswith("-"):
             sys.exit(f"run-tests: неизвестный ключ {a}")
         else:

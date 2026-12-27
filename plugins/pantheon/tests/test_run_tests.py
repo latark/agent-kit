@@ -163,6 +163,21 @@ for bad_args, word in ((["--bogus", p], "неизвестный ключ"), (["-
     check(f"ключи {' '.join(bad_args[:2])} — отказ без прогона", r.returncode != 0 and word in r.stdout
           and "файлов" not in r.stdout, r.stdout)
 
+# --- metis-0559: --timeout nan / inf / не больше нуля — отказ с кодом 2 ---
+for v in ("nan", "inf", "-inf", "-1", "0", "abc"):
+    r = run(["--timeout", v, p], timeout=30)
+    check(f"--timeout {v} — отказ с кодом 2 без прогона", r.returncode == 2 and f"--timeout {v}" in r.stdout
+          and "файлов" not in r.stdout, (r.returncode, r.stdout))
+check("шапка называет предел: внук в своей группе (setpgid) переживает остановку раннера",
+      "setpgid, process_group=0" in R.__doc__ and "переживает остановку раннера" in R.__doc__)
+
+# --- metis-0559: «3/3» из вывода ребёнка и молчаливый обрыв os._exit(0) при одной строке ok — не зелёное ---
+p3 = mkplugin({"test_cut.py": "import os\nprint('ok y')\nprint('3/3', flush=True)\nos._exit(0)\n"})
+r = run([p3])
+check("«3/3» при одной строке ok — раннер не 0", r.returncode == 1 and "строк ok только 1" in r.stdout, r.stdout)
+check("«N/M» при N строках ok и больше — зелёный; без строк ok правило не трогает",
+      [R.checks(o)[2] for o in ("ok a\nok b\n2/2\n", "ok a\nok b\nok c\n2/2\n", "2/2\n")] == [None] * 3)
+
 # --- таймаут: файл висит, его внук тоже; оба погашены, раннер не 0 ---
 gp = os.path.join(_ROOT, "gpid-timeout")
 HANG = ("import subprocess, sys, time\nprint('ok   старт', flush=True)\n"
