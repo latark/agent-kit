@@ -26,7 +26,7 @@ PANTHEON_DRYRUN=1 — ничего не делает.
 Плагины проекта по заявке окна (metis-1409): `project-tools install` в окне роли не ставит плагин (песочница), а кладёт
 заявку <кэш окна>/project-tools/install-*.req. take_install_requests — шаг плана watch «плагины проекта по заявкам окон»
 на каждом Mac — снимает её и вне окна зовёт `project-tools install --dir <папка>`: что ставить и одобрено ли, команда
-решает сама по карте стеков и настройкам проекта. Итог — строка `mcp-report:`, сбой — тревога.
+решает сама по карте стеков и настройкам проекта. Окно мастерской — только на папку своей задачи (metis-1427). Итог — строка `mcp-report:`, сбой — тревога.
 """
 import hashlib
 import json
@@ -233,40 +233,42 @@ def tick(t):
 
 INSTALL_DIR = "project-tools"   # <кэш окна>/project-tools/install-*.req — пишет `project-tools install` в окне роли
 INSTALL_MAX = 4096
+SHOP_SESSION = "daedalus-"      # имя сессии окна мастерской — daedalus-<задача>, папка — <мастерская>/<задача>
 INSTALL_PER_TICK = 2
 INSTALL_TIMEOUT = 600           # marketplace add + install + list, до CLAUDE_TIMEOUT каждая
 
 
 def _install_read(dfd, fname):
-    """Заявка окна на установку плагинов: свой обычный файл до INSTALL_MAX, JSON {dir, plugins, time}. → (папка, None)
-    или (None, причина)."""
+    """Заявка окна на установку плагинов: свой обычный файл до INSTALL_MAX, JSON {dir, session, plugins, time}.
+    → (папка, None, имя сессии окна или None) или (None, причина, None)."""
     try:
         fd = os.open(fname, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
     except OSError as e:
-        return None, f"не открыть ({e.strerror or e})"
+        return None, f"не открыть ({e.strerror or e})", None
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.getuid() or st.st_size > INSTALL_MAX:
-            return None, f"не свой обычный файл, ссылок {st.st_nlink} или больше {INSTALL_MAX} байт"
+            return None, f"не свой обычный файл, ссылок {st.st_nlink} или больше {INSTALL_MAX} байт", None
         data = json.loads(os.read(fd, INSTALL_MAX + 1) or b"null")
     except (OSError, ValueError) as e:
-        return None, f"не разобрать ({type(e).__name__})"
+        return None, f"не разобрать ({type(e).__name__})", None
     finally:
         os.close(fd)
     folder = data.get("dir") if isinstance(data, dict) else None
     if not isinstance(folder, str) or not os.path.isabs(folder) or os.path.realpath(folder) != folder \
             or not os.path.isdir(folder):
-        return None, "dir — не существующая папка с полным путём"
-    return folder, None
+        return None, "dir — не существующая папка с полным путём", None
+    return folder, None, data.get("session")
 
 
-def _install_dir_problem(w, folder):
+def _install_dir_problem(w, folder, session=None):
     """metis-1421: dir заявки окна w — только папка его направления (domains.json из directions.toml) или её
     .claude/worktrees/<имя>, если это настоящая копия из `git worktree list` (metis-1426: простую папку с таким именем и
     своими настройками окно может создать само); папка в кэшах окон (pantheon-sandbox) — никогда: там настройки под
     управлением окна, а claude plugin идёт вне песочницы. Окно мастерской (metis-1427) — прямая подпапка
-    <мастерская>/<задача> любой задачи: окно и кэш у мастерской одни, свою задачу от чужой не различить, и заявка на
-    папку чужой задачи проходит (п. 1 metis-1427 не выполнен). Подпапка направления и вложенный
+    <мастерская>/<задача> своей задачи: кэш у окон мастерской один на всех, поэтому задачу называет сама заявка —
+    session, имя сессии окна daedalus-<задача>. Это защита от ошибки (`--dir` чужой задачи), а не от подделки заявки:
+    плагины всё равно берутся из одобренных настроек папки. Подпапка направления и вложенный
     проект без своего git — отказ: нужен он отдельно — строка в directions.toml. → причина отказа или None."""
     caches = os.path.realpath(os.path.join(P.HOME, "Library", "Caches", "pantheon-sandbox"))
     if folder == caches or folder.startswith(caches + os.sep):
@@ -274,9 +276,14 @@ def _install_dir_problem(w, folder):
     reg = P.read_json(P.path("domains.json"), {})
     if w == "workshop":
         shop = reg.get("workshop")
-        if isinstance(shop, str) and shop and os.path.dirname(folder) == os.path.realpath(os.path.expanduser(shop)):
-            return None
-        return "dir — не папка задачи мастерской <мастерская>/<задача>"
+        if not (isinstance(shop, str) and shop
+                and os.path.dirname(folder) == os.path.realpath(os.path.expanduser(shop))):
+            return "dir — не папка задачи мастерской <мастерская>/<задача>"
+        if not isinstance(session, str) or not session:
+            return "в заявке нет имени сессии окна — чья это задача мастерской, не узнать; повтори project-tools install"
+        if session != SHOP_SESSION + os.path.basename(folder):
+            return f"dir — папка чужой задачи мастерской: окно {session[:60]!r}, папка {os.path.basename(folder)[:60]!r}"
+        return None
     doms = reg.get("domains") or {}
     own = doms.get(w) if isinstance(doms.get(w), list) else []
     for f in (os.path.realpath(os.path.expanduser(x)) for x in own if isinstance(x, str)):
@@ -311,8 +318,8 @@ def take_install_requests(t):
                     break
                 if not (fname.startswith("install-") and fname.endswith(".req")):
                     continue
-                folder, bad = _install_read(dfd, fname)
-                bad = bad or _install_dir_problem(w, folder)
+                folder, bad, session = _install_read(dfd, fname)
+                bad = bad or _install_dir_problem(w, folder, session)
                 try:
                     os.unlink(fname, dir_fd=dfd)
                 except OSError:
