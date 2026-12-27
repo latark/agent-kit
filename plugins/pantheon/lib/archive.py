@@ -210,19 +210,20 @@ def _commit_local(skip):
 
 
 def _pull(deferred):
-    """pull без rebase. Другой Mac менял отложенный файл — незакоммиченная правка не даёт слить: коммитим его сейчас
-    и повторяем (дальше — обычное слияние или конфликт)."""
-    def once():
-        return P.git("pull", "--no-rebase", "--no-edit", "-q", check=False)
-
-    pull = once()
-    if pull.returncode == 0:
-        return pull
-    incoming = P.git("diff", "--name-only", "--no-renames", "-z", "HEAD...@{u}", check=False).stdout.split("\0")
-    if set(incoming).isdisjoint(deferred):
-        return pull
-    _commit_local([rel for rel in deferred if rel not in incoming])
-    return once()
+    """fetch и одно слияние без rebase. Другой Mac менял отложенный файл — незакоммиченная правка не даёт слить:
+    коммитим его до слияния. После начатого слияния ничего не добавляем и не коммитим: `add -A` снял бы отметки
+    конфликта «изменён / удалён», молча отменил бы чужое удаление и отправил маркеры (argus, PR #647). Список чужих
+    правок не получен — коммитим все отложенные."""
+    fetch = P.git("fetch", "-q", check=False)
+    if fetch.returncode != 0:
+        return fetch
+    if deferred:
+        diff = P.git("diff", "--name-only", "--no-renames", "-z", "HEAD...@{u}", check=False)
+        incoming = set(diff.stdout.split("\0"))
+        keep = [rel for rel in deferred if rel not in incoming] if diff.returncode == 0 else []
+        if len(keep) < len(deferred):
+            _commit_local(keep)
+    return P.git("merge", "--no-edit", "-q", "@{u}", check=False)
 
 
 def check_big_files(quiet):
@@ -231,7 +232,12 @@ def check_big_files(quiet):
     if quiet or not os.path.isdir(os.path.join(P.PANTHEON, ".git")):
         return []
     found = []
-    for rel in filter(None, P.git("ls-files", "-z", check=False).stdout.split("\0")):
+    ls = P.git("ls-files", "-z", check=False)
+    if ls.returncode != 0:
+        why = (ls.stderr.strip().splitlines() or [f"git: код {ls.returncode}"])[-1][:200]
+        print(f"предупреждение · большой файл · проверка больших файлов не прошла: {why}")
+        return found
+    for rel in filter(None, ls.stdout.split("\0")):
         size = _big_size(rel)
         if size:
             found.append(rel)
@@ -241,7 +247,7 @@ def check_big_files(quiet):
 
 
 def commit():
-    """commit → pull без rebase → push, как Obsidian Git. Слияние шифрованных файлов — git-crypt-merge.sh
+    """commit → fetch и слияние без rebase → push, как Obsidian Git. Слияние шифрованных файлов — git-crypt-merge.sh
     (дописываемые файлы — объединением). Без сети — код TEMPFAIL и тишина; тревога, только если синхронизации
     нет дольше 6 часов. Конфликт — слияние отменяется, тревога одна на каждый новый коммит другого Mac.
     Изменённый файл больше BIG_BYTES — не чаще раза в BIG_EVERY (_big_deferred).

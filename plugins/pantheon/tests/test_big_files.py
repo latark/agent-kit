@@ -185,5 +185,100 @@ r = run(pan, "p.check_big_files(True)", NOW)
 check("тик: ни строки, ни тревоги", r.returncode == 0 and r.stdout == ""
       and not os.path.exists(os.path.join(pan, "alerts.md")), (r.stdout, r.stderr))
 
+
+
+def remote_files(bare):
+    """Всё содержимое main в remote одной строкой: ищем маркеры конфликта."""
+    return "".join(git(bare, "show", f"main:{rel}")
+                   for rel in git(bare, "ls-tree", "-r", "-z", "--name-only", "main").split("\0") if rel)
+
+
+def aborted(name, bare, pan, r, mark):
+    """Конфликт: код ALERTED, слияние отменено, тревога, в remote нет маркеров, правка большого файла цела."""
+    alerts = os.path.join(pan, "alerts.md")
+    check(f"{name}: код 76, тревога, слияние отменено", r.returncode == 76 and os.path.exists(alerts)
+          and "конфликт слияния" in open(alerts, encoding="utf-8").read()
+          and not os.path.exists(os.path.join(pan, ".git", "MERGE_HEAD")), (r.returncode, r.stdout, r.stderr))
+    check(f"{name}: в remote нет маркеров", "<<<<<<<" not in remote_files(bare))
+    full = os.path.join(pan, BIG)
+    check(f"{name}: последняя версия большого цела в копии и в HEAD", os.path.exists(full)
+          and open(full, encoding="utf-8").read().startswith(mark + "\n") and head(pan, BIG) == mark, mark)
+
+
+# другой Mac удалил большой файл и изменил a.md, здесь изменены оба: конфликт «изменён / удалён» не коммитим
+bare, pan = fresh()
+other = os.path.join(ROOT, f"other{n[0]}")
+subprocess.run(["git", "clone", "-q", bare, other], env=GENV, capture_output=True, check=True)
+git(other, "rm", "-q", BIG)
+put(other, "a.md", "remote\n")
+git(other, "add", "-A")
+git(other, "commit", "-q", "-m", "other")
+git(other, "push", "-q")
+put(pan, BIG, body("v2"))
+put(pan, "a.md", "local\n")
+aborted("удалён на другом Mac, проход 1", bare, pan, run(pan, "sys.exit(p.commit())", NOW), "v2")
+put(pan, BIG, body("v3"))
+aborted("удалён на другом Mac, проход 2", bare, pan, run(pan, "sys.exit(p.commit())", NOW), "v3")
+
+# git-crypt-merge.sh вышел с кодом 2 (git-crypt не сработал) — отмена и тревога
+bare, pan = fresh()
+script = os.path.join(os.path.dirname(LIB), "scripts", "git-crypt-merge.sh")
+git(pan, "config", "merge.gc.driver", f"GIT_CRYPT=/usr/bin/false sh '{script}' %O %A %B")
+put(pan, ".git/info/attributes", "handoff/*.md merge=gc\n")
+other_side(bare, BIG, body("r1"))
+put(pan, BIG, body("v2"))
+aborted("драйвер слияния с кодом 2", bare, pan, run(pan, "sys.exit(p.commit())", NOW), "v2")
+
+# имя с пробелом и кириллицей
+ODD = "handoff/большой файл.md"
+bare, pan = fresh()
+put(pan, ODD, body("o1"))
+commit(pan)
+put(pan, ODD, body("o2"))
+put(pan, "a.md", "a2\n")
+commit(pan)
+check("пробел и кириллица в имени: отложен", head(pan, ODD) == "o1" and head(bare, "a.md", "main") == "a2", head(pan, ODD))
+r = run(pan, "p.check_big_files(False)", NOW)
+check("пробел и кириллица в имени: check называет как есть", f"большой файл · {ODD}: " in r.stdout, (r.stdout, r.stderr))
+
+# вплотную к порогу: ровно 300 КБ коммитится, на байт больше — ждёт
+bare, pan = fresh()
+for rel, size in (("edge.md", 300 * KB), ("over.md", 300 * KB + 1)):
+    put(pan, rel, "e1\n" + "y" * (size - 3))
+commit(pan)
+for rel, size in (("edge.md", 300 * KB), ("over.md", 300 * KB + 1)):
+    put(pan, rel, "e2\n" + "y" * (size - 3))
+commit(pan)
+check("ровно 300 КБ — коммитится", head(pan, "edge.md") == "e2", head(pan, "edge.md"))
+check("300 КБ и байт — отложен", head(pan, "over.md") == "e1", head(pan, "over.md"))
+
+
+def broken(cond):
+    """pantheon commit, у которого вызов git по условию cond (args — его аргументы) падает."""
+    return ("import subprocess\nreal = p.git\n"
+            "def g(*args, check=True):\n"
+            f"    if {cond}:\n"
+            "        return subprocess.CompletedProcess(args, 128, '', 'fatal: boom')\n"
+            "    return real(*args, check=check)\n"
+            "p.git = g\n")
+
+
+# сбой git diff и log: не откладываем, версия не теряется
+for name, cond in (("diff", "'--diff-filter=M' in args"), ("log", "args[0] == 'log'")):
+    bare, pan = fresh()
+    put(pan, BIG, body("v2"))
+    r = run(pan, broken(cond) + "sys.exit(p.commit())", NOW)
+    check(f"сбой git {name}: большой файл коммитится и уходит", r.returncode == 0 and head(bare, BIG, "main") == "v2",
+          (r.returncode, r.stderr))
+bare, pan = fresh()
+other_side(bare, BIG, body("v1") + "remote\n")
+put(pan, BIG, body("lc"))
+r = run(pan, broken("'HEAD...@{u}' in args") + "sys.exit(p.commit())", NOW)
+check("сбой списка чужих правок: отложенный коммитится и сливается",
+      r.returncode == 0 and head(bare, BIG, "main") == "lc", (r.returncode, r.stderr))
+r = run(pan, broken("args[0] == 'ls-files'") + "p.check_big_files(False)", NOW)
+check("сбой ls-files: check говорит, что проверка не прошла",
+      "проверка больших файлов не прошла: fatal: boom" in r.stdout, (r.stdout, r.stderr))
+
 print("\n%d/%d" % (sum(results), len(results)))
 sys.exit(0 if all(results) else 1)
