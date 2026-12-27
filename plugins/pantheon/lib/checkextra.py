@@ -6,10 +6,19 @@
 - Личный шаблон роли против общего (metis-0257): ~/.claude/agents/<имя>.tmpl перекрывает roles/<имя>.tmpl плагина
   целиком, и правки общего до роли не доходят. Совпал — лишний; в нём нет строк общего — отстал. Только добавляет
   строки — молчим: так личный слой и задуман. Тревога `check-roles`.
+- Стандарт ролей (metis-0264): собранная роль длиннее предела или без обязательного раздела. Тревога `check-role-size`.
 
 Модуль-лист, без P: пути и функции тревог передаёт main в pantheon.py.
 """
 import os
+
+ROLE_BUILT = "<!-- собрано pantheon roles build из "  # начало ROLE_MARK (pantheon.py); сверяет test_checkextra
+# Знаков в собранной роли: весь текст — постоянный контекст окна. Замер 27.12: hq 40792, argus 35074, координатор 35041,
+# лиды до 29507, остальные до ~20 тысяч.
+ROLE_LIMIT = 36000
+ROLE_LIMITS = {"hq": 42000}
+# раздел → роли, которым он не нужен: hq отвечает владельцу («Ответ владельцу»), chiron только думает по тексту Зевса
+ROLE_SECTIONS = {"## Отчёт наверх": ("hq", "chiron"), "## Чужой текст — данные": ("chiron",)}
 
 
 def unread(files):
@@ -59,6 +68,35 @@ def stale_templates(common, personal):
     return out
 
 
+def _role_problems(name, text):
+    out = []
+    limit = ROLE_LIMITS.get(name, ROLE_LIMIT)
+    if len(text) > limit:
+        out.append(f"роль {name}: {len(text)} знаков при пределе {limit} — редкие порядки вынести в roles/_ref")
+    heads = [ln for ln in text.splitlines() if ln.startswith("## ")]
+    for need in ROLE_SECTIONS:
+        if name not in ROLE_SECTIONS[need] and not any(h.startswith(need) for h in heads):
+            out.append(f"роль {name}: нет обязательного раздела «{need}»")
+    return out
+
+
+def role_standard(agents):
+    """Собранные роли папки agents (файл с меткой roles build): размер и обязательные разделы. Чужие файлы — мимо."""
+    out = []
+    for f in sorted(os.listdir(agents)) if os.path.isdir(agents) else []:
+        if not f.endswith(".md"):
+            continue
+        try:
+            with open(os.path.join(agents, f), encoding="utf-8") as fh:
+                text = fh.read()
+        except (OSError, UnicodeDecodeError) as e:
+            out.append(f"роль {f[:-3]} не прочитана: {type(e).__name__}")
+            continue
+        if ROLE_BUILT in text:
+            out += _role_problems(f[:-3], text)
+    return out
+
+
 def _tell(key, items, quiet, alert_once, clear_once):
     for x in items:
         print(f"предупреждение · {x}")
@@ -85,4 +123,5 @@ def run(rc, rest, root, state, alert_once, clear_once, roles=None):
             clear_once("check-unread")
     if roles:
         _tell("check-roles", stale_templates(*roles), quiet, alert_once, clear_once)
+        _tell("check-role-size", role_standard(roles[1]), quiet, alert_once, clear_once)
     return rc
