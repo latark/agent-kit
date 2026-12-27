@@ -203,7 +203,7 @@ def test_gate_ci_full():
         "m.REQUIRED_CHECKS = dict(m.REQUIRED_CHECKS, **{key: (('tests', 'checks', 'develop'), "
         "('tests', 'checks', 'main'))})\n"
         "m.CI_FULL_TESTS = {key: ('metis-1305: проба', ('scripts', '.npmrc', '.pnpmfile.cjs', 'pnpm-workspace.yaml', "
-        "'pnpm-lock.yaml'), ('package.json',))}\n"
+        "'pnpm-lock.yaml'), ('package.json', '.npmrc', 'tsconfig*.json'))}\n"
         "m.code_facts = lambda *a: (set(), set(), [])\n"
         "def run(concl='SUCCESS', status='COMPLETED', w='tests', j='checks'):\n"
         "    return {'workflowName': w, 'name': j, 'status': status, 'conclusion': concl, 'event': 'pull_request'}\n"
@@ -232,6 +232,7 @@ def test_gate_ci_full():
         "    'rc': gate('owner-x/proj', 'develop', [run()], files=('scripts/run-checks.ts',)),\n"
         "    'apkg': gate('owner-x/proj', 'develop', [run()], files=('apps/web/package.json',)),\n"
         "    'sfoo': gate('owner-x/proj', 'develop', [run()], files=('scripts/foo.ts',)),\n"
+        "    'ts': gate('owner-x/proj', 'develop', [run()], files=('apps/web/tsconfig.json',)),\n"
         "    'lock': gate('owner-x/proj', 'develop', [run()], files=('pnpm-lock.yaml',)),\n"
         "    'wf_tests': gate('owner-x/proj', 'develop', [run()], tests=True, files=('.github/workflows/tests.yml',)),\n"
         "    'pkg_tests': gate('owner-x/proj', 'develop', [run()], tests=True, files=('package.json',)),\n"
@@ -256,7 +257,7 @@ def test_gate_ci_full():
     check("gate: agent-kit без записи — прежний отказ «нет записи тестов шлюза»",
           (got.get("kit") or ["", ""])[1] == "нет записи тестов шлюза на " + "a" * 12, got.get("kit"))
     for k, f in (("wf", ".github/workflows/tests.yml"), ("pkg", "package.json"), ("rc", "scripts/run-checks.ts"),
-                 ("apkg", "apps/web/package.json"), ("sfoo", "scripts/foo.ts"), ("lock", "pnpm-lock.yaml")):
+                 ("apkg", "apps/web/package.json"), ("sfoo", "scripts/foo.ts"), ("ts", "apps/web/tsconfig.json"), ("lock", "pnpm-lock.yaml")):
         check(f"gate: CI зелёный, записи нет, PR меняет {f} — отказ «нет записи тестов шлюза» с причиной (metis-1306)",
               (got.get(k) or ["", ""])[1] == f"нет записи тестов шлюза на {'a' * 12} (PR меняет {f} — CI не засчитан)",
               got.get(k))

@@ -211,7 +211,8 @@ def _delta_problem_checks(mg):
     check("delta_problem: двоичный файл → отказ", "двоичный" in (dp([("a.bin", None, None)]) or ""))
     for p in ("plugins/guard/hooks/merge_gate.py", "./plugins//guard/hooks/../hooks/merge_gate.py",
               "Plugins/Guard/Hooks/Merge_Gate.py", "plugins/pantheon/lib/merge.py", "plugins/guard/hooks/guard_rules.py",
-              "plugins/pantheon/lib/review_rules.py", "plugins/pantheon/lib/merge_stuck.py"):
+              "plugins/pantheon/lib/review_rules.py", "plugins/pantheon/lib/merge_stuck.py",
+              "plugins/guard/hooks/tg_secret.py", "plugins/guard/hooks/protect_config.py"):
         check(f"delta_problem: файл шлюза {p} → отказ", "файл шлюза" in (dp([(p, 1, 0)]) or ""))
     check("delta_problem: ядро, но не файл шлюза — правило тестов пускает", dp([("plugins/guard/x.py", 1, 0)]) is None)
     core = lambda p: p.startswith("plugins/guard/")

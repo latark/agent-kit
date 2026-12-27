@@ -436,9 +436,16 @@ def _no_names(name, args):
 
 def _lines_of_read(text, roots):
     """В выводе без имён файлов есть строка файла заявки pantheon read (или её кусок: grep -o). Строки короче
-    MIN_LINE не в счёт: «---» и «}» есть везде. Папка заявок больше предела — остаток по следу Telegram в выводе."""
+    MIN_LINE не в счёт: «---» и «}» есть везде. Сверх MAX_LINES строки сверяются только целиком (множеством, без
+    поиска каждой по тексту), кусок строки — по следу Telegram в выводе. Папка заявок больше предела — остаток по тому же
+    следу."""
     lines = {re.sub(r"^\d+[:-]", "", x).strip() for x in text.split("\n")}
-    lines = [x for x in lines if len(x) >= MIN_LINE][:MAX_LINES]
+    lines = [x for x in lines if len(x) >= MIN_LINE]
+    whole = set()
+    if len(lines) > MAX_LINES:
+        # и как есть: «12:30 текст» — строка файла, а не номер 12
+        whole = {*lines, *(y for x in text.split("\n") if len(y := x.strip()) >= MIN_LINE)}
+    lines = lines[:MAX_LINES]
     if not lines:
         return False
     left = MAX_READ_BYTES
@@ -453,12 +460,13 @@ def _lines_of_read(text, roots):
                         body = fh.read(left)
                 except OSError:
                     continue
-                if any(x in body for x in lines):
+                if any(x in body for x in lines) \
+                        or whole and not whole.isdisjoint(x.strip() for x in body.split("\n")):
                     return True
                 left -= len(body)
                 if left <= 0:
                     return bool(re.search(TRACE_RX, text))
-    return False
+    return bool(whole) and bool(re.search(TRACE_RX, text))
 
 
 def _home(word):

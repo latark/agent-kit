@@ -121,6 +121,7 @@ PR): ему нужна запись tests, как всем (ci_full_files_proble
 """
 
 import ast
+import fnmatch
 import glob
 import hashlib
 import json
@@ -141,7 +142,8 @@ from datetime import datetime
 G = sys.modules.get("guard_rules")
 
 MERGE_CLOSED = ("слияние делает лид направления (hephaestus-*, apollo-* субагентом) или главная сессия его "
-                "координатора. Вместо него отправь свою ветку, открой PR (gh pr create) и в отчёте лиду напиши, что "
+                "координатора. Вместо него отправь свою ветку, открой PR (`pantheon pr create`) и в отчёте лиду напиши, "
+                "что "
                 "проверено и что меняется.")
 MERGE_LEADS = ("hephaestus", "apollo")  # лиды: <база>-<направление после первого «-»>, как их собирает pantheon roles build
 # форма команды слияния в подсказках — с -R: правило autoMode «Pantheon Gated Merge» покрывает только её (metis-0154)
@@ -186,6 +188,8 @@ CORE_FILES = ("plugins/guard/hooks/merge_gate.py", "plugins/guard/hooks/protect_
               "plugins/pantheon/lib/review_rules.py", "plugins/pantheon/lib/answers.py",
               # metis-1051 (решение владельца 13.11): миграции Supabase только из main — запись в базу проекта
               "plugins/pantheon/lib/supabase_migrate.py", "plugins/pantheon/lib/outside_migrate.py",
+              # metis-1084, 1131: какие пакеты (хуки и серверы MCP) получит окно направления
+              "plugins/pantheon/lib/packs_local.py",
               ".claude-plugin/marketplace.json")  # откуда ставятся плагины: подмена источника guard (metis-0115)
 # и папки целиком: весь плагин guard (metis-0092) — код, тесты, README, настройки; общие роли Пантеона — в них
 # правила ролей, которые guard проверяет по agent_type (metis-0182). Папки может ещё не быть в main — путь всё равно ядро
@@ -1901,7 +1905,7 @@ FULL_TESTS = {"agent-kit": ("heavy python3.14 -I plugins/pantheon/scripts/run-te
 CI_FULL_TESTS = {"sha256:c129d5351fda6914367cfb5dad1f34db32d2d3d4d78e01d8057e4ed318541e35": (
     "metis-1305: обязательный job tests/checks гоняет `pnpm check` — тот же полный набор, что FULL_TESTS "
     "(`pnpm run check`)", ("scripts", ".npmrc", ".pnpmfile.cjs", "pnpm-workspace.yaml", "pnpm-lock.yaml"),
-    ("package.json",))}
+    ("package.json", ".npmrc", "tsconfig*.json"))}
 
 # узкая запись тестов исполнителя (metis-0666, решение владельца 02.11): затронутые PR файлы тестов (--affected,
 # карта affected-map) в своей worktree, без очереди heavy — команда для подсказки в отказе «нет записи тестов».
@@ -1962,7 +1966,7 @@ def ci_full_files_problem(repo, paths):
     """Почему зелёный CI не засчитан вместо записи tests (metis-1306, Д1 argus #523), или None. paths — пути файлов PR
     (и previous_filename) или None — список не получен или неполон. Workflow PR из того же репозитория GitHub берёт с
     head PR: PR, который меняет .github/, пути из строки CI_FULL_TESTS (файл или папка от корня) или файл с именем из
-    неё в любой папке (без учёта регистра и ведущих «./» и «/»), мог подменить проверку пустым шагом — тогда нужна
+    неё (`*` — любые знаки) в любой папке (без учёта регистра и ведущих «./» и «/»), мог подменить проверку пустым шагом — тогда нужна
     запись tests."""
     entry = repo_entry(CI_FULL_TESTS, repo)
     if not entry:
@@ -1976,7 +1980,7 @@ def ci_full_files_problem(repo, paths):
         n = p.strip("/").casefold()
         while n.startswith("./"):
             n = n[2:].lstrip("/")
-        if n.rsplit("/", 1)[-1] in names or any(n == g or n.startswith(g + "/") for g in guarded):
+        if any(fnmatch.fnmatchcase(n.rsplit("/", 1)[-1], x) for x in names) or any(n == g or n.startswith(g + "/") for g in guarded):
             return f"PR меняет {p} — CI не засчитан"
     return None
 
@@ -2159,7 +2163,8 @@ DELTA_DEPTH = 4
 DELTA_RENAME = "в дельте переименование — дельтой не засчитать (git и GitHub считают его по-разному): нужен полный круг"
 DELTA_GATE_FILES = ("plugins/guard/hooks/merge_gate.py", "plugins/guard/hooks/guard_rules.py",
                     "plugins/pantheon/lib/merge.py", "plugins/pantheon/lib/merge_stuck.py",
-                    "plugins/pantheon/lib/review_rules.py")
+                    "plugins/pantheon/lib/review_rules.py", "plugins/guard/hooks/tg_secret.py",
+                    "plugins/guard/hooks/protect_config.py")
 
 
 def delta_problem(rows, core=None):
