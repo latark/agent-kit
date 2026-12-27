@@ -2690,6 +2690,8 @@ def check_domain(event, tool, tool_input):
 HQ_ONLY = {x.casefold() for x in ("board.md", "decisions.md", "revisits.toml", "schedule.toml", "backlog.md",
                                   "directions.toml", "approvals.toml", "scout.toml", "README.md", "archive",
                                   "handoff", "inbox-view")}
+# schedule.toml вне directions и так правит только hq (последняя строка pantheon_allowed); запись в списке — чтобы
+# правило не зависело от этого хвоста (metis-0584)
 
 
 def drafts_allowed(pdir, parts, tool, domains):
@@ -2764,8 +2766,8 @@ def pantheon_allowed(role, sub, pdir, rel, tool, exists, domains, policy):
 UNRESOLVED_REASON = ("Правило domain/pantheon-acl: цель записи не разобрать — подстановка $(…) или переменная, "
                      "которую не вычислить, в пути; шаблон zsh; xargs, find -exec или цикл с командой записи; "
                      "команды оболочке из конвейера; незакрытая кавычка или скобка. Пиши явными путями — так "
-                     "защита видит, куда идёт запись. Временный файл — `mktemp -p \"$TMPDIR\"` (голый mktemp и -t "
-                     "на macOS пишут в /var/folders, песочница это режет).")
+                     "защита видит, куда идёт запись. Временная папка — `mktemp -d -p \"$TMPDIR\" tmp-<задача>-XXXXXX`, "
+                     "файлы внутри неё (голый mktemp и -t на macOS пишут в /var/folders, песочница это режет).")
 
 
 UNRESOLVED_SAFE = (" Проходит только цель, чья буквальная часть до $(…) или переменной лежит в $TMPDIR, кэше окна или "
@@ -2807,9 +2809,6 @@ def check_pantheon(event, tool, tool_input):
                     "Touch ID владельца. Роли — `pantheon merge request N -R <owner/repo>`, `pantheon merge status`, "
                     "`pantheon merge cancel N -R <owner/repo>`.")
     if tool == "Bash" and pantheon_role and not (role == "hq" and not sub):
-        if role == "hestia" and not sub and window_role() == "hestia":
-            # Гестия в своём окне: её команды пульта уже сверило правило hestia (белый список, restart без --force)
-            cli = [c for c in cli if c.split()[1:2] != ["restart"]]
         if cli:
             return (f"Правило pantheon-acl: «{cli[0]}» — команда пульта, её запускают только Пританей и ваши сессии. "
                     "Архив, коммит и пауза задач — через Зевса; дописать тревогу — `pantheon alert`.")
@@ -2933,7 +2932,7 @@ SEARCH_VALUE_OPTS = {"-A", "-B", "-C", "-m", "-d", "-D", "-g", "-t", "-T", "-j",
 # metis-0823: слова-текст — значения флагов сообщения, поля задачи, аргументы echo и printf. Правила private и
 # cdp-role не читают их как пути и адреса: заметка о порте или о папке me/ — не чтение и не подключение
 TEXT_CMDS = {"echo", "printf", "print"}
-TEXT_FLAGS = {"git": {"-m", "--message"}, "gh": {"-b", "--body", "-t", "--title"},
+TEXT_FLAGS = {"git": {"-m", "--message", "--grep"}, "gh": {"-b", "--body", "-t", "--title"},
               "pantheon": {"--title", "--text", "--body", "--note", "--question", "--why", "--option", "--recommend",
                            "--if-no-answer", "--done-when", "--mode-why", "--next", "--force", "--result"}}
 TEXT_FIELDS = {"result", "note", "title", "next", "question", "why", "recommend", "if_no_answer"}
@@ -3080,13 +3079,15 @@ def read_paths(event, tool, tool_input):
     cwd = os.path.realpath(event.get("cwd") or os.getcwd())
     if tool in ("Read", "NotebookRead"):
         p = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
-        return [(_expand(p, cwd), False)] if p else []
+        return [(_expand(p, cwd, shell=False), False)] if p else []
     if tool in ("Grep", "Glob"):
-        root = _expand(tool_input.get("path") or cwd, cwd)
-        out = [(root, True)]
+        # $HOME в поле инструмента — буквальное имя папки (metis-0495). Пробел в начале пути (metis-1534): как
+        # инструмент его поймёт, неизвестно, поэтому судятся оба прочтения
+        given = tool_input.get("path") or cwd
+        out = [(_expand(x, cwd, shell=False), True) for x in dict.fromkeys((given, given.lstrip() or cwd))]
         pat = (tool_input.get("pattern") or "") if tool == "Glob" else ""
-        if pat[:1] in ("/", "~") or pat.startswith("$HOME"):
-            out.append((_expand(pat.split("*", 1)[0] or "/", cwd), True))
+        if pat[:1] in ("/", "~"):
+            out.append((_expand(pat.split("*", 1)[0] or "/", cwd, shell=False), True))
         return out
     return []
 
@@ -3156,7 +3157,17 @@ def _walk_excludes(name, texts):
         elif x.startswith("-g") and len(x) > 2 and name == "rg":
             out.append((x[2:], True))
     if name == "rg":
-        out = [(g[1:], d) for g, d in out if g.startswith("!")]
+        # rg: поздний глоб сильнее раннего. -g '!me' -g '**' снова обходит me/ (metis-1534) — такое исключение не в счёт
+        import fnmatch
+        last = []
+        for g, d in out:
+            if g.startswith("!"):
+                last.append((g[1:], d))
+            else:
+                pos = re.sub(r"^(?:\*\*/)+|(?:/\*\*?)+$", "", g.strip()).strip("/") or "*"
+                last = [(x, k) for x, k in last
+                        if not fnmatch.fnmatchcase(re.sub(r"^(?:\*\*/)+|(?:/\*\*?)+$", "", x).strip("/"), pos)]
+        out = last
     return out
 
 
@@ -3629,7 +3640,7 @@ def _dst_refs(dst, fold=True):
     refs/… — как есть; heads/, tags/, remotes/ — с refs/ спереди (fetch — get_local_ref, push — правило refs/%s:
     «git push origin X:heads/main» пишет в refs/heads/main); прочее короткое — refs/heads/ или refs/tags/.
     Сравнивать без регистра: на APFS refs/heads/MAIN — тот же файл, что refs/heads/main."""
-    low = dst.lower()
+    low = dst.lower() if fold else dst  # fetch (fold=False) — как git, регистр важен: «Heads/x» — имя ветки (metis-0986)
     if low.startswith("refs/"):
         return [dst]
     if low.startswith(("heads/", "tags/", "remotes/")):
@@ -5287,6 +5298,8 @@ def check_git_out(event, tool, tool_input):
             if None in t or any(x in GIT_NET for x in t if x):
                 return GIT_OUT_BARE.format(sub="push|fetch|pull")
             continue
+        if p[1] is None and None in t:  # git -C "$d" $sub
+            return GIT_OUT_BARE.format(sub="push|fetch|pull")
         if p[1] in GIT_NET:
             return GIT_OUT_BARE.format(sub=p[1])
     return None
