@@ -1379,7 +1379,8 @@ def capacity_probe(agents):
 
 
 def capacity_log(row):
-    """Строка замера в STATE/capacity.jsonl; запись не должна ронять запуск."""
+    """Строка замера в STATE/capacity.jsonl; запись не должна ронять запуск. Выше 400 000 байт остаётся хвост из целых
+    строк (metis-0378)."""
     with contextlib.suppress(OSError):
         os.makedirs(P.STATE, exist_ok=True)
         fd = os.open(P.path("capacity.jsonl"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
@@ -1387,6 +1388,7 @@ def capacity_log(row):
             os.write(fd, (json.dumps(row, ensure_ascii=False) + "\n").encode())
         finally:
             os.close(fd)
+    P.trim_log(P.path("capacity.jsonl"), whole_lines=True)
 
 
 NO_WORD_WHY = (f"запуск от Зевса без вашего слова в его окне за {OWNER_WORD_WINDOW // 60} мин "
