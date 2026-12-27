@@ -18,7 +18,7 @@ import json
 import os
 import sys
 
-MODULES = ("guard", "guard_rules", "taint")
+MODULES = ("guard", "guard_rules", "taint", "taint_rules")
 
 
 def load(hooks):
@@ -26,6 +26,7 @@ def load(hooks):
     import guard  # noqa: F401 — вход; его configure() — при загрузке
     import guard_rules  # noqa: F401
     import taint  # noqa: F401
+    import taint_rules  # noqa: F401
     return sys.modules
 
 

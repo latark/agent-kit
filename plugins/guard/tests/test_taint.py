@@ -11,6 +11,7 @@ guard нет готовой шапки выгрузки (чтение исход
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 
@@ -28,6 +29,7 @@ _atexit.register(_shutil.rmtree, _ROOT, True)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TAINT = os.path.join(os.path.dirname(HERE), "hooks", "taint.py")
+RULES = os.path.join(os.path.dirname(HERE), "hooks", "taint_rules.py")
 GUARD = os.path.join(os.path.dirname(HERE), "hooks", "guard.py")
 SHIM = os.path.join(HERE, "_guard_shim.py")
 PY = sys.executable
@@ -613,10 +615,10 @@ def test_code_vs_dump():
 
 
 def test_code_vs_dump_mutants():
-    """Правило сломано в копии taint.py — названный случай меняет ответ."""
+    """Правило сломано в копии taint_rules.py — названный случай меняет ответ."""
     global TAINT
     yes, no = dict(dump_cases()), dict(not_dump_cases())
-    with open(TAINT, encoding="utf-8") as fh:
+    with open(RULES, encoding="utf-8") as fh:
         src = fh.read()
     orig = TAINT
     for old, new, name, want in (
@@ -630,9 +632,7 @@ def test_code_vs_dump_mutants():
             ("re.search(GREP_TG_RX, text)", "re.search(TEMP_TG_RX, text)",
              "Grep content: путь выгрузок в тексте исходника", True),
             ("re.search(GREP_TG_RX, text) or ", "", "Grep content: выгрузка относительным путём", False)):
-        bad = os.path.join(tempfile.mkdtemp(prefix="mut-", dir=_ROOT), "taint.py")
-        with open(bad, "w", encoding="utf-8") as fh:
-            fh.write(src.replace(old, new))
+        bad = entry_copy(src.replace(old, new))
         h = new_home()
         TAINT = bad
         try:
@@ -641,6 +641,53 @@ def test_code_vs_dump_mutants():
             TAINT = orig
         check(f"мутант «{old[:32]}» → «{new[:32]}» убит: {name}",
               src.count(old) == 1 and rc == 0 and not err and flag(h) == want, f"{src.count(old)} {rc} {err[-200:]}")
+
+
+def entry_copy(rules):
+    """Копия входа taint.py в своей папке и рядом — taint_rules.py с текстом rules (None — без правил)."""
+    d = tempfile.mkdtemp(prefix="mut-", dir=_ROOT)
+    shutil.copy(TAINT, os.path.join(d, "taint.py"))
+    if rules is not None:
+        with open(os.path.join(d, "taint_rules.py"), "w", encoding="utf-8") as fh:
+            fh.write(rules)
+    return os.path.join(d, "taint.py")
+
+
+def test_rules_not_loaded():
+    """metis-0605: правила — отдельный модуль. Не загрузился — метка при чтении сырого Telegram не теряется,
+    действие наружу останавливается, сообщение владельца проходит."""
+    global TAINT
+    orig = TAINT
+    for label, rules in (("нет taint_rules.py", None), ("taint_rules.py не разбирается", "def (:\n"),
+                         ("taint_rules.py падает при загрузке", "raise RuntimeError('x')\n")):
+        h = new_home()
+        TAINT = entry_copy(rules)
+        try:
+            for i, (what, cmd, stdout) in enumerate((
+                    ("tg_read history -o -", f"{T} history Чат -o -", ""),
+                    ("шапка выгрузки в выводе", "cat notes.txt", SIG),
+                    ("папка заявок pantheon read", "cat ~/.local/state/pantheon/read/r1/list.md", ""))):
+                sid = f"load-{i}"
+                rc = bash(h, cmd, stdout=stdout, sid=sid)[0]
+                check(f"{label}: {what} — флаг есть", rc == 0 and flag(h, sid), str(rc))
+            rc = bash(h, "ls", sid="load-clean")[0]
+            check(f"{label}: вызов без следа Telegram — флага нет", rc == 0 and not flag(h, "load-clean"), str(rc))
+            odd = "a/../b c"
+            bash(h, f"{T} history Чат -o -", sid=odd)
+            rc, _, err = hook(h, base(h, "PreToolUse", tool_name="WebSearch", tool_input={"query": "x"}))
+            check(f"{label}: PreToolUse — код 2 с причиной", rc == 2 and "сбой проверки tg-taint" in err, err[-200:])
+            rc = prompt(h, "дальше", sid="load-0")[0]
+            check(f"{label}: сообщение владельца проходит, флаг остаётся", rc == 0 and flag(h, "load-0"), str(rc))
+            rc = hook(h, base(h, "PreToolUse", tool_name="WebSearch", tool_input={}), env={"GUARD_OFF": "tg-taint"})[0]
+            check(f"{label}: GUARD_OFF=tg-taint — правила не грузятся", rc == 0, str(rc))
+        finally:
+            TAINT = orig
+        files = os.listdir(os.path.join(h, ".local", "state", "tg-taint"))
+        code = "import sys; sys.path.insert(0, sys.argv[1]); import taint_rules as r; print(r.session_key(" \
+               "{'session_id': sys.argv[2]}))"
+        want = subprocess.run([PY, "-I", "-c", code, os.path.dirname(orig), odd], capture_output=True, text=True,
+                              env={"HOME": h}, timeout=SUB_TIMEOUT).stdout.strip()
+        check(f"{label}: имя флага у входа то же, что у правил", want.startswith("h-") and want in files, f"{want} {files}")
 
 
 def test_reason_names_clearing():
@@ -657,7 +704,7 @@ def test_no_signature_in_sources():
     (cat, sed, Read), иначе заражает свою сессию, и окно роли часами ждёт «да» на gh и запись в STATUS (metis-0864)."""
     import importlib.util
     import re
-    spec = importlib.util.spec_from_file_location("taint_rx", TAINT)
+    spec = importlib.util.spec_from_file_location("taint_rx", RULES)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     rx = re.compile(mod.DUMP_SIGNATURE_RX)
@@ -681,7 +728,8 @@ def test_no_signature_in_sources():
 if __name__ == "__main__":
     for t in (test_sets, test_not_sets, test_read_requests, test_asks, test_reads_pass, test_bypass_and_deny_wins,
               test_clear_and_sessions, test_failures, test_hooks_json, test_no_signature_in_sources,
-              test_code_vs_dump, test_code_vs_dump_mutants, test_reason_names_clearing):
+              test_code_vs_dump, test_code_vs_dump_mutants, test_reason_names_clearing,
+              test_rules_not_loaded):
         t()
     print(f"\n{total - failed} из {total} прошли")
     sys.exit(1 if failed else 0)
