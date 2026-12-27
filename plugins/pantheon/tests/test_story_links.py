@@ -167,5 +167,26 @@ check("карточка: строка «Кто делает: один разра
 check("task show пачки: режим словами, пусто — «не решено»",
       "один разработчик" in T.story_text("s-1", tasks) and "кто делает: не решено" in T.story_text("s-1", tasks), T.story_text("s-1", tasks))
 
+# metis-0509: «не решено» — только у незакрытой задачи
+tasks6, names6 = world()
+for i in tasks6:
+    tasks6[i][1].pop("mode", None)
+tasks6["t-1"][1]["status"] = "done"
+tasks6["t-2"][1]["status"] = "dropped"
+tasks6["t-3"][1]["type"] = "story"
+_, body6 = card("s-1", tasks6, names6)
+rows6 = [r for r in body6.splitlines() if r.startswith("| ") and "t-" in r]
+check("«Состав»: у закрытых «Кто делает» пусто, у пачки «—», у открытой «не решено»",
+      [cell(rows6[i], 5) for i in (0, 1, 2, 3)] == ["", "", "—", "не решено"], [cell(r, 5) for r in rows6])
+show = {x.split(" · ")[0].split()[-1]: x for x in T.story_text("s-1", tasks6).splitlines()[1:]}
+check("task show пачки: закрытой и пачке «не решено» не пишется",
+      "не решено" not in show["t-1"] + show["t-2"] + show["t-3"] and "· — ·" in show["t-3"]
+      and "кто делает: не решено" in show["t-4"], show)
+for pult, nm in ((T.PULT_FILE, "Пульт"), (T.BASE_FILE, "Доска")):
+    mv = next(x for x in pult.splitlines() if x.startswith("  mode_view:"))
+    check(f"{nm}.base: без mode у закрытых пусто, у пачки «—», иначе «не решено»",
+          'if(note["Режим"].isEmpty(), if(note["Статус"] == "Готово" || note["Статус"] == "Отменено", "", '
+          'if(note["Тип"] == "пачка", "—", "не решено")), ' in mv, mv)
+
 print(f"{sum(results)} из {len(results)}")
 sys.exit(0 if all(results) else 1)

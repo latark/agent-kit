@@ -98,6 +98,12 @@ MODES = {"self": "сам", "single": "один исполнитель", "paralle
 # как режим называется на показе (таблица «Состав», строка на карточке, вид .base); ключ — mode из карточки задачи (metis-0500)
 MODE_VIEW = {"self": "координатор сам", "single": "один разработчик", "parallel": "несколько разработчиков параллельно"}
 MODE_UNSET = "не решено"
+
+
+def mode_label(head):
+    """«Кто делает» словами; не решено: у закрытой пусто, у пачки «—», у открытой задачи MODE_UNSET (metis-0509)."""
+    closed = head.get("status") in ("done", "dropped")
+    return MODE_VIEW.get(head.get("mode")) or ("" if closed else "—" if head.get("type") == "story" else MODE_UNSET)
 EXECUTORS = ("auto", "claude", "codex")
 # metis-0505: «не решено» — законное значение у задачи вне пачки (ставит разовая pantheon task migrate-mode открытым
 # задачам без mode); пачке и порядку запуска оно не годится — там нужен решённый режим (mode_decided)
@@ -1977,7 +1983,7 @@ def story_text(sid, tasks):
     for n, i in enumerate(inf["ids"], 1):
         h = tasks[i][1]
         lines.append(f"{n}. {i} · {label_of(h)} · {h.get('estimate') or 'без оценки'} · "
-                     f"{MODE_VIEW.get(h.get('mode')) or 'кто делает: ' + MODE_UNSET} · {one_line(h.get('title'))}")
+                     f"{'кто делает: ' if mode_label(h) == MODE_UNSET else ''}{mode_label(h)} · {one_line(h.get('title'))}")
     lines.append((NO_ESTIMATES if sum_text(inf) == NO_ESTIMATES else f"сумма {sum_text(inf)}")
                  + (f" из бюджета {pct_text(inf['budget'])}" if inf["budget"] is not None else " (бюджет не задан)")
                  + (" — больше бюджета" if over_budget(inf) else "")
@@ -2153,7 +2159,7 @@ def render_story_card(head, body, src_rel, t, tasks, project=None, **kw):
         prev = next((j for j in reversed(inf["chain"][:k]) if j not in inf["closed"]), None)  # ближайшее незакрытое
         if prev and cell(prev) not in waits and h.get("status") in NOT_STARTED:
             waits.append(cell(prev))
-        mode = MODE_VIEW.get(h.get("mode")) or ("—" if h.get("type") == "story" else MODE_UNSET)
+        mode = mode_label(h)
         rows.append(f"| {n} | {cell(i)} | {_plain(one_line(h.get('title'))).replace('|', '/')} | {label_of(h)} | "
                     f"{_plain(h.get('estimate') or '—').replace('|', '/')} | {mode} | "
                     f"{', '.join(waits) or 'нет'} |")
@@ -2387,7 +2393,7 @@ PULT_FILE = """filters:
     - '!file.inFolder("Доска/Узлы")'
 formulas:
   prio_rank: 'if(note["Приоритет"].isEmpty(), 2, number(note["Приоритет"]))'
-  mode_view: 'if(note["Режим"].isEmpty(), "не решено", if(note["Режим"] == "параллельно", "⇉ несколько разработчиков параллельно", if(note["Режим"] == "сам", "● координатор сам", "→ один разработчик")))'
+  mode_view: 'if(note["Режим"].isEmpty(), if(note["Статус"] == "Готово" || note["Статус"] == "Отменено", "", if(note["Тип"] == "пачка", "—", "не решено")), if(note["Режим"] == "параллельно", "⇉ несколько разработчиков параллельно", if(note["Режим"] == "сам", "● координатор сам", "→ один разработчик")))'
   waits: 'if(note["Зависит от"].isEmpty(), "", "⏳ ждёт " + note["Зависит от"].join(", "))'
   cross: 'if(note["Пересечения"].isEmpty(), "", "✂ " + note["Пересечения"].join(", "))'
   areas: 'if(note["Области"].isEmpty(), "❔ не указаны", note["Области"].join(", "))'
@@ -3147,7 +3153,7 @@ formulas:
   stage: 'if(note["Статус"] == "Нужен ответ", 0, if(note["Статус"] == "Входящие", 1, if(note["Статус"] == "На проверке", 2, if(note["Статус"] == "В работе", 3, if(note["Статус"] == "Ждёт", 4, if(note["Статус"] == "Очередь", 5, if(note["Статус"] == "Готово", 6, 7)))))))'
   status_view: 'if(note["Статус"] == "Нужен ответ", "🔴 Нужен ответ", if(note["Статус"] == "Входящие", "📥 Входящие", if(note["Статус"] == "В работе", "🟡 В работе", if(note["Статус"] == "На проверке", "🔵 На проверке", if(note["Статус"] == "Ждёт", "⏸ Ждёт", if(note["Статус"] == "Очередь", "⚪ Очередь", if(note["Статус"] == "Готово", "🟢 Готово", if(note["Статус"] == "Отменено", "⚫ Отменено", note["Статус"]))))))))'
   prio_view: 'if(note["Приоритет"].isEmpty(), "", if(number(note["Приоритет"]) == 0, "🔥🔥 0 срочно", if(number(note["Приоритет"]) == 1, "🔥 1 высокий", if(number(note["Приоритет"]) == 2, "2 обычный", "▫️ 3 низкий"))))'
-  mode_view: 'if(note["Режим"].isEmpty(), "не решено", if(note["Режим"] == "параллельно", "⇉ несколько разработчиков параллельно", if(note["Режим"] == "сам", "● координатор сам", "→ один разработчик")))'
+  mode_view: 'if(note["Режим"].isEmpty(), if(note["Статус"] == "Готово" || note["Статус"] == "Отменено", "", if(note["Тип"] == "пачка", "—", "не решено")), if(note["Режим"] == "параллельно", "⇉ несколько разработчиков параллельно", if(note["Режим"] == "сам", "● координатор сам", "→ один разработчик")))'
   waits: 'if(note["Зависит от"].isEmpty(), "", "⏳ ждёт " + note["Зависит от"].join(", "))'
   cross: 'if(note["Пересечения"].isEmpty(), "", "✂ " + note["Пересечения"].join(", "))'
   warn: 'if(note["Режим"] == "параллельно" && note["Области"].isEmpty(), "⚠ области не указаны", if(note["Режим"] == "параллельно" && !note["Пересечения"].isEmpty(), "⚠ параллельно при общей области", if(note["Режим"] == "параллельно" && !note["Зависит от"].isEmpty(), "⚠ параллельно, но ждёт", "")))'
