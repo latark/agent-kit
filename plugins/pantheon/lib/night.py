@@ -539,7 +539,7 @@ def cap_notice(t, m, cap):
                                             f"{str(e)[:120]}", "night")
         else:
             new = {"card_id": tid, "at": P.stamp(t), "pct": cap["pct"], "used": m["used"]}  # прошлые недели не копим:
-            P.write_json(sp, {"cards": {**{k: v for k, v in cards.items() if int(k.split("-")[0]) * 3600 > t}, key: new}})
+            P.write_json(sp, {"cards": {**{k: v for k, v in cards.items() if int(k.split("-")[0]) >= round(m["resets"] / 3600)}, key: new}})
     text = f"{why} — новые запуски стоят до сброса недели ({reset})" + (f", вопрос владельцу {tid}" if tid else "")
     P.alert_once(f"owner-cap-{key}", key, text, "night", note=text, group="owner-cap")
     return tid
@@ -1056,7 +1056,7 @@ def gate(kind, t, agents=None, registry=None, heavy=None, target=None, owner=Fal
         # metis-1454: запись [limits.allow] есть, но не действует — причина в отказе, иначе Зевс не видит, почему
         # его разрешение по слову владельца не подняло окно (29.11: decision с target не [limit-…])
         note = allow_read(t)[1]
-        note = note if note.startswith(("запись", "запуски по")) else ""   # истёкшее — не новость, не шум
+        note = note if note.startswith(("запись", "запуски по", "счёт запусков по")) else ""   # истёкшее — не новость
         return False, (red_why(m) + (f"; [limits.allow] не действует: {note}" if note else ""))
     if kind == "respawn":
         if d is None:

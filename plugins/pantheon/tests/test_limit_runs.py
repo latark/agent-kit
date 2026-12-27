@@ -399,6 +399,16 @@ def test_one_card_per_boundary_1579():
     check(len(e.cards()) == 4 and OC.cap_alerts(e) == 4, f"новое превышение без вопроса: {len(e.cards())}")
 
 
+def test_card_near_reset_1579():
+    """Сброс в чч:10, идут последние минуты недели: карточки обеих границ не вытесняют друг друга."""
+    sec = CAP90 + allow('"dir-beta"', pct=94)
+    fresh(95.0, sec)
+    e = OC.env(95.0, 100.0 * (1 - 600 / TN.WEEK), sec=sec)  # сброс через 10 минут, по округлению — уже прошёл
+    for _ in range(3):
+        check(not gate("dir-alpha") and not gate("dir-beta"), "выше обоих потолков открыто")
+    check(len(e.cards()) == 2 and len(cap_state(e)) == 2, f"карточек {len(e.cards())}: {cap_state(e)}")
+
+
 def test_old_cap_record_1579():
     """Запись прежнего вида (одна, с key) — та же карточка, не новая."""
     e = fresh(95.0, CAP90)
@@ -457,6 +467,19 @@ def test_reasons_differ_1579():
         whys = []
         quiet(run, "dir-alpha", lambda: 0, whys.append)
         check(whys and want in whys[0] and other not in whys[0], f"{text!r}: {whys}")
+
+
+def test_red_zone_names_run_count_1579():
+    """metis-1579: отказ красной зоны называет причину и про счёт запусков: битый, исчерпанный, не записанный."""
+    for text, dead, want in (("{oops", False, "счёт запусков по"), (f'{{"{DEC}": 1}}', False, "кончились (1 из 1)"),
+                             ("{}", True, "не записать")):
+        fresh(95.0, CAP100 + allow())
+        raw_state(text)
+        if dead:
+            R._DEAD.add(DEC)
+        ok, why = N.gate("autostart", T, heavy=0, target="dir-alpha")
+        check(not ok and "красная зона" in why and "[limits.allow] не действует" in why and want in why,
+              f"{text!r}: причина не названа: {why!r}")
 
 
 def test_claude_error_returns_run_1579():
