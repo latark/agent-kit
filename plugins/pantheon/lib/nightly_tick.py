@@ -47,7 +47,8 @@ ALERT_KEY = "nightly-tick"
 STALE_KEY = "nightly-tick-stale"
 NOCAT_KEY = "nightly-tick-nocatalog"
 WHO = "pantheon-tick"
-ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+# CSI (цвет), OSC (ссылка или заголовок: до BEL, ESC \\ или конца строки) и прочие ESC (metis-1121)
+ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)?|\x1b[ -/]*[0-~]?")
 STAMP_RE = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ?", re.M)
 FAIL_RE = re.compile(r"^FAIL ([\w.-]+/test_[\w.-]+\.py) ·", re.M)
 QUAR_RE = re.compile(r"^карантин ([\w.-]+/test_[\w.-]+\.py) ·", re.M)
@@ -218,7 +219,7 @@ def summarize(res):
     if res.get("fails"):
         tids = file_tasks(res)
         why = (f"{head}: красный — {', '.join(res['fails'])}" + (f" (задачи {', '.join(tids)})" if tids else "")
-               + quar + total)
+               + quar + (f"; неполно: {res['why']}" if res.get("why") else "") + total)
         return why, why, True
     why = f"{head}: красный без строк FAIL — {res.get('why') or 'сбой части вне тестов (установка, таймаут)'}{quar}{total}"
     return why, why, True

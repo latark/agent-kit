@@ -2165,12 +2165,10 @@ check("pr_watch_rows: все открытые PR свежего repo (conflict T
 check("pr_watch_rows: кэш старше часа — пусто", (json.dump({**json.load(open(_cp)), "fetched": _wt - 7200}, open(_cp, "w"))
                                                   or O.pr_watch_rows([], _wt)) == [])
 json.dump(c_, open(_cp, "w"))   # кэш, как он был до блока metis-1170
-# metis-1115: у репозитория с обязательными проверками CI (agent-kit, REQUIRED_CHECKS) зелёный CI на head — тревоги
-# «без записи tests» нет: тесты прошли в Actions. Идёт — ждать без тревоги и без метки; красный — тревога как раньше
+# metis-1115, metis-1121: обязательные проверки CI (agent-kit): зелёный — «нет записи tests» с командой, идёт — ждать
 _M = P.merge_mod()
-_mv = (_M.pr_view, _M.ci_runs_fetch)
-_CI = {}
-_VIEWS = []
+_mv = (_M.pr_view, _M.ci_runs_fetch, _M.ci_billing_fetch)
+_CI, _VIEWS = {}, []
 
 
 def _ci(conclusion, status="COMPLETED"):
@@ -2187,7 +2185,7 @@ def _pr_view(repo, pr):
     return {"headRefOid": sha, "baseRefName": "main", "statusCheckRollup": _CI["rollup"], "isCrossRepository": False}
 
 
-_M.pr_view = _pr_view
+_M.pr_view, _M.ci_billing_fetch = _pr_view, lambda *a: False
 _M.ci_runs_fetch = lambda repo, pr, sha, fork=None: _CI["runs"]
 def _al_line(s):
     return next((x for x in alerts().splitlines() if s in x), "")
@@ -2196,6 +2194,7 @@ def _al_line(s):
 def _wait_since(key, ago):
     a = P.read_json(O.root("auto.json"), {})
     a.setdefault("ci_wait", {})[key] = time.time() - ago
+    a.pop("ci_polled", None)   # срок между опросами gh вышел (metis-1121)
     P.write_json(O.root("auto.json"), a)
 
 
@@ -2204,9 +2203,9 @@ try:
     accept(AK["1"], repo="latark/agent-kit", age=7200)
     _CI.update(sha=AK["1"], rollup=_ci("SUCCESS")[0], runs=_ci("SUCCESS")[1])
     n_al = O.alert_overdue()
-    check("agent-kit: CI (affected, traces) зелёный на head — тревоги «без записи tests» нет, (repo, sha) помечен",
-          n_al == 0 and AK["1"][:12] not in alerts() and O.overdue_accepts() == []
-          and _VIEWS and _VIEWS[-1][0] == "latark/agent-kit", (n_al, _VIEWS))
+    line = _al_line(f"latark/agent-kit@{AK['1'][:12]}")
+    check("agent-kit: CI зелёный, записи tests нет дольше часа — одна тревога с командой `pantheon review test`",
+          n_al == 1 and "`pantheon review test -- uvx ruff@0.17.3 check .`" in line and O.overdue_accepts() == [] and _VIEWS and _VIEWS[-1][0] == "latark/agent-kit", (n_al, line))
     accept(AK["2"], repo="latark/agent-kit", age=7200)
     _CI.update(sha=AK["2"], rollup=_ci("", "IN_PROGRESS")[0], runs=_ci("", "IN_PROGRESS")[1])
     n_al = O.alert_overdue()
@@ -2215,6 +2214,7 @@ try:
     check("agent-kit: CI идёт — начало ожидания записано (auto.json ci_wait)",
           f"latark/agent-kit@{AK['2']}" in (P.read_json(O.root("auto.json"), {}).get("ci_wait") or {}))
     _CI.update(rollup=_ci("FAILURE")[0], runs=_ci("FAILURE")[1])
+    _wait_since(f"latark/agent-kit@{AK['2']}", 700)
     n_al = O.alert_overdue()
     line = _al_line(f"latark/agent-kit@{AK['2'][:12]}")
     check("agent-kit: CI красный — одна тревога «CI красный … чинить код», без совета `pantheon outside test` (Д3)",
@@ -2257,7 +2257,7 @@ try:
     check("репозиторий без обязательных проверок CI — gh не спрашивается, тревога как раньше",
           n_al == 1 and len(_VIEWS) == nv and f"latark/al-noci@{AK['3'][:12]}" in alerts(), (n_al, _VIEWS[nv:]))
 finally:
-    _M.pr_view, _M.ci_runs_fetch = _mv
+    _M.pr_view, _M.ci_runs_fetch, _M.ci_billing_fetch = _mv
 if _saved is not None:
     with open(_cp, "w") as fh:
         fh.write(_saved)

@@ -19,6 +19,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -315,6 +316,32 @@ for sample in ("monkey: a", "monkey=1", "Turkey: visa", "token usage 5k", "passw
 check("scrub 1627: команда вокруг Cookie, -b и -p остаётся",
       [DM.scrub(s) for s in ("curl -H 'Cookie: a=\"x\"; b=2' http://h", "curl -b sid=x http://h", "mysql -p'a b' db")]
       == ["curl -H '‹скрыто›' http://h", "curl ‹скрыто› http://h", "mysql ‹скрыто› db"])
+
+# metis-1647: значение из одних букв, русские «пароль X», «токен X», Bearer после флага; значения вымышленные
+for sample in ("password qwkanar", "the password is qwkanar.", "token qwkanar, retry", "secret Qwkanar", "api key qwkanar",
+               "пароль qwkanar", "пароль: qwkanar", "пароль: кенарейка", "Пароль=qwkanar", "токен qwkanar", "токен: кенарейка",
+               "токен — qwkanar", "пароль 'два qwkanar'", "паролем qwkanar1 не войти", "пароль Кенар2024", '"пароль": "qwkanar"',
+               "curl -b key=Bearer qwkanar http://h", "curl -b 'a=1; t=Bearer qwkanar' http://h",
+               "gh x --token Bearer qwkanar", "x --token=Basic qwkanar", 'Authorization: Bearer "qwkanar"',
+               'Bearer "qwkanar', 'curl -H "Authorization: Bearer \'qwkanar" http://h', 'Bearer ab"cdkanar',
+               'Bearer ab""cdkanar', 'curl -H "Authorization: Bearer x" --token "two qwkanar" http://h',
+               "пароль: «два qwkanar»", "пароль «два qwkanar»", "token: «два qwkanar»", "password «два qwkanar»",
+               "token: qwkanar1", "token: tokkanar", "Bearer -qwkanar",
+               "use basic --token qwkanar", "Bearer --password qwkanar"):
+    out = DM.scrub(sample)
+    check(f"scrub 1647: «{sample}» → без значения",
+          not any(c in out.lower() for c in ("kanar", "кенар")) and "‹скрыто›" in out, out)
+for sample in ("пароль не подошёл", "сменить пароль в настройках", "пароль: не подошёл", "токен истёк", "пароль (от Wi-Fi)",
+               "токен API истёк", "токен 200 штук", "пароль -h не нужен", "password authentication failed",
+               "the password is missing", "a secret from the store", "token for the api", "password file.txt",
+               "gh secret set NAME", "gh secret delete NAME", "pantheon token rotate", "token create",
+               'git commit -m "fix secret handling"', "grep -rn token src", "grep -rn token tests"):
+    check(f"scrub 1647: «{sample}» не портится", DM.scrub(sample) == sample, DM.scrub(sample))
+slow = ["password " * 20000, "пароль " * 20000, "a" * 200000, "пароль" + " " * 100000 + "x", "bearer " * 20000]
+t0 = time.perf_counter()
+for sample in slow:
+    DM.scrub(sample)
+check("scrub 1647: длинные строки не тормозят", time.perf_counter() - t0 < 5, time.perf_counter() - t0)
 
 # metis-1163: сессия в самом HOME — окно не «users-<имя>»
 keep_home = os.environ.get("HOME")
