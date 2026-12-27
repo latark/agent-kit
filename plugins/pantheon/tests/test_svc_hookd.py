@@ -19,6 +19,8 @@ launchctl тест не трогает.
 7. Долги argus PR #326: сухой прогон установщик не зовёт; держащийся сбой — повтор через час, тревога одна; метка
    .sum, о которой владелец знает, — в svc-hookd.json, и сбой после пересборки тревогу о доступе не теряет; таймаут
    гасит всю группу процессов установщика.
+8. metis-1629 (13): установка руками после сбоя — без тревоги о доступе; убитый проход не оставляет установщика;
+   тот же сбой того же дерева после удачи — снова тревога (clear_once и в _hookd_sync, и в _hookd_settled).
 """
 import atexit
 import json
@@ -454,6 +456,66 @@ def test_timeout_kills_group():
         os.kill(int(child), signal.SIGKILL)
 
 
+def test_manual_after_failure():
+    """Установка упала (после пересборки или последней строкой), владелец поставил сам с пробой доступа — молча."""
+    for mode in ("install-late", "install-last"):
+        h = ready()
+        sync(h)
+        write(os.path.join(h, "svc-sum"), "bbbb\n")
+        tree = guard_tree(h, "1.0.1")
+        install_guard(h, tree, "1.0.1")
+        flag(h, mode)
+        sync(h, T0 + 60)
+        failed = state(h)
+        flag(h, mode, False)
+        subprocess.run(["/bin/sh", os.path.join(tree, "scripts", "hookd-install.sh"), "--no-probe"],
+                       env={"HOME": h, "PATH": os.environ["PATH"]}, check=True, capture_output=True, timeout=60)
+        n = len(ilog(h))
+        sync(h, T0 + 120)
+        check(f"{mode}, затем установка руками: метка запомнена, тревоги «пересобран» нет, установщик не зовётся",
+              "failed_tree" in failed and state(h).get("sum") == "bbbb\n" and "failed_tree" not in state(h)
+              and "пересобран" not in alerts(h) and len(ilog(h)) == n, (failed, state(h), alerts(h)[-400:]))
+
+
+def test_same_failure_again():
+    """Ключ тревоги — дерево и код: без clear_once после удачи тот же сбой того же дерева промолчал бы."""
+    for mode, name, t1 in (("install-fail", "после удачной установки", 3601), ("install-last", "когда всё совпало", 60)):
+        h = ready()
+        flag(h, mode)
+        sync(h)
+        first = alerts(h).count("не прошла (код 1)")
+        flag(h, mode, False)
+        sync(h, T0 + t1)  # install-fail — удачный повтор (_hookd_sync); install-last — ставить нечего (_hookd_settled)
+        fixed = "failed_tree" not in state(h) and len(ilog(h)) == (2 if mode == "install-fail" else 1)
+        flag(h, mode)
+        write(os.path.join(h, ".cache", "pantheon", "hookd", "bin", "pantheon-hookd.hooks"), "/elsewhere/hooks\n")
+        sync(h, T0 + 2 * t1)
+        check(f"тот же сбой того же дерева {name} — вторая тревога",
+              first == 1 and fixed and alerts(h).count("не прошла (код 1)") == 2, (first, state(h), alerts(h)[-600:]))
+
+
+def test_killed_tick_leaves_no_orphan():
+    h = ready()
+    flag(h, "install-hang")
+    p = subprocess.Popen([PY311, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import pantheon as P\n"
+                          "P.services_sync(P.load_schedule())", LIBDIR], env=env_for(h), stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+    end = time.monotonic() + 60
+    while not read(os.path.join(h, "child")).strip() and p.poll() is None and time.monotonic() < end:
+        time.sleep(0.1)
+    child = read(os.path.join(h, "child")).strip()
+    alive = bool(child) and not gone(child)
+    p.kill()
+    p.wait(timeout=30)
+    end = time.monotonic() + 10
+    while child and not gone(child) and time.monotonic() < end:
+        time.sleep(0.1)
+    dead = bool(child) and gone(child)
+    check("проход убит SIGKILL — установщик и его ребёнок погашены сторожем", alive and dead, (child, alive, dead))
+    if child and not dead:
+        os.kill(int(child), signal.SIGKILL)
+
+
 def stats(h, t):
     return py(h, f"P.hookd_stats_tick({t})")
 
@@ -523,6 +585,9 @@ def main():
     test_repeated_failure_one_alert()
     test_known_sum()
     test_timeout_kills_group()
+    test_manual_after_failure()
+    test_same_failure_again()
+    test_killed_tick_leaves_no_orphan()
     test_stats()
     print(f"\n{sum(results)}/{len(results)} прошли")
     return 0 if results and all(results) else 1

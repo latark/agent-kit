@@ -1,6 +1,6 @@
 """Скорость конвейера за неделю (metis-1610): четыре числа только из уже записанного. Новых запросов и служб нет.
 
-Плановый проход — конец прохода нигде не пишется, поэтому целиком «нет данных»; рядом — прогоны его задач по строкам
+Плановый проход целиком — STATE/tick-runs.log (lib/ticklog.py, metis-1629); рядом — прогоны его задач по строкам
 `--- время rc=N X с` в STATE/logs/<задача>.log (lib/jobs.py; журналы усечены, старое теряется).
 Тесты — строка «итого: … N с» в STATE/outside/runs/<ID>.log (run-tests.py под `pantheon outside test`); прогоны CI и
 других проектов длительности на Mac не оставляют.
@@ -18,6 +18,7 @@ from statistics import median
 
 NO_DATA = "нет данных"
 JOB_RE = re.compile(r"^--- (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) rc=-?\d+ (\d+(?:\.\d+)?) с$", re.M)
+TICK_RE = re.compile(r"^\d+ (\d+) (\d+\.\d)$", re.M)
 TOTAL_RE = re.compile(r"^итого: .*?; (\d+) с\b", re.M)
 TAIL = 200_000  # читаем только хвост журнала
 
@@ -36,6 +37,16 @@ def _tail(path):
             return fh.read().decode("utf-8", "replace")
     except OSError:
         return ""
+
+
+def tick_seconds(state, w0, t):
+    """Длительности проходов, кончившихся за неделю; кривая строка не в счёт. Журнал — весь: хвоста TAIL мало."""
+    try:
+        with open(os.path.join(state, "tick-runs.log"), encoding="utf-8", errors="replace") as fh:
+            found = TICK_RE.findall(fh.read())
+    except OSError:
+        return []
+    return [float(sec) for end, sec in found if w0 <= int(end) <= t]
 
 
 def job_seconds(state, w0, t):
@@ -106,7 +117,7 @@ def pr_hours(state, w0, t):
 
 
 def speed(state, w0, t):
-    return {"jobs": job_seconds(state, w0, t), "tests": test_seconds(state, w0, t),
+    return {"tick": tick_seconds(state, w0, t), "jobs": job_seconds(state, w0, t), "tests": test_seconds(state, w0, t),
             "flaky": flaky(state, w0, t), "pr": pr_hours(state, w0, t)}
 
 
@@ -116,7 +127,8 @@ def section(s):
     bad, failed = s["flaky"]
     share = f"{round(100 * bad / failed)}% ({bad} из {failed} упавших)" if failed else NO_DATA
     return ["## Скорость конвейера за неделю (metis-1610)", "",
-            f"- Длительность планового прохода целиком: {NO_DATA} (конец прохода не записывается)",
+            f"- Длительность планового прохода целиком: {med(s['tick'], 'с')}"
+            + (f", самый долгий {max(s['tick']):.1f} с" if s["tick"] else ""),
             f"- Длительность задач планового прохода: {med(s['jobs'], 'с')}",
             f"- Длительность прогонов тестов (run-tests на Mac): {med(s['tests'], 'с')}",
             f"- Доля флаки-файлов: {share}",
