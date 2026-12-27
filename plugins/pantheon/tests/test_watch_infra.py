@@ -791,6 +791,24 @@ def test_daemon_role_0336():
             check(c._ps_env(7) is None, f"0336: {code} {out!r} принят за окружение")
 
 
+def test_worktree_message_home_sibling_1619():
+    """metis-1619 (долг #694): сообщение о копии сокращает домашнюю папку через P.tilde — HOME=/Users/a не портит
+    /Users/ab (replace дал бы «~b»). Путь копии в сообщении остаётся полным."""
+    p, w = _watch_inproc()
+    old = p.HOME
+    p.HOME = "/Users/a"
+    try:
+        _, why = w._find_copy("/Users/ab/.claude/worktrees/w", [])
+    finally:
+        p.HOME = old
+    check("/Users/ab" in why and "~b" not in why, f"1619: сообщение о копии испорчено: {why!r}")
+    # метка уборки, тревога о записи копии и кэш песочницы (watch.py, metis-1619): сокращение через P.tilde
+    src = open(os.path.join(ROOT, "lib", "watch.py"), encoding="utf-8").read()
+    for snippet in ("wt_archive('removed-' + today(t) + '.txt').replace(P.HOME", "path.replace(P.HOME, '~')",
+                    "root.replace(P.HOME, '~')}) — координатору"):
+        check(snippet not in src, f"1619: в watch.py осталось {snippet!r} вместо P.tilde")
+
+
 if __name__ == "__main__":
     sys.path.append(os.path.join(os.path.dirname(ROOT), "guard", "tests"))
     from _par import run_cases  # случаи параллельно, каждый в своём fork (metis-0544)

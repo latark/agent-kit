@@ -574,7 +574,7 @@ def _main_copy_case(setup, old=True):
     before = g("rev-parse", "HEAD")
     alerts = []
     saved = watch.P
-    watch.set_core(types.SimpleNamespace(AI_HOME=os.path.join(home, "ai"), HOME=home, clear_once=lambda k: None,
+    watch.set_core(types.SimpleNamespace(AI_HOME=os.path.join(home, "ai"), HOME=home, tilde=str, clear_once=lambda k: None,
                                          alert_once=lambda k, v, text, who="pantheon", **kw: alerts.append((k, v, text))))
     try:
         watch.main_copy(time.time())
