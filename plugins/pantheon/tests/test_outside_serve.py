@@ -27,7 +27,8 @@ check("phase: строка сборки Next — сборка",
       SRV.phase("> app build\n   Creating an optimized production build ...") == "сборка")
 check("phase: после сборки сервер заговорил — ожидание порта",
       SRV.phase("Creating an optimized production build ...\n ✓ Ready in 2s") == "ожидание порта")
-check("why_at/doing: без стадии — пусто", SRV.doing({}) == SRV.doing(None) == SRV.stage_text({"state": "x"}) == "")
+check("нет файла журнала — пусто", SRV._clean(os.path.join(APP, "no-log"), {}) == "")
+check("doing/stage_text: без стадии — пусто", SRV.doing({}) == SRV.doing(None) == SRV.stage_text({"state": "x"}) == "")
 _over = {"state": "failed", "stage": "сборка", "stage_sec": 65, "last": "стоп тут"}
 check("stage_text: у failed стадия уже в причине — только последняя строка",
       SRV.stage_text(_over) == "последняя строка журнала: стоп тут\n", SRV.stage_text(_over))
@@ -61,6 +62,9 @@ seen = wait_for(lambda: (O.load_result(q, rid) or {}).get("stage") == "сбор�
 rc, out = say(W, "status", rid)
 check("status в starting: «стадия: сборка, идёт», последняя строка без ключа",
       seen and "стадия: сборка, идёт" in out and "последняя строка журнала: Creating" in out and SECRET not in out, out)
+rc, out = say(W, "status")
+check("список status: у идущей заявки — стадия", any(x.startswith(rid) and x.endswith("сборка") for x in out.splitlines()),
+      out)
 _t = time.monotonic()
 rc, out = say(W, "stop", rid, "--wait", "20")
 th.join(30)
@@ -147,6 +151,11 @@ check("сервер без начала (прежняя версия прохо�
 for bad in ([], ["zzz"], [rid, "--minutes", "0"], [rid, "--minutes", "121"], [rid, "--minutes", "x"], [rid, "--sha", "1"]):
     rc, out, err = extend(W, *bad)
     check(f"extend {bad[1:] or bad}: разбор — код 2", rc == 2 and SRV.USAGE in err, (rc, out, err))
+os.makedirs(os.path.join(q, rid + ".extend"))
+rc, out, err = extend(W, rid)
+check("extend: метку не записать — код 1, причина последней строкой", rc == 1 and "«продлить» не записать" in err,
+      (rc, out, err))
+os.rmdir(os.path.join(q, rid + ".extend"))
 kill_all_servers()
 rc, out, err = extend(W, rid)
 check("extend без живого сервера: код 1", rc == 1 and "живого сервера нет" in err, (rc, out, err))
