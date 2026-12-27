@@ -474,8 +474,8 @@ def main():
           "Итог по каждой задаче ночной пачки" not in raw_texts["domain-coordinator.md"]
           and "roles/_ref/night-accept.md" in raw_texts["domain-coordinator.md"])
     flat_plan = " ".join(raw_texts["hephaestus-demo.md"].split())
-    check("hephaestus: в плане эпика у ветки «Область файлов» и сверка пересечений перед слиянием (metis-0110)",
-          "У каждой ветки в плане — «Область файлов»" in flat_plan and "Перед слиянием веток сверь области" in flat_plan)
+    check("hephaestus: в плане эпика у ветки «Область файлов» и сверка пересечений при составлении плана (metis-0110)",
+          "У каждой ветки в плане — «Область файлов»" in flat_plan and "При составлении плана сверь области между собой" in flat_plan)
     flat_iris = " ".join(raw_texts["iris.md"].split())
     check("iris: MCP только без CLI, кандидату — роли из карты и правка текстом через PR (metis-0110, 0594)",
           all(x in flat_iris for x in ("новый MCP-сервер предлагай только когда ту же работу не делает CLI",
@@ -1244,6 +1244,10 @@ def main():
         ("metis-1330: своя вкладка talos", "talos", ("`new_page` с `isolatedContext` = номер заявки",)),
         ("metis-1184: вход MCP — outside auth", lead, ("`pantheon outside auth <адрес>`, а не через Зевса",)),
         ("metis-1154: charon — докачка и код 75", "charon", ("без неё — до 200 МБ", "Код 75 — не докачан")),
+        ("metis-1211: charon — сценарий мастерской", "charon",
+         ("`submit --script ПУТЬ --task ID`", "Согласие — на каждый запуск")),
+        ("metis-1168: переопределения и повтор ключей в тестах", "argus",
+         ("второе определение того же имени и повтор ключа словаря",)),
         ("metis-1154: charon — browser show", "charon", ("`pantheon browser show НОМЕР`",)),
         ("metis-0913: правка файла владельца — заявкой", lead,
          ("заявкой `pantheon owner-edit propose`; `owner-edit run` ролям закрыт",)),
