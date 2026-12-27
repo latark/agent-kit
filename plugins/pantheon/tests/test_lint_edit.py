@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 
@@ -251,6 +252,50 @@ def sandbox_case(tmp):
     check("песочница: /dev/null читается, терминал — нет", "devnull" in err and "TTYOPEN" not in err, err)
     procargs_case(repo)
     real_links_case(tmp)
+    setsid_case(tmp)
+
+
+def pids_of(command):
+    """pid процессов с ровно такой командной строкой."""
+    out = subprocess.run(["/bin/ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+    rows = (ln.split(None, 1) for ln in out.splitlines())
+    return [int(r[0]) for r in rows if len(r) == 2 and r[1].strip() == command]
+
+
+def setsid_case(tmp):
+    """Потомок линтера в своей сессии (двойной fork, setsid) не переживает хук; чужие процессы живы."""
+    repo = os.path.join(tmp, "box-setsid")
+    os.makedirs(os.path.join(repo, ".git"))
+    write(os.path.join(repo, "ruff.toml"), "")
+    f = write(os.path.join(repo, "a.py"), "x\n")
+    alien = [subprocess.Popen(["/bin/sleep", "60"]),
+             subprocess.Popen(["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/bin/sleep", "60"])]
+    try:
+        for n, (title, tail) in enumerate((("срок вышел", "sleep 30"), ("линтер кончил сам", "sleep 2; echo E1; exit 1"))):
+            # дробная часть — чтобы не спутать с процессами другого прогона
+            daemon = f"/bin/sleep 6{n}.{os.getpid()}"
+            write(os.path.join(repo, ".venv", "bin", "ruff"),
+                  "#!/bin/sh\n/usr/bin/perl -MPOSIX -e 'if (!fork) { POSIX::setsid(); if (!fork) { exec split / /, "
+                  f'"{daemon}" }} exit }} wait\'\n{tail}\n', 0o755)
+            ev = {"agent_type": "dev-sonnet", "cwd": repo, "tool_input": {"file_path": f}}
+            hook = subprocess.Popen([PY311, "-I", "-c", SHIM, HOOK, "4", ""], stdin=subprocess.PIPE,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True,
+                                    env={"HOME": os.path.join(tmp, "home"), "PATH": "/usr/bin:/bin", "TMPDIR": tmp})
+            hook.stdin.write(json.dumps(ev))
+            hook.stdin.close()
+            seen = []
+            while not seen and hook.poll() is None:
+                seen = pids_of(daemon)
+            rc = hook.wait(timeout=25)
+            left = pids_of(daemon)
+            for pid in left:
+                os.kill(pid, signal.SIGKILL)
+            check(f"песочница: {title} — потомок с setsid был и погашен", seen and not left and rc == 2 * n, (seen, left, rc))
+        check("песочница: чужие процессы не тронуты", [p.poll() for p in alien] == [None, None])
+    finally:
+        for p in alien:
+            p.kill()
+            p.wait()
 
 
 def real_links_case(tmp):
@@ -286,7 +331,7 @@ def procargs_case(repo):
     exe = os.path.realpath(sys.executable)
     victim = subprocess.Popen([exe, "-I", "-c", "import time; time.sleep(30)"], env={"T": "PROCSECRET"})
     try:
-        cmd = h.confine([exe, "-I", script, str(victim.pid)], repo, [os.path.dirname(exe), sys.base_prefix], False)
+        cmd = h.confine([exe, "-I", script, str(victim.pid)], repo, [os.path.dirname(exe), sys.base_prefix], False, "t")
         r = subprocess.run(cmd, capture_output=True, text=True, cwd=repo, timeout=20)
     finally:
         victim.kill()

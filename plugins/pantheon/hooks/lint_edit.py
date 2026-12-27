@@ -23,11 +23,16 @@ ruff — только версии проекта: ближайшая к фай�
 ошибки там, где у проекта чисто. Линтер не уложился в TIMEOUT — в этом проекте до конца сессии он больше не
 запускается (отметка slow_mark): eslint с типами на большом проекте не успевает никогда и только задерживал бы правки.
 
+Процессы: после линтера (срок вышел или он кончил сам) гасятся все его потомки, и ушедшие из группы через setsid.
+Узнаются они не по дереву (двойной fork его рвёт), а по песочнице: её нельзя сбросить, а в профиле каждого запуска
+своя метка — разрешённое имя mach-службы, которой нет (sweep). Чужих процессов это не касается.
+
 Всё, что мешает проверить (нет линтера или конфига, таймаут TIMEOUT, код линтера не 1, пустой stdout, сбой хука), —
 молча, код 0: правке это мешать не должно. Выключатель — PANTHEON_LINT_EDIT_OFF=1.
 
 Python 3.11+: хуки запускает hooks/python.sh.
 """
+import ctypes
 import hashlib
 import json
 import os
@@ -38,12 +43,14 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 ROLES = {"dev-haiku", "dev-sonnet", "dev-opus"}
 JS_EXT = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}
 BIOME_EXT = JS_EXT | {".mts", ".cts", ".json", ".jsonc", ".css"}
 TIMEOUT = 10  # на все линтеры файла вместе
 SCAN = 3
+SWEEP = 1
 SCAN_SKIP = {".git", "node_modules", ".venv"}  # чужие пакеты: своих .env там не держат, а файлов — десятки тысяч
 MARK_DAYS = 7
 MAX_LINES = 30
@@ -69,6 +76,7 @@ PROFILE = """(version 1)
 (deny sysctl-read (sysctl-name-regex #"^kern\\.proc"))
 (deny process-info*)
 (allow process-info-pidinfo (target self))
+(allow mach-lookup (global-name "{marker}"))
 (allow file-read-metadata)
 (allow file-read* (literal "/") {dev} {read})
 (allow file-write* (literal "/dev/null") {write})
@@ -295,8 +303,9 @@ def closed_links(root, end):
     return found
 
 
-def confine(cmd, root, extra, uvx, links=()):
-    """Команда в песочнице или None, если песочницы нет: без неё линтер не запускается. links — closed_links."""
+def confine(cmd, root, extra, uvx, marker, links=()):
+    """Команда в песочнице или None, если песочницы нет: без неё линтер не запускается.
+    marker — метка запуска для sweep, links — closed_links."""
     if not os.access(SANDBOX, os.X_OK):
         return None
     home = os.path.expanduser("~")
@@ -319,12 +328,51 @@ def confine(cmd, root, extra, uvx, links=()):
     # и буквальный путь, и куда он ведёт: .git и secrets бывают ссылкой на соседнюю папку проекта
     closed = [p for n in ("secrets", ".git") for p in (os.path.join(root, n), os.path.realpath(os.path.join(root, n)))]
     closed += links
-    profile = PROFILE.format(dev=DEV_READ, read=subpaths(read, "R"), write=subpaths(write, "W"), deny=subpaths(closed, "D"))
+    profile = PROFILE.format(marker=marker, dev=DEV_READ, read=subpaths(read, "R"), write=subpaths(write, "W"),
+                             deny=subpaths(closed, "D"))
     defines = [x for k, v in params.items() for x in ("-D", f"{k}={v}")]
     return [SANDBOX, *defines, "-p", profile, *cmd]
 
 
-def run(cmd, cwd, env, limit):
+def marked_pids(marker):
+    """Процессы пользователя в песочнице с меткой marker. Имя marker.no запрещено и ей: процесс вне песочницы или в
+    чужой, где разрешены все имена, метке не отвечает."""
+    allowed = ctypes.CDLL("/usr/lib/libsandbox.1.dylib").sandbox_check
+    allowed.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]  # дальше — переменные аргументы
+    quiet_name = 0x40000000 | 2  # SANDBOX_CHECK_NO_REPORT | SANDBOX_FILTER_GLOBAL_NAME; ответ 0 — разрешено
+
+    def lookup(pid, name):
+        return allowed(pid, b"mach-lookup", quiet_name, ctypes.c_char_p(name.encode())) == 0
+
+    pids = (ctypes.c_int * 65536)()
+    size = ctypes.CDLL("/usr/lib/libproc.dylib").proc_listpids(4, os.getuid(), pids, ctypes.sizeof(pids))  # 4 — по uid
+    return [p for p in pids[:max(0, size) // ctypes.sizeof(ctypes.c_int)]
+            if p > 0 and lookup(p, marker) and not lookup(p, marker + ".no")]
+
+
+def sweep(marker):
+    """Погасить всех, кто остался в песочнице запуска. Две пустые сверки подряд: между списком и проверкой процесс мог
+    породить нового и выйти. Не дольше SWEEP; нет этих вызовов в системе — остаётся killpg."""
+    if sys.platform != "darwin":
+        return
+    end = time.monotonic() + SWEEP
+    empty = 0
+    while empty < 2 and time.monotonic() < end:
+        try:
+            pids = marked_pids(marker)
+        except (OSError, AttributeError):
+            return
+        empty = 0 if pids else empty + 1
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        if pids:
+            time.sleep(0.01)
+
+
+def run(cmd, cwd, env, limit, marker):
     """→ (код, начало stdout). Вывод — в файл: потомок линтера с открытой трубой не задержит хук дольше limit."""
     with tempfile.TemporaryFile() as out:
         proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out,
@@ -334,8 +382,10 @@ def run(cmd, cwd, env, limit):
         finally:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)  # по таймауту и оставшиеся потомки группы
-            except OSError:
+                proc.wait(timeout=1)  # зомби не должен попасть в сверку sweep
+            except (OSError, subprocess.TimeoutExpired):
                 pass
+            sweep(marker)
         out.seek(0)
         return code, out.read(MAX_CHARS * 4).decode("utf-8", "replace").strip()
 
@@ -364,10 +414,11 @@ def run_plan(ev, root, plan, end):
         return None
     try:
         links = closed_links(root, min(end, time.monotonic() + SCAN))
-        boxed = confine(cmd, root, read + node[1], uvx, links)
+        marker = "pantheon.lint." + uuid.uuid4().hex
+        boxed = confine(cmd, root, read + node[1], uvx, marker, links)
         if not boxed:
             return None
-        code, out = run(boxed, cwd, child_env(node[0], root), max(0, end - time.monotonic()))
+        code, out = run(boxed, cwd, child_env(node[0], root), max(0, end - time.monotonic()), marker)
     except subprocess.TimeoutExpired:
         if mark:
             slow_save(mark)
@@ -389,8 +440,8 @@ def check(ev):
     parts = [f"Линтер ({name}) по {os.path.relpath(path, root)}:\n{clip(out)}\n" for name, out in found if out]
     if not parts:
         return None
-    return ("".join(parts) + "Проверен весь файл: часть ошибок могла быть и до правки, чужие не чини. Правка не закончена — продолжай, "
-            "это не запрет.")
+    return ("".join(parts) + "Проверен весь файл: часть ошибок могла быть и до правки, чужие не чини. "
+            "Правка не закончена — продолжай, это не запрет.")
 
 
 def main():
