@@ -59,6 +59,10 @@ for plugin in ("guard", "pantheon"):
     check(f"{plugin}: onFailure только на PreToolUse, не на Stop/async/PostToolUse", not wrong, wrong)
     cmds = [h["command"] for groups in hooks.values() for g in groups for h in g["hooks"]]
     py = [c for c in cmds if re.search(r"\.py\b", c)]
+    # metis-1442: быстрый вход taint.sh получает python.sh и taint.py доводами и сам зовёт их, если нужен разбор
+    fast = re.compile(r'/bin/sh "\$\{CLAUDE_PLUGIN_ROOT\}/hooks/taint\.sh" (?="\$\{CLAUDE_PLUGIN_ROOT\}/hooks/python\.sh" '
+                      r'"\$\{CLAUDE_PLUGIN_ROOT\}/hooks/taint\.py"$)')
+    py = [fast.sub("/bin/sh ", c) for c in py]
     check(f"{plugin}: каждый скрипт .py — через hooks/python.sh ({len(py)})",
           py and all(RUNNER in c for c in py), [c for c in py if RUNNER not in c])
     check(f"{plugin}: голого python3 в командах нет", not [c for c in cmds if re.search(r"\bpython3\b", c)],
