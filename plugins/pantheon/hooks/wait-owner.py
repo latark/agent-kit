@@ -27,12 +27,15 @@ alerts.md Зевс получает в сводке новых тревог (ctx
 Запрос субагента окна (в событии agent_id) — «окно X (субагент «тип») …»: окно в claude agents работает, а стоит
 его субагент (metis-1183). PermissionRequest на AskUserQuestion / ExitPlanMode — не просьба разрешить команду: тревога «окно ждёт вас: окно ждёт
 ответа на вопрос / решения по плану» без полей вызова (metis-0874 С1).
-Отметка ставится ДО `pantheon alert` (повтор, пока alert идёт, молчит — одна тревога); сбой alert (код не 0, нет файла,
+Отметка ставится ДО `pantheon alert` (повтор, пока alert идёт, молчит — одна тревога), под блокировкой окна
+(<окно>.lock) и с O_EXCL — из двух одновременных запросов тревогу шлёт один; не записать отметку — alert всё равно
+уходит; сбой alert (код не 0, нет файла,
 таймаут) — строка в STATE/logs/ctx-hooks.log и отметка снимается: следующий запрос разрешения попробует снова. Хук всегда выходит с кодом 0 и ничего не печатает в окно.
 PANTHEON_NOW — подмена часов для тестов (секунды с эпохи), PANTHEON_STATE — папка состояния.
 Python 3.11+: хуки запускает hooks/python.sh (metis-0571).
 """
 import contextlib
+import fcntl
 import importlib.util
 import json
 import os
@@ -80,6 +83,27 @@ def recent(name, t):
     except (OSError, ValueError):
         return False
     return last <= t < last + EVERY
+
+
+def claim(name, t):
+    """Занять отметку окна: True — тревогу слать нам. Проверка и запись идут под блокировкой окна, отметка создаётся
+    O_EXCL (протухшая удаляется): из двух одновременных запросов тревогу шлёт один. Отметку не записать (STATE
+    недоступен) — True: лучше повтор, чем молчание (metis-1259)."""
+    p = mark_path(name)
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p + ".lock", "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            if recent(name, t):
+                return False
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(p)
+            with os.fdopen(os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as fh:
+                fh.write(str(t))
+    except OSError as e:
+        log(f"{name}\tотметка не пишется: {type(e).__name__}: {e}")
+        return not recent(name, t)
+    return True
 
 
 def flat(v, n):
@@ -145,7 +169,8 @@ def main():
         with contextlib.suppress(ValueError):
             time.sleep(min(10.0, float(os.environ.get("PANTHEON_WAIT_OWNER_DELAY") or DELAY)))
     t = now()
-    if recent(name, t):
+    # отметка — сразу и ДО alert (metis-0874 Д2, metis-1259): повтор, пока alert идёт, видит её и молчит
+    if not claim(name, t):
         return 0
     # metis-1183: запрос субагента окна (в событии agent_id и agent_type) — так и сказать: окно в claude agents
     # числится работающим, и без этой пометки владелец ищет запрос не там
@@ -160,15 +185,9 @@ def main():
     else:
         msg = flat(ev.get("message") or ev.get("title") or "запрос разрешения", MSG_MAX)
         text = f"окно {who} ждёт вас: {msg} (с {time.strftime('%H:%M', time.localtime(t))})"
-    # отметка — ДО alert (metis-0874 Д2): повтор, пока alert идёт, видит её и молчит; сбой alert отметку снимает
-    p = mark_path(name)
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    with open(p, "w") as fh:
-        fh.write(str(t))
-
-    def unmark():
+    def unmark():  # сбой alert снимает отметку: следующий запрос попробует снова
         with contextlib.suppress(OSError):
-            os.unlink(p)
+            os.unlink(mark_path(name))
     try:
         r = subprocess.run([os.path.join(PLUGIN, "bin", "pantheon"), "alert", "--from", name, text],
                            capture_output=True, text=True, timeout=30)
