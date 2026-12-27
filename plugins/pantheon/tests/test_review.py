@@ -194,7 +194,7 @@ def ready_checks(pantheon, journal, raw, fake, cl):
 
     r = acc()
     check("accept: записи тестов нет, gh не ответил — код 1, «не записано», CI не проверить",
-          r.returncode == 1 and "не записано" in r.stderr and "gh pr view не ответил" in r.stderr, r.stderr)
+          r.returncode == 1 and "не записано" in r.stderr and "gh pr view не ответил (код " in r.stderr, r.stderr)
     _gh_state(fake, journal, S2, seeded)
     r = acc()
     check("accept: записи нет, CI на head зелёный — код 0", r.returncode == 0 and "хуком guard" in r.stdout, r.stderr)

@@ -472,9 +472,11 @@ def review_ready(repo, pr, sha, M, recs, view=False):
     другом head, обязательная проверка идёт или красная — причина."""
     if any(r.get("kind") == "tests" and r.get("sha") == sha for r in recs):
         return None
-    view = M.pr_view(repo, pr) if view is False else view
+    gh = []
+    view = M.pr_view(repo, pr, gh) if view is False else view
     if not isinstance(view, dict):
-        return f"на {sha[:12]} нет записи тестов шлюза, а gh pr view не ответил — CI не проверить"
+        return (f"на {sha[:12]} нет записи тестов шлюза, а gh pr view не ответил{f' ({gh[0]})' if gh else ''} — CI не "
+                "проверить")
     head = str(view.get("headRefOid") or "").lower()
     if head != sha:
         return f"у PR head {head[:12] or '?'}, а не {sha[:12]} — ревью на старом коммите"
