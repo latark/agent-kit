@@ -8,13 +8,17 @@
 - 1382: файл inbox, что выпал из набора и вернулся, тревогу заново не даёт (свёртка по файлу, 14 суток);
 - 1384: срок задачи check не ниже TIMEOUT_FLOOR, как бы ни стоял timeout в schedule.toml;
 - 1025: одиночный таймаут частой задачи (LOAD_JOBS) — без тревоги; пятый подряд, другой код и другая задача — тревога;
+- 1537: другой код сразу после одиночного таймаута — тревога; все имена LOAD_JOBS; сумма таймаутов за сутки в jobs;
+- 1014: код 77 не сбой только у board; 20 проходов доски по бюджету подряд — одна тревога;
 - 1385: тревога о длинных CLAUDE.md не повторяется при каждом изменении числа строк.
 Мутанты внутри теста (подмена исходника в копии lib/): без счётчика серии, без свёртки inbox, без пола срока, без
 свёртки инструкций, без повтора gh, сброс серии при count=False (metis-1402, 1406), 403 как сетевой сбой (metis-1407)
 — набор краснеет.
 """
+import contextlib
 import importlib
 import importlib.util
+import io
 import os
 import shutil
 import subprocess
@@ -200,13 +204,13 @@ def jobs_cases(out, lib):
     out("run_job берёт срок с полом", 'max(float(job.get("timeout", 600)), TIMEOUT_FLOOR.get(name, 0))' in src)
 
 
-def timeout_cases(P, out):
-    """metis-1025: run_job с задачей, которая не укладывается в срок 1 с или падает сама."""
-    at(T0)
+def job_runner(P):
+    """go(задача, команда shell) → (код run_job, новых строк «упала», fails); срок задачи 1 с."""
     keep = P.load_schedule, P.parse_command
 
     def go(name, command, fails=0):
-        P.save_job_state(name, {"fails": fails})
+        if fails is not None:  # None — состояние от прошлого прогона остаётся
+            P.save_job_state(name, {"fails": fails})
         n = len(lines(P, f"задача {name} упала"))
         job = {"name": name, "command": command, "every": 5, "class": "light", "timeout": 1, "notify": False}
         P.load_schedule = lambda *a, **k: {"job": [job]}
@@ -216,10 +220,69 @@ def timeout_cases(P, out):
         finally:
             P.load_schedule, P.parse_command = keep
         return rc, len(lines(P, f"задача {name} упала")) - n, P.job_state(name).get("fails")
+
+    return go
+
+
+def timeout_cases(P, out):
+    """metis-1025, metis-1537: run_job с задачей, которая не укладывается в срок или падает сама."""
+    at(T0)
+    go = job_runner(P)
     out("1025: domains, одиночный таймаут — строки нет, сбой посчитан", (r := go("domains", "sleep 20")) == (124, 0, 1), r)
     out("1025: domains, пятый таймаут подряд — тревога", (r := go("domains", "sleep 20", 4)) == (124, 1, 5), r)
     out("1025: domains, первый сбой с другим кодом — тревога", (r := go("domains", "exit 3")) == (3, 1, 1), r)
     out("1025: plugins-update, первый таймаут — тревога", (r := go("plugins-update", "sleep 20")) == (124, 1, 1), r)
+    # metis-1537; «exit 124» — тот же код, что у таймаута (у check пол срока 180 с)
+    for n in ("view", "commit", "domains", "check", "agents", "autoclose-fetch"):
+        out(f"1537: {n}, одиночный таймаут — строки нет", (r := go(n, "exit 124")) == (124, 0, 1), r)
+    go("commit", "exit 124")
+    out("1537: другой код после одиночного таймаута — строка сразу", (r := go("commit", "exit 3", None)) == (3, 1, 2), r)
+    out("1537: следующий сбой после этой строки — тихо", (r := go("commit", "exit 3", None)) == (3, 0, 3), r)
+    go("commit", "exit 124")
+    out("1537: второй таймаут подряд — тихо", (r := go("commit", "exit 124", None)) == (124, 0, 2), r)
+    out("1537: другой код после двух таймаутов — строка", (r := go("commit", "exit 3", None)) == (3, 1, 3), r)
+    for n in ("view", "commit", "domains", "check", "agents", "autoclose-fetch"):
+        P.save_job_state(n, {})
+    sum_case(P, out, go)
+
+
+def sum_case(P, out, go):
+    """metis-1537: сумма одиночных таймаутов за сутки в pantheon jobs."""
+    keep = P.load_schedule, P.parse_command
+    P.save_job_state("agents", {"lone_at": [P.now() - 90000]})
+    go("view", "exit 124")
+    go("view", "true", None)
+    go("view", "exit 124", None)
+    go("commit", "exit 124")
+    P.load_schedule = lambda *a, **k: {"job": [{"name": n, "command": "true", "every": 5, "class": "light"}
+                                               for n in ("view", "commit", "agents")]}
+    P.parse_command = lambda c: ["/bin/sh", "-c", c]
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            P.jobs_show()
+    finally:
+        P.load_schedule, P.parse_command = keep
+    out("1537: pantheon jobs — одиночные таймауты за сутки суммой, старые не в счёт",
+        "одиночные таймауты за сутки: 3 (view 2, commit 1)\n" in buf.getvalue(), buf.getvalue()[:400])
+
+
+def cuts_cases(P, out):
+    """metis-1014: 77 — исключение только для board; 20 раз подряд — одна тревога."""
+    go = job_runner(P)
+    out("1014: другая задача с кодом 77 — сбой", (r := go("view", "exit 77")) == (77, 1, 1), r)
+    cut_lines = lambda: len(lines(P, "бюджет времени кончился"))  # noqa: E731 — две строки случая
+    before = cut_lines()
+    P.save_job_state("board", {})
+    got = [go("board", "exit 77", None) for _ in range(19)]
+    out("1014: board, 19 раз по бюджету подряд — тихо, не сбой",
+        got == [(77, 0, 0)] * 19 and cut_lines() == before, (got[-1], cut_lines() - before))
+    go("board", "exit 77", None)
+    out("1014: board, 20-й раз подряд — тревога", cut_lines() - before == 1, cut_lines() - before)
+    go("board", "exit 77", None)
+    out("1014: board, 21-й раз — без повтора", cut_lines() - before == 1, cut_lines() - before)
+    go("board", "true", None)
+    out("1014: board, удачный проход сбрасывает счёт", P.job_state("board").get("cuts") == 0, P.job_state("board"))
 
 
 def run(lib, tag):
@@ -238,10 +301,19 @@ def run(lib, tag):
     gh_cases(out, lib)
     jobs_cases(out, lib)
     timeout_cases(P, out)
+    cuts_cases(P, out)
     return got
 
 
 MUTANTS = {
+    "77 — не сбой у любой задачи": ("jobs.py", 'name == "board" and rc == P.BUDGET_CUT', "rc == P.BUDGET_CUT"),
+    "доска: тревога на каждом разе после 20": ("jobs.py", 'st["cuts"] == BOARD_CUTS:', 'st["cuts"] >= BOARD_CUTS:'),
+    "доска: счёт не сбрасывается": ("jobs.py", "if cut else 0", 'if cut else int(st.get("cuts") or 0)'),
+    "после таймаута другой код молчит": ("jobs.py", ' or (rc != 124 and bool(st.get("quiet_timeout")))', ""),
+    "пометка таймаута не снимается": ("jobs.py", 'st.pop("quiet_timeout", None)', "pass"),
+    "agents не в LOAD_JOBS": ("jobs.py", '"check", "agents", "autoclose-fetch"', '"check", "autoclose-fetch"'),
+    "счётчик без срока суток": ("jobs.py", "if P.now() - t < 86400", "if True"),
+    "счётчик без накопления": ("jobs.py", 'st["lone_at"] = lone_recent(st) + [P.now()]', 'st["lone_at"] = [P.now()]'),
     "без счётчика серии": ("pantheon.py", "return c >= n and alert_fold(", "return alert_fold("),
     "без свёртки inbox": ("pantheon.py", 'alert_fold("tail-" + k, f"{TAIL_TEXT[kind]}: {w}{tail}", "check", window=TAIL_FOLD_WINDOW)',
                           'alert(f"{TAIL_TEXT[kind]}: {w}{tail}", "check")'),
