@@ -19,6 +19,7 @@ import sys
 # Срок самого guard (DEADLINE) это не меняет и им не проверяется.
 SUB_TIMEOUT = 60
 import tempfile
+import time
 import atexit as _atexit
 import shutil as _shutil
 
@@ -611,9 +612,6 @@ def test_read_paths():
             ("rg из HOME: путь заявки в выводе", lambda h: bash(h, "rg Вера", cwd=h, stdout=f"{rel}/list.md:3:Вера")),
             ("вывод grep с «-цифры-» до read/", lambda h: bash(
                 h, "grep -rn Вера .", cwd=h, stdout=f"./a-1-b/../{rel}/list.md:3:Вера")),
-            ("grep -rh по предку заявок", lambda h: [os.makedirs(at(h)), bash(h, "grep -rh Вера ~/.local")][-1]),
-            ("rg --hidden по предку заявок", lambda h: [os.makedirs(at(h)), bash(h, "rg --hidden Вера", cwd=h)][-1]),
-            ("rg по ~/.local/state", lambda h: [os.makedirs(at(h)), bash(h, "rg -I Вера ~/.local/state")][-1]),
             # xargs: папка этого сегмента и шаблоны путей
             ("cd и xargs", lambda h: bash(h, "cd ~/.local/state/pantheon && ls read/r1/list.md | xargs cat", cwd=h)),
             ("$HOME словом и xargs", lambda h: bash(h, f"echo '$HOME/{rel}/list.md' | xargs cat")),
@@ -628,18 +626,17 @@ def test_read_paths():
             ("40 cd перед заявкой", lambda h: bash(h, "; ".join(f"cd /d{n}" for n in range(40))
                                                    + f"; cd {at(h)}; cat list.md", cwd=h)),
             ("40 относительных cd", lambda h: bash(h, "cd a; " * 40 + f"cd {at(h)}; cat list.md", cwd=h)),
-            ("шаблон — имя папки", lambda h: [os.makedirs(at(h)), os.makedirs(os.path.join(h, "projects"), exist_ok=True),
-                                              bash(h, "grep -rn projects", cwd=h)][-1]),
             ("find по маске заявок | xargs", lambda h: bash(
                 h, "find ~ -path '*/.local/state/pantheon/read/*' | xargs tail", cwd=h)),
             ("переменная в пути перед xargs", lambda h: bash(
                 h, "echo $X/.local/state/pantheon/read/r1/list.md | xargs cat", cwd=h)),
             ("маска tg-read перед xargs", lambda h: bash(h, "find / -path '/tmp/tg-read/*' | xargs head", cwd=h)),
-            ("цепочка cd длиннее предела", lambda h: bash(
-                h, "; ".join(f"cd d{n}" for n in range(200)) + "; cat notes.md", cwd=h)),
-            ("grep -5r по предку", lambda h: [os.makedirs(at(h)), bash(h, "grep -5r Вера ~/.local")][-1]),
-            ("grep -d recurse по предку", lambda h: [os.makedirs(at(h)),
-                                                     bash(h, "grep -d recurse Вера ~/.local")][-1])):
+            ("цепочка cd длиннее предела, след в выводе", lambda h: bash(
+                h, "; ".join(f"cd d{n}" for n in range(200)) + "; cat notes.md", cwd=h, stdout="<<<TG-x")),
+            ("слов больше предела, след в команде", lambda h: bash(
+                h, "cat " + " ".join(f"w{n}" for n in range(5000)) + " # pantheon/read", cwd=h)),
+            ("строк вывода больше предела, след в выводе", lambda h: bash(
+                h, "grep -rn x .", cwd=h, stdout="".join(f"f{n}:1:x\n" for n in range(21000)) + "tg_read"))):
         h = new_home()
         rc, _, err = run(h)
         check(f"пути read: флаг есть — {name}", rc == 0 and flag(h), err[-200:])
@@ -652,7 +649,13 @@ def test_read_paths():
              lambda h: content(h, f"notes.md:3:см. {rel}/list.md", h)),
             ("rg из HOME без --hidden", lambda h: [os.makedirs(at(h)),
                                                    bash(h, "rg Вера", cwd=h, stdout="notes.md:1:Вера")][-1]),
-            ("grep -r по соседней папке", lambda h: [os.makedirs(at(h)), bash(h, "grep -rn Вера projects", cwd=h)][-1])):
+            ("grep -r по соседней папке", lambda h: [os.makedirs(at(h)), bash(h, "grep -rn Вера projects", cwd=h)][-1]),
+            ("цепочка cd длиннее предела без следа", lambda h: bash(
+                h, "; ".join(f"cd d{n}" for n in range(200)) + "; cat notes.md", cwd=h)),
+            ("слов больше предела без следа", lambda h: bash(
+                h, "cat " + " ".join(f"w{n}" for n in range(5000)), cwd=h)),
+            ("строк вывода больше предела без следа", lambda h: bash(
+                h, "grep -rn x .", cwd=h, stdout="".join(f"f{n}:1:x\n" for n in range(21000))))):
         h = new_home()
         rc, _, err = run(h)
         check(f"пути read: флага нет — {name}", rc == 0 and not flag(h), err[-200:])
@@ -669,6 +672,33 @@ def test_read_paths():
     os.symlink(at(h), os.path.join(h, "заявка"))
     post(h, "Read", {"file_path": os.path.join(h, "заявка", "list.md")}, plain)
     check("пути read: Read через ссылку в папку заявки", flag(h), "")
+
+
+def test_home_searches():
+    """cwd — домашняя папка, заявки read есть: обычный рекурсивный поиск без файлов заявок в выводе — не метка."""
+    for cmd in ("cd ~/ai/kit && grep -rn foo .", "cd ~/ai/kit && grep -rn foo",
+                "grep -rn foo ~/ai/kit/a.md ~/ai/kit/b.md", "cd ~/ai/kit/src && grep -rn foo ..", "grep -rn ai ai/",
+                "rg foo -g*.py", "grep -rh Вера ~/.local", "rg --hidden Вера", "grep -rl Вера ~/.local"):
+        h = new_home()
+        os.makedirs(os.path.join(h, ".local/state/pantheon/read/r1"))
+        os.makedirs(os.path.join(h, "ai/kit/src"))
+        rc, _, err = bash(h, cmd, cwd=h, stdout="a.md:1:foo")
+        check(f"из домашней папки: флага нет — {cmd}", rc == 0 and not flag(h), err[-200:])
+
+
+def test_long_commands():
+    """Разбор сверх main укладывается в срок хука (8 с) с запасом: пределы на пары «слово × папка»."""
+    cds = "; ".join(f"cd /d{n}" for n in range(4))
+    for name, cmd, out in (
+            ("20 000 слов после четырёх cd", cds + "; cat " + " ".join(f"w{n}" for n in range(20000)), ""),
+            ("500 сегментов xargs", "; ".join(f"echo w{n} | xargs cat" for n in range(500)), ""),
+            ("410 КБ вывода и 15 cd", "; ".join(f"cd /d{n}" for n in range(15)) + "; grep -rn x .",
+             "".join(f"dir{n}/f.py:{n}: import os.path as p\n" for n in range(12000)))):
+        h = new_home()
+        start = time.monotonic()
+        rc, _, err = bash(h, cmd, stdout=out)
+        took = time.monotonic() - start
+        check(f"срок: {name} — меньше 6 с, флага нет", rc == 0 and took < 6 and not flag(h), f"{took:.1f} с {err[-200:]}")
 
 
 def _read(h, text, path="projects/app/x.txt"):
@@ -850,7 +880,7 @@ if __name__ == "__main__":
     for t in (test_sets, test_not_sets, test_read_requests, test_asks, test_reads_pass, test_bypass_and_deny_wins,
               test_clear_and_sessions, test_failures, test_hooks_json, test_no_signature_in_sources,
               test_code_vs_dump, test_code_vs_dump_mutants, test_reason_names_clearing,
-              test_rules_not_loaded, test_main_marks, test_read_paths):
+              test_rules_not_loaded, test_main_marks, test_read_paths, test_home_searches, test_long_commands):
         t()
     print(f"\n{total - failed} из {total} прошли")
     sys.exit(1 if failed else 0)
