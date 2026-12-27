@@ -1746,8 +1746,9 @@ def _dyn():
 _LEAD = {"!", "{", "}", "then", "do", "else", "elif", "if", "while", "until", "fi", "done", "esac", "]]"}
 _SPLIT = {"{", "}", "then", "do", "else", "elif", "]]", "fi", "done", "esac"}
 _SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "mksh", "yash", "fish", "tcsh", "csh"}
-# опция оболочки со значением отдельным словом, и в связке: -o, +O, -eo pipefail (metis-1594)
-SHELL_VALUE = re.compile(r"[-+][A-Za-z]*[oO][A-Za-z]*|--rcfile|--init-file")
+# «опция, нулевой байт, следующее слово»: слово — значение опции: -o, +O, -eo pipefail (metis-1594). После связки —
+# только имя: у слитной zsh -opipefail дальше -c или сама команда, их пропускать нельзя (metis-1592)
+SHELL_VALUE = re.compile(r"(?:[-+][oO]|--rcfile|--init-file)\0(?![-+])|[-+][A-Za-z]*[oO][A-Za-z]*\0\w+\Z")
 _WRAPPERS = {"sudo", "doas", "env", "command", "builtin", "exec", "nohup", "time", "nice", "timeout", "gtimeout",
              "caffeinate", "arch", "stdbuf", "unbuffer", "chroot", "flock", "ionice", "taskpolicy", "sandbox-exec",
              "xcrun", "watch", "noglob", "nocorrect", "-", "coproc", "npx", "bunx", "pnpx", "uv", "uvx", "poetry",
@@ -1970,7 +1971,7 @@ def _dispatch(name, a, t, st, stdin, piped, depth):
                 if x[0] == "-" and not x.startswith("--"):
                     want_c = want_c or "c" in x[1:]
                     from_stdin = from_stdin or "s" in x[1:]
-                k += 2 if SHELL_VALUE.fullmatch(x) else 1   # bash -eo pipefail: pipefail — значение, а не скрипт
+                k += 2 if SHELL_VALUE.match(f"{x}\0{(t[k + 1:k + 2] or [''])[0] or ''}") else 1   # -eo pipefail — не скрипт
                 continue
             break
         if want_c:

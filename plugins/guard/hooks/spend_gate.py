@@ -60,7 +60,8 @@ nocorrect watch repeat chronic heavy
 """.split())
 STEP = re.compile(r"-.*|[\d.]+[smhd]?|\w+=.*", re.S)   # слова обёртки до команды: опция, число или срок, A=1
 NO_VALUE = re.compile(r"-\d+|--[\w-]+=.*|-[ioe](?:L|\d+)")   # после другой опции слово может быть её значением: sudo -u git
-SHELL_VALUE = re.compile(r"[-+][A-Za-z]*[oO][A-Za-z]*|--rcfile|--init-file")   # как в guard_rules: bash -eo pipefail
+# «опция, нулевой байт, следующее слово» — как в guard_rules: bash -eo pipefail, но не zsh -opipefail -s (metis-1592)
+SHELL_VALUE = re.compile(r"(?:[-+][oO]|--rcfile|--init-file)\0(?![-+])|[-+][A-Za-z]*[oO][A-Za-z]*\0\w+\Z")
 CODE = re.compile(r"(?:python|pypy)[0-9.]*t?|node|deno|ruby|perl|php|osascript", re.I)
 DEPTH = 4   # строка внутри слова внутри слова…: глубже — «не разобрана»
 
@@ -166,7 +167,7 @@ def unseen(name, texts):
         return False
     if any(re.fullmatch(r"-[a-z]*c[a-z]*", x or "") for x in texts):
         return None in texts
-    own = [x or "?" for i, x in enumerate(texts) if not (i and SHELL_VALUE.fullmatch(texts[i - 1] or ""))]
+    own = [x or "?" for i, x in enumerate(texts) if not (i and SHELL_VALUE.match(f"{texts[i - 1] or ''}\0{x or ''}"))]
     return "-s" in own or all(x[0] in "-+" for x in own)
 
 

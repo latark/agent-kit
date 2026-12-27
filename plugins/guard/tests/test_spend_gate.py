@@ -69,6 +69,10 @@ ASK = [
     # metis-1594: значение -o и -O — не скрипт; обёртка с тихой командой не прячет настоящий вызов
     f"echo '{KILL}' | bash -eo pipefail", f"echo '{KILL}' | bash -euo pipefail -O extglob",
     f'bash -eo pipefail -c "$(echo {KILL})"', f"bash -eo pipefail -c '{KILL}'",
+    # metis-1592: слитная -opipefail (zsh) не съедает следующее слово
+    f"echo '{KILL}' | zsh -opipefail -s x", f"echo '{KILL}' | zsh -oextendedglob -s x",
+    f"zsh -opipefail -c '{KILL}'", f"zsh -oextendedglob -c '{KILL}'", f"bash -oe pipefail -c '{KILL}'",
+    f"echo '{KILL}' | bash -oe pipefail",
     "timeout 60 " + KILL, "sudo -u git " + KILL, "nohup timeout 60 " + KILL, "timeout 5 echo 5 | xargs vastai destroy instance",
     f"timeout 5 echo {KILL}; {KILL}", f"timeout 5 grep '{KILL}' a; {KILL}", "timeout 5 xargs " + KILL,
     f"timeout 5 find . -exec {KILL} \\;", "timeout 5 python3 -m " + KILL,
@@ -93,7 +97,8 @@ PASS = [
     "timeout 60 grep -r vastai src", "sudo grep -r vastai /x", "nohup timeout -k 5 60 rg vastai src",
     "env A=1 nice -n 10 grep vastai x", f"timeout 5 grep '{KILL}' notes.txt", "timeout 5 echo " + KILL,
     f"timeout 5 grep 'timeout 5 {KILL}' notes.txt", "timeout 60 python3 my.py vastai x",
-    "vastai show instances | bash -eo pipefail parse.sh",
+    "vastai show instances | bash -eo pipefail parse.sh", "vastai show instances | zsh -opipefail parse.sh",
+    "zsh -opipefail -c 'vastai show instances'",
 ]
 root = os.path.realpath(tempfile.mkdtemp(prefix="guard-spend-"))
 home = os.path.join(root, "home")
@@ -208,8 +213,12 @@ try:
             ("оболочка со скриптом", 'all(x[0] in "-+" for x in own)', "True", False,
              "vastai show user | bash a.sh > $X", dark, [("vastai", show), ("bash", ["a.sh"])]),
             ("bash -s", '"-s" in own or ', "", True, f"echo {KILL} | bash -s x", dark, [("bash", ["-s", "x"])]),
-            ("значение -o — скрипт", 'if not (i and SHELL_VALUE.fullmatch(texts[i - 1] or ""))', "", True,
+            ("значение -o — скрипт", "if not (i and SHELL_VALUE.match(f\"{texts[i - 1] or ''}\\0{x or ''}\"))", "", True,
              f"echo {KILL} | bash -eo pipefail", dark, [("bash", ["-eo", "pipefail"])]),
+            ("слитная -opipefail съедает -s", r"\0\w+\Z", r"\0", True, f"echo {KILL} | zsh -opipefail -s x", dark,
+             [("zsh", ["-opipefail", "-s", "x"])]),
+            ("-o съедает опцию", r"\0(?![-+])", r"\0", True, f"echo {KILL} | bash -o -s x", dark,
+             [("bash", ["-o", "-s", "x"])]),
             ("слова под обёрткой", "in heard(cmds, parse):", "in cmds:", False, "timeout 5 grep vastai destroy", [],
              [("timeout", ["5", "grep", "vastai", "destroy"]), ("5", ["grep", "vastai", "destroy"]),
               ("grep", ["vastai", "destroy"]), ("vastai", ["destroy"]), ("destroy", [])]),
