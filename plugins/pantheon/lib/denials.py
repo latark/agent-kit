@@ -42,32 +42,48 @@ DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 ENV_ASSIGN = re.compile(r"[A-Za-z_]\w*=")
 # Граница маски (metis-1627, metis-1629): спрятать лишнее дешевле, чем показать секрет, но обычный текст читаем.
 #   «password X», «token X», «secret X», «api key X» без = и дефисов: X прячем, если он в кавычках или похож на значение —
-#   цифра (но не счёт «5», «5k», до 4 цифр), знак внутри («p@ss») или заглавная после строчной. Слово из одних букв
-#   («password reset page», «token usage 5k») остаётся: «password qwerty» от него не отличить — это известный остаток.
+#   цифра (но не счёт «5», «5k», до 4 цифр), знак внутри («p@ss») или заглавная после строчной. Слово из одних букв от
+#   трёх («password qwerty») тоже прячем, кроме слов из PLAIN («password reset page», «token usage 5k», metis-1647).
+#   «пароль X», «токен X»: после : и = прячем любое значение, а после пробела — только не русское слово («пароль не
+#   подошёл» читаемо; пароль из одних русских букв после пробела — известный остаток).
+#   Bearer/Basic — раньше флагов: иначе «-b key=Bearer X», «--token Bearer X» прячут слово Bearer, а X остаётся.
 #   key — любой ключ с = или :, кроме английских слов на -key («monkey:», «turkey:»).
 #   (?<![\w-]) перед [\w-]* — только ради скорости: без него длинное слово разбирается за квадрат длины.
 #   -b — cookie curl, только если в значении есть «=»: «git checkout -b имя» не трогаем.
 NOT_KEY = "".join(rf"(?<!\b{w})" for w in ("mon", "don", "tur", "hoc", "joc", "lac", "whis"))
 LIKE_VALUE = (r"""(?:(?=\\?["'])|(?!-)(?!\d{1,4}[kKmM%]?(?![\w@#$%^&*+=~-]))"""
               r"(?=\S*\d|\S*\w[!@#$%^&*+=~]+\w|\S*[a-z][A-Z]))")
+PLAIN = ("a an and are as at be been but by can cannot could did do does for from had has have if in into is it its may "
+         "might must no not of on or should so than that the then this to too via was were when while will with without "
+         "would access api auth authentication authorization based change changed check config count counts environment "
+         "env expired exposed exposure field file files form found generation generator header incorrect invalid key "
+         "keys leak limit limits list login manager missing name names page password policy prompt protection required "
+         "reset revoked rotation scanning scope scopes secret store stored storage token type update updated usage "
+         "value values variable variables wrong github jwt oauth").split()
+LETTERS = rf"(?!(?i:{'|'.join(PLAIN)})(?![\w-]))[A-Za-z]{{3,}}(?![\w/\\-]|\.\w)"
+RU_KEY = r"(?i:(?<!\w)(?:парол(?:ь|я|ю|ем|е|и|ей)|токен(?:а|у|ом|е|ы|ов)?)(?!\w))"
 SECRET_RX = (
     # Cookie: — весь заголовок до кавычки, в которой он стоит; a="x" внутри — тоже; {'Cookie': 'sid=…'} — значение
     re.compile(rf"""(?i)\b(?:set-)?cookie\\?["']?\s*:\s*"""
                rf"""["']?(?:=\s*{QUOTED}|\\["']|[^'"\s]|\s(?=[^'"\s]))+"""),
+    re.compile(rf"""(?i)\b(?:basic|bearer)\s+(?:{QUOTED}|[^\s"'])+"""),
     re.compile(r"(?i)(?<!\S)--(?:[\w-]*(?:password|passwd|token|secret|api-?key)|cookie)(?:\s+|=)" + VALUE),
     re.compile(r"""(?<!\S)-[sSkLivfgGjnN]*b\s*(?=["']?[^\s"']*=)""" + VALUE),      # curl -b sid=X, -sb 'a=1; b=2'
     re.compile(r"(?<=sshpass )-p\s*" + VALUE),
     # слитное -pX, -p'a b' (mysql и т. п.); ключи find, perl и сборки с тем же началом не трогаем
     re.compile(r"(?<!\S)-p(?!(?:rint0?|rune|erm|ath|thread|e)(?!\S))" + VALUE),
     re.compile(r"(?i)(?<![\w-])[\w-]*(?<![a-z])pass\s*=\s*" + VALUE),                # pass=X, DB_PASS=X
-    re.compile(r"(?i)\b(?:basic|bearer)\s+\S+"),
     re.compile(r"(?<=://)[^/\s@]+@"),                                  # https://user:pass@host, https://TOKEN@host
     re.compile(r"(?<!\S)(?:-u|--user)(?:\s+|=)" + VALUE),               # curl -u user:pass
     # PGPASSWORD=, *_KEY=, "token": "x", Authorization: token X
     re.compile(rf"(?i)(?<![\w-])[\w-]*(?:{NOT_KEY}key|secret|passw(?:or)?d|token|authorization)"
                rf"""\\?["']?\s*[=:]\s*(?:token\s+)?""" + VALUE),
     re.compile(r"(?i:(?<![\w-])[\w-]*(?:passw(?:or)?d|passphrase|token|secret|api[-_ ]?key)\s+(?:(?:is|was)\s+)?)"
-               + LIKE_VALUE + VALUE),                                 # password X, token X — граница выше
+               rf"(?:{LIKE_VALUE}{VALUE}|{LETTERS})"),               # password X, token X — граница выше
+    re.compile(RU_KEY + r"""\\?["']?\s*[:=]\s*(?!(?:не|нет)(?!\w))""" + VALUE),            # пароль: X
+    # пароль X, токен — X: значение в кавычках или с латиницей и цифрами; русское слово и счёт остаются
+    re.compile(RU_KEY + rf"""\s+(?:[—–-]\s+)?(?:{QUOTED}|(?!-)(?!\d{{1,4}}[kKmM%]?(?!\w))(?!(?i:api|github|jwt|oauth)(?!\w))"""
+               r"""(?=[^\s]*[A-Za-z0-9])""" + VALUE + ")"),
     re.compile(r"\b(?:sk|pk|ghp|gho|ghs|github_pat|xox[abpr]|AKIA|AIza)[-_A-Za-z0-9]{8,}"),
     re.compile(r"[A-Za-z0-9+/_=-]{24,}"),
     re.compile(r"/Users/[^/\s]+"),
