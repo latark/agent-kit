@@ -821,6 +821,9 @@ def t_ci_full_tests(h):
     для base PR — отказ, как раньше. agent-kit в таблице нет: без записи — отказ «нет записи тестов» и при зелёном CI.
     Проект — вымышленный owner-x/proj, подменой таблиц модуля (как t_ci_hashed)."""
     import hashlib
+    hooks = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks")
+    if hooks not in sys.path:   # migration_gate — соседний модуль: в работе папку hooks в sys.path кладёт guard_rules
+        sys.path.append(hooks)
     mg = _load_merge_gate("merge_gate_ci_full")
     key = "sha256:" + hashlib.sha256(b"owner-x/proj").hexdigest()
     mg.REQUIRED_CHECKS = dict(mg.REQUIRED_CHECKS, **{key: (("tests", "checks", "develop"), ("tests", "checks", "main"))})
