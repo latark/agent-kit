@@ -457,6 +457,8 @@ def main():
     check("координатор: порядок приёмки ночи — в _ref/night-accept.md, в роли только ссылка",
           "Итог по каждой задаче ночной пачки" not in raw_texts["domain-coordinator.md"]
           and "roles/_ref/night-accept.md" in raw_texts["domain-coordinator.md"])
+    check("координатор: черновик PR — сначала gh pr ready (metis-0345)",
+          "Черновик PR шлюз не сольёт: сначала `gh pr ready <N>`." in raw_texts["domain-coordinator.md"])
     check("apollo: навык frontend-design не предзагружается шапкой (skills:), вызывается по требованию",
           re.search(r"^skills:", raw_texts["apollo-demo.md"].split("---")[1], re.M) is None
           and "frontend-design:frontend-design` (Skill)" in raw_texts["apollo-demo.md"])
