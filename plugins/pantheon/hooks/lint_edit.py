@@ -120,6 +120,8 @@ def resolve(found, root):
 
 
 def read_text(path):
+    if not os.path.isfile(path):  # открытие FIFO ждало бы пишущего до срока хука
+        return ""
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             return fh.read(200_000)

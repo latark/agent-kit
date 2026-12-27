@@ -123,6 +123,13 @@ def python_cases(tmp):
     check("файл вне git — молча", quiet(run(tmp, outside)))
     check("репозиторий в HOME — молча", quiet(run(tmp, bad, HOME=repo)))
     check("репозиторий выше HOME — молча", quiet(run(tmp, bad, HOME=os.path.join(repo, "home"))))
+    os.mkfifo(os.path.join(repo, "pkg", "pyproject.toml"))
+    try:
+        rc = run(tmp, bad)[0]
+    except subprocess.TimeoutExpired:
+        rc = "завис"
+    check("pyproject.toml — FIFO: не открывается, линтер отработал", rc == 2, rc)
+    os.remove(os.path.join(repo, "pkg", "pyproject.toml"))
     os.remove(os.path.join(repo, "ruff.toml"))
     check("нет конфига ruff — молча", quiet(run(tmp, bad)))
     write(os.path.join(repo, "pyproject.toml"), "[tool.ruff.lint]\n")
