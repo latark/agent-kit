@@ -118,6 +118,11 @@ write = ["~/state/x"]
 window = "athena-shop"
 until = "{future}"
 write = ["~/projects/br", "~/projects", "~/projects/side"]
+
+[[grant]]
+window = "athena-shop"
+until = "{future}"
+write = ["~/PROJECTS/Br"]
 ''')
     check("сборка прошла", build())
     a = win("athena-shop")
@@ -218,6 +223,10 @@ def own_folder_grants(tmp, a, dw, data, err):
     check("отказ write над своей папкой назван в выводе сборки с причиной",
           "athena-shop: grants.toml write на свою папку окна или выше не даётся" in err
           and "~/projects/br" in err and "~/projects'" in err, err[-600:])
+    check("та же своя папка другим регистром (~/PROJECTS/Br) — тоже не дана и названа",
+          not any("PROJECTS" in x for x in a["sandbox"]["filesystem"]["allowWrite"] + dw) and "~/PROJECTS/Br" in err,
+          [x for x in a["sandbox"]["filesystem"]["allowWrite"] + dw if "PROJECTS" in x])
+
 
 def hookd_closed():
     """Папка демона хуков (metis-0845): ни grant, ни sandbox_write не открывают её ни одному окну."""

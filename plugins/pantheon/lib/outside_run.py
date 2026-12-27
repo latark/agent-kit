@@ -286,7 +286,7 @@ def checkout(bare, sha, copy):
 # --- согласие -----------------------------------------------------------------------------------------------------
 
 def touch_window(text):
-    """Окно Touch ID помощника слияния → 0 палец, 1 отказ, 2 не показать, 3 время вышло."""
+    """Окно Touch ID помощника слияния → 0 палец, 1 отказ, 2 не показать, 3 ответа нет (время вышло или окно закрыла система)."""
     h = P.merge_mod().helper()
     if not h:
         return 2
@@ -302,7 +302,8 @@ def touch(text):
         raise Refused("нужен Touch ID, а владельца нет у Mac — повтори, когда он вернётся")
     rc = touch_window("".join(c if c.isprintable() else " " for c in text))
     if rc:
-        raise Refused({1: "владелец отказал в Touch ID", 3: "Touch ID: время вышло"}.get(rc, "окно Touch ID не показать"))
+        raise Refused({1: "владелец отказал в Touch ID", 3: "окно Touch ID закрыто без ответа"}
+                      .get(rc, "окно Touch ID не показать"))
 
 
 def window_text(head, body):

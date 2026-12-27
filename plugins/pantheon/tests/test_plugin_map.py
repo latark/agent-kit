@@ -195,6 +195,23 @@ n = names_load({"hq"}, {"r1"}, CAT + '[role.r11]\nmcps = []\n')
 check("то же для роли", len(n["skipped_bad"]) == 1 and "[role.r11]" in n["skipped_bad"][0], n)
 check("верная пропущенная запись — skipped_bad пуст", names_load({"hq"}, {"r1"},
       CAT + '[window.hqq]\nplugins = []\nmcp = []\n')["skipped_bad"] == [])
+# сборка одного рода (второй список None): битая запись другого рода — в skipped_bad, карта в силе; своя — ValueError
+two = CAT + '[window.hq]\n%s = []\nmcp = []\n[role.r1]\n%s = []\n'
+for own, alien, names, good, broken in (
+        ("window", "role", ({"hq"}, None), ("plugins", "mcps"), ("plugin", "mcp")),
+        ("role", "window", (None, {"r1"}), ("plugin", "mcp"), ("plugins", "mcps"))):
+    try:
+        n = names_load(*names, two % good)
+    except ValueError as e:
+        n = {"skipped_bad": [], own: {}, alien: {}, "why": str(e)}
+    check(f"сборка рода {own}: битая запись [{alien}.…] пропущена и названа, своя действует",
+          len(n["skipped_bad"]) == 1 and f"[{alien}." in n["skipped_bad"][0] and len(n[own]) == 1 and not n[alien], n)
+    try:
+        names_load(*names, two % broken)
+        refused = False
+    except ValueError:
+        refused = True
+    check(f"сборка рода {own}: битая своя запись — карта отвергнута", refused)
 write(os.path.join(ROOT, "local611.toml"), '[window.nobody]\nplugin = []\nmcp = []\n')
 n = M.overlay(names_load({"hq"}, {"r1"}), os.path.join(ROOT, "local611.toml"), {"mt"}, {"hq"})
 check("личная часть: опечатка ключа в пропущенной записи — в skipped_bad",
@@ -410,6 +427,11 @@ def once(key):
 
 
 check("битая карта: метка тревоги plugin-map-bad записана (повтор молчит)", once("plugin-map-bad"))
+r = subprocess.run([PY311, "-I", os.path.join(plug, "lib", "run.py"), "roles", "build", "--out", os.path.join(tmp3, "o")],
+                   env=env3, capture_output=True, text=True, timeout=180)
+check("битая запись окна не мешает сборке ролей и не снимает тревогу окон",
+      r.returncode == 0 and "карта не применена" not in r.stderr and "window.hq" in r.stderr and once("plugin-map-bad"),
+      r.stderr[-300:])
 
 
 def build_plug(env_, what="domains"):
@@ -425,6 +447,23 @@ build_plug(env3)
 build_plug(env3)
 check("битая карта: повторные сборки не повторяют тревогу (строк в alerts.md столько же, сколько после первой)",
       n_bad == 1 and len(bad_lines()) == 1, (n_bad, bad_lines()))
+
+# битая запись роли: окна с картой, тревога одна после трёх сборок (сборка окон метку ролей не снимает)
+broken_role = open(MAP, encoding="utf-8").read().replace("[role.argus]\n", "[role.argus]\nmcps = []\n", 1)
+write(os.path.join(plug, "plugins-by-role.toml"), broken_role)
+tmp8 = os.path.join(ROOT, "br")
+env8 = env_for(tmp8)
+write(os.path.join(env8["PANTHEON_HOME"], "directions.toml"),
+      '[[direction]]\nname = "athena-shop"\nfolders = ["~/projects/br"]\n' + MNEMO)
+os.makedirs(os.path.join(tmp8, "projects", "br"))
+for _ in range(3):
+    r = build_plug(env8)
+hq8 = json.load(open(os.path.join(env8["PANTHEON_STATE"], "settings", "hq.json"))) if r.returncode == 0 else {}
+al8 = os.path.join(env8["PANTHEON_HOME"], "alerts.md")
+lines8 = [x for x in open(al8, encoding="utf-8").read().splitlines() if "[role.argus]" in x] if os.path.exists(al8) else []
+check("битая запись роли: у окна hq карта применена, тревога о записи одна после трёх сборок",
+      hq8.get("enabledPlugins", {}).get(NOTION) is False and len(lines8) == 1, (r.stderr[-300:], lines8))
+write(os.path.join(plug, "plugins-by-role.toml"), CAT + '[window.hq]\nplugins = []\nmcp = ["опечатка"]\n')
 
 # пробная сборка ролей (как role apply: alert=False) при битой карте — без тревоги и без метки
 tmp4 = os.path.join(ROOT, "p")

@@ -57,7 +57,8 @@ def restart_q_names(question, qid):
     """Имена окон из вопроса «[qid] Перезапустить окна: a, b?» (строка «вопрос: …» из consent_found или текст
     вопроса на карточке); вопрос другой формы — пустой список."""
     q = re.sub(r"^вопрос:[ \t]*", "", (question or "").strip())
-    q = re.sub(r"^\[" + re.escape(qid) + r"\][ \t]*", "", q)
+    # регистр id — любой, как у consent_found: иначе «[METIS-1] Перезапустить окно: push-x?» сошёл бы за вопрос о push
+    q = re.sub(r"^\[" + re.escape(qid) + r"\][ \t]*", "", q, flags=re.I)
     m = CONSENT_RESTART_Q.fullmatch(q.strip())
     return m.group(1).split(", ") if m else []
 
@@ -78,6 +79,7 @@ CONSENT_YES = re.compile(r"да(?![\w-])", re.I)
 CONSENT_NO = re.compile(r"(?<![\w-])(?:не|нет|no)(?![\w-])", re.I)
 # metis-1139: «да» с оговоркой — не полное «да»: «Да, кроме mt-dir», «Да, только ветку fix», «Да, но потом»
 CONSENT_BUT = re.compile(r"(?<![\w-])(?:кроме|но|если|только|без|частично|исключ\w*|пропус[кт]\w*|пропущ\w*|"
+                         r"вычет\w*|помимо|опус[кт]\w*|минус|"
                          r"except\w*|exclud\w*|but|unless|only|skip\w*)(?![\w-])", re.I)
 # метка варианта перед его текстом (metis-0405, Б1 argus): одна буква или номер, затем тире, точка, скобка или
 # двоеточие — «А — Да, пушить», «1. Да», «б) Нет»; или в скобках — «(а) Да». Так пишет ответ хук owner-log для
