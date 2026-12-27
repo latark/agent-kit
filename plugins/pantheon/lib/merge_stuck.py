@@ -255,19 +255,22 @@ def standing(repo, pr, sha):
 def place(ready):
     """Заявки на готовые PR ready (порядок — давние первыми) → (поставлено, ждут окна). Вне ядра — все, поодиночке;
     с окном — одно окно: первый PR и, если неудач на head у него нет, такие же того же репозитория пачкой."""
-    n, window = 0, []
+    light, window = set(), []   # light — поставленные сейчас вне ядра: отметку light им даст только проход слияния
     for row in ready:
         if M.light_paths(row[0], M.pr_files(row[0], row[1], row[3])):
-            n += stuck_request([row])
+            if stuck_request([row]):
+                light.add(row[:3])
         else:
             window.append(row)
+    n = len(light)
     if not window:
         return n, 0
     first = window[0]
     group = [first] if first[4] else [r for r in window if r[0] == first[0] and not r[4]][:M.MAX_BATCH]
     # окно уже стоит; не в счёт — одиночная заявка прошлого head, которую новая заменит (заявку пачки — нет, standing)
     fresh = {(r[0], r[1]) for r in group}
-    if any(not q.get("light") and (q.get("batch") or (q["repo"], q["pr"]) not in fresh) for q in M.queue()):
+    if any(not q.get("light") and (q["repo"], q["pr"], q["sha"]) not in light
+           and (q.get("batch") or (q["repo"], q["pr"]) not in fresh) for q in M.queue()):
         return n, len(window)
     return n + stuck_request(group), len(window) - len(group)
 
