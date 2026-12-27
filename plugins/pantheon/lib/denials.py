@@ -34,7 +34,7 @@ from datetime import date, datetime, timedelta
 LIB = os.path.dirname(os.path.realpath(__file__))
 REASON_MAX = 200
 SOURCES = ("classifier", "sandbox")
-QUOTED = r"""(?:"(?:\\.|[^"\\])*"|'[^']*')"""
+QUOTED = r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|«[^»]*»)"""
 VALUE = rf"(?:{QUOTED}|\S)+"                                              # слово оболочки: куски в кавычках — целиком
 CLS_RE = re.compile(r"[\w.+:-]{1,60}")
 WINDOW_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
@@ -51,7 +51,7 @@ ENV_ASSIGN = re.compile(r"[A-Za-z_]\w*=")
 #   (?<![\w-]) перед [\w-]* — только ради скорости: без него длинное слово разбирается за квадрат длины.
 #   -b — cookie curl, только если в значении есть «=»: «git checkout -b имя» не трогаем.
 NOT_KEY = "".join(rf"(?<!\b{w})" for w in ("mon", "don", "tur", "hoc", "joc", "lac", "whis"))
-LIKE_VALUE = (r"""(?:(?=\\?["'])|(?!-)(?!\d{1,4}[kKmM%]?(?![\w@#$%^&*+=~-]))"""
+LIKE_VALUE = (r"""(?:(?=\\?["'«])|(?!-)(?!\d{1,4}[kKmM%]?(?![\w@#$%^&*+=~-]))"""
               r"(?=\S*\d|\S*\w[!@#$%^&*+=~]+\w|\S*[a-z][A-Z]))")
 PLAIN = ("a an and are as at be been but by can cannot could did do does for from had has have if in into is it its may "
          "might must no not of on or should so than that the then this to too via was were when while will with without "
@@ -59,20 +59,22 @@ PLAIN = ("a an and are as at be been but by can cannot could did do does for fro
          "env expired exposed exposure field file files form found generation generator header incorrect invalid key "
          "keys leak limit limits list login manager missing name names page password policy prompt protection required "
          "reset revoked rotation scanning scope scopes secret store stored storage token type update updated usage "
-         "value values variable variables wrong github jwt oauth").split()
+         "value values variable variables wrong github jwt oauth set delete create rotate handling src tests").split()
 LETTERS = rf"(?!(?i:{'|'.join(PLAIN)})(?![\w-]))[A-Za-z]{{3,}}(?![\w/\\-]|\.\w)"
 RU_KEY = r"(?i:(?<!\w)(?:парол(?:ь|я|ю|ем|е|и|ей)|токен(?:а|у|ом|е|ы|ов)?)(?!\w))"
 SECRET_RX = (
     # Cookie: — весь заголовок до кавычки, в которой он стоит; a="x" внутри — тоже; {'Cookie': 'sid=…'} — значение
     re.compile(rf"""(?i)\b(?:set-)?cookie\\?["']?\s*:\s*"""
                rf"""["']?(?:=\s*{QUOTED}|\\["']|[^'"\s]|\s(?=[^'"\s]))+"""),
-    re.compile(rf"""(?i)\b(?:basic|bearer)\s+(?:{QUOTED}|[^\s"'])+"""),
+    # кавычка без пары — часть значения; закрывающую кавычку вокруг заголовка не трогаем, иначе съест следующий флаг
+    re.compile(rf"""(?i)\b(?:basic|bearer)\s+(?!-)(?:(?=["'][^\s"',;:)}}\]|&>]|«){QUOTED}|["']*[^\s"'])+"""),
     re.compile(r"(?i)(?<!\S)--(?:[\w-]*(?:password|passwd|token|secret|api-?key)|cookie)(?:\s+|=)" + VALUE),
     re.compile(r"""(?<!\S)-[sSkLivfgGjnN]*b\s*(?=["']?[^\s"']*=)""" + VALUE),      # curl -b sid=X, -sb 'a=1; b=2'
     re.compile(r"(?<=sshpass )-p\s*" + VALUE),
     # слитное -pX, -p'a b' (mysql и т. п.); ключи find, perl и сборки с тем же началом не трогаем
     re.compile(r"(?<!\S)-p(?!(?:rint0?|rune|erm|ath|thread|e)(?!\S))" + VALUE),
     re.compile(r"(?i)(?<![\w-])[\w-]*(?<![a-z])pass\s*=\s*" + VALUE),                # pass=X, DB_PASS=X
+    re.compile(r"(?i)\b(?:basic|bearer)\s+\S+"),                      # значение с «-» в начале: после флагов
     re.compile(r"(?<=://)[^/\s@]+@"),                                  # https://user:pass@host, https://TOKEN@host
     re.compile(r"(?<!\S)(?:-u|--user)(?:\s+|=)" + VALUE),               # curl -u user:pass
     # PGPASSWORD=, *_KEY=, "token": "x", Authorization: token X
