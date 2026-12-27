@@ -180,6 +180,11 @@ def hook_tests():
     r = stop(rep(bad), extra_env={"PANTHEON_TEXT_STOP_OFF": "1"})
     check("text-stop: PANTHEON_TEXT_STOP_OFF=1 — выключен", r.returncode == 0)
 
+    main_transcript_test(env, tmp)
+    direction_tests(stop, rep, tmp, home, state, drafts, good)
+
+
+def main_transcript_test(env, tmp):
     # metis-0473 Д1: transcript_path в SubagentStop — транскрипт главной сессии; без agent_transcript_path отпускаем
     main_tr = os.path.join(tmp, "main-session.jsonl")
     with open(main_tr, "w", encoding="utf-8") as fh:
@@ -190,6 +195,82 @@ def hook_tests():
                        timeout=30)
     check("text-stop: нет last_assistant_message и agent_transcript_path, есть transcript_path без «Итог:» — "
           "отпускает (выход 0, без вывода)", r.returncode == 0 and not r.stdout and not r.stderr)
+
+
+def direction_tests(stop, rep, tmp, home, state, drafts, good):
+    """metis-0481: папка черновиков, stop-words.txt направления, битый байт, недоступный счётчик."""
+    outside = os.path.join(tmp, "elsewhere", "c.md")
+    of_direction = os.path.join(home, "directions", "example-content", "c.md")
+    for p in (outside, of_direction, os.path.join(home, "drafts", "c.md")):
+        write(p, GOOD)
+        r = stop(rep(p))
+        check(f"text-stop: итог вне drafts направления — отказ ({os.path.relpath(p, tmp)})",
+              r.returncode == 2 and "не в папке черновиков" in r.stderr)
+    link = os.path.join(drafts, "link.md")
+    os.symlink(outside, link)
+    r = stop(rep(link))
+    check("text-stop: симлинк из drafts наружу — отказ", r.returncode == 2 and "не в папке черновиков" in r.stderr)
+    deep = os.path.join(drafts, "sub", "c.md")
+    write(deep, GOOD)
+    check("text-stop: подпапка drafts — пропуск", stop(rep(deep)).returncode == 0)
+
+    words = os.path.join(home, "directions", "example-content", "stop-words.txt")
+    text = os.path.join(drafts, "words.md")
+    write(text, GOOD + "\nГарантированный  Доход и эксклюзив.\nЭксклюзивность, C# — отдельно.\n")
+    check("text-stop: stop-words.txt нет — поведение прежнее", stop(rep(text)).returncode == 0)
+    write(words, "\ufeff# комментарий: эксклюзивность\n\nгарантированный доход\nэксклюзив  # после пробела\n")
+    r = stop(rep(text))
+    check("text-stop: слова и фразы направления держат сдачу, номера строк, без учёта регистра",
+          r.returncode == 2 and "«гарантированный доход» (строка 10)" in r.stderr
+          and "«эксклюзив» (строка 10)" in r.stderr)
+    check("text-stop: часть слова и комментарий — не совпадение, текст итога не печатается",
+          "строка 11" not in r.stderr and "отдельно" not in r.stderr)
+    other = os.path.join(home, "directions", "other", "drafts", "words.md")
+    write(other, read(text))
+    check("text-stop: слова чужого направления не действуют", stop(rep(other)).returncode == 0)
+    with open(words, "wb") as fh:
+        fh.write(b"\xff\n" + "эксклюзив\n".encode())
+    r = stop(rep(text))
+    check("text-stop: битый байт в stop-words.txt — слова читаются", r.returncode == 2 and "«эксклюзив»" in r.stderr)
+    os.remove(words)
+    os.mkdir(words)
+    r = stop(rep(good))
+    check("text-stop: stop-words.txt не читается — отказ и строка в журнале",
+          r.returncode == 2 and "не прочитать" in r.stderr
+          and "stop-words.txt" in read(os.path.join(state, "logs", "ctx-hooks.log")))
+    os.rmdir(words)
+
+    tr = os.path.join(tmp, "broken-byte.jsonl")
+    with open(tr, "wb") as fh:
+        fh.write(b'{"type": "user", "message": {"content": "\xff"}}\n')
+        fh.write(json.dumps({"type": "assistant", "message": {"content": "Готово."}}).encode() + b"\n")
+    r = stop(transcript=tr)
+    check("text-stop: битый байт в транскрипте — проверка идёт, отказ", r.returncode == 2 and "Итог:" in r.stderr)
+
+    counter_tests(stop, state, tmp)
+
+
+def counter_tests(stop, state, tmp):
+    cdir = os.path.join(state, "ctx", "text-stop")
+    os.makedirs(cdir, exist_ok=True)
+
+    def broken(agent, value, mode, active):
+        p = os.path.join(cdir, agent)
+        write(p, value)
+        os.chmod(p, mode)
+        ev = {"agent_id": agent, "stop_hook_active": active, "cwd": tmp,
+              "last_assistant_message": "Готово."}
+        return stop(raw=json.dumps(ev))
+
+    for name, value, mode in (("ro", "1", 0o400), ("ro-limit", "3", 0o400), ("wo", "1", 0o200)):
+        r = broken(f"{name}-first", value, mode, False)
+        check(f"text-stop: счётчик {name} — первый раз возврат с причиной",
+              r.returncode == 2 and "счётчик возвратов недоступен" in r.stderr and "Итог:" in r.stderr)
+        r = broken(f"{name}-again", value, mode, True)
+        check(f"text-stop: счётчик {name} — повторно отпуск, не молча",
+              r.returncode == 0 and "счётчик возвратов недоступен" in r.stderr and "заблокировано" in r.stderr)
+    check("text-stop: сбой счётчика — в журнале", "счётчик возвратов" in read(os.path.join(state, "logs",
+                                                                                         "ctx-hooks.log")))
 
 
 PALAMEDES_TOOLS = {"Read", "Write", "Edit", "Glob", "Grep", "ToolSearch", "mcp__qmd__query", "mcp__qmd__get",
