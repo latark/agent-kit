@@ -112,15 +112,18 @@ def review_decisions(repo, pr):
 
 # --- разбор тела и ветки PR: какие задачи PR закрывает (metis-0308, 0583, 1193; ядро — metis-1260) -----------------
 ID_RE = re.compile(r"(?<![\w-])[a-z][a-z0-9]{1,11}-\d{3,}(?![\w])")
-# «часть» — только отдельным словом рядом с номером задачи: «часть metis-1051», «часть 1051», «часть задачи metis-1051»,
-# «часть: metis-1051» (metis-1193). Номер — id с префиксом или цифры после № / # / «задачи» («часть №1051», «часть
-# задачи 1051»); голое число («часть 100 строк», «часть 2026 года») — не номер. Между словом и номером — пробелы, знаки
-# разметки (* _ ` ( [ # №, двоеточие, тире) и перед id не больше одного слова («часть работы metis-1051»). Слово в
-# обычной фразе («личная часть карты», #441) PR частичным не делает.
+# «часть» — только отдельным словом рядом с номером задачи: «часть metis-1051», «часть задачи metis-1051», «часть:
+# metis-1051» (metis-1193). Номер — id с префиксом или цифры после № / # / «задачи» («часть №1051», «часть задачи 1051»);
+# голое число («часть 100 строк», «часть 2026 года») — не номер. Между словом и номером — пробелы, знаки разметки
+# (* _ ` ( [ # №, двоеточие, тире) и перед id не больше одного слова («часть работы metis-1051»), а ещё формы
+# «часть пункта 2 metis-1051», «часть 1 из metis-1051», «часть пачки batch/metis-1048» (metis-1202). Слово в обычной
+# фразе («личная часть карты», #441) PR частичным не делает.
 _PART_GAP = r"[\s*_`(\[#№:—–-]*"
 _PART_NUM = r"(?:[#№]|задачи" + _PART_GAP + r")\s*\d{3,}(?!\w)"
-PART_RE = re.compile(r"(?<![^\W_])часть(?![^\W_])" + _PART_GAP + r"(?:(?:[^\W\d_]+" + _PART_GAP + r")?" + ID_RE.pattern
-                     + r"|" + _PART_NUM + r")", re.I)
+_PART_MID = (r"(?:(?:пункт[а-яё]*|\d{1,3}\s+из|пачки)" + _PART_GAP + r"(?:\d{1,3}(?!\d)" + _PART_GAP + r")?"
+             r"|[^\W\d_]+" + _PART_GAP + r")?(?:batch/)?")
+PART_RE = re.compile(r"(?<![^\W_])часть(?![^\W_])" + _PART_GAP + r"(?:" + _PART_MID + ID_RE.pattern + r"|" + _PART_NUM
+                     + r")", re.I)
 
 
 def find_ids(*texts):
@@ -192,22 +195,39 @@ def closing_ids(branch, body):
     return find_ids(branch, *ids)
 
 
+# «…это только часть\n\nCloses metis-1050»: «часть» кончает строку, а следующая начинает «Closes» с заглавной — это не
+# «часть <id>» (metis-1202; то же правило новой строки, что у отрицания, _negated)
+_PART_THEN_CLOSE = re.compile(r"\n\s*(?:[-*]\s+)?(?=[A-ZА-ЯЁ])")
+
+
+def part_matches(body):
+    """Совпадения PART_RE в теле PR, кроме «часть» перед строкой «Closes <id>»."""
+    for m in PART_RE.finditer(body or ""):
+        got = m.group(0)
+        if not any(CLOSE_RE.match(got, n.end()) for n in _PART_THEN_CLOSE.finditer(got)):
+            yield m
+
+
 def is_part(body):
-    return bool(PART_RE.search(body or ""))
+    return next(part_matches(body), None) is not None
 
 
 # metis-1193: пункт задачи X, сделанный PR другой задачи (или проверяемый фактом после слияния — его принимают на
 # следующем PR), argus принимает тем же --criteria на этом PR, а тело PR называет его: «пункт 3 metis-1050», «пункты
-# 1, 2 и 4 metis-1117», «пункты 1, 2, и 4 metis-1117», «пункт 3 задачи metis-1050». Не «часть metis-X»: «часть» в теле оставляет открытыми и задачи из Closes (is_part).
-ITEM_RE = re.compile(r"(?<!\w)пункт(?:ы|ов|ах)?\s+(\d{1,3}(?:\s*(?:,\s*и|,|и)\s*\d{1,3})*)\s+(?:задачи\s+)?("
-                     + ID_RE.pattern + r")", re.I)
+# 1, 2 и 4 metis-1117», «пункты 1, 2, и 4 metis-1117», «пункт 3 задачи metis-1050», «пункт №3 metis-1050», «пункт 3 в
+# metis-1050», «пункты 1–3 metis-1050» (metis-1202). Не «часть metis-X»: «часть» в теле оставляет открытыми и задачи из Closes (is_part).
+_ITEM_NUM = r"№?\s*\d{1,3}(?:\s*[-–—]\s*\d{1,3})?"
+ITEM_RE = re.compile(r"(?<!\w)пункт(?:ы|ов|ах)?\s+(" + _ITEM_NUM + r"(?:\s*(?:,\s*и|,|и)\s*" + _ITEM_NUM
+                     + r")*)\s+(?:(?:задачи|в)\s+)?(" + ID_RE.pattern + r")", re.I)
 
 
 def named_items(body):
     """Пункты чужих задач, названные в теле PR (metis-1193) → {id: {номера}}."""
     out = {}
     for m in ITEM_RE.finditer(body or ""):
-        out.setdefault(m.group(2), set()).update(int(x) for x in re.findall(r"\d+", m.group(1)))
+        nums = out.setdefault(m.group(2), set())
+        for lo, hi in re.findall(r"(\d+)(?:\s*[-–—]\s*(\d+))?", m.group(1)):
+            nums.update(range(int(lo), max(int(lo), int(hi or lo)) + 1))
     return out
 
 
