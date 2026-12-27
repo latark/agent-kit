@@ -204,9 +204,8 @@ def jobs_cases(out, lib):
     out("run_job берёт срок с полом", 'max(float(job.get("timeout", 600)), TIMEOUT_FLOOR.get(name, 0))' in src)
 
 
-def timeout_cases(P, out):
-    """metis-1025: run_job с задачей, которая не укладывается в срок 1 с или падает сама."""
-    at(T0)
+def job_runner(P):
+    """go(задача, команда shell) → (код run_job, новых строк «упала», fails); срок задачи 1 с."""
     keep = P.load_schedule, P.parse_command
 
     def go(name, command, fails=0):
@@ -221,6 +220,14 @@ def timeout_cases(P, out):
         finally:
             P.load_schedule, P.parse_command = keep
         return rc, len(lines(P, f"задача {name} упала")) - n, P.job_state(name).get("fails")
+
+    return go
+
+
+def timeout_cases(P, out):
+    """metis-1025, metis-1537: run_job с задачей, которая не укладывается в срок или падает сама."""
+    at(T0)
+    go = job_runner(P)
     out("1025: domains, одиночный таймаут — строки нет, сбой посчитан", (r := go("domains", "sleep 20")) == (124, 0, 1), r)
     out("1025: domains, пятый таймаут подряд — тревога", (r := go("domains", "sleep 20", 4)) == (124, 1, 5), r)
     out("1025: domains, первый сбой с другим кодом — тревога", (r := go("domains", "exit 3")) == (3, 1, 1), r)
@@ -236,6 +243,12 @@ def timeout_cases(P, out):
     out("1537: другой код после двух таймаутов — строка", (r := go("commit", "exit 3", None)) == (3, 1, 3), r)
     for n in ("view", "commit", "domains", "check", "agents", "autoclose-fetch"):
         P.save_job_state(n, {})
+    sum_case(P, out, go)
+
+
+def sum_case(P, out, go):
+    """metis-1537: сумма одиночных таймаутов за сутки в pantheon jobs."""
+    keep = P.load_schedule, P.parse_command
     P.save_job_state("agents", {"lone_at": [P.now() - 90000]})
     go("view", "exit 124")
     go("view", "true", None)
@@ -252,7 +265,11 @@ def timeout_cases(P, out):
         P.load_schedule, P.parse_command = keep
     out("1537: pantheon jobs — одиночные таймауты за сутки суммой, старые не в счёт",
         "одиночные таймауты за сутки: 3 (view 2, commit 1)\n" in buf.getvalue(), buf.getvalue()[:400])
-    # metis-1014: 77 — исключение только для board; 20 раз подряд — одна тревога
+
+
+def cuts_cases(P, out):
+    """metis-1014: 77 — исключение только для board; 20 раз подряд — одна тревога."""
+    go = job_runner(P)
     out("1014: другая задача с кодом 77 — сбой", (r := go("view", "exit 77")) == (77, 1, 1), r)
     cut_lines = lambda: len(lines(P, "бюджет времени кончился"))  # noqa: E731 — две строки случая
     before = cut_lines()
@@ -284,6 +301,7 @@ def run(lib, tag):
     gh_cases(out, lib)
     jobs_cases(out, lib)
     timeout_cases(P, out)
+    cuts_cases(P, out)
     return got
 
 

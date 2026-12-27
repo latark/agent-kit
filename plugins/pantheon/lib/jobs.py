@@ -115,12 +115,9 @@ def run_job(name):
                 st.pop("skip_at", None)
             if rc == P.TEMPFAIL:
                 st["waiting"] = tempfail_reason(out)
+                alarm = False
             else:
-                st.pop("waiting", None)
-                cut = name == "board" and rc == P.BUDGET_CUT  # 77 — «бюджет кончился» только у доски (metis-1014)
-                st["fails"] = 0 if rc == 0 or cut else int(st.get("fails") or 0) + 1
-                board_cuts(name, st, cut, log)
-            alarm = fail_alarm(name, rc, st)  # до записи состояния: помечает одиночный таймаут
+                alarm = settle(name, rc, st, log)  # до записи состояния: помечает одиночный таймаут
             P.save_job_state(name, st)
             if heavy:
                 P.write_json(P.path("heavy.json"), {"last_end": P.now()})
@@ -193,6 +190,15 @@ def board_cuts(name, st, cut, log):
                 f"{log.replace(P.HOME, '~')}", "pantheon-tick")
 
 
+def settle(name, rc, st, log):
+    """Учесть прогон с итогом (не TEMPFAIL) в состоянии st; True — слать «задача упала»."""
+    st.pop("waiting", None)
+    cut = name == "board" and rc == P.BUDGET_CUT  # 77 — «бюджет кончился» только у доски (metis-1014)
+    st["fails"] = 0 if rc == 0 or cut else int(st.get("fails") or 0) + 1
+    board_cuts(name, st, cut, log)
+    return fail_alarm(name, rc, st)
+
+
 def lone_recent(st):
     """Одиночные таймауты задачи за последние сутки (времена)."""
     return [t for t in st.get("lone_at") or [] if P.now() - t < 86400]
@@ -208,7 +214,7 @@ def lone_summary(jobs):
 def fail_alarm(name, rc, st):
     """Слать ли «задача упала» после прогона с кодом rc; st уже со счётчиком fails. Одиночный таймаут задачи из
     LOAD_JOBS молчит и помечается (quiet_timeout): следующий сбой с другим кодом — строка сразу (metis-1537)."""
-    if rc in (P.TEMPFAIL, P.ALERTED) or not st["fails"]:
+    if rc == P.ALERTED or not st["fails"]:
         return False
     if lone_timeout(name, rc, st["fails"]):
         st["quiet_timeout"] = True
