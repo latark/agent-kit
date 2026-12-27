@@ -38,7 +38,8 @@ autoMode.environment (metis-1135, [auto-1135-consent] «А+Б везде»: ст
 экранирован), каждая с разделом (у «-» — раздел старого текста): у policy.toml — таблица TOML «[coordinators]
 +строка», у .part — заголовок «[## Можно] +строка». У policy.toml за ними «Ключи, изменено N: путь: старое → новое»
 (key_rows) — смысл правки целиком. Знаки (mark_toml): в строках policy.toml и значениях «Ключи» русский и «» как есть,
-двойники латиницы и прочее вне печатного ASCII — \\uXXXX, слово из двух алфавитов — «[смешаны алфавиты: m\\u0430in]»;
+двойники латиницы и прочее вне печатного ASCII — \\uXXXX (кроме предлога или союза отдельной буквой в русской фразе:
+«доступ к папке»), слово из двух алфавитов — «[смешаны алфавиты: m\\u0430in]»;
 путь ключа — только ASCII (esc: «е» кириллицей в латинском пути видна); у .part и в комментарии policy.toml — mark (ещё
 и TYPO как есть). Строка многострочного массива — с «(массив ключ)», пункт списка .part — с «(список: …)». --why — последним, «Пояснение роли: …». Вопрос в
 чате — через md (каждый знак ASCII-пунктуации с «\\»: `, *, ~, [ ] видны буквально), окно Touch ID — без md. Разделы
@@ -471,14 +472,35 @@ LOOKALIKE = frozenset("аеорксуьхіјѕАВЕКМНОРСТУХІЈЅ")
 TOML_TYPO = frozenset("«»")   # metis-1520: «–», “ ” ‘ ’ и прочие из TYPO в TOML — \\uXXXX
 
 
+def _ru_word(w):
+    """Заведомо русское слово: от двух букв, всё кириллицей и не из одних двойников латиницы."""
+    return len(w) > 1 and all(RU.fullmatch(c) for c in w) and not all(c in LOOKALIKE for c in w)
+
+
+def _lone_ru(s, i, j):
+    """Буква s[i:j] — отдельное слово русской фразы («доступ к папке», «С отчётами»): после неё пробел, запятая, кавычка
+    или конец; перед ней — русское слово, а в начале строки в кавычках русское слово следом. Иначе («~/с», «-с», «cat а
+    файл», элемент списка из одной буквы) — не фраза."""
+    before, after = s[:i], s[j:]
+    if after and after[0] not in " ,\"'":
+        return False
+    prev = re.search(r"(\w+)[,;:]? +$", before)
+    if prev:
+        return _ru_word(prev[1])
+    nxt = re.match(r" +(\w+)", after)
+    return bool(nxt and re.search(r"(?:^|[\"'«])$", before) and _ru_word(nxt[1]))
+
+
 def mark_toml(s):
     """Строка TOML для вопроса (п. 1.3 плана трения, 13.12): русский текст читаем, а не \\uXXXX — 12.12 Зевс раскодировал
     \\u в вопросе, и «да» на заявку grants.toml дважды не сошлось. Остальное как у mark: знак вне печатного ASCII,
     русского и «» — \\uXXXX, слово из двух алфавитов — помечено. Сверх mark (R3 Б1, «е» кириллицей в латинском пути):
-    слово только из кириллицы-двойников латиницы — esc целиком."""
+    слово только из кириллицы-двойников латиницы — esc целиком, кроме предлога или союза в русской фразе (_lone_ru)."""
     def word(m):
         letters = [c for c in m[0] if c.isalpha()]   # цифры и «_» не спасают слово: «х86», «ехе_рс» (ревью argus #622, Б)
-        return esc(m[0]) if letters and all(c in LOOKALIKE for c in letters) and not m[0].isascii() else m[0]
+        if not letters or m[0].isascii() or not all(c in LOOKALIKE for c in letters):
+            return m[0]
+        return m[0] if len(m[0]) == 1 and _lone_ru(m.string, m.start(), m.end()) else esc(m[0])
     s = re.sub(r"\w+", word, s)
     return mark(s, TOML_TYPO)
 
@@ -697,17 +719,23 @@ def part_sections(text):
     return out
 
 
-def array_key(lines, i):
-    """Строка i лежит внутри многострочного массива (не строка «ключ = [») → ключ массива (_dotted) или None. Начало
-    выражения — ближайшая строка на i или выше, до которой текст разбирается: внутри незакрытого значения — нет."""
-    for j in range(i, -1, -1):
-        try:
-            tomllib.loads("".join(lines[:j]))
-        except tomllib.TOMLDecodeError:
-            continue
-        key = _key_of(lines[j]) if j < i else None
-        return _dotted(key) if key and re.search(r"=\s*\[", lines[j]) else None
-    return None
+def array_keys(lines):
+    """Для каждой строки TOML: она внутри многострочного массива (не строка «ключ = [») → ключ массива (_dotted), иначе
+    None. Один проход: выражение кончается там, где его строки от начала разбираются; разбор пробуется на первой строке и
+    на строках, которые могут закрыть значение, — большой массив не разбирается заново на каждой строке."""
+    out, start, key = [None] * len(lines), 0, None
+    for i, ln in enumerate(lines):
+        if i == start:
+            k = _key_of(ln)
+            key = _dotted(k) if k and re.search(r"=\s*\[", ln) else None
+        else:
+            out[i] = key
+            if not any(c in ln for c in ("]", "}", '"""', "'''")):
+                continue
+        with contextlib.suppress(tomllib.TOMLDecodeError):
+            tomllib.loads("".join(lines[start:i + 1]))
+            start = i + 1
+    return out
 
 
 ITEM_RE = re.compile(r"([ \t]*)(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)")
@@ -732,7 +760,8 @@ def part_lists(text):
             fence, stack, intro, para = f[1], [], None, None
         elif ATX_RE.match(ln) or BREAK_RE.match(ln) or SETEXT_RE.match(ln):
             stack, intro, para = [], None, None
-        elif m or (stack and (indent or not blank)):   # пункт или его продолжение
+        # пункт или его продолжение; строка «…:» без отступа — заголовок следующего списка, а не продолжение пункта
+        elif m or (stack and (indent or not (blank or ln.rstrip(" \t*_").endswith(":")))):
             if m:
                 intro = intro if stack else para
                 stack = [x for x in stack if x[0] < indent]
@@ -796,13 +825,14 @@ def shown(req):
         # «#» в начале строки, которая не комментарий (внутри многострочной строки), — esc: не читается как комментарий
         return esc(ln) if ln[1:].lstrip().startswith("#") else mark_toml(ln)
     heads = {s: part_lists(t) for s, t in texts.items() if t is not None and not toml}
+    arrays = {s: array_keys(t.splitlines(True)) for s, t in texts.items() if t is not None and toml}
 
     def under(ln, i):
         t = texts[ln[0]]
         if t is None or i is None or secs[ln[0]] is None or not 0 <= i < len(secs[ln[0]]):
             return ""
         if toml:
-            key = array_key(t.splitlines(True), i)
+            key = arrays[ln[0]][i]
             return f" (массив {key})" if key else ""
         head = heads[ln[0]][i]
         return f" (список: {mark(head)})" if head else ""
