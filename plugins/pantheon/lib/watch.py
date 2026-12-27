@@ -3866,12 +3866,13 @@ def _word_do(verb, name, qid, ts, ans, agents, registry):
     cap = None if name in P.CAP_FREE else P.night_mod().launch_cap("tick", target=name)  # Гестию потолок не держит (29.10)
     if cap:
         return f"не исполняю: {cap}"
-    asked = word_answer_ghosts(name, agents, qid, ts)
+    asked, count_asks = word_answer_ghosts(name, agents, qid, ts), lambda: None
     if asked:  # замечание к #535: «Да — запустить» поднимает окно, но на его вопрос не отвечает — окно должно это знать
         ids = {aid for aid, _ in asked}  # startedAt у отмеченных уже проверен в word_answer_ghosts
         born = {str(a.get("id")): float(a["startedAt"]) / 1000 for a in agents if str(a.get("id")) in ids}
         T = P.tasks_mod()  # metis-1453: ответ, который уже есть, окно не переспрашивает
-        text += T._deferral.asks_text(P, T, name, verb, asked, born)
+        tail_asks, count_asks = T._deferral.asks_text(P, T, name, verb, asked, born)
+        text += tail_asks
     if verb == "перезапустить":
         try:
             r = subprocess.run([os.path.join(P.PLUGIN, "bin", "pantheon"), "start", name, "--from", "tick", "--restart",
@@ -3883,6 +3884,7 @@ def _word_do(verb, name, qid, ts, ans, agents, registry):
             ONESHOT_STARTED.append(name)
             for aid, _ in asked:
                 P.asks_clear({"id": aid})
+            count_asks()
         return "перезапущено" if r.returncode == 0 else f"не вышло, код {r.returncode}" + (f": {tail[-1][:160]}" if tail else "")
     if name in ONESHOT_STARTED or name in awake().RESUMED:
         return "уже поднято этим проходом"
@@ -3894,6 +3896,7 @@ def _word_do(verb, name, qid, ts, ans, agents, registry):
     if rc == 0:
         awake().RESUMED.append(name)
         ONESHOT_STARTED.append(name)  # самозапуск этого прохода направление не тронет
+        count_asks()
         return "поднято"
     return f"не вышло, код {rc}"
 
