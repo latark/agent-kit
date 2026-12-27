@@ -2247,6 +2247,7 @@ def status():
         lines[0] += " — СТОИТ"
     if os.path.exists(path("paused")):
         lines.append("весь планировщик на паузе (pantheon jobs resume --all)")
+        warn.append("пауза")  # итог первой строки не говорит «всё в порядке», когда всё стоит (metis-1030)
     try:
         jobs_list = load_schedule().get("job") or []
     except (OSError, ValueError) as e:
@@ -2440,7 +2441,7 @@ def status():
     section("Mac", lines)
 
     head = "всё в порядке" if not warn else f"требует внимания: {len(warn)} — " + ", ".join(dict.fromkeys(warn))
-    print(f"Пантеон · {host()} · {stamp(t)[:16].replace('T', ' ')} · {head}\n")
+    print(f"Пантеон · {_plugin_map_mod('status_words').host_name()} · {stamp(t)[:16].replace('T', ' ')} · {head}\n")
     for title, lines in sections:
         print(title)
         for ln in lines:

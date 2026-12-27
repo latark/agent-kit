@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Слова `pantheon status` (lib/status_words.py). metis-1247: метка .sync-held называется теми же словами, что в
 строке статуса: ждёт на доске, держится здесь (ключ, прежний sync.sh другого Mac, без причины), проверка не сработала.
+metis-1030: первая строка называет Mac или причину, почему имени нет, а не «Unknown»; пауза видна в итоге.
 
 Запуск: python3 -I plugins/pantheon/tests/test_status_words.py  (код выхода 0 — все прошли)
 """
@@ -92,6 +93,69 @@ for name, want in ((".sync-incoming", "правка с другого компь
     open(p, "w").close()
     check(f"1247: {name} — прежние слова", W.sync_lines(cfg) == [want], W.sync_lines(cfg))
     os.remove(p)
+
+# --- 1030: первая строка экрана -------------------------------------------------------------------------------------
+SCUTIL = os.path.join(ROOT, "bin", "scutil")
+
+
+def scutil(body):
+    """Подмена scutil в PATH; None — программы нет."""
+    if os.path.exists(SCUTIL):
+        os.remove(SCUTIL)
+    if body is not None:
+        with open(SCUTIL, "w") as fh:
+            fh.write("#!/bin/sh\n" + body + "\n")
+        os.chmod(SCUTIL, 0o755)
+
+
+def name(env, body, kernel):
+    """host_name() при заданных трёх источниках: переменная, ответ scutil, имя ядра."""
+    keep = {k: os.environ.get(k) for k in ("PANTHEON_HOST", "PATH")}
+    old = W.socket.gethostname
+    scutil(body)
+    os.environ["PATH"] = os.path.join(ROOT, "bin")
+    os.environ.pop("PANTHEON_HOST", None)
+    if env is not None:
+        os.environ["PANTHEON_HOST"] = env
+
+    def fake():
+        if isinstance(kernel, OSError):
+            raise kernel
+        return kernel
+    W.socket.gethostname = fake
+    try:
+        return W.host_name()
+    finally:
+        W.socket.gethostname = old
+        for k, v in keep.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+
+
+for what, args, want in (
+        ("PANTHEON_HOST", ("mac-env", "echo mac-sc", "mac-k.local"), "mac-env"),
+        ("PANTHEON_HOST=Unknown → scutil", ("Unknown", "echo mac-sc", "mac-k.local"), "mac-sc"),
+        ("scutil", (None, "echo mac-sc", "mac-k.local"), "mac-sc"),
+        ("scutil отдал Unknown → имя ядра", (None, "echo Unknown", "mac-k.local"), "mac-k"),
+        ("scutil упал с текстом → имя ядра", (None, "echo junk; exit 1", "mac-k.local"), "mac-k"),
+        ("scutil нет → имя ядра", (None, None, "mac-k.local"), "mac-k"),
+        ("все три без имени → причина по каждому", (None, "exit 3", "Unknown"),
+         "имя Mac не определить (PANTHEON_HOST — пусто, scutil — код 3, hostname — «Unknown»)"),
+        ("имя ядра не отдано → причина", ("unknown", None, OSError("нет")),
+         "имя Mac не определить (PANTHEON_HOST — «unknown», scutil — FileNotFoundError, hostname — OSError)")):
+    got = name(*args)
+    check(f"1030: источник имени — {what}", got == want, got)
+scutil("echo mac-sc")
+first = status(PANTHEON_HOST="Unknown").stdout.splitlines()[:1] or [""]
+check("1030: первая строка status не «Пантеон · Unknown», а имя следующего источника",
+      first[0].startswith("Пантеон · mac-sc · "), first)
+check("1030: паузы нет — в итоге её нет", "пауза" not in first[0], first)
+open(os.path.join(state, "paused"), "w").close()
+r = status()
+check("1030: планировщик на паузе — это в итоге первой строки, код 1",
+      "пауза" in r.stdout.splitlines()[0] and r.returncode == 1, (r.returncode, r.stdout[:200]))
+os.remove(os.path.join(state, "paused"))
 
 print(f"\n{sum(results)}/{len(results)}")
 sys.exit(0 if all(results) else 1)
