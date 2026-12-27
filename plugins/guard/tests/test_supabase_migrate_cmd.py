@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""supabase-migrate-cmd (metis-1295): `pantheon supabase migrate` идёт мимо песочницы окна направления, поэтому guard
+"""supabase-migrate-cmd (metis-1295): `pantheon supabase migrate` в окне — заявка плановому проходу (metis-1133), guard
 пускает только строку целиком `pantheon supabase migrate <файл> [--dry-run]`; цепочки (`&&`, `;`, `|`, `&`),
 подстановки, кавычки, присваивание, обёртки, путь к пульту, `..`, абсолютный путь и лишние флаги — отказ. Прочий
 `pantheon supabase` (в песочнице) и строки без пульта правило не трогает. Мутанты встроены: без строгой строки, без

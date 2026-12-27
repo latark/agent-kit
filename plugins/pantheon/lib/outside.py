@@ -78,7 +78,7 @@
     SUPABASE_SECRET_KEY; не токен аккаунта. Значения не попадают в журнал, status и вывод. Лежит отдельно от
     dev-ключей — STATE/outside/test-env/<owner>__<repo>.env (<owner>__<repo> — из origin клона, как у dev-ключей),
     кладёт владелец командой `pantheon outside key OWNER/REPO ИМЯ` (скрытый ввод, файл 600). Получает её только
-    `outside test --script ИМЯ` этого проекта: ни проверка проекта без --script (полный набор мог бы писать в базу из
+    `outside test --script ИМЯ` этого проекта (и проход `supabase migrate`, outside_migrate.py): ни проверка проекта без --script (полный набор мог бы писать в базу из
     окружения), ни установка зависимостей копии, ни сервер, ни другие проекты. Прогон с ключом — со своим профилем
     profile-db.sb: сеть наружу только TCP на порт из строки подключения (нет порта — 5432), местные адреса и DNS; в
     PATH — pg_dump из libpq (LIBPQ_BINS, если стоит). Вывод такого прогона идёт в сырой журнал
@@ -318,7 +318,8 @@ def split_env_args(args):
 
 # --app: имя пакета (@scope/имя) или папки приложения монорепо; «.» — корневой скрипт; не монорепо — папка внутри корня
 APP_RE = re.compile(r"\.|@?[A-Za-z0-9][A-Za-z0-9._-]{0,80}(/[A-Za-z0-9][A-Za-z0-9._-]{0,80})?")
-KINDS = ("test", "serve", "claude-sync", "run-env")   # claude-sync — lib/claude_sync.py (metis-1327), проход серверов; run-env — outside_run.py
+KIND_MODS = {"run-env": "run", "supabase-migrate": "migrate"}   # вид со своим проходом → sub_mod с его check(req)
+KINDS = ("test", "serve", "claude-sync", *KIND_MODS)   # claude-sync — lib/claude_sync.py (metis-1327), проход серверов
 FINAL = ("done", "failed", "serving", "stopped")
 DENY_PORTS = (9222,) + tuple(range(9333, 9340)) + (6152, 6153)   # браузеры с входами и местный прокси
 # порты владельца: 3000 (next по умолчанию), 3100–3199 (разработчики в своих worktree), 3200–3299 (показ владельцу)
@@ -375,9 +376,8 @@ SAFE_PATH = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sb
 RESERVED_ENV = {"HOME", "PATH", "TMPDIR", "PORT", "CI", "LANG", "SHELL", "USER", "LOGNAME", "PWD"}
 RESERVED_ENV_PREFIX = ("PANTHEON_", "DYLD_", "LD_")
 ENV_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-# ключи тестов (metis-1016, athena-0297 вариант А; metis-1293-key вариант Б, владелец 20.11): только эти имена из
-# STATE/outside/test-env/<owner>__<repo>.env и только заявке test --script этого проекта; строка подключения одной
-# тестовой базы, адрес и секретный ключ API тестового проекта Supabase, не токен аккаунта
+# ключи тестов (metis-1016, metis-1293-key): только эти имена из test-env/<owner>__<repo>.env и только test --script этого
+# проекта (строка базы — ещё его миграциям, metis-1133): одна тестовая база, адрес и ключ API её проекта, не токен аккаунта
 TEST_KEYS = ("SUPABASE_DB_URL", "NEXT_PUBLIC_SUPABASE_URL", "SUPABASE_SECRET_KEY")
 # живут только в test-env: `pantheon secret put|ask` их не кладёт; адрес и секретный ключ serve берёт из
 # STATE/outside/env, им secret put нужен (metis-1293)
@@ -405,7 +405,7 @@ def sub_mod(name):
     """lib/outside_<name>.py: login — вход тестовой учётной записью без показа пароля роли (metis-1134), auth — ссылка
     входа MCP из окна роли в браузер владельца (metis-1127), secret — ключ проекта направления скрытым вводом владельца
     (`pantheon secret put`, metis-1135), data — копии данных проекта серверу (metis-1443), env — разбор и проверка пар
-    ИМЯ=значение `outside serve --env` (metis-1489), watchdog — сторож заявок test (metis-1504), run — скрипты с ключами из списка владельца (metis-1287); claude-sync — lib/claude_sync.py (metis-1327). Грузит только pantheon.outside_mod (не в sys.modules)."""
+    ИМЯ=значение `outside serve --env` (metis-1489), watchdog — сторож заявок test (metis-1504), run — скрипты с ключами из списка владельца (metis-1287), migrate — миграции Supabase (metis-1133); claude-sync — lib/claude_sync.py (metis-1327). Грузит только pantheon.outside_mod (не в sys.modules)."""
     if name not in _SUBS:
         import importlib.util
         spec = importlib.util.spec_from_file_location(
@@ -3245,9 +3245,9 @@ def prune(t=None):
 # --- заявки -------------------------------------------------------------------------------------------------------
 
 def _req_kind(req):
-    """Чей проход берёт заявку: serve и claude-sync — проход серверов, run-env — свой, прочее (test, битые) — тестов."""
+    """Чей проход берёт заявку: serve, claude-sync — серверов, виды KIND_MODS — свой, прочее (test, битые) — тестов."""
     k = req.get("kind") if isinstance(req, dict) else None
-    return "serve" if k in ("serve", "claude-sync") else "run-env" if k == "run-env" else "test"
+    return "serve" if k in ("serve", "claude-sync") else k if isinstance(k, str) and k in KIND_MODS else "test"
 
 
 def _parse(text):
@@ -3398,9 +3398,9 @@ def check_request(req, rid):
     if not isinstance(req, dict) or req.get("v") != 1 or req.get("id") != rid:
         return "заявка не в формате (v1, id = имя файла)"
     if req.get("kind") not in KINDS:
-        return f"вид заявки «{req.get('kind')}» — только test, serve, claude-sync или run-env"
-    if req["kind"] == "run-env":
-        return sub_mod("run").check(req)
+        return f"вид заявки «{req.get('kind')}» — только {', '.join(KINDS)}"
+    if req["kind"] in KIND_MODS:
+        return sub_mod(KIND_MODS[req["kind"]]).check(req)
     if not isinstance(req.get("dir"), str) or not os.path.isabs(req["dir"]):
         return "в заявке нет папки"
     s = req.get("script")
@@ -3922,9 +3922,9 @@ def pending_serve():
     return bool(_queued_ids(("serve",))) or bool(servers()) or bool(stop_requests()) or sub_mod("auth").pending()
 
 
-def pending_env():
-    """Тику: есть заявки `run --env` (metis-1287)."""
-    return bool(_queued_ids(("run-env",)))
+def pending_env(kind="run-env"):   # заявки `run --env` (metis-1287) и `supabase migrate` (metis-1133)
+    return bool(_queued_ids((kind,)))
+def pending_migrate(): return pending_env("supabase-migrate") or os.path.lexists(root("migrate-live.json"))   # прерван
 
 
 def pending():
@@ -4665,7 +4665,7 @@ def cmd_key(args):
         fh.write("\n".join(lines) + ("\n" if lines else ""))
     os.replace(tmp, os.path.join(d, fname))
     print(f"{'записан' if value else 'убран'} ключ тестов {name} проекта {repo}: {os.path.join(d, fname)} "
-          f"(значение не показано; его получит только `pantheon outside test --script ИМЯ` этого проекта)")
+          f"(значение не показано; его получат только `pantheon outside test --script ИМЯ` и миграции этого проекта)")
     return 0
 
 
@@ -4679,8 +4679,8 @@ def main(rest):
         return cmd_request(sub, rest[1:])
     if sub in ("status", "stop"):
         return (cmd_status if sub == "status" else cmd_stop)(rest[1:])
-    if sub == "run-allow" or rest[:2] == ["run", "--env"] or rest == ["run", "--env-pass"]:
-        return sub_mod("run").main(rest)
+    if sub == "run-allow" or rest[:2] == ["run", "--env"] or rest in (["run", "--env-pass"], ["run", "--migrate-pass"]):
+        return sub_mod("migrate" if rest[1:] == ["--migrate-pass"] else "run").main(rest)
     if rest in (["run"], ["run", "--quick"]):
         return cmd_run("quick") if rest[1:] else cmd_run()
     if rest == ["run", "--serve"]:

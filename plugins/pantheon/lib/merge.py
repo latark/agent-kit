@@ -512,12 +512,12 @@ def criteria_api():
                                  window_core=window_core, repo_dirs=repo_dirs)
 
 
-def policy_doc():
-    """policy.toml целиком; не читается или не TOML — {} (тогда нет ни [merge_repos], ни переключателя metis-1445)."""
+def policy_doc(quiet=(OSError, ValueError)):
+    """policy.toml целиком; сбой из quiet — {} (по умолчанию нет файла, не читается, не TOML), прочий — исключение."""
     try:
         with open(os.path.join(P.HOME, ".claude", "pantheon", "policy.toml"), "rb") as fh:
             return tomllib.load(fh)
-    except (OSError, ValueError):
+    except quiet:
         return {}
 
 
@@ -2747,14 +2747,14 @@ def finger(req, rc=0, phrase=None):
         if state != "ok":
             os.remove(req_file(req["repo"], req["pr"]))
             bad = f"{after} условия изменились — {why}"
+            log(req, "gate-after", why=bad)   # под тем же замком, что и снятие (как в drop)
         else:
             bad = None
             if phrase is not None:
                 mark_phrase(phrase)   # одна фраза — одно согласие: до строки согласия, сбой — ни строки, ни слияния
             approve(req)
-            os.remove(req_file(req["repo"], req["pr"]))   # одно применение — до слияния, сбой gh её не вернёт
+            os.remove(req_file(req["repo"], req["pr"]))   # одно применение — до слияния; обходу — approve (metis-1574)
     if bad:
-        log(req, "gate-after", why=bad)
         P.alert(f"слияние {req['repo']}#{req['pr']} ({req['sha'][:7]}) {how}: не слито, заявка снята — {bad}",
                 "pantheon-merge")
         return False, f"снята: {bad}"
