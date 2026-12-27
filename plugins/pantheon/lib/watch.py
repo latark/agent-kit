@@ -2039,7 +2039,7 @@ def worktrees(agents, registry, doms, t):
                 os.lstat(wt)
             except OSError:
                 continue  # пропавшую или недоступную копию дальше не трогаем; prune решает _prune_state
-            short = wt.replace(P.HOME, "~")
+            short = P.tilde(wt)  # только начало пути: HOME бывает ссылкой (/var → /private/var), а short идёт в команду тревоги
             if not _in_worktrees(wt):
                 # копия вне штатной папки: только тревога, никогда не удаляем
                 if _has_inside(wt, ctx.live):

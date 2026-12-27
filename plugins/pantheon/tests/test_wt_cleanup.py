@@ -575,7 +575,7 @@ def test_lock_refused_does_nothing():
     saved_p = watch.P
     watch.set_core(types.SimpleNamespace(HOME=e.home, path=lambda *a: e.st(*a), read_json=lambda p, d=None: d or {},
                                          lock=refused, alert_once=noop, clear_once=noop, alert=noop,
-                                         wt_roots=lambda fs: [os.path.realpath(f) for f in fs]))
+                                         tilde=str, wt_roots=lambda fs: [os.path.realpath(f) for f in fs]))
     try:
         watch.worktrees([], [], {"g-dir": [folder]}, T0)
     finally:
@@ -667,7 +667,7 @@ def test_walk_deadline_1236():
 
     saved_p, saved_one = watch.P, watch.wt_one
     watch.set_core(types.SimpleNamespace(HOME=e.home, path=lambda *a: e.st(*a), lock=taken, alert_once=noop,
-                                         wt_roots=lambda fs: [os.path.realpath(f) for f in fs],
+                                         tilde=str, wt_roots=lambda fs: [os.path.realpath(f) for f in fs],
                                          clear_once=noop, alert=noop, read_json=lambda p, d=None: store.get(p, d),
                                          write_json=lambda p, v: store.__setitem__(p, v)))
     watch.wt_one = one
@@ -980,7 +980,7 @@ def test_too_many_entries_refused_1562():
     saved_p, saved_limit, saved_tmp = watch.P, watch.QUIET_LIMIT, os.environ.pop("PANTHEON_TMP", None)
     watch.set_core(types.SimpleNamespace(HOME=e.home, path=lambda *a: e.st(*a), read_json=read_json, lock=taken,
                                          now=lambda: T0, agents_all=lambda: [], sessions_registry=lambda: {},
-                                         wt_roots=lambda fs: [os.path.realpath(f) for f in fs], clear_once=noop,
+                                         tilde=str, wt_roots=lambda fs: [os.path.realpath(f) for f in fs], clear_once=noop,
                                          alert=noop, write_json=noop,
                                          alert_once=lambda key, val, text, src: said.append(text)))
     watch.QUIET_LIMIT = 1
