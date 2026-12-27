@@ -182,11 +182,13 @@ show = {x.split(" · ")[0].split()[-1]: x for x in T.story_text("s-1", tasks6).s
 check("task show пачки: закрытой и пачке «не решено» не пишется",
       "не решено" not in show["t-1"] + show["t-2"] + show["t-3"] and "· — ·" in show["t-3"]
       and "кто делает: не решено" in show["t-4"], show)
+check("«Кто делает»: закрытая пачка без mode — «—»",
+      [T.mode_label({"type": "story", "status": st}) for st in ("done", "dropped")] == ["—", "—"])
 for pult, nm in ((T.PULT_FILE, "Пульт"), (T.BASE_FILE, "Доска")):
     mv = next(x for x in pult.splitlines() if x.startswith("  mode_view:"))
-    check(f"{nm}.base: без mode у закрытых пусто, у пачки «—», иначе «не решено»",
-          'if(note["Режим"].isEmpty(), if(note["Статус"] == "Готово" || note["Статус"] == "Отменено", "", '
-          'if(note["Тип"] == "пачка", "—", "не решено")), ' in mv, mv)
+    check(f"{nm}.base: без mode у пачки «—», у закрытых пусто, иначе «не решено»",
+          'if(note["Режим"].isEmpty(), if(note["Тип"] == "пачка", "—", '
+          'if(note["Статус"] == "Готово" || note["Статус"] == "Отменено", "", "не решено")), ' in mv, mv)
 
 print(f"{sum(results)} из {len(results)}")
 sys.exit(0 if all(results) else 1)
