@@ -225,6 +225,13 @@ for cmd, who in (("pnpm dev --port 3000", "outside"),
           rc_r == 0 and isinstance(dec_r, dict) and dec_r.get("behavior") == "deny" and who in dec_r.get("message", "")
           and sec_r < 10 and not glob.glob(os.path.join(env_r["PANTHEON_STATE"], "perm", "perm-*.json"))
           and not glob.glob(os.path.join(env_r["PANTHEON_STATE"], "push", "*.txt")), (dec_r, sec_r))
+env_f = place([ZEUS])   # metis-1220: окно финансов — отказ остаётся, но к Харону не посылает
+env_f["PANTHEON_TMP"] = os.path.join(env_f["HOME"], "caches", "plutus-finance", "tmp")
+os.makedirs(env_f["PANTHEON_TMP"])
+rc_f, dec_f, _, _ = finish(start(env_f, dict(EV, tool_input={"command": "curl -s 127.0.0.1:9333/health"})))
+check("[metis-1220] окно plutus-finance, браузер: отказ без «Харон», с границами своей съёмки",
+      rc_f == 0 and isinstance(dec_f, dict) and dec_f.get("behavior") == "deny"
+      and "Харон" not in dec_f.get("message", "") and "сама сессия финансов" in dec_f.get("message", ""), dec_f)
 for cmd in ("kill 123", "killall node", "tmux ls", "grep -n launchctl lib/x.py",
             "cat окно.md"):
     r_k = scenario(None, ev=dict(EV, tool_input={"command": cmd}))
