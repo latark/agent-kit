@@ -25,7 +25,7 @@
 запуск, ночь); хранится в отметке (jump), `night status` его показывает. Проба с кодом 0 показала меньше — число
 опровергнуто (refuted, со временем) и REFUTED_SEC не учитывается, потом такой же замер — снова скачок и снова проба;
 столько же или больше — принято (max). Число до сброса опровергнуто самой отметкой. Замеры не новее последней удачной
-пробы (probed) не читаются. Проба с кодом не 0 принимается только на повышение. Ночь при скачке не открывается и
+пробы (probed) не читаются. Проба с кодом не 0 принимается только на повышение и как повтор 100 %. Ночь при скачке не открывается и
 расход в состояние не пишет (скачок может быть ложным), но новое держит. Тревога красной зоны и карточка потолка из-за
 одного скачка — только если проба не ответила за JUMP_QUIET.
 Контрольная проба (probe_control): скачок — в любой зоне, днём и ночью, не чаще PROBE_GAP; красная зона и потолок
@@ -200,6 +200,19 @@ P = None  # модуль pantheon (lib/pantheon.py) — ставит set_core()
 def set_core(mod):
     global P
     P = mod
+
+
+def _leaf(name):
+    """Соседний модуль lib/<name>.py по пути файла: lib не в sys.path."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("pantheon_" + name, os.path.join(os.path.dirname(
+        os.path.abspath(__file__)), name + ".py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+is_park = _leaf("night_park").is_park  # заметка только о стоянке очереди в красной зоне (park_note)
 
 
 WEEK = 7 * 86400
@@ -400,11 +413,7 @@ class _NightRules:
 
 def _limit_req():
     if not _LR:
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("pantheon_limit_req", os.path.join(os.path.dirname(
-            os.path.abspath(__file__)), "limit_req.py"))
-        m = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(m)
+        m = _leaf("limit_req")
         m.set_core(P)
         _LR.append(m)
     return _LR[0]
@@ -615,11 +624,20 @@ def stale_after_mark(pct, pre):
     return pre is not None and abs(pct - pre) <= 0.5
 
 
+@contextlib.contextmanager
+def mark_lock():
+    """Общий замок отметки (metis-1526): любая её запись — чтение и запись — под ним. Не взят — OSError."""
+    with P.lock("limit-mark") as got:
+        if not got:
+            raise OSError("блокировка отметки limit-mark не взята — отметку не пишу")
+        yield
+
+
 def mark_max_save(mark, pct):
     """Дописать в отметку новый максимум недели после неё (атомарно, P.write_json). Отметку за это время сменили
     (другие at или resets_at) — не трогаем; там уже больше — не опускаем. STATE не пишется (окно роли) — молча:
     максимум допишет следующий проход с правом записи."""
-    with contextlib.suppress(OSError):
+    with contextlib.suppress(OSError), mark_lock():
         d = P.read_json(reset_mark_path(), {})
         cur = reset_mark()
         if not cur or cur[:2] != mark[:2] or (cur[2] is not None and cur[2] >= pct):
@@ -632,8 +650,9 @@ def mark_write(t, rows, last, **extra):
     """Записать отметку досрочного сброса окна last (момент t) — ручную (limit reset-mark) или по пробе (probe_accept):
     pre — максимум окна по всем замерам до отметки (metis-1075), его старый pct snapshot не берёт. OSError — наверх."""
     pre = max(r[0] for r in rows if abs(r[1] - last[1]) <= 3600)
-    P.write_json(reset_mark_path(), {"at": t, "resets_at": last[1], "pre": pre, "stamp": P.stamp(t),
-                                     "week_end": P.stamp(last[1]), **extra})
+    with mark_lock():
+        P.write_json(reset_mark_path(), {"at": t, "resets_at": last[1], "pre": pre, "stamp": P.stamp(t),
+                                         "week_end": P.stamp(last[1]), **extra})
 
 
 # После отметки по пробе расход известен точно, и замер строки статуса выше известного больше чем на столько п. п. —
@@ -676,7 +695,7 @@ def mark_split(pcts, top, refuted):
 def mark_jump_save(mark, jump):
     """Записать скачок (pct, время) в отметку или убрать (None): простаивающее окно перезапишет seven-day, а неделя до
     ответа пробы не убывает. Отметку сменили — не трогаем; STATE не пишется (окно роли) — молча, как mark_max_save."""
-    with contextlib.suppress(OSError):
+    with contextlib.suppress(OSError), mark_lock():
         d, cur = P.read_json(reset_mark_path(), {}), reset_mark()
         if not cur or cur[:2] != mark[:2]:
             return
@@ -1077,35 +1096,8 @@ def red_why(m):
             "(решение владельца 14.12)" + jump_note(m, m["red_pct"]))
 
 
-# Заметка окна «красная зона … очередь не беру» (28.11 — 435 карточек): одна строка журнала в день на направление
-# вместо строки в каждой карточке (план трения 13.12, п. 1 / решение владельца 14.12). Заметка — красная зона недели
-# или лимита (не памяти) и «очередь стоит», «не беру» или «без слова владельца»
-PARK_NOTE = re.compile(r"(?=.*?(недел|лимит))красн\w*\s+зон\w*.*?(очеред\w*\s+(\w+\s+)?(сто[ия]т|жд[её]т|не\s)|"
-                       r"не\s+бер|без\s+слова\s+владельца)", re.I | re.S)
-# Вторая форма той же заметки: «ждёт решения о лимите (сброса недели) … (красная зона недели …)» и «красная зона недели (69 %) …;
-# ждёт сброса …». Только вся заметка целиком: дело после «;» или новой фразы — уже не стоянка, её место в карточке
-_PARK_DATE = r"\s*(\d\d\.\d\d(\s+\d\d:\d[\dxх])?:?\s+)?"
-# ждёт именно сброса недели или решения о лимите либо пачке: «ждёт слова владельца по договору», «ответа банка» — дело
-_PARK_WAIT = (r"жд[её]т\s+(сброса\s+(((недел|лимит)\w*\s*)+|(пн|вт|ср|чт|пт|сб|вс|\d\d\.\d\d)\b)|"
-              r"решени\w+\s+(о|об|по)\s+(недельн\w+\s+)?(лимит|недел|пачк)\w*)")
-PARK_WAIT = re.compile(
-    r"(?=.*(недел|лимит))" + _PARK_DATE + r"(" + _PARK_WAIT + r"[^;()]{0,90}\([^()]*красн\w*\s+зон\w*[^()]*\)"
-    r"(\s*[—–-]\s*[\w-]+)?|красн\w*\s+зон\w*\s+(недел|лимит)\w*(\s+недел\w*)?(\s*\([^()]*\))?"
-    r"(,\s*потолок\s+\d+\s*%)?(\s*[—–-]\s*только\s+под\s+[\w-]+(\s*\([^()]*\))?)?\s*[;,—–-]\s*" + _PARK_WAIT
-    + r"[^;()]{0,90}(\([^()]*\))?)[\s.]*", re.I | re.S)
-# Стоянка кончилась — событие, а не повтор: «красная зона снята — очередь беру снова» идёт в карточку
-PARK_OVER = re.compile(r"красн\w*\s+зон\w*[^.;]{0,40}?(?<!не\s)\b(снят|снял|кончил|закончил|прошла\b|ушла\b|больше\s+нет)|"
-                       r"(вышл\w*|выш[её]л)\s+из\s+красн|(?<!не\s)\bбер(у|[её]м|[её]т)\s+(снова|опять)|"
-                       r"(снова|опять)\s+бер(у|[её]м|[её]т)|очеред\w*\s+(снова|опять)\s+(ид[её]т|пошл)", re.I)
-
-
-def is_park(note):
-    """Заметка — только о стоянке очереди в красной зоне недели или лимита."""
-    return bool(PARK_NOTE.search(note) or PARK_WAIT.fullmatch(note)) and not PARK_OVER.search(note)
-
-
 def park_note(tid, note, t=None, write=True):
-    """`pantheon task set <id> --note` с заметкой о стоянке очереди в красной зоне (PARK_NOTE): в карточку она не идёт,
+    """`pantheon task set <id> --note` с заметкой о стоянке очереди в красной зоне (night_park): в карточку она не идёт,
     вместо неё — строка «очередь <направление> стоит: …» в alerts.md (вид журнала, notify.JOURNAL_KINDS), одна в день
     на направление. → True — заметка забрана; False — не такая заметка или задачи нет (пусть task_set скажет).
     write=False — только ответ, без строки: журнал пишется после удачной правки остальных полей (taskcli)."""
@@ -1220,12 +1212,13 @@ def probe_accept(got, rc, t):
     """Недельный расход пробы против подтверждённого (snapshot, sure; до probe_save), то же окно недели (допуск 1 ч, как
     у mark_unseen). Ниже на RESET_DROP_PP и больше при коде 0 — досрочный сброс: отметка, как у `pantheon limit
     reset-mark`, одна строка владельцу и закрытая карточка потолка; ночь учтёт её как ручную (mark_new, один перенос
-    базы). Иначе, если действует отметка по пробе, — mark_confirm. Проба с кодом не 0 — только на повышение. → что
+    базы). Иначе, если действует отметка по пробе, — mark_confirm. Проба с кодом не 0 — только на повышение или повтор
+    100 % (на потолке лимита она и отвечает ошибкой). → что
     вышло: "reset"; "same" — расход пробы не ниже известного (допуск MARK_DROP_PP); "less"; None — ответа нет (ошибка,
     без недели, сброс другой недели или в прошлом), ничего не изменено."""
     w, s = got.get("seven_day"), snapshot(t)
     known, sure = s["week"], s["sure"]
-    if not w or not known or min(w[1], known[1]) <= t or abs(w[1] - known[1]) > 3600 or (rc != 0 and w[0] <= sure):
+    if not w or not known or min(w[1], known[1]) <= t or abs(w[1] - known[1]) > 3600 or (rc != 0 and w[0] <= sure and w[0] < 100):
         return None
     if sure - w[0] >= RESET_DROP_PP - 1e-9:
         rows, last = week_rows()
@@ -1245,14 +1238,15 @@ def probe_accept(got, rc, t):
 def mark_confirm(pct, rc, jumps, t):
     """Проба после отметки по пробе: расход pct — в max отметки (не опускать). При коде 0 скачки выше него — в refuted
     со временем (последние 20), остальные приняты; при другом коде скачок ждёт дальше."""
-    d = P.read_json(reset_mark_path(), {})
-    d["max"] = max(pct, _num_or_none(d, "max") or 0.0)
-    if rc == 0:
-        no = [x for x in jumps if x > d["max"] + 0.5]
-        d["refuted"] = (mark_auto(t)["refuted"] + [[x, t] for x in no])[-20:]
-        d["probed"] = t
-        d.pop("jump", None)
-    P.write_json(reset_mark_path(), d)
+    with mark_lock():
+        d = P.read_json(reset_mark_path(), {})
+        d["max"] = max(pct, _num_or_none(d, "max") or 0.0)
+        if rc == 0:
+            no = [x for x in jumps if x > d["max"] + 0.5]
+            d["refuted"] = (mark_auto(t)["refuted"] + [[x, t] for x in no])[-20:]
+            d["probed"] = t
+            d.pop("jump", None)
+        P.write_json(reset_mark_path(), d)
     if rc == 0 and no:
         cap_close(f"Скачок до {num(max(no))} % не подтвердился: проба показала {num(pct)} %", d["max"], t)
 
