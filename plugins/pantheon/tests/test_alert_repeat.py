@@ -8,13 +8,16 @@
 - 1382: файл inbox, что выпал из набора и вернулся, тревогу заново не даёт (свёртка по файлу, 14 суток);
 - 1384: срок задачи check не ниже TIMEOUT_FLOOR, как бы ни стоял timeout в schedule.toml;
 - 1025: одиночный таймаут частой задачи (LOAD_JOBS) — без тревоги; пятый подряд, другой код и другая задача — тревога;
+- 1537: другой код сразу после одиночного таймаута — тревога; все имена LOAD_JOBS; сумма таймаутов за сутки в jobs;
 - 1385: тревога о длинных CLAUDE.md не повторяется при каждом изменении числа строк.
 Мутанты внутри теста (подмена исходника в копии lib/): без счётчика серии, без свёртки inbox, без пола срока, без
 свёртки инструкций, без повтора gh, сброс серии при count=False (metis-1402, 1406), 403 как сетевой сбой (metis-1407)
 — набор краснеет.
 """
+import contextlib
 import importlib
 import importlib.util
+import io
 import os
 import shutil
 import subprocess
@@ -206,7 +209,8 @@ def timeout_cases(P, out):
     keep = P.load_schedule, P.parse_command
 
     def go(name, command, fails=0):
-        P.save_job_state(name, {"fails": fails})
+        if fails is not None:  # None — состояние от прошлого прогона остаётся
+            P.save_job_state(name, {"fails": fails})
         n = len(lines(P, f"задача {name} упала"))
         job = {"name": name, "command": command, "every": 5, "class": "light", "timeout": 1, "notify": False}
         P.load_schedule = lambda *a, **k: {"job": [job]}
@@ -220,6 +224,33 @@ def timeout_cases(P, out):
     out("1025: domains, пятый таймаут подряд — тревога", (r := go("domains", "sleep 20", 4)) == (124, 1, 5), r)
     out("1025: domains, первый сбой с другим кодом — тревога", (r := go("domains", "exit 3")) == (3, 1, 1), r)
     out("1025: plugins-update, первый таймаут — тревога", (r := go("plugins-update", "sleep 20")) == (124, 1, 1), r)
+    # metis-1537; «exit 124» — тот же код, что у таймаута (у check пол срока 180 с)
+    for n in ("view", "commit", "domains", "check", "agents", "autoclose-fetch"):
+        out(f"1537: {n}, одиночный таймаут — строки нет", (r := go(n, "exit 124")) == (124, 0, 1), r)
+    go("commit", "exit 124")
+    out("1537: другой код после одиночного таймаута — строка сразу", (r := go("commit", "exit 3", None)) == (3, 1, 2), r)
+    out("1537: следующий сбой после этой строки — тихо", (r := go("commit", "exit 3", None)) == (3, 0, 3), r)
+    go("commit", "exit 124")
+    out("1537: второй таймаут подряд — тихо", (r := go("commit", "exit 124", None)) == (124, 0, 2), r)
+    out("1537: другой код после двух таймаутов — строка", (r := go("commit", "exit 3", None)) == (3, 1, 3), r)
+    for n in ("view", "commit", "domains", "check", "agents", "autoclose-fetch"):
+        P.save_job_state(n, {})
+    P.save_job_state("agents", {"lone_at": [P.now() - 90000]})
+    go("view", "exit 124")
+    go("view", "true", None)
+    go("view", "exit 124", None)
+    go("commit", "exit 124")
+    P.load_schedule = lambda *a, **k: {"job": [{"name": n, "command": "true", "every": 5, "class": "light"}
+                                               for n in ("view", "commit", "agents")]}
+    P.parse_command = lambda c: ["/bin/sh", "-c", c]
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            P.jobs_show()
+    finally:
+        P.load_schedule, P.parse_command = keep
+    out("1537: pantheon jobs — одиночные таймауты за сутки суммой, старые не в счёт",
+        "одиночные таймауты за сутки: 3 (view 2, commit 1)\n" in buf.getvalue(), buf.getvalue()[:400])
 
 
 def run(lib, tag):
@@ -242,6 +273,11 @@ def run(lib, tag):
 
 
 MUTANTS = {
+    "после таймаута другой код молчит": ("jobs.py", ' or (rc != 124 and bool(st.get("quiet_timeout")))', ""),
+    "пометка таймаута не снимается": ("jobs.py", 'st.pop("quiet_timeout", None)', "pass"),
+    "agents не в LOAD_JOBS": ("jobs.py", '"check", "agents", "autoclose-fetch"', '"check", "autoclose-fetch"'),
+    "счётчик без срока суток": ("jobs.py", "if P.now() - t < 86400", "if True"),
+    "счётчик без накопления": ("jobs.py", 'st["lone_at"] = lone_recent(st) + [P.now()]', 'st["lone_at"] = [P.now()]'),
     "без счётчика серии": ("pantheon.py", "return c >= n and alert_fold(", "return alert_fold("),
     "без свёртки inbox": ("pantheon.py", 'alert_fold("tail-" + k, f"{TAIL_TEXT[kind]}: {w}{tail}", "check", window=TAIL_FOLD_WINDOW)',
                           'alert(f"{TAIL_TEXT[kind]}: {w}{tail}", "check")'),
