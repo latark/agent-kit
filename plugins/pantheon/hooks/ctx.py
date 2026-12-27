@@ -334,11 +334,24 @@ def context_tokens(path):
     for d in reversed(list(entries(tail_lines(path, 2000000)))):
         if d.get("type") != "assistant" or d.get("isSidechain"):
             continue
-        u = (d.get("message") or {}).get("usage")
+        u = message_of(d).get("usage")
         if u:
             return int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0) + \
                 int(u.get("cache_creation_input_tokens") or 0)
     return 0
+
+
+def message_of(d):
+    """Поле message записи транскрипта — словарь; строка или другое в битой записи — пустой (metis-0643)."""
+    m = d.get("message")
+    return m if isinstance(m, dict) else {}
+
+
+def no_origin(d):
+    """Ввод без происхождения: запись user без поля origin, не вставка Claude Code, не субагент, не Slack и не системная.
+    Claude Code такой считает человеком, а журнал — нет: в подлинник идёт только origin.kind = human (metis-0302)."""
+    return d.get("type") == "user" and d.get("origin") is None and d.get("promptSource") not in ("system", "sdk") and \
+        not (d.get("isSidechain") or d.get("isMeta") or d.get("verifiedSlackHumanTurn"))
 
 
 def is_owner_entry(d):
@@ -545,12 +558,14 @@ def queued_fresh(d, pos, t, mark):
 
 def queued_not_owner(path, prompt, t, start=None, mark=None):
     """Тот же текст пришёл в очередь хода не от вас: другая сессия, уведомление задачи, хук (origin не human или
-    isMeta). Такой ввод не пишется никуда, даже в unconfirmed/. Старое вложение с тем же текстом («да» час назад)
-    ввод не гасит: свежесть та же, что у queued_entry."""
+    isMeta). Такой ввод не пишется никуда, даже в unconfirmed/. Вложение без origin — не известно чьё: оно сюда не
+    входит, ввод идёт в unconfirmed/ (metis-0302). Старое вложение с тем же текстом («да» час назад) ввод не гасит:
+    свежесть та же, что у queued_entry."""
     for pos, d in queued_lines(path, start):
         a = queued_attachment(d, prompt)
         if a is not None and queued_fresh(d, pos, t, mark) and \
-                ((a.get("origin") or {}).get("kind") != "human" or a.get("isMeta") or d.get("isMeta")):
+                ((a.get("origin") is not None and (a.get("origin") or {}).get("kind") != "human") or a.get("isMeta")
+                 or d.get("isMeta")):
             return True
     return False
 
@@ -583,7 +598,7 @@ def handoff_candidates(d):
     Файл, который модель только прочитала (например, в чужом репозитории), хук не предлагает: его текст стал бы
     «источником правды» от имени хука."""
     found = []
-    msg = d.get("message") or {}
+    msg = message_of(d)
     if d.get("type") == "assistant" and not d.get("isSidechain"):
         for b in msg.get("content") or []:
             if not isinstance(b, dict) or b.get("type") != "tool_use":
@@ -932,7 +947,7 @@ def same_text(entry, prompt):
     вставленных картинок «[Image #N]» — тоже). Только точное равенство: по префиксу машинный промпт с тем же началом,
     что и ваш ввод («да» → «да, удаляй…»), прошёл бы за ваш (ревью argus 15.10)."""
     norm = lambda x: re.sub(r"\s+", " ", IMAGE_MARK.sub(" ", clean_text(x))).strip()
-    got = norm(_text((entry.get("message") or {}).get("content")))
+    got = norm(_text(message_of(entry).get("content")))
     return bool(got) and got == norm(prompt)
 
 
@@ -971,6 +986,10 @@ def cmd_owner_log(ev):
             entry = None  # эту запись очереди уже засчитал хук другого ввода
         if entry is not None and same_text(entry, prompt):
             if not is_owner_entry(entry):
+                if no_origin(entry):  # не известно чьё: не подтверждаем, но и не теряем молча (metis-0302)
+                    append_owner_line(name, t, prompt, "в записи ввода нет origin", folder=UNCONFIRMED)
+                    hook_log("owner-log", "в записи ввода %s нет origin — строка в unconfirmed/%s.md"
+                             % (ev.get("prompt_id"), name))
                 return 0  # у этого ввода своя запись, и она не ваша — в очередь не смотрим
             break
         queued = queued_entry(tpath, prompt, t, used, start, mark)
@@ -1079,7 +1098,7 @@ def previous_assistant_text(tpath, entry, start):
             break
         kind = cur.get("type")
         if kind == "assistant":
-            m = cur.get("message") or {}
+            m = message_of(cur)
             if msg_id is not None and m.get("id") != msg_id:
                 break  # предыдущее сообщение ассистента — уже не то, что перед вашим вводом
             blocks = m.get("content")
