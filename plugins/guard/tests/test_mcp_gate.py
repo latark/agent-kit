@@ -7,11 +7,14 @@
 - плохой вход, нет аргумента списка, запись не по образцу — код 2 (защита не пропускает непонятное);
 - каждая запись mcp и mcp_extra окон настоящей карты plugins-by-role.toml проходит образец хука; ни одно окно карты
   не получает execute_sql Supabase (возврат записи в карту — тест красный);
+- ступень согласия Upstash и Vast (metis-1566): деньги, удаление и незнакомый инструмент — «ask», в bypassPermissions и
+  dontAsk — «deny»; чтение и обычная работа — без вывода; прочие серверы не тронуты; вне списка окна — код 2 без вопроса;
 - мутанты внутри теста: без проверки «__» в имени инструмента, без шаблона, с пропуском отказа — тест их ловит.
 """
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tomllib
@@ -152,6 +155,88 @@ check("мутант (отказ пропущен) — decide даёт 0 там, 
       M4.decide([LIST], ev("mcp__upstash__x"))[0] == 0 and G.decide([LIST], ev("mcp__upstash__x"))[0] == 2)
 M5 = mutant('return 2, "guard mcp: событие не разобрано', 'return 0, "guard mcp: событие не разобрано')
 check("мутант (плохой вход пропущен) — тест это видит", M5.decide([LIST], b"x")[0] == 0 and G.decide([LIST], b"x")[0] == 2)
+
+# --- ступень согласия Upstash и Vast (metis-1566) ---
+UP, RUN = "mcp__upstash__", "redis_database_run_redis_commands"
+SPEND_LIST = "qmd,upstash,plugin_upstash_upstash,vast-ai"
+ASK = [
+    (UP + "redis_database_create_new", {"name": "x"}), (UP + "redis_database_delete", {"database_id": "x"}),
+    (UP + "redis_database_update_regions", {}), (UP + "redis_database_reset_password", {}),
+    (UP + "redis_database_manage_backup", {"operation": "delete"}),
+    (UP + "redis_database_manage_backup", {"operation": "restore"}),
+    (UP + "qstash_schedules_manage", {"operation": "delete"}), (UP + "workflow_dlq_manage", {"action": "delete"}),
+    (UP + "box_manage", {"action": "create"}), (UP + "box_manage", {"action": "delete"}), (UP + "box_manage", {}),
+    (UP + "box_manage", {"action": ["list"]}), (UP + "box_agent_run", {}), (UP + "box_snapshots", {"action": "delete"}),
+    (UP + RUN, {"commands": [["GET", "a"], ["flushall"]]}), (UP + RUN, {"commands": [["DEL", "a"]]}),
+    (UP + RUN, {"commands": "FLUSHDB"}), (UP + RUN, {"commands": []}), (UP + RUN, {"commands": [[]]}), (UP + RUN, {}),
+    (UP + "brand_new_tool", {}), ("mcp__plugin_upstash_upstash__redis_database_delete", {}),
+    ("mcp__vast-ai__create_instance", {}), ("mcp__vast-ai__destroy_instance", {}),
+]
+PASS = [
+    (UP + "redis_database_list_databases", {}), (UP + "redis_database_get_details", {}),
+    (UP + "redis_database_manage_backup", {"operation": "create"}), (UP + "qstash_publish_message", {}),
+    (UP + "qstash_schedules_manage", {"operation": "pause"}), (UP + "workflow_dlq_manage", {"action": "restart"}),
+    (UP + "box_manage", {"action": "resume"}), (UP + "box_exec", {"command": "ls"}),
+    (UP + RUN, {"commands": [["get", "a"], ["SET", "a", "1"]]}),
+    ("mcp__plugin_upstash_upstash__redis_database_list_databases", {}),
+    ("mcp__vast-ai__search_vast_ai_documentation", {"query": "x"}),
+    ("mcp__qmd__redis_database_delete", {}),
+]
+
+
+def spend(tool, ti, mode="default", argv=(SPEND_LIST,)):
+    """→ (код, решение или None, причина) настоящего процесса хука."""
+    raw = json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": ti, "permission_mode": mode})
+    r = run(list(argv), raw.encode())
+    out = json.loads(r.stdout)["hookSpecificOutput"] if r.stdout.strip() else {}
+    return r.returncode, out.get("permissionDecision"), out.get("permissionDecisionReason", "")
+
+
+for tool, ti in ASK:
+    for argv in ((SPEND_LIST,), ("--spend",)):
+        got = spend(tool, ti, argv=argv)
+        check(f"согласие: {tool[5:]} {ti} ({argv[0][:7]}) — ask", got[:2] == (0, "ask") and "spend" in got[2], got)
+for tool, ti in PASS:
+    for argv in ((SPEND_LIST,), ("--spend",)):
+        got = spend(tool, ti, argv=argv)
+        check(f"без вопроса: {tool[5:]} {ti} ({argv[0][:7]})", got[:2] == (0, None), got)
+for mode in ("bypassPermissions", "dontAsk"):
+    got = spend(UP + "redis_database_delete", {}, mode)
+    check(f"режим {mode}: вопрос не показать — deny с причиной", got[:2] == (0, "deny") and mode in got[2], got)
+    check(f"режим {mode}: чтение идёт", spend(UP + "redis_database_list_databases", {}, mode)[:2] == (0, None))
+check("режим auto — ask", spend(UP + "redis_database_delete", {}, "auto")[1] == "ask")
+got = spend(UP + "redis_database_delete", {}, argv=("qmd",))
+check("вне списка окна — код 2, вопроса нет", got[:2] == (2, None), got)
+for raw in (b"x", b"[]", b"{}", b"\xff"):
+    r = run(["--spend"], raw)
+    check(f"--spend, плохой вход {raw!r} — код 2 с причиной", r.returncode == 2 and b"guard mcp" in r.stderr, r.stderr)
+
+with open(os.path.join(os.path.dirname(GATE), "hooks.json"), encoding="utf-8") as fh:
+    pre = json.load(fh)["hooks"]["PreToolUse"]
+rx = [g["matcher"] for g in pre if any(h["command"].endswith("mcp_gate.py\" --spend") for h in g["hooks"])]
+names = [t for t, _ in ASK + PASS] + ["mcp__claude_ai_Upstash__x", "mcp__vastai__x"]
+check("hooks.json: хук --spend есть, его matcher берёт те же серверы, что SPEND_SERVER",
+      len(rx) == 1 and all(bool(re.search(rx[0], t)) == bool(G.SPEND_SERVER.search(t.split("__")[1])) for t in names), rx)
+
+SPEND_MUTANTS = (
+    ("незнакомый инструмент Upstash проходит", '        return f"Upstash: {name}"\n    return None',
+     "        return None\n    return None"),
+    ("инструмент Vast проходит", 'return None if name in VAST_OK else f"Vast: {name}"', "return None"),
+    ("действие не сверяется", "isinstance(op, str) and op in free", "True"),
+    ("команда Redis не сверяется", "if word.upper() not in REDIS_OK:", "if False:"),
+    ("непонятные команды Redis проходят", "if not isinstance(cmds, list) or not cmds:\n            return",
+     "if not isinstance(cmds, list) or not cmds:\n            return None and"),
+    ("чтение спрашивает", "    if name in UPSTASH_OK:\n        return None\n", ""),
+    ("регистр команды Redis", "word.upper() not in", "word not in"),
+)
+for what, old, new in SPEND_MUTANTS:
+    m = mutant(old, new)
+    check(f"мутант убит: {what}", any(m.spends(t, ti) is None for t, ti in ASK)
+          or any(m.spends(t, ti) is not None for t, ti in PASS))
+m = mutant('NO_ASK_MODES = ("bypassPermissions", "dontAsk")', "NO_ASK_MODES = ()")
+raw = json.dumps({"tool_name": UP + "box_agent_run", "permission_mode": "bypassPermissions"}).encode()
+check("мутант убит: в bypassPermissions «ask» вместо «deny»",
+      [x.consent(raw)["hookSpecificOutput"]["permissionDecision"] for x in (m, G)] == ["ask", "deny"])
 
 print(f"\n{sum(results)}/{len(results)}")
 sys.exit(0 if all(results) else 1)
