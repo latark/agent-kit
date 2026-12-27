@@ -25,6 +25,9 @@ subscriptions/listen, и счёт по соединениям не отпуст�
 на связи, но ответ не читает — через SEND_MAX соединение закрывается.
 Не считаются запросы с телом chunked или больше MAX_BODY: клиенты MCP так не шлют. Proxy(gate=None) — без очереди.
 
+Неудачный запуск сервера (не стартовал, вышел, не принял соединение) прокси отдаёт в report(причина), удачный —
+report(None): у qmd это одна строка в alerts.md на серию неудач (metis-1658).
+
 Код выхода (metis-0260): 1 — сервер пробовали поднять, и он не поднялся ни разу; причина — последней строкой журнала.
 0 — сервер хоть раз принял соединение или его и не поднимали. По ненулевому коду службу находит сборка служб.
 
@@ -288,7 +291,7 @@ class Proxy:
     connect и new_port — замены для теста в песочнице, где слушать порт нельзя (соединения через socketpair)."""
 
     def __init__(self, listeners, start, idle, ready_timeout=READY_TIMEOUT, connect=connect_loopback,
-                 new_port=free_port, restart_gap=RESTART_GAP, gate=True):
+                 new_port=free_port, restart_gap=RESTART_GAP, gate=True, report=None):
         self.listeners = listeners
         self.start = start
         self.connect = connect
@@ -308,6 +311,7 @@ class Proxy:
         self.stop = threading.Event()
         self.was_up = False  # сервер хоть раз принял соединение
         self.fail = ""  # причина последнего неудачного запуска; остановка прокси посреди запуска — не сбой
+        self.report = report or (lambda why: None)
 
     def touch(self):
         with self.lock:
@@ -316,6 +320,14 @@ class Proxy:
     def failed(self, why):
         self.fail = why
         log(why)
+        self.tell(why)
+
+    def tell(self, why):
+        """Исход запуска сервера — наружу (metis-1658): why — причина, None — поднялся. Сбой здесь прокси не роняет."""
+        try:
+            self.report(why)
+        except Exception as e:
+            log(f"тревога о запуске сервера не записана: {e}")
 
     def backend(self):
         """Порт идущего сервера; не шёл — поднять и дождаться приёма соединений. None — не поднялся."""
@@ -342,6 +354,7 @@ class Proxy:
                 try:
                     self.connect(self.port).close()
                     self.was_up = True
+                    self.tell(None)
                     log(f"сервер поднят за {time.monotonic() - t0:.1f} с, pid {self.proc.pid}")
                     self.touch()  # время запуска не съедает простой
                     return self.port
