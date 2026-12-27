@@ -2,7 +2,7 @@
 """metis-0402 п. 7: задача не теряется молча. `task new|set` — неизвестный флаг отказ с именем (код 2, файл не создан),
 --body/--body-file кладут текст до «## Журнал», new без текста — отказ; новая задача — файл-уведомление координатору в
 directions/<направление>/inbox/; тик (check --quiet) — две тревоги: открытая задача без описания старше часа и слово
-владельца с [id] старше 30 минут без задачи и без строки «не задача: [id] — причина» (один раз на id, первый проход
+владельца с [id] старше 30 минут без задачи (в том числе «[id]» в журнале) и без строки «не задача: [id] — причина» (один раз на id, первый проход
 только запоминает). Уведомление узнаётся по точной форме; task set --body заменяет текст до «## Журнал».
 
 Запуск: python3 -I plugins/pantheon/tests/test_task_keep.py  (код выхода 0 — все прошли)
@@ -80,7 +80,34 @@ def new(env, *extra, t=T0):
     return run(env, "task", "new", "--direction", "metis-pantheon", "--title", "Проба", *extra, t=t)
 
 
+def flag_like_values():
+    """metis-0490 п. 1 и Д5: значение, похожее на флаг, остаётся значением — текст задачи и её поля не меняются; любой
+    `task set` двигает updated."""
+    _, home, _, env = make()
+    new(env, "--body", "Цель: прежняя")
+    p = os.path.join(home, "directions", "metis-pantheon", "tasks", "metis-0001.md")
+    for val, after in (("--body", "status=doing"), ("--body-file", "status=todo"), ("--force", "status=doing"),
+                       ("--option", "status=todo"), ("--release", "status=doing")):
+        r = run(env, "task", "set", "metis-0001", "--note", val, after)
+        s = read(p)
+        check(f"task set --note {val} {after}: заметка — «{val}», поле записано, текст задачи прежний", r.returncode == 0
+              and f": {val}\n" in s and f"\nstatus: {after[7:]}\n" in s
+              and "# Проба\n\nЦель: прежняя\n\n## Готово, когда" in s, (r.returncode, r.stderr, s))
+    r = new(env, "--text", "--risky", "--why", "--body", "--priority", "1")
+    s = read(p.replace("0001", "0002"))
+    check("task new --text --risky: «--risky» — текст, а не отметка риска; --why --body не берёт следующее слово в текст",
+          r.returncode == 0 and "# Проба\n\n--risky\n\n## Готово, когда" in s and "risky: true" not in s, (r.returncode, r.stderr, s))
+    r = new(env, "--body", "x", "--risky")
+    check("task new --risky: сам флаг по-прежнему ставит отметку", r.returncode == 0
+          and "risky: true" in read(p.replace("0001", "0003")), r.stderr)
+    was = re.search(r"^updated: .*$", read(p), re.M).group(0)
+    r = run(env, "task", "set", "metis-0001", "priority=1", t=T0 + 86400)
+    now = re.search(r"^updated: .*$", read(p), re.M).group(0)
+    check("task set двигает updated (Д5)", r.returncode == 0 and now != was and "2026-10-25" in now, (was, now, r.stderr))
+
+
 def main():
+    flag_like_values()
     tmp, home, state, env = make()
     inbox = os.path.join(home, "directions", "metis-pantheon", "inbox")
 
@@ -321,25 +348,26 @@ def main():
         "- 24.10 10:17 — владелец: [zeus-quoted] посмотрим\n"
         "> не задача: [zeus-quoted] — цитата, а не пометка\n"
         "- 24.10 10:18 — владелец: [zeus-in-journal] сделать\n"
+        "- 24.10 10:18 — владелец: [zeus-bare-journal] сделать\n"
         "- 24.10 10:19 — владелец: [zeus-dropped] передумал\n"
         "- 24.10 10:20 — владелец: про [metis-0001] id самой задачи\n"
         "- 24.10 10:30 — [ссылка](http://x) и [просто-слово] не id\n")
     new(env3, "--body", "делаем [zeus-with-task]", t=T0 - 86400)
     new(env3, "--body", "работа", t=T0 - 86400)
-    run(env3, "task", "set", "metis-0002", "--note", "про [zeus-in-journal]", t=T0 - 86000)
+    run(env3, "task", "set", "metis-0002", "--note", "про [zeus-in-journal], похоже на zeus-bare-journal", t=T0 - 86000)
     new(env3, "--body", "мусор, решено [zeus-dropped]", t=T0 - 86400)
     run(env3, "task", "set", "metis-0003", "status=dropped", t=T0 - 86000)
     run(env3, "check", "--quiet", t=T0 + 60)
     lines = [ln for ln in alerts_of(home3).splitlines() if "без задачи" in ln]
     a = lines[-1] if lines else ""
     check("тик: новые [id] старше 30 мин без задачи — одна строка; «не задача» внутри слова владельца, словоформа, "
-          "цитата пометки, упоминание только в журнале — пометкой не считаются",
+          "цитата пометки, id без скобок в журнале — пометкой не считаются",
           len(lines) == 1 and all(x in a for x in ("zeus-foo-bar", "zeus-owner-says", "zeus-wordform", "zeus-quoted",
-                                                   "zeus-in-journal")), lines)
-    check("тик: прежнее, моложе 30 мин, [id] в теле задачи (и dropped), строка «не задача: [id] — причина», id задачи, "
+                                                   "zeus-bare-journal")), lines)
+    check("тик: прежнее, моложе 30 мин, [id] в теле задачи (и dropped) или в её журнале (metis-0490), строка «не задача: [id] — причина», id задачи, "
           "не-id — молчит",
           not any(x in a for x in ("zeus-old-one", "zeus-fresh-one", "zeus-with-task", "zeus-not-task", "zeus-bullet-nt",
-                                   "zeus-dropped", "metis-0001", "просто-слово")), a)
+                                   "zeus-dropped", "zeus-in-journal", "metis-0001", "просто-слово")), a)
     zl = os.path.join(state3, "owner-log")
     os.makedirs(zl)
     open(os.path.join(zl, "zeus.md"), "w", encoding="utf-8").write(
