@@ -10,7 +10,6 @@
 import collections
 import contextlib
 import http.client
-import io
 import json
 import os
 import signal
@@ -182,7 +181,8 @@ def test_proxy():
                 rc = proxy.wait(IDLE * 5)
             except subprocess.TimeoutExpired:
                 rc = None
-            check("после простоя прокси выходит сам (код 0), хотя соединение открыто", rc == 0, str(rc))
+            check("после простоя прокси выходит сам (код 0), хотя соединение открыто", rc == 0,
+                  f"{rc} {open(log.name).read()}")
             check("после простоя qmd выходит", bool(ps) and wait_dead(ps[0]), str(ps))
             silent.settimeout(5)
             try:
@@ -834,6 +834,67 @@ def test_cut_request():
           and raw.partition(b"\r\n\r\n")[2] == q.partition(b"\r\n\r\n")[2], str(raw))
 
 
+@contextlib.contextmanager
+def log_to(od, lines):
+    """Журнал прокси — в список lines."""
+    old, od.log = od.log, lines.append
+    try:
+        yield
+    finally:
+        od.log = old
+
+
+def test_log_unbuffered():
+    """Журнал идёт мимо буфера sys.stderr: поток, державший его при выходе Python, ронял прокси в SIGABRT (код −6)."""
+    code = ("import os, sys\nsys.path.insert(0, sys.argv[1])\nimport ondemand\n"
+            "class Trap:\n    def write(self, s):\n        os._exit(7)\n    flush = write\n"
+            "sys.stderr = Trap()\nondemand.log('строка журнала')\nos.close(2)\nondemand.log('журнала нет')\n"
+            "os._exit(0)\n")
+    r = subprocess.run([sys.executable, "-I", "-c", code, LIB], capture_output=True, timeout=30)
+    check("журнал: одна целая строка в fd 2, sys.stderr не тронут, закрытый fd 2 не роняет", r.returncode == 0
+          and r.stderr.count(b"\n") == 1 and r.stderr.decode().endswith("по требованию: строка журнала\n"),
+          f"{r.returncode} {r.stderr}")
+
+
+def test_exit_waits():
+    """Выход прокси ждёт потоки соединений (они ещё пишут журнал), но не зависший; новый сервер при выходе не поднимается."""
+    lines, late, stuck = [], [], threading.Event()
+    with queue_proxy() as q, log_to(q.od, lines):
+        handle, starts = q.proxy.handle, []
+        q.proxy.start = lambda port: starts.append(port) or q.qmd
+
+        def slow(conn):
+            handle(conn)
+            q.proxy.stop.wait(10)
+            time.sleep(0.5)
+            late.append(q.proxy.backend())
+            q.od.log("поздняя строка потока")
+        q.proxy.handle = slow
+        silent = q.ask(http_req("get")[:-1])  # запрос не дописан: поток ждёт клиента
+        q.until(lambda: len(q.proxy.conns) == 2)  # клиент и сервер
+        up = len(starts)
+        q.proxy.stop.set()
+        q.thread.join(10)
+        check("выход: поток соединения закончил раньше run(), «выход» — последняя строка журнала",
+              not q.thread.is_alive() and len(late) == 1 and lines[-1] == "выход: SIGTERM", f"{late} {lines}")
+        check("выход: оборванное самим прокси соединение сбоем не пишется",
+              not any("соединение:" in ln for ln in lines), str(lines))
+        check("выход: новый сервер не поднимается", late == [None] and len(starts) == up, f"{late} {starts} {up}")
+        silent.close()
+    with queue_proxy() as q:
+        old, q.od.EXIT_WAIT = q.od.EXIT_WAIT, 0.3
+        q.proxy.handle = lambda conn: stuck.wait(60)
+        try:
+            q.ask(b"x")
+            q.until(lambda: q.proxy.conns)
+            q.proxy.stop.set()
+            q.thread.join(10)
+            check("выход: зависший поток прокси не держит", not q.thread.is_alive() and not stuck.is_set())
+        finally:
+            q.od.EXIT_WAIT = old
+            stuck.set()
+
+
 def test_never_up():
     """metis-0260: сервер ни разу не поднялся — код 1 и причина последней строкой; в остальных случаях код 0."""
     sys.path.insert(0, LIB)
@@ -859,10 +920,10 @@ def test_never_up():
 
     def case(starts, connect, during=None, dials=1, ready=30):
         """(код, последняя строка журнала) прокси: i-й запуск сервера — starts[i], during(p) — после соединений."""
-        todo, ports, lst, out, res = iter(starts), iter(range(1, 100)), FakeListener(), io.StringIO(), {}
+        todo, ports, lst, out, res = iter(starts), iter(range(1, 100)), FakeListener(), [], {}
         p = ondemand.Proxy([lst], lambda port: next(todo)(), 1, ready_timeout=ready, connect=connect,
                            new_port=lambda: next(ports))
-        with contextlib.redirect_stderr(out):
+        with log_to(ondemand, out):
             t = threading.Thread(target=lambda: res.setdefault("rc", p.run()), daemon=True)
             t.start()
             for i in range(dials):
@@ -875,7 +936,7 @@ def test_never_up():
                     during(p)
                 c.close()
             t.join(30)
-        return res.get("rc"), (out.getvalue().strip().splitlines() or [""])[-1]
+        return res.get("rc"), (out or [""])[-1]
 
     rc, last = case([lambda: child(exit3)], refuse)
     check("ни разу не поднялся (вышел с кодом 3) — код 1, причина последней строкой",
@@ -1136,6 +1197,8 @@ if __name__ == "__main__":
     test_queue_hung()
     test_queue_not_reading()
     test_queue_keepalive()
+    test_log_unbuffered()
+    test_exit_waits()
     test_never_up()
     test_launchctl_unknown()
     listen = can_listen()

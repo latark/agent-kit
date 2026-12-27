@@ -42,7 +42,6 @@ import selectors
 import signal
 import socket
 import subprocess
-import sys
 import threading
 import time
 
@@ -50,6 +49,7 @@ LOOPBACK = "127.0.0.1"
 LAUNCHD_NAME = "Listeners"  # имя записи в словаре Sockets plist службы
 READY_TIMEOUT = 60  # сколько ждать, пока сервер начнёт принимать соединения
 STOP_TIMEOUT = 10  # сколько ждать выхода сервера после SIGTERM, потом SIGKILL
+EXIT_WAIT = 2  # сколько при выходе ждать потоки соединений: их соединения уже оборваны, дольше живёт только зависший
 RESTART_GAP = 30  # постоянный режим: не чаще одного запуска сервера за столько секунд (как ThrottleInterval launchd)
 # Очередь поиска: обычный поиск — 3–5 с (замер metis-1643), значит последний из трёх ждущих получит ответ примерно за
 # 20 с — внутри таймаута MCP 30 с. Больше мест — лишние ответы пришли бы клиентам, которые уже перестали ждать.
@@ -71,7 +71,12 @@ HUNG_TEXT = "qmd не ответил на поиск за отведённое �
 
 
 def log(msg):
-    print(f"{time.strftime('%Y-%m-%d %H:%M')} по требованию: {msg}", file=sys.stderr, flush=True)
+    """Строка в stderr одним os.write, мимо sys.stderr: поток, застигнутый выходом Python с блокировкой его буфера,
+    роняет весь процесс в SIGABRT (код −6 вместо 0 или 1, у владельца — окно «Python неожиданно завершил работу»)."""
+    try:
+        os.write(2, f"{time.strftime('%Y-%m-%d %H:%M')} по требованию: {msg}\n".encode())
+    except OSError:
+        pass  # журнала нет — соединения всё равно обслуживаем
 
 
 def launchd_fds(name=LAUNCHD_NAME):
@@ -315,6 +320,8 @@ class Proxy:
     def backend(self):
         """Порт идущего сервера; не шёл — поднять и дождаться приёма соединений. None — не поднялся."""
         with self.start_lock:
+            if self.stop.is_set():
+                return None  # прокси выходит: новый сервер пережил бы его
             if self.proc is not None and self.proc.poll() is None:
                 return self.port
             if self.proc is not None:
@@ -501,7 +508,8 @@ class Proxy:
             self._pipe(up, conn)
             t.join()
         except OSError as e:
-            log(f"соединение: {e}")
+            if not self.stop.is_set():  # при выходе соединения рвём мы сами — это не сбой
+                log(f"соединение: {e}")
         finally:
             with self.lock:
                 self.conns.discard(conn)
@@ -510,6 +518,22 @@ class Proxy:
                 if s is not None:
                     s.close()
             self.touch()
+
+    def _hang_up(self, workers):
+        """Оборвать соединения и дождаться их потоков, не дольше EXIT_WAIT. Поток видит конец соединения и закрывает
+        сокеты сам; строка «выход» в журнале — после них."""
+        with self.lock:
+            conns, self.conns = list(self.conns), set()
+        for c in conns:
+            try:
+                c.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        end = time.monotonic() + EXIT_WAIT
+        for t in workers:
+            t.join(max(0, end - time.monotonic()))
+        for c in conns:
+            c.close()
 
     def run(self):
         if threading.current_thread() is threading.main_thread():
@@ -520,7 +544,7 @@ class Proxy:
             s.setblocking(False)
             sel.register(s, selectors.EVENT_READ)
         tick = max(0.05, min(1.0, self.idle / 4)) if not self.persistent else min(1.0, max(0.05, self.restart_gap / 4))
-        why = "SIGTERM"
+        why, workers = "SIGTERM", []
         while not self.stop.is_set():
             if self.persistent:
                 self.warm()
@@ -533,24 +557,20 @@ class Proxy:
                 with self.lock:
                     self.conns.add(conn)
                 self.touch()
-                threading.Thread(target=self.handle, args=(conn,), daemon=True).start()
+                workers = [t for t in workers if t.is_alive()]
+                workers.append(threading.Thread(target=self.handle, args=(conn,), daemon=True))
+                workers[-1].start()
             with self.lock:
                 quiet = time.monotonic() - self.last
             if not self.persistent and quiet >= self.idle and not self.start_lock.locked():
                 why = f"простой {int(quiet)} с"
                 break
+        self.stop.set()  # и при простое: с этого места backend() сервер не поднимает
         # сервер гасим до закрытия соединений: иначе молчащий поток клиента успел бы отправить запрос в полумёртвый.
         # Идущий запуск (warm в фоне) сперва дождаться: stop он видит за 0,05 с, а без этого его сервер пережил бы нас
         with self.start_lock:
             self.stop_backend()
-        with self.lock:
-            conns, self.conns = list(self.conns), set()
-        for c in conns:
-            try:
-                c.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            c.close()
+        self._hang_up(workers)
         for s in self.listeners:
             sel.unregister(s)
             s.close()  # закрываем свою копию; сокет launchd остаётся слушать
