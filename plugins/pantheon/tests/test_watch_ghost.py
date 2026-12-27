@@ -628,11 +628,21 @@ def test_ghost_question_already_answered_1453():
              "она о другом — задай вопрос снова"),
             ("тот же текст, но без id", lambda e: _zeus_answer(e, t + 20, long_q[10:], "Б — тайна"), "чей он — не видно"),
             ("чужой id", lambda e: _zeus_answer(e, t + 20, "[yy-0009] Какой статус оператора?", "Б — тайна"), None),
-            ("ответ до сессии", lambda e: _zeus_answer(e, T0 - 90000, q, "Б — старый ответ"), None)):
+            ("ответ до сессии", lambda e: _zeus_answer(e, T0 - 90000, q, "Б — старый ответ"), None),
+            ("обрезанный вопрос с тем же id", lambda e: _zeus_answer(e, t + 20, q[:-6], "Б — не подавать"),
+             "отвечал по [zz-0001]"),
+            ("чужое направление, тот же id", lambda e: (e.task("yy-0001", "zz-other", status="doing"),
+                                                        _zeus_answer(e, t + 20, "[yy-0001]" + q[9:], "Б — тайна")), None),
+            ("битая дата в журнале", lambda e: open(e.st("owner-log", "zeus.md"), "a", encoding="utf-8").write(
+                f"## 2026-13-45 99:99:99 · окно вопросов\nвопрос: {q}\nответ: Б — тайна\n\n"), None),
+            ("asks-repeat не JSON", lambda e: open(e.st("asks-repeat.json"), "w").write("{"), None),
+            ("asks-repeat с мусором", lambda e: open(e.st("asks-repeat.json"), "w").write(
+                '{"zz-ga|x": "мусор", "y": [1]}'), None)):
         e = _ghost_env("zz-ga", updated=T0 - 1000)
         e.task("zz-0001", "zz-ga", status="doing")
         e.task("zz-0002", "zz-ga", status="doing")
-        e.agents([dict(bg("zz-ga", "blocked", "cccccccc-1"), waitingFor=long_q if "без id" in label else q)])
+        waiting = "[yy-0001]" + q[9:] if "чужое направление" in label else long_q if "без id" in label else q
+        e.agents([dict(bg("zz-ga", "blocked", "cccccccc-1"), waitingFor=waiting)])
         e.run("watch", t=t)
         setup(e)
         _zeus_answer(e, t + 30, "[zz-0002] Запустить zz-ga?", "Да — запустить zz-ga")
@@ -642,6 +652,89 @@ def test_ghost_question_already_answered_1453():
             check(want in sent and "ответа на это нет" not in sent and "тайна" not in sent, f"1453 ({label}): велено переспросить: {sent[-500:]}")
         else:
             check("задай вопрос снова" in sent and "старый ответ" not in sent and "тайна" not in sent, f"1453 ({label}): {sent[-500:]}")
+
+
+def _ghost_core(e):
+    """pantheon и watch в этом процессе (случай — в своём fork) с папками окружения e. → (pantheon, watch)."""
+    import importlib
+    import importlib.util
+    os.environ.update({"HOME": e.home, "PANTHEON_HOME": e.pantheon, "PANTHEON_STATE": e.state, "PANTHEON_DRYRUN": ""})
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    p = importlib.import_module("pantheon")
+    spec = importlib.util.spec_from_file_location("pantheon_watch_ghost", os.path.join(ROOT, "lib", "watch.py"))
+    w = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(w)
+    w.set_core(p)
+    return p, w
+
+
+def test_ghost_generic_question_key_1540():
+    """metis-1540 п. 2: общий waitingFor («permission prompt») у разных сессий — разные вопросы, счётчик повторов у каждой
+    свой; текстовый вопрос — один на направление."""
+    e = _ghost_env("zz-ga", updated=T0 - 1000)
+    p, _ = _ghost_core(e)
+    T = p.tasks_mod()
+    for aid in ("aaaaaaaa", "bbbbbbbb"):
+        for q in ("permission prompt", "какую базу брать?"):
+            T._deferral.asks_text(p, T, "zz-ga", "запустить", [(aid, q)], {aid: T0})[1]()
+    got = {k: v[0] for k, v in p.read_json(p.path("asks-repeat.json"), {}).items()}
+    check(sorted(got.values()) == [1, 1, 2], f"1540: счётчики повторов: {got}")
+
+
+def test_word_do_restart_and_timeout_1540():
+    """metis-1540, ревью #645: повтор вопроса тратит только удачный подъём (перезапуск и запуск); срок `pantheon start`
+    вышел, а окно поднялось — удача; не поднялось — нет."""
+    import subprocess
+    import types
+    e = _ghost_env("zz-ga", updated=T0 - 1000)
+    p, w = _ghost_core(e)
+    old = {"id": "cccccccc", "name": "zz-ga", "sessionId": "cccccccc-1", "startedAt": T0 * 1000}
+    new = {**old, "id": "dddddddd", "sessionId": "dddddddd-1", "live": True}
+    counted, cleared, up = [], [], []
+    p.tasks_mod = lambda: types.SimpleNamespace(_deferral=types.SimpleNamespace(
+        asks_text=lambda *a: ("", lambda: counted.append(1))))
+    p.night_mod = lambda: types.SimpleNamespace(launch_cap=lambda *a, **k: None)
+    p.asks_clear = cleared.append
+    p.agents_all = lambda: [old, new] if up else [old]
+    p.live_copies = lambda name, agents, registry=None: [x for x in agents if x.get("live")]
+    w.word_answer_ghosts = lambda *a: [("cccccccc", "вопрос?")]
+
+    def starter(how, window):
+        def start(*a, **k):
+            if window:
+                up.append(1)
+            if how is None:
+                raise subprocess.TimeoutExpired("pantheon start", 1)
+            return how
+        return start
+
+    def do(verb, how, window=False):
+        del counted[:], cleared[:], up[:], w.ONESHOT_STARTED[:]
+        w.awake().RESUMED.clear()
+        if verb == "перезапустить":
+            run = starter(None if how is None else types.SimpleNamespace(returncode=how, stdout="", stderr="x\nбоом"),
+                          window)
+            w.subprocess = types.SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired,
+                                                 SubprocessError=subprocess.SubprocessError)
+        else:
+            w.resume_or_start = starter(how, window)
+        try:
+            out = w._word_do(verb, "zz-ga", "q", "2026-10-15 10:00:00", "Да", [old], None)
+        except subprocess.TimeoutExpired:
+            out = "исключение"
+        return out, len(counted), len(cleared)
+
+    for verb, how, window, want in (
+            ("перезапустить", 0, False, ("перезапущено", 1, 1)),
+            ("перезапустить", 3, False, ("не вышло, код 3: боом", 0, 0)),
+            ("перезапустить", None, True, ("перезапущено", 1, 1)),
+            ("перезапустить", None, False, ("не уложился", 0, 0)),
+            ("запустить", 124, True, ("поднято", 1, 1)),
+            ("запустить", None, True, ("поднято", 1, 1)),
+            ("запустить", 124, False, ("не вышло, код 124", 0, 0)),
+            ("запустить", None, False, ("исключение", 0, 0))):
+        got = do(verb, how, window)
+        check(want[0] in got[0] and got[1:] == want[1:], f"1540 {verb} код {how} окно {window}: {got}")
 
 
 def test_ghost_question_repeat_limit_1453():

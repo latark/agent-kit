@@ -454,6 +454,12 @@ shown = w.alerts[-1][1] if w.alerts else ""
 check("[1403] сеть рядом с настоящей ошибкой: в alert_net уходит только настоящая — не сетевая, тревога сразу",
       "код 1" in shown and "TLS" not in shown, (w.alerts, w.cleared))
 
+# metis-1540 (ревью #645): «[remote rejected]» — отказ сервера, а не отставание ветки
+check("[1540] отставание узнано", all(MT.PUSH_BEHIND.search(x) for x in (
+    " ! [rejected]        HEAD -> main (fetch first)", " ! [rejected]        HEAD -> main (non-fast-forward)")))
+check("[1540] [remote rejected] — не отставание",
+      not MT.PUSH_BEHIND.search(" ! [remote rejected] HEAD -> main (protected branch hook declined)"))
+
 
 print(f"\n{len(CHECKS) - len(FAILS)}/{len(CHECKS)}")
 sys.exit(1 if FAILS else 0)

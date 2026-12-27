@@ -131,6 +131,9 @@ def hold(T, pantheon, t, tasks, cards, log_path, registry, primary, policy, aler
 # на это нет, задай вопрос снова» ответов не искала. Здесь — поиск ответа и предел повторов одного вопроса.
 ASK_REPEAT_MAX = 2
 ASK_REPEAT_DAYS = 14
+# Общий текст waitingFor от claude agents («ждёт вообще») не отличает один вопрос от другого: счётчик — на сессию
+GENERIC_ASK = re.compile(r"(?:permission(?: prompt)?|input needed|send a prompt to start|"
+                         r"waiting(?: for (?:input|permission))?|blocked)\W*", re.I)
 _LEAD_ID = re.compile(r"\s*\[([a-z0-9][a-z0-9-]{0,40})\]\s*")
 _LAUNCH_ASK = re.compile(r"(?:запустить|перезапустить|вернуть)\s+[a-z][a-z0-9-]*\?$", re.I)
 ASK_TEXT_MIN = 30  # вопрос без [id] сверяется по тексту, только если общая часть не короче
@@ -148,7 +151,8 @@ def ask_answer(q, since, log_text, decisions_text="", heads=None, today="", name
     """Что уже известно по вопросу q окна name, начатого в since → (вид, строка) или None.
     "answer" — в owner-log после since есть ответ на этот же вопрос: совпали и [id], и весь текст. "maybe" — запись по
     тому же [id] с другим или обрезанным вопросом, вопрос с тем же текстом без общего [id] (его мог задать и другой —
-    ответ не цитируем) или строка decisions.md: окно сверяет само и, если она о другом, спрашивает снова. "later" — карточка waiting с due впереди: ответа нет, окно ждёт. [id] — только ведущий у вопроса;
+    ответ не цитируем) или строка decisions.md: окно сверяет само и, если она о другом, спрашивает снова.
+    "later" — карточка waiting с due впереди: ответа нет, окно ждёт. [id] — только ведущий у вопроса;
     ответ по нему показываем, лишь если карточка — этого направления (чужие ответы в текст окна не идут). Ответы на
     вопросы запуска окон не в счёт. Это подсказка, где читать, а не согласие: его подтверждает только owner-log."""
     q = _qkey(q)
@@ -230,7 +234,7 @@ def asks_text(P, T, name, verb, asked, since):
     done, maybe, later, again, stop, alerts = [], [], [], [], [], []
     for aid, q in asked:
         got = ask_answer(q, since.get(aid, t), log, dec, heads, time.strftime("%Y-%m-%d", time.localtime(t)), name)
-        key = f"{name}|{_qkey(q)[:160]}"
+        key = f"{name}|{aid}|{_qkey(q)}" if GENERIC_ASK.fullmatch(_qkey(q)) else f"{name}|{_qkey(q)[:160]}"
         if got:
             {"answer": done, "maybe": maybe, "later": later}[got[0]].append(f"«{q[:160]}» — {got[1]}")
             st.pop(key, None)
