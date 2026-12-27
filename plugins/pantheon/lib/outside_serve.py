@@ -3,11 +3,14 @@
 Стадия — «копия», «установка», «сборка», «ожидание порта», «снятие копии»: проход пишет её в итог заявки вместе с
 последней строкой журнала (без значений ключей), `status` и ответ `stop` называют, что идёт и сколько. Сборку от
 ожидания порта отличает журнал: команда сервера одна (`next build && next start`), своих границ у неё нет.
+Стадия — по журналу как есть, наружу — только вычищенный текст; хвост погашенного сервера — тоже (stopped_tail). Не
+записался итог (полный диск) — запуск и гашение идут дальше: quiet, Stage._publish (metis-1671).
 
 `pantheon outside extend ID [--minutes N] [--wait С]` — добавить минуты живому серверу без новой сборки. Окну STATE
 закрыт, поэтому команда кладёт <ID>.extend в свою папку заявок, а исполняет проход серверов (extended из sweep). Он
 читает метку только из папки заявки сервера и из очереди терминала владельца — чужое окно продлить не может. Всего с
 подъёма сервер живёт не больше SERVE_MAX минут."""
+import hashlib
 import json
 import os
 import re
@@ -20,6 +23,7 @@ O = None  # модуль outside
 USAGE = "pantheon outside extend ID [--minutes N] [--wait С]"
 CHUNK = 128 * 1024   # конца журнала читаем столько: вырезаем ключи из всего куска и только потом режем до хвоста
 LAST_CHARS = 200
+NONCE = re.compile(r"[0-9a-f]{8}")   # n метки «продлить»: secrets.token_hex(4)
 BUILD_RE = re.compile(r"(?i)creating an optimized production build|building (client environment )?for production"
                       r"|\b(next|vite|astro|nuxt|tsc|webpack|turbo)( run)? build\b")
 UP_RE = re.compile(r"(?i)\bready in\b|\blocal:\s|listening (on|at)\b|started server|\((static|dynamic)\)\s")
@@ -30,16 +34,50 @@ def set_core(p, o):
     P, O = p, o
 
 
-def _clean(log, keys):
-    """Конец журнала без значений ключей (O.redact); нет файла — ''."""
+def quiet(fn, *args):
+    """fn(*args) — запись итога или реестра, чей сбой (OSError: полный диск) не мешает гасить; он — в журнале событий."""
+    try:
+        fn(*args)
+    except OSError as e:
+        O.log_event(kind="serve-write-error", why=f"{type(e).__name__}: {e}")
+
+
+def _read(log):
+    """Конец журнала как есть, со значениями ключей — только для phase; нет файла — ''."""
     try:
         with open(log, "rb") as fh:
             fh.seek(0, 2)
             fh.seek(max(0, fh.tell() - CHUNK))
-            text = fh.read().decode("utf-8", "replace")
+            return fh.read().decode("utf-8", "replace")
     except OSError:
         return ""
-    return O.redact(text, keys)
+
+
+def _clean(log, keys):
+    """Конец журнала без значений ключей (O.redact)."""
+    return O.redact(_read(log), keys)
+
+
+def _tail(log, keys):
+    return "\n".join(_clean(log, keys).splitlines()[-O.TAIL_LINES:])[-O.TAIL_CHARS:]
+
+
+def _sum(rid, keys):
+    return hashlib.sha256(json.dumps([rid, sorted(keys.items())]).encode()).hexdigest()
+
+
+def keys_mark(rid, keys):
+    """Поле записи servers.json: отпечаток ключей сервера (не значения) — stopped_tail узнаёт, те ли ключи в файле."""
+    return {"keys_sum": _sum(rid, keys)} if keys else {}
+
+
+def stopped_tail(rid, s):
+    """Хвост журнала погашенного сервера без значений ключей. Гасит чаще не тот процесс прохода, что поднимал, поэтому
+    ключи — заново из файла; файл с тех пор сменился — прежних значений не вырезать, и хвоста нет."""
+    keys = O.dev_keys(O.origin_id(s["common"]), s.get("app"))[0] if s.get("common") else {}
+    if s.get("keys_sum") and s["keys_sum"] != _sum(rid, keys):
+        return "(хвост скрыт: файл dev-ключей сменился после запуска сервера — прежние значения из вывода не вырезать)"
+    return _tail(O.root("runs", rid + ".log"), keys)
 
 
 def phase(text):
@@ -64,20 +102,22 @@ class Stage:
 
     def __init__(self, qdir, rid, log, keys, res):
         self.qdir, self.rid, self.log, self.keys = qdir, rid, log, keys   # keys — вызываемое: ключи читаются позже
-        self.name, self.since, self.res, self.shown = None, 0.0, {}, None
+        self.name, self.since, self.res, self.shown, self.last = None, 0.0, {}, None, ""
         self.show("копия", res)
 
     def tail(self):
-        return "\n".join(_clean(self.log, self.keys()).splitlines()[-O.TAIL_LINES:])[-O.TAIL_CHARS:]
+        return _tail(self.log, self.keys())
 
     def _last(self, text):
         return next((ln.strip()[:LAST_CHARS] for ln in reversed(text.splitlines()) if ln.strip()), "")
 
     def _publish(self, last):
+        """Стадия — справка: не записалась — запуск и уборка после него идут дальше (metis-1671)."""
+        self.last = last
         if self.shown != (self.name, last, self.res):
             self.shown = (self.name, last, self.res)
-            O.save_result(self.qdir, self.rid, {**self.res, "stage": self.name, "stage_since": self.since,
-                                                **({"last": last} if last else {})})
+            quiet(O.save_result, self.qdir, self.rid, {**self.res, "stage": self.name, "stage_since": self.since,
+                                                       **({"last": last} if last else {})})
 
     def _enter(self, name):
         if name != self.name:
@@ -89,17 +129,17 @@ class Stage:
         self._publish(self._last(_clean(self.log, self.keys())))
 
     def tick(self):
-        text = _clean(self.log, self.keys())
+        raw = _read(self.log)
         if self.name in ("сборка", "ожидание порта"):
-            self._enter(phase(text))
-        self._publish(self._last(text))
+            self._enter(phase(raw))   # по исходному: ключ со значением «production» стёр бы метку сборки
+        self._publish(self._last(O.redact(raw, self.keys())))
 
     def end(self, why):
         """Запуск не удался (why) или отменён (''): → (поля стадии для итога, why со стадией). До конца уборки копии
         в итоге — stopping."""
         self.tick()
         out = {"stage": self.name, "stage_sec": int(P.now() - self.since),
-               **({"last": self.shown[1]} if self.shown[1] else {})}
+               **({"last": self.last} if self.last else {})}
         self.show("снятие копии", {**self.res, "state": "stopping"})
         return out, why and f"{why} — стадия: {out['stage']}, шла {dur(out['stage_sec'])}"
 
@@ -161,11 +201,27 @@ def _take_mark(qdir, rid):
         os.close(dfd)
 
 
+def _request(text):
+    """Текст метки → (n, запрос, причина отказа). n кладёт cmd_extend (token_hex(4)); иное в итог не пишем."""
+    try:
+        req = json.loads(text)
+    except RecursionError:
+        return None, {}, "метка не разобрана: слишком глубокая вложенность JSON"
+    except ValueError:
+        req = None
+    if not isinstance(req, dict):
+        return None, {}, "метка не разобрана: это не объект JSON"
+    n = req.get("n")
+    if not (isinstance(n, str) and NONCE.fullmatch(n)):
+        return None, {}, "номер метки n — не 8 знаков 0-9a-f: подай pantheon outside extend заново"
+    return n, req, ""
+
+
 def _apply(s, req, t):
     """Добавить минуты записи сервера s → (удалось, ответ)."""
     add = req.get("minutes")
-    if type(add) is not int or add < 1:
-        return False, "минуты — целое число от 1"
+    if type(add) is not int or not 1 <= add <= O.SERVE_MAX:   # предел — и от 10**400: в срок такое не сложить
+        return False, f"минуты — целое число от 1 до {O.SERVE_MAX}"
     if not s.get("begun"):
         return False, "сервер поднят прежней версией прохода — продлить нельзя, подай serve заново"
     cap = s["begun"] + O.SERVE_MAX * 60
@@ -185,18 +241,33 @@ def _answer(rid, s, nonce, ok, text):
     O.log_event(id=rid, kind="extend", ok=ok, why=text)
 
 
+def _extend(srv, rid, qdir, t):
+    """Одна метка сервера rid из папки qdir: срок, реестр, ответ."""
+    text = _take_mark(qdir, rid)
+    if text is None:
+        return
+    s = srv[rid]
+    n, req, why = _request(text)
+    was = s.get("until")
+    ok, answer = (False, why) if why else _apply(s, req, t)
+    if ok:
+        try:
+            O.save_servers(srv)
+        except OSError as e:
+            s["until"] = was
+            ok, answer = False, f"новый срок не записан ({type(e).__name__}: {e}) — срок прежний"
+    _answer(rid, s, n, ok, answer)
+
+
 def extended(srv, t):
-    """Исполнить метки «продлить» живых серверов srv (из sweep, до проверки срока). → srv."""
+    """Исполнить метки «продлить» живых серверов srv (из sweep, до проверки срока). Сбой на одной метке — в журнал
+    событий: остальные метки и проверка сроков идут дальше (metis-1671). → srv."""
     for rid, s in srv.items():
         for qdir in dict.fromkeys(q for q in (s.get("qdir"), O.root("queue")) if q):
-            text = _take_mark(qdir, rid)
-            if text is None:
-                continue
-            req = O._parse(text)
-            req = req if isinstance(req, dict) else {}
-            ok, answer = _apply(s, req, t)
-            O.save_servers(srv)
-            _answer(rid, s, req.get("n"), ok, answer)
+            try:
+                _extend(srv, rid, qdir, t)
+            except Exception as e:  # noqa: BLE001 — метка из окна роли: ничто в ней не держит сторожа серверов
+                O.log_event(id=rid, kind="extend", ok=False, why=f"сбой метки: {type(e).__name__}: {e}")
     return srv
 
 
