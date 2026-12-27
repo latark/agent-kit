@@ -33,6 +33,8 @@ review-*.md направления с id в заголовке (строка «�
 
 Свод — по исполнителю×модели×effort и по направлениям, за неделю и с начала: metrics/week-<ГГГГ-Wнн>.md и заметки
 Доска/Учёт/*.md для видов «Учёт недели» и «Учёт с начала» на Пульте.
+
+Свод недели несёт ещё «Скорость конвейера» (metis-1610): что и откуда — metrics_speed.py.
 """
 import fcntl
 import glob
@@ -102,6 +104,14 @@ def owner_mod():
         _OWNER = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(_OWNER)
     return _OWNER
+
+
+def speed_mod():
+    """metrics_speed.py рядом — скорость конвейера (metis-1610)."""
+    spec = importlib.util.spec_from_file_location("pantheon_metrics_speed", os.path.join(PLUGIN, "lib", "metrics_speed.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def usage_mod():
@@ -856,6 +866,8 @@ def week_md(s, t):
               "(notify-log), «работа» — остальное.", "",
               O.time_table(s.get("accepted_rows", {}), s.get("waits"), FEW), ""]
     parts += O.owner_section(s.get("owner"))
+    if "speed" in s:
+        parts += speed_mod().section(s["speed"])
     if s.get("misses"):
         parts += ["## Пропуски argus: доля по классам (metis-0401)", "",
                   "Пропуск — ошибка в PR, который argus принял; пометка — `pantheon review miss`. «Принято PR» — PR с "
@@ -951,9 +963,11 @@ def owner_week(ctx, tasks):
 
 
 def weekly(ctx, tasks):
-    """Свод по записанным строкам со всем, что берётся из журналов: пропуски, ожидания, действия владельца."""
-    return summary(read_rows(ctx.rows_path), ctx.t, post_merge_index(tasks), merged_index(tasks), miss_stats(ctx),
+    """Свод по записанным строкам со всем, что берётся из журналов: пропуски, ожидания, действия владельца, скорость."""
+    s = summary(read_rows(ctx.rows_path), ctx.t, post_merge_index(tasks), merged_index(tasks), miss_stats(ctx),
                    owner_mod().waits(os.path.join(ctx.state, "notify-log.jsonl")), owner_week(ctx, tasks))
+    s["speed"] = speed_mod().speed(ctx.state, week_start(ctx.t), ctx.t)
+    return s
 
 
 def publish(ctx, tasks):

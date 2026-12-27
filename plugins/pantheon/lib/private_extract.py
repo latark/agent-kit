@@ -14,12 +14,14 @@
 шапки или с другим телом — правлена руками: не переписывается, предупреждение; убрать или переименовать её — следующий
 проход соберёт заново. Источника нет — копия цела, предупреждение. Отказ: путь не под ~/ai, с «..», ссылка (сам файл
 или папка на пути под ~/ai), знак NUL в пути, не обычный файл, копия равна источнику, одна копия у двух пар, папка копии
-не закрыта от чужих ролей — не лежит внутри [private] paths или web_paths policy.toml. Папку копии проход не создаёт.
+не закрыта от чужих ролей — не лежит внутри [private] paths или web_paths policy.toml. Папка из web_paths считается
+закрытой, хотя от неё отрезаны только роли с вебом: окно без веба её видит. Папку копии проход не создаёт.
 
 Текст файлов не попадает ни в вывод, ни в журнал, ни в тревогу — только пути, sha и причина. Тревоги ставит tick
 (ключ ALERT_KEY, одна на состояние); `pantheon check` только печатает предупреждения, код выхода не меняет.
 PANTHEON_DRYRUN=1 — tick ничего не делает. Окну роли личное закрыто песочницей (EPERM): check из него пишет «не
-проверено», а не отказ; EACCES и EPERM вне окна — отказ, как прежде.
+проверено», а не отказ, а tick такую пару проблемой не считает — тревогу не ставит и не снимает; EACCES и EPERM вне
+окна — отказ, как прежде.
 
 Модуль — лист: ядро не импортирует, пути и тревоги получает от configure().
 """
@@ -194,7 +196,8 @@ def inspect(src_raw, dst_raw, taken, closed):
         taken.add(dst.casefold())
         folder = os.path.realpath(os.path.dirname(dst))
         if not any(folder == c or folder.startswith(c + os.sep) for c in closed):
-            raise Refused("папка копии не закрыта от чужих ролей: её нет в [private] paths и web_paths policy.toml")
+            raise Refused("папка копии не закрыта от чужих ролей: её нет в [private] paths и web_paths policy.toml "
+                          "(папка из web_paths тоже считается закрытой, хотя от неё отрезаны только роли с вебом)")
         data = read(src)[0]
         copy, mode = read(dst)
     except Unseen:
@@ -258,9 +261,10 @@ def log(t, text):
 
 
 def sync():
-    """Разобрать пары и записать отставшие копии → ([строки о записи], [строки о проблемах])."""
+    """Разобрать пары и записать отставшие копии → ([строки о записи], [строки о проблемах], есть ли пара, которую окну
+    роли не видно: о ней ничего не известно, это не проблема)."""
     results, err = inspect_all()
-    wrote, bad = [], [err] if err else []
+    wrote, bad, unseen = [], [err] if err else [], False
     for res in results:
         if res["status"] in WRITABLE:
             try:
@@ -272,20 +276,22 @@ def sync():
             except Refused as e:
                 res["why"] = f"отказ: {e}"
                 bad.append(line(res))
+        elif res["status"] == "unseen":
+            unseen = True
         elif res["status"] != "ok":
             bad.append(line(res))
-    return wrote, bad
+    return wrote, bad, unseen
 
 
 def tick(t):
     """Проход тика → строка журнала или None (ничего нового)."""
     if os.environ.get("PANTHEON_DRYRUN") == "1":
         return None
-    wrote, bad = sync()
+    wrote, bad, unseen = sync()
     if bad:
         text = "; ".join(bad)
         alert_once(ALERT_KEY, text, "копия личной выжимки: " + text[:400], WHO)
-    else:
+    elif not unseen:  # невидимая пара: прежнюю тревогу планового прохода не снимать
         clear_once(ALERT_KEY)
     if not wrote:  # проблемы уже названы тревогой — журнал ими каждый тик не растёт
         return None

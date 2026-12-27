@@ -95,7 +95,8 @@ def _read(p, limit=4096):
 
 
 def live_worktrees(root):
-    """[(папка копии, ветка)] живых worktree репозитория: запись в .git/worktrees, папка копии на месте, HEAD — ветка.
+    """[(папка копии, ветка)] живых worktree репозитория: запись в .git/worktrees, в папке копии на месте файл .git
+    (папка без него — остаток, а не копия: metis-0407), HEAD — ветка.
     Без запуска git: проход идёт каждый тик."""
     out = []
     for head_file in wt_heads(root):
@@ -104,9 +105,8 @@ def live_worktrees(root):
         gitdir = (_read(os.path.join(d, "gitdir")) or "").strip()
         if not m or not gitdir:
             continue
-        wt = os.path.dirname(gitdir)
-        if os.path.isdir(wt):
-            out.append((wt, m.group(1)))
+        if os.path.isfile(gitdir):  # gitdir — путь к файлу <копия>/.git
+            out.append((os.path.dirname(gitdir), m.group(1)))
     return out
 
 
