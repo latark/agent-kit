@@ -842,7 +842,7 @@ def tests():
     part = open(PROTECTED_PART, encoding="utf-8").read()
     missing = [p for p in m.PROTECTED_ANY + m.PROTECTED_ROOT if f"`{p}`" not in part]
     in_part = set(re.findall(r"`([^` ]+)`", part)) - {"plugins/pantheon/lib/pantheon.py", ".claude/settings.local.json",
-                                                        "sandbox_build"}
+                                                        "sandbox_build", "window_launch"}
     lost = sorted(in_part - set(m.PROTECTED_ANY + m.PROTECTED_ROOT))
     check("защищённые пути обёртки совпадают с protected.part", not missing and not lost, (missing, lost))
     cases = {".claude/settings.json": True, "sub/.codex/config.toml": True, "AGENTS.md": True, "docs/CLAUDE.md": True,

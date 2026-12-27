@@ -135,7 +135,7 @@ def main():
     check("5600 папок в /tmp/claude-<uid>: denyRead и правила Read штаба те же, что при 50 (не O(n))",
           r.returncode == 0 and fs2["denyRead"] == fs["denyRead"]
           and hq2["permissions"]["deny"] == hq1["permissions"]["deny"]
-          and len(fs2["denyRead"]) < 93)  # metis-1333: +13 секретов окна (было < 80)
+          and len(fs2["denyRead"]) < 98)  # metis-1333: +13 секретов окна (было < 80); metis-1340: +5
 
     sa2 = json.load(open(os.path.join(state, "settings", "athena-shop.json")))
     dw = sa2["sandbox"]["filesystem"]["denyWrite"]
@@ -345,16 +345,17 @@ def home_whitelist(check):
     closed = ["Documents", "Desktop", "Downloads", "Library/Mail", "Library/Messages", "Library/Application Support",
               "Library/Caches/com.apple.Safari", "Movies", "Pictures", "Public", "other-folder", ".bankcode", ".3T",
               ".anydesk", ".docker", ".supabase", ".mcp-auth", ".config/qmd", ".config/sessync", ".local/state/sessync",
-              ".local/share/mailkeeper", ".cache/huggingface", ".claude-sync-backup", ".Trash"]
-    opened = ["ai/pantheon", "ai/knowledge", "projects/br", ".claude/settings.json", ".claude/plugins", ".claude.json",
-              ".claude.json.backup", ".nvm/versions/node", ".gitconfig", ".zshrc", ".zprofile", ".zshenv",
+              ".local/share/mailkeeper", ".cache/huggingface", ".claude-sync-backup", ".Trash",
+              ".claude.json.backup"]  # копия с ключом context7 (metis-1340)
+    opened = ["ai/pantheon", "ai/knowledge", "projects/br", ".claude/settings.json", ".claude/plugins",
+              ".nvm/versions/node", ".gitconfig", ".zprofile", ".zshenv",
               ".zcompdump-host", ".config/git/config", ".config/uv", ".local/bin", ".local/share/uv/python",
               ".local/share/pantheon/current", ".local/share/claude", ".local/state/pantheon", ".cache/uv",
               ".cache/node/corepack", ".cache/pantheon/hookd", "Library/pnpm/store", "Library/Preferences",
               "Library/Caches/pantheon-sandbox/athena-shop", "Library/LaunchAgents"]
     secrets = [".ssh", ".config/gh", ".config/cdp-daemon", ".claude/daemon", "Library/Keychains", ".netrc", ".npmrc",
                ".git-credentials", ".config/git/credentials", ".config/someproj-dev", ".zsh_sessions", ".zsh_history",
-               ".bash_history"]
+               ".bash_history", ".zshrc", ".claude.json"]
     for rel in closed + opened + secrets:
         d = os.path.join(tmp, rel)
         os.makedirs(os.path.dirname(d), exist_ok=True)
