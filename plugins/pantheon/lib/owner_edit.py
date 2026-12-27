@@ -477,30 +477,44 @@ def _ru_word(w):
     return len(w) > 1 and all(RU.fullmatch(c) for c in w) and not all(c in LOOKALIKE for c in w)
 
 
+# конец слова: пробел, кавычка, край или знаки препинания, за которыми то же самое («рау.com» — не конец)
+WORD_END = re.compile(r"[,.;:!?)\]]*(?:[ \"'»]|$)")
+
+
 def _lone_ru(s, i, j):
-    """Буква s[i:j] — отдельное слово русской фразы («доступ к папке», «С отчётами»): после неё пробел, запятая, кавычка
-    или конец; перед ней — русское слово, а в начале строки в кавычках русское слово следом. Иначе («~/с», «-с», «cat а
-    файл», элемент списка из одной буквы) — не фраза."""
+    """s[i:j] — отдельное слово русской фразы («доступ к папке», «С отчётами», «как есть»): вокруг пробел, знак
+    препинания, скобка, кавычка или край, и в той же фразе (между кавычками) есть заведомо русское слово — раньше где
+    угодно («GitHub с паролем») или следом, когда впереди и между только кириллица («а с отчётом»). Иначе («~/с», «-с»,
+    «cat а файл», элемент списка из одного слова) — не фраза."""
     before, after = s[:i], s[j:]
-    if after and after[0] not in " ,\"'":
+    if not re.search(r"(?:^|[ \"'«(\[])$", before) or not WORD_END.match(after):
         return False
-    prev = re.search(r"(\w+)[,;:]? +$", before)
-    if prev:
-        return _ru_word(prev[1])
-    nxt = re.match(r" +(\w+)", after)
-    return bool(nxt and re.search(r"(?:^|[\"'«])$", before) and _ru_word(nxt[1]))
+    head, tail = re.split(r"[\"'«]", before)[-1], re.split(r"[\"'»]", after)[0]
+    if any(map(_ru_word, re.findall(r"\w+", head))):
+        return True
+    if not all(RU.fullmatch(c) for c in head if c.isalnum() or c == "_"):
+        return False
+    for w in tail.split():
+        w = w.strip(",.;:!?()[]«»")
+        if _ru_word(w):
+            return True
+        if not all(map(RU.fullmatch, w)):
+            break
+    return False
 
 
 def mark_toml(s):
     """Строка TOML для вопроса (п. 1.3 плана трения, 13.12): русский текст читаем, а не \\uXXXX — 12.12 Зевс раскодировал
     \\u в вопросе, и «да» на заявку grants.toml дважды не сошлось. Остальное как у mark: знак вне печатного ASCII,
     русского и «» — \\uXXXX, слово из двух алфавитов — помечено. Сверх mark (R3 Б1, «е» кириллицей в латинском пути):
-    слово только из кириллицы-двойников латиницы — esc целиком, кроме предлога или союза в русской фразе (_lone_ru)."""
+    слово только из кириллицы-двойников латиницы — esc целиком, кроме слова из одних букв (не заглавными) в русской
+    фразе (_lone_ru)."""
     def word(m):
         letters = [c for c in m[0] if c.isalpha()]   # цифры и «_» не спасают слово: «х86», «ехе_рс» (ревью argus #622, Б)
         if not letters or m[0].isascii() or not all(c in LOOKALIKE for c in letters):
             return m[0]
-        return m[0] if len(m[0]) == 1 and _lone_ru(m.string, m.start(), m.end()) else esc(m[0])
+        plain = m[0].isalpha() and (len(m[0]) == 1 or not m[0].isupper())   # «ЕНС», «х86» — кодом
+        return m[0] if plain and _lone_ru(m.string, m.start(), m.end()) else esc(m[0])
     s = re.sub(r"\w+", word, s)
     return mark(s, TOML_TYPO)
 
@@ -719,18 +733,38 @@ def part_sections(text):
     return out
 
 
+TOML_LEX = re.compile(r"""(\"\"\"|''')|"(?:\\.|[^"\\\n])*"|'[^'\n]*'|#.*|([\[{])|([\]}])""")
+TRIPLE_END = {'\"\"\"': re.compile(r'(?:\\.|[^\\])*?""\"(?!")', re.S), "'''": re.compile(r".*?'''(?!')", re.S)}
+
+
+def _depth(line, depth, quote):
+    """(открытых скобок, открытая тройная кавычка) после строки TOML; скобки в строках и комментариях не в счёт."""
+    pos = 0
+    while True:
+        m = (TRIPLE_END[quote].match if quote else TOML_LEX.search)(line, pos)
+        if not m:
+            return depth, quote
+        pos = m.end()
+        if quote:
+            quote = None
+        else:
+            quote, depth = m[1], depth + bool(m[2]) - bool(m[3])
+
+
 def array_keys(lines):
     """Для каждой строки TOML: она внутри многострочного массива (не строка «ключ = [») → ключ массива (_dotted), иначе
     None. Один проход: выражение кончается там, где его строки от начала разбираются; разбор пробуется на первой строке и
-    на строках, которые могут закрыть значение, — большой массив не разбирается заново на каждой строке."""
+    на строках, которые закрыли все скобки (_depth), — массив не разбирается заново на каждой строке."""
     out, start, key = [None] * len(lines), 0, None
     for i, ln in enumerate(lines):
         if i == start:
             k = _key_of(ln)
             key = _dotted(k) if k and re.search(r"=\s*\[", ln) else None
+            depth, quote = _depth(ln, 0, None)
         else:
             out[i] = key
-            if not any(c in ln for c in ("]", "}", '"""', "'''")):
+            depth, quote = _depth(ln, depth, quote)
+            if depth > 0 or quote or not any(c in ln for c in ("]", "}", '"""', "'''")):
                 continue
         with contextlib.suppress(tomllib.TOMLDecodeError):
             tomllib.loads("".join(lines[start:i + 1]))
@@ -738,6 +772,7 @@ def array_keys(lines):
     return out
 
 
+LIST_WORDS = ("Можно", "Нельзя")   # заголовок списка и без двоеточия (п. 4б metis-1624)
 ITEM_RE = re.compile(r"([ \t]*)(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)")
 
 
@@ -760,8 +795,10 @@ def part_lists(text):
             fence, stack, intro, para = f[1], [], None, None
         elif ATX_RE.match(ln) or BREAK_RE.match(ln) or SETEXT_RE.match(ln):
             stack, intro, para = [], None, None
-        # пункт или его продолжение; строка «…:» без отступа — заголовок следующего списка, а не продолжение пункта
-        elif m or (stack and (indent or not (blank or ln.rstrip(" \t*_").endswith(":")))):
+        # пункт или его продолжение; строка левее текста пункта — заголовок, только если «…:», после пустой или LIST_WORDS
+        elif m or (stack and (indent >= stack[0][0] + 2 or not (ln.rstrip(" \t*_").endswith(":")
+                                                               or blank and ln[:1] != "\t"
+                                                               or ln.strip(" \t*_«»") in LIST_WORDS))):
             if m:
                 intro = intro if stack else para
                 stack = [x for x in stack if x[0] < indent]

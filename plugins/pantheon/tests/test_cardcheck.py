@@ -202,7 +202,8 @@ check("не главный Mac — тревоги нет", not a and "Traceback"
 
 # память о названных не записать — предупреждение вместо тревоги на каждом проходе
 s = Stand("nostate")
-s.card("alpha-0077")
+# файл без шапки называется с первого прохода: без return после сбоя записи тревога ушла бы
+s.write(os.path.join(s.tasks, "alpha-0009.md"), "текст без шапки\n")
 os.makedirs(os.path.join(s.state, "cardcheck.json"))
 a = s.quiet()
 check("cardcheck.json не записать: тревоги нет, причина в выводе", not a and "cardcheck.json не записан" in s.out(),

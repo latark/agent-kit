@@ -548,7 +548,7 @@ def test_autostart_backoff_and_give_up():
           f"снова встал через 3 дня при неснятой отметке — нет второй macOS: {st}")
 
 
-def _main_copy_case(setup, old=True):
+def _main_copy_case(setup, old=True, link=False):
     """Основная копия <AI_HOME>/agent-kit во временной папке: main с коммитом c1, origin/main на один коммит впереди
     (старый, если old). setup(g, root) готовит состояние. → (тревоги, голова до, голова после, origin/main)."""
     import types
@@ -574,12 +574,21 @@ def _main_copy_case(setup, old=True):
     before = g("rev-parse", "HEAD")
     alerts = []
     saved = watch.P
-    watch.set_core(types.SimpleNamespace(AI_HOME=os.path.join(home, "ai"), HOME=home, tilde=str, clear_once=lambda k: None,
+    shown, core = str, None
+    if link:   # HOME — ссылка на home: сокращает настоящий pantheon.tilde
+        import pantheon
+        core, core_home = pantheon, pantheon.HOME
+        pantheon.HOME, shown = home + "-link", pantheon.tilde
+        os.symlink(home, pantheon.HOME)
+    watch.set_core(types.SimpleNamespace(AI_HOME=os.path.join(os.path.realpath(home), "ai"),
+                                         HOME=home + "-link" if link else home, tilde=shown, clear_once=lambda k: None,
                                          alert_once=lambda k, v, text, who="pantheon", **kw: alerts.append((k, v, text))))
     try:
         watch.main_copy(time.time())
     finally:
         watch.set_core(saved)
+        if core:
+            core.HOME = core_home
     return alerts, before, g("rev-parse", "HEAD"), g("rev-parse", "origin/main")
 
 
@@ -588,6 +597,12 @@ def test_main_copy_detached_alert_1027():
     alerts, before, after, _ = _main_copy_case(lambda g, root: g("checkout", "-q", "--detach", "HEAD"))
     check(len(alerts) == 1 and "без ветки" in alerts[0][2], f"detached: нет тревоги: {alerts}")
     check(before == after, "detached: копию сдвинули")
+
+
+def test_main_copy_path_home_link_1624():
+    """metis-1624: HOME — ссылка, AI_HOME — настоящий путь: в тревоге копия всё равно от «~»."""
+    alerts, *_ = _main_copy_case(lambda g, root: g("checkout", "-q", "--detach", "HEAD"), link=True)
+    check(len(alerts) == 1 and "основная копия ~/ai/agent-kit без ветки" in alerts[0][2], f"путь не от «~»: {alerts}")
 
 
 def test_main_copy_clean_main_fast_forward_1027():

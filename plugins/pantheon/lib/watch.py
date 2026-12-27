@@ -1737,8 +1737,8 @@ def wt_journal(t, root, wt, branch, head, kind, saved):
     """Строка убранной копии в STATE/wt-archive/removed-<день>.txt: время, репозиторий, копия, ветка, HEAD, почему,
     архивы. → путь журнала или None (не записался — копия уже убрана, это скажет итог)."""
     p = wt_archive(f"removed-{today(t)}.txt")
-    line = "\t".join([datetime.fromtimestamp(t).strftime("%H:%M"), root.replace(P.HOME, "~"), os.path.basename(wt),
-                      branch or "detached", head, kind, " ".join(x.replace(P.HOME, "~") for x in saved)])
+    line = "\t".join([datetime.fromtimestamp(t).strftime("%H:%M"), P.tilde(root), os.path.basename(wt),
+                      branch or "detached", head, kind, " ".join(map(P.tilde, saved))])
     try:
         os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "a", encoding="utf-8") as fh:
@@ -1833,7 +1833,7 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     out = outward_links(wt, deadline, repo=root, limit=walk)
     if out is None or out[0]:
         what = ("обход длиннее лимита (%d / %d записей)" % (walk, DEPS_LIMIT) if out is None else
-                "ссылки наружу (%d, первая: %s → %s)" % (out[0], out[1][0], out[1][1].replace(P.HOME, "~")))
+                "ссылки наружу (%d, первая: %s → %s)" % (out[0], out[1][0], P.tilde(out[1][1])))
         return "keep", f"в ней {what}"
     archive = branch is None and not empty and not on_origin
     if dry:
@@ -3511,7 +3511,7 @@ def autostart(agents, registry, doms, t, dry=False):
             if isinstance(got, str):
                 why = got
             elif not trusted(got[2]):
-                why = f"нет доверия к {got[2].replace(P.HOME, '~')} — одна интерактивная сессия claude там и «Да»"
+                why = f"нет доверия к {P.tilde(got[2])} — одна интерактивная сессия claude там и «Да»"
         if not why:
             chosen.update({i: d for i in tids})
         if dry and swap:
@@ -5276,7 +5276,7 @@ def wake_one(rest, who="владелец", over=False):
     got = P.start_target(("workshop" if name.startswith("daedalus-") else name),
                          [name[len("daedalus-"):]] if name.startswith("daedalus-") else [])
     if not isinstance(got, str) and not trusted(got[2]):
-        print(f"{name}: нет доверия к {got[2].replace(P.HOME, '~')} — одна интерактивная сессия claude там и «Да»",
+        print(f"{name}: нет доверия к {P.tilde(got[2])} — одна интерактивная сессия claude там и «Да»",
               file=P.sys.stderr)
         return 1
     # metis-0261 А, круг 4 (ревью argus-b3 п. 1): задание из окна роли — запуск от её имени, как start --from zeus: только
