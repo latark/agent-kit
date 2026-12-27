@@ -722,8 +722,8 @@ def test_wrap_daemon(root):
 
 
 def test_stale_lock(root):
-    """metis-1608 (долги #729): брошенный замок уносится mv — взятый тем временем другой сборкой остаётся; EXIT
-    снимает замок --svc только со своим pid."""
+    """metis-1608 (долги #729): брошенная блокировка уносится mv — взятая тем временем другой сборкой остаётся; EXIT
+    снимает блокировку --svc только со своим pid."""
     def script(name, *patches):
         d = os.path.join(root, name)
         shutil.copytree(HOOKS, d, ignore=shutil.ignore_patterns("__pycache__"))
@@ -756,12 +756,12 @@ def test_stale_lock(root):
              [*mac, ("moved=$lock.stale.$$", 'echo 4242 >"$lock/pid"; moved=$lock.stale.$$')])):
         path = script(name, *patch)
         code, err, lock = build(path, name, lockname, age, *args) if path else (None, "нет mv в скрипте", "")
-        check(f"брошенный замок взят другой сборкой до снятия ({name}) — остаётся, код 1",
+        check(f"брошенную блокировку взяла другая сборка до снятия ({name}) — остаётся, код 1",
               code == 1 and "уже идёт" in err and os.path.isdir(lock), (code, err[-300:]))
     for name, cc, kept in (("own", "false", False), ("alien", 'echo 4242 >"$TMPDIR/pid"; false', True)):
         path = script("trap" + name, *mac, ('/usr/bin/cc -O2 \\\n', "/bin/sh -c '" + cc + "' x \\\n"))
         code, err, lock = build(path, "trap" + name, "pantheon-hookd.lock", None, "--svc") if path else (None, "", "")
-        check(f"EXIT --svc: {'чужой pid в замке — замок остаётся' if kept else 'свой замок снят'}",
+        check(f"EXIT --svc: {'чужой pid в блокировке — она остаётся' if kept else 'своя блокировка снята'}",
               code == 1 and os.path.isdir(lock) == kept, (code, err[-300:], os.path.isdir(lock)))
 
 
@@ -1295,6 +1295,7 @@ def patched_copy(root, name):
         fh.write("\n_run0 = run\n\n\ndef run(argv, raw=None):\n"
                  "    if raw and b'KILLME' in raw:\n        os.kill(os.getpid(), signal.SIGKILL)\n"
                  "    if raw and b'EXIT99' in raw:\n        os._exit(99)\n"
+                 "    if raw and b'PROBE-TERM' in raw:\n        os.kill(os.getpid(), signal.SIGTERM)\n"
                  "    if raw and b'PROBE-TZ' in raw:\n"
                  "        print(json.dumps([list(time.tzname), time.timezone, time.strftime('%z')]), flush=True)\n"
                  "        os._exit(0)\n"
@@ -1383,6 +1384,10 @@ def test_copy_daemon(root, client):
     check("демон: внук убит SIGKILL → «F killed»", got == "F killed", got)
     got = raw_call(sock, hdr, json.dumps(dict(ev, tool_input={"command": "echo EXIT99"})).encode())
     check("демон: внук вышел, не дав решения (код 99) → «F error»", got == "F error", got)
+    # обработчик SIGTERM демона внуку не достаётся (Д1 argus #320, metis-1519): иначе сигнал не остановил бы решение
+    got = raw_call(sock, hdr, json.dumps(dict(ev, tool_input={"command": "echo PROBE-TERM"})).encode())
+    check("демон: SIGTERM внуку во время решения — внук выходит («F killed»), демон жив",
+          got == "F killed" and p.poll() is None, (got, p.poll()))
     # клиент: убитый внук → медленный путь копии (у неё KILLME — обычная команда) с тем же ответом
     home = os.path.join(root, "cph")
     os.makedirs(home)

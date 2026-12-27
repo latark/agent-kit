@@ -96,7 +96,7 @@ if [ -n "$svc" ]; then
             if [ "$now" != "$owner" ] \
                 || { [ -z "$owner" ] && [ -z "$(/usr/bin/find "$moved" -maxdepth 0 -mmin +10 2>/dev/null)" ]; }; then
                 [ -e "$lock" ] || /bin/mv "$moved" "$lock"  # унесли уже чужой свежий — вернуть
-                echo "hookd-build: сборка pantheon-hookd уже идёт (замок $lock взят другой сборкой)" >&2
+                echo "hookd-build: сборка pantheon-hookd уже идёт (блокировку $lock взяла другая сборка)" >&2
                 exit 1
             fi
             /bin/rm -rf "$moved" 2>/dev/null
@@ -133,7 +133,7 @@ fi
 lock=$bin.lock
 if ! /bin/mkdir "$lock" 2>/dev/null; then
     if [ -n "$(/usr/bin/find "$lock" -maxdepth 0 -mmin +2 2>/dev/null)" ]; then
-        moved=$lock.stale.$$  # mv в своё имя, как у --svc: чужой свежий замок возвращается
+        moved=$lock.stale.$$  # mv в своё имя, как у --svc: чужая свежая блокировка возвращается
         if /bin/mv "$lock" "$moved" 2>/dev/null; then
             if [ -z "$(/usr/bin/find "$moved" -maxdepth 0 -mmin +2 2>/dev/null)" ]; then
                 [ -e "$lock" ] || /bin/mv "$moved" "$lock"
