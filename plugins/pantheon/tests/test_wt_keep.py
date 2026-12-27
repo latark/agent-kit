@@ -87,6 +87,20 @@ def test_route_brackets_and_colon():
         check(notify.alert_route(text)[0] == "owner", f"чужой текст ушёл Зевсу: {text}")
 
 
+def test_route_apostrophe_1591():
+    """Апостроф в пути (shlex.quote) — Зевсу, и со скобками тоже; соседний текст не захватывается, слово защиты —
+    владельцу."""
+    def line(shown, arg):
+        return f"копия {shown} (demo-x) не убрана: x — координатору: pantheon wt done {shlex.quote(arg)}"
+    for tail in ("/p/it's/.claude/worktrees/w", "/p/My Bob's (old): a/.claude/worktrees/w'2"):
+        for text in (line("~" + tail, "/h" + tail), line("/Volumes" + tail, "/Volumes" + tail)):
+            check(notify.alert_route(text) == ("zeus", "копия не убрана"), f"апостроф — не Зевсу: {text}")
+            for bad in (text + ", и оплатить счёт", text + " 'x'", text.replace("не убрана: x", "не убрана: guard")):
+                check(notify.alert_route(bad)[0] == "owner", f"чужой текст ушёл Зевсу: {bad}")
+    other = line("~/p/a (old): it's/.claude/worktrees/w", "/h/p/b's/.claude/worktrees/w")
+    check(notify.alert_route(other)[0] == "owner", f"другой путь в команде ушёл Зевсу: {other}")
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     passed = 0

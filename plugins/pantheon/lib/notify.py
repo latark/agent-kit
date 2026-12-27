@@ -183,6 +183,14 @@ ZEUS_KINDS = (
                                 r"координатора, где он$"),
 )
 _ZEUS_RE = [(name, re.compile(rx)) for name, rx in ZEUS_KINDS]
+_APOSTROPHE = "'\"'\"'"   # так shlex.quote пишет апостроф внутри пути
+
+
+def _plain_apostrophes(flat):
+    """Строка с апострофом в пути команды (metis-1591): апостроф пути — и в команде, и до неё — одним знаком \x01, чтобы
+    виды ZEUS_KINDS видели обычное слово в кавычках и тот же путь. Прочим строкам замена не меняет исхода."""
+    head, sep, tail = flat.rpartition("pantheon wt done ")
+    return head.replace("'", "\x01") + sep + tail.replace(_APOSTROPHE, "\x01")
 # Защиты не глушатся никогда: слово защиты в любом месте текста или в источнике (who) — владельцу, даже если строка
 # похожа на вид журнала («задача release-tick упала … подряд 1», «задача застряла: … guard …», who = guard-*).
 GUARD_RE = re.compile(r"guard|hookd|release|выпуск|plugins-update|merge|слия|слит|owner-log|журнал\S* ваших слов|"
@@ -204,8 +212,9 @@ def alert_route(text, critical=False, who=""):
     for name, rx in _JOURNAL_RE:
         if rx.match(flat):
             return "journal", name
+    plain = _plain_apostrophes(flat)
     for name, rx in _ZEUS_RE:
-        if rx.match(flat):
+        if rx.match(plain):
             return "zeus", name
     return "owner", None
 
