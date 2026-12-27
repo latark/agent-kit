@@ -174,22 +174,23 @@ def step_roles(py):
 
 
 def step_github():
-    if not shutil.which("gh"):
+    gh = brew_which("gh")
+    if not gh:
         report("вход git в GitHub", "пропуск",
                "нет gh: поставьте `brew install gh`, затем `gh auth login` и `gh auth setup-git`")
         return
-    if run(["gh", "auth", "status"]).returncode != 0:
+    if run([gh, "auth", "status"]).returncode != 0:
         if not ask("Вы не вошли в GitHub. Войти сейчас через gh (`gh auth login`)?"):
             report("вход git в GitHub", "пропуск", "войти позже: `gh auth login`, затем `gh auth setup-git`")
             return
-        r = subprocess.run(["gh", "auth", "login"])
+        r = subprocess.run([gh, "auth", "login"])
         if r.returncode != 0:
             report("вход git в GitHub", "не вышло", "gh auth login не завершился")
             return
     if not ask("Настроить git так, чтобы он брал вход из gh (`gh auth setup-git`, правит ~/.gitconfig)?"):
         report("вход git в GitHub", "пропуск", "настроить позже: `gh auth setup-git`")
         return
-    r = run(["gh", "auth", "setup-git"])
+    r = run([gh, "auth", "setup-git"])
     report("вход git в GitHub", "ок" if r.returncode == 0 else "не вышло",
            "" if r.returncode == 0 else last_line(r))
 
@@ -377,7 +378,7 @@ def backup_key():
     """Ключ git-crypt в base64 — только через stdout, файлом на диск не ложится; stdout в отчёт не попадает.
     → ключ или None (причина уже в отчёте)."""
     try:
-        r = subprocess.run(["git-crypt", "export-key", "-"], cwd=PANTHEON, capture_output=True, timeout=900)
+        r = subprocess.run([brew_which("git-crypt") or "git-crypt", "export-key", "-"], cwd=PANTHEON, capture_output=True, timeout=900)
     except (OSError, subprocess.TimeoutExpired) as e:
         report(BACKUP, "не вышло", f"git-crypt export-key: {type(e).__name__}")
         return None
@@ -398,10 +399,12 @@ def step_backup(name=BACKUP_REPO):
     o = pgit("remote", "get-url", "origin")
     if o.returncode == 0 and o.stdout.strip():
         return backup_resume(o.stdout.strip())
-    if not shutil.which("gh") or run(["gh", "auth", "status"]).returncode != 0:
+    gh = brew_which("gh")
+    if not gh or run([gh, "auth", "status"]).returncode != 0:
         report(BACKUP, "пропуск", "gh не вошёл в GitHub (`gh auth login`); " + BACKUP_LATER)
         return False
-    if not shutil.which("git-crypt"):
+    crypt = brew_which("git-crypt")
+    if not crypt:
         report(BACKUP, "пропуск", "нет git-crypt (`brew install git-crypt`); " + BACKUP_LATER)
         return False
     if not ask(f"Завести резервную копию в приватном репозитории GitHub ({name}, файлы под шифрованием "
@@ -422,7 +425,7 @@ def step_backup(name=BACKUP_REPO):
                "завожу, чтобы не потерять старый")
         return False
     if not inited:
-        r = run(["git-crypt", "init"], cwd=PANTHEON)
+        r = run([crypt, "init"], cwd=PANTHEON)
         if r.returncode != 0:
             report(BACKUP, "не вышло", "git-crypt init: " + last_line(r))
             return False
@@ -452,7 +455,7 @@ def step_backup(name=BACKUP_REPO):
     if err:
         report(BACKUP, "не вышло", err + "; GitHub не тронут")
         return False
-    r = run(["gh", "repo", "create", name, "--private"])
+    r = run([gh, "repo", "create", name, "--private"])
     if r.returncode != 0:
         report(BACKUP, "не вышло", f"gh repo create {name}: {last_line(r)}; другое имя: "
                "`pantheon-setup --add backup --backup-name ИМЯ`")
