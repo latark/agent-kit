@@ -1599,22 +1599,31 @@ def _version_problem(files):
 
 
 # лёгкий PR ядра (metis-1065, решение владельца 12.11, Р2): хватает одного «принять» argus на Opus с effort high вместо
-# двух, если по записям REST pulls/N/files (status, deletions, filename, previous_filename — не по тексту PR) в нём
-# только добавленные строки тестов и документы, которые не инструкции агентам. Список белый: тест — файл в
+# двух, если по записям REST pulls/N/files (status, deletions, filename, previous_filename, patch — не по тексту PR) в
+# нём только добавленные строки тестов и документы, которые не инструкции агентам. Список белый: тест — файл в
 # plugins/<плагин>/tests/, добавлен или правлен без удалённых строк; документ — README*.md (любой регистр) или
 # drafts/<имя>.md. Инструкции агентам и пропуски раннера (LIGHT_NOT_RE: папки roles, skills, agents, commands, hooks,
-# output-styles, monitors, themes, workflows, bin, помощники tests/_*.py,
-# template, packs, *prompts и любая с точкой в начале, AGENTS.md, CLAUDE.md, SKILL.md, *.tmpl, run-tests.py) — не
-# лёгкий при любом пути, как и удаление, переименование, копирование, пустой или неполный список. Текст LIGHT_*,
-# light_pr и light_accept в merge.py и merge_gate.py совпадает дословно — сверяет test_merge_light (AST)
+# output-styles, monitors, themes, workflows, bin, template, packs, *prompts и любая с точкой в начале, AGENTS.md,
+# CLAUDE.md, GEMINI.md, SKILL.md и их варианты *.local.md, *.override.md, *.tmpl, run-tests.py; в tests/ — любой
+# импортируемый файл не test_*.py (помощники _*.py, json.py и прочие тени модулей, conftest, .pyc, .so, .pth,
+# metis-1164, 1165) и тесты, которые импортируют другие тесты, metis-1073) — не лёгкий при любом пути, как и удаление,
+# переименование, копирование, пустой или неполный список. Не лёгкий и тест с добавленной строкой, выключающей проверки
+# (LIGHT_WEAK_RE: выход из процесса, skip, xfail, голый return, широкий except). Файлы сверяются дважды: pulls/N/files
+# и compare base...head — второй привязан к коммиту (push A→B→A между запросами, metis-1073). Текст LIGHT_*, light_pr,
+# light_accept и light_same_head в merge.py и merge_gate.py совпадает дословно — сверяет test_merge_light (AST)
 LIGHT_EFFORT = "high"
 LIGHT_TEST_RE = re.compile(r"plugins/[a-z0-9_-]+/tests/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*")
 LIGHT_DOC_RE = re.compile(r"(?:(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*readme[A-Za-z0-9_.-]*|drafts/[A-Za-z0-9_-]"
                           r"[A-Za-z0-9_.-]*)\.md", re.I)
 LIGHT_NOT_RE = re.compile(r"(?:^|/)(?:\.|(?:roles|skills|agents|commands|hooks|templates?|packs|[a-z_-]*prompts?"
                           r"|output-styles|monitors|themes|workflows|bin)/)"
-                          r"|(?:^|/)(?:agents|claude|skill)\.md$|\.tmpl(?:\.|$)|(?:^|/)run-tests\.py$"
-                          r"|plugins/[a-z0-9_-]+/tests/(?:[^/]+/)*_[^/]*\.py$", re.I)
+                          r"|(?:^|/)(?:agents|claude|gemini|skill)(?:\.[a-z0-9_-]+)*\.md$|\.tmpl(?:\.|$)|(?:^|/)run-tests\.py$"
+                          r"|plugins/[a-z0-9_-]+/tests/(?:[^/]+/)*(?!test_[^/]*\.py$)[^/]*\.(?:py[cdowx]?|so|pth)$"
+                          r"|plugins/[a-z0-9_-]+/tests/(?:[^/]+/)*test_(?:context|criteria_tick|hookd|merge|night"
+                          r"|owner_cap|push_accepted|read|read_pick|watch|watch_infra|wt_cleanup)\.py$", re.I)
+LIGHT_WEAK_RE = re.compile(r"^\+(?:.*(?:\b_exit\b|\bsys\.exit\b|\bSystemExit\b|\b(?:exit|quit)\s*\(|skip|xfail"
+                           r"|expectedFailure|\bexcept\s*:|\bexcept\b[^:#]*\b(?:Base)?Exception\b)"
+                           r"|\s+return(?:\s+(?:None|True|False|0))?\s*(?:#.*)?$)", re.I | re.M)
 
 
 def light_pr(files, count):
@@ -1635,6 +1644,12 @@ def light_pr(files, count):
         if status == "modified" and not (isinstance(f.get("patch"), str) and f["patch"]):
             return False, f"{name} — правка без patch (двоичный файл или большой дифф): удалённые строки не видны"
         if LIGHT_TEST_RE.fullmatch(name) and isinstance(cut, int) and not isinstance(cut, bool) and cut == 0:
+            patch = f.get("patch")
+            if not isinstance(patch, str) or not patch:
+                if status != "added" or f.get("additions") != 0:
+                    return False, f"{name} — тест без patch (двоичный файл или большой дифф): строки не видны"
+            elif LIGHT_WEAK_RE.search(patch):
+                return False, f"{name} — добавлена строка, которая может выключать проверки (выход, skip, return, except)"
             tests += 1
         elif LIGHT_DOC_RE.fullmatch(name):
             docs += 1
@@ -1657,11 +1672,12 @@ def light_accept(r):
 
 def light_same_head(view, again, sha):
     """Список файлов PR — того же head (metis-1065, TOCTOU): REST pulls/N/files не называет коммит, поэтому после него
-    gh pr view ещё раз (again) — head тот же sha и changedFiles те же, что в view до запроса файлов. Иначе push в PR
-    пришёл между запросами: лёгким PR не считается."""
+    gh pr view ещё раз (again) — head тот же sha, base и changedFiles те же, что в view до запроса файлов. Иначе push в
+    PR или смена base пришли между запросами: лёгким PR не считается."""
     count = again.get("changedFiles") if isinstance(again, dict) else None
     return (isinstance(again, dict) and str(again.get("headRefOid") or "").lower() == sha
-            and isinstance(count, int) and not isinstance(count, bool) and count == view.get("changedFiles"))
+            and isinstance(count, int) and not isinstance(count, bool) and count == view.get("changedFiles")
+            and again.get("baseRefName") == view.get("baseRefName"))
 
 
 def _ui_glob(pat):
@@ -3350,12 +3366,20 @@ def _push_base_merged(d, repo, view, tip, new, bases):
 
 def _light_again(repo, pr, tip, view):
     """Лёгкий PR ядра в правиле push (metis-1065): файлы шли параллельно с gh pr view, push в PR между запросами дал бы
-    файлы другого head — после них gh pr view ещё раз, head и changedFiles те же (light_same_head). Время хука
-    кончилось или gh не ответил — не лёгкий."""
+    файлы другого head — после них gh pr view ещё раз, head, base и changedFiles те же (light_same_head), и файлы
+    compare base...tip (привязаны к коммиту, metis-1073) тоже лёгкие. Время хука кончилось или gh не ответил — не
+    лёгкий."""
     if not _gh_fits():
         return False
-    got = _gh_json(["pr", "view", str(pr), "-R", repo, "--json", "headRefOid,changedFiles"])
-    return light_same_head(view, got[0] if isinstance(got, list) and len(got) == 1 else None, tip)
+    got = _gh_json(["pr", "view", str(pr), "-R", repo, "--json", "headRefOid,baseRefName,changedFiles"])
+    if not light_same_head(view, got[0] if isinstance(got, list) and len(got) == 1 else None, tip):
+        return False
+    base = str(view.get("baseRefName") or "").replace("%", "%25").replace("#", "%23")
+    if not base or not _gh_fits():
+        return False
+    cmp = _gh_json(["api", f"repos/{repo}/compare/{base}...{tip}"])
+    one = cmp[0] if isinstance(cmp, list) and len(cmp) == 1 and isinstance(cmp[0], dict) else {}
+    return light_pr(one.get("files"), view.get("changedFiles"))[0]
 
 
 def accepted_push_problem(d, remote, pairs):

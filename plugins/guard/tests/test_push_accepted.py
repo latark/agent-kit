@@ -487,7 +487,8 @@ def t_files_parallel(h):
     check("gh pr view дождался запроса файлов (запросы параллельно)", waited == [True], waited)
 
 
-LIGHT_FILES = [{"filename": "plugins/guard/tests/test_new.py", "status": "added", "additions": 9, "deletions": 0},
+LIGHT_FILES = [{"filename": "plugins/guard/tests/test_new.py", "status": "added", "additions": 9, "deletions": 0,
+                "patch": "@@ -0,0 +1 @@\n+x"},
                {"filename": "README.md", "status": "modified", "additions": 1, "deletions": 1,
                 "patch": "@@ -1 +1 @@\n-a\n+b"}]
 
@@ -523,7 +524,7 @@ def t_light_head_swap(h):
     view = {"state": "OPEN", "headRefName": BRANCH, "headRefOid": s.tip, "mergeable": "MERGEABLE",
             "baseRefOid": tm.BASE, "baseRefName": "main", "changedFiles": len(LIGHT_FILES)}
 
-    def case(after, fits=True):
+    def case(after, fits=True, pinned=LIGHT_FILES):
         mg = tm._load_merge_gate("merge_gate_swap")
         views = iter([[dict(view)], after])
         calls = []
@@ -532,9 +533,11 @@ def t_light_head_swap(h):
             calls.append(args[:2])
             if args[0] == "api" and "/files" in args[1]:
                 return [dict(f) for f in LIGHT_FILES]
+            if args[0] == "api" and "/compare/" in args[1]:
+                return None if pinned is None else [{"files": [dict(f) for f in pinned]}]
             return next(views, None) if args[:2] == ["pr", "view"] else None
         mg._gh_json = gh
-        left = iter([True, fits])
+        left = iter([True, fits, True])
         mg._gh_fits = lambda: next(left, False)
         r = tm.rec("accept", REPO, 7, s.tip)
         r["models"], r["efforts"] = ["claude-opus-5-5"], ["high"]
@@ -552,6 +555,11 @@ def t_light_head_swap(h):
                               ("время хука кончилось до второго gh pr view", [dict(view)], False)):
         why, _ = case(after, fits)
         check(f"{name}: не лёгкий, одного «принять» мало — push идёт", why is None, why)
+    for name, pinned in (("compare base...head с кодом (A→B→A)", [{"filename": "plugins/guard/hooks/x.py",
+                                                                   "status": "modified", "patch": "+x"}]),
+                         ("compare не ответил", None)):
+        why, _ = case([dict(view)], pinned=pinned)
+        check(f"{name}: не лёгкий — push идёт", why is None, why)
 
 
 def t_core_count_same():
