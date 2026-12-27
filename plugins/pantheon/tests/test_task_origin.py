@@ -294,10 +294,25 @@ def owner_word_checks(home, env):
     r = run(env, "task", "set", c, "from=слово владельца")
     check("запись board.jsonl по id задачи — пометки нет", r.returncode == 0 and mark not in r.stderr + read(home, rel),
           r.stderr)
+    with open(os.path.join(log, "zeus.md"), "a", encoding="utf-8") as fh:
+        fh.write("- [x] сделано\n")
+    r, _, rel = new("Галочка [x]", "--from", "слово владельца", "--source", "x")
+    check("[x] из названия и source=x — не id: запись с [x] поддельное слово не подтверждает",
+          r.returncode == 0 and mark in r.stderr and mark in read(home, rel), r.stderr)
+    zeus = os.path.join(log, "zeus.md")
+    os.chmod(zeus, 0)
+    try:
+        r, _, rel = new("Журнал закрыт", "--from", "слово владельца")
+        note = r.stderr + read(home, rel)
+        check("zeus.md закрыт на чтение: «не проверено», а не «нет записи»",
+              r.returncode == 0 and "не проверено: журнал владельца не прочитан (zeus.md" in r.stderr
+              and "не проверено" in read(home, rel) and mark not in note and "нет записи" not in note, note)
+    finally:
+        os.chmod(zeus, 0o600)
     os.makedirs(os.path.join(log, "closed.md"))
     r, _, rel = new("Не прочитать", "--from", "слово владельца")
     check("журнал не читается: код 0, пометка называет файл",
-          r.returncode == 0 and "прочитан не весь (closed.md" in r.stderr, r.stderr)
+          r.returncode == 0 and "не проверено: журнал владельца не прочитан (closed.md" in r.stderr, r.stderr)
 
 
 def main():

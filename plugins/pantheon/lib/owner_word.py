@@ -2,7 +2,8 @@
 
 Подтверждение — id задачи, id из source или [id] из названия и текста задачи: записи owner-log/board.jsonl по этому id или
 «[id]» в owner-log/*.md. Эти файлы пишут только доска и хуки из ввода владельца; decisions.md не в счёт — его пишут
-агенты.
+агенты. id — только с дефисом и номером (metis-0453): «[x]» отмеченного пункта не id. Запись не нашлась, а какой-то
+журнал не прочитан (окну он закрыт) — пометка «не проверено», а не «нет записи»; нет файла — не ошибка чтения.
 """
 
 import glob
@@ -13,7 +14,9 @@ import sys
 
 FROM_OWNER = "слово владельца"
 NOTE = ("from «слово владельца» не подтверждён: в журнале владельца нет записи по id задачи, source или [id] из текста")
-ID_RE = re.compile(r"\[([a-z0-9][a-z0-9-]{0,40})\]")
+UNCHECKED = "from «слово владельца» не проверено: журнал владельца не прочитан"
+ID_RE = re.compile(r"[a-z][a-z0-9-]{0,40}-\d+")
+BRACKET_RE = re.compile(r"\[([^\[\]\s]+)\]")
 
 
 def _confirmed(log_dir, ids):
@@ -50,11 +53,12 @@ def mark(P, T, tid):
         if head.get("from") != FROM_OWNER:
             return
         text = f"{head.get('title')}\n{body.split(chr(10) + '## Журнал')[0]}"
-        ids = {tid, str(head.get("source") or tid), *ID_RE.findall(text)}
+        found = (tid, str(head.get("source") or tid), *BRACKET_RE.findall(text))
+        ids = {i for i in found if ID_RE.fullmatch(i)}
         ok, unread = _confirmed(P.path("owner-log"), ids)
         if ok:
             return
-        note = NOTE + (f"; журнал владельца прочитан не весь ({', '.join(unread)})" if unread else "")
+        note = f"{UNCHECKED} ({', '.join(unread)})" if unread else NOTE
         print(f"предупреждение · {tid}: {note}", file=sys.stderr)
         T.task_set(P.PANTHEON, P.card_now(), tid, {}, note=note, keep_updated=True)
     except (KeyError, OSError, ValueError) as e:
