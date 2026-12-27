@@ -25,8 +25,19 @@ hq-projects и остальные судят раньше и отказываю�
 настроек окна (permissions.deny Read) Claude Code проверяет и после «allow» хука; песочница Bash не меняется — `cat`
 и скрипты по этому пути по-прежнему через grant read.
 
-Модуль без состояния: контекст (HOME, папка состояния, окружение, время) приходит аргументами из guard_rules.
+Запрет владельца сильнее согласия. Форма узкая: повелительное «не открывай», «не читай», «не смотри» (и на «-те»)
+вплотную перед путём (между ними — только «файл», «папку», двоеточие, маркер списка) или сразу после него («~/x не
+открывай», «~/x — не открывай»). Запрет идёт дальше по цепочке путей через «,», «;», «и», «или», новую строку, пока
+у следующего пути нет своих слов. Прочие формулировки («не трогай», «не надо открывать», «все, кроме ~/x»), вопросы и
+жалобы не распознаются. В одной записи решает последнее упоминание файла, и точный путь сильнее папки; запрет на
+папку закрывает всё внутри. Запрет на файл снимает только более поздняя запись с этим же путём без запрета, а не
+папка, где он лежит. Запреты берутся и из записей с пометкой, и из unconfirmed/ (согласия — нет). Журнал пишется в
+фоне (owner-log ждёт транскрипт), поэтому запрет действует с задержкой до появления записи; срок у него тот же, 24 часа.
+
+Контекст (HOME, папка состояния, окружение, время) приходит аргументами из guard_rules. Состояние модуля одно —
+разбор журнала в памяти процесса (_PARSED): ключ — путь, mtime_ns, размер и inode; срок записей считается заново.
 """
+import bisect
 import os
 import re
 import sys
@@ -54,6 +65,32 @@ BAN_DIRS = (".ssh", ".gnupg", ".config/gh", ".codex", ".config/configstore", ".c
 BAN_FILES = (".netrc", ".git-credentials", ".config/git/credentials", ".npmrc", ".zsh_history", ".bash_history",
              ".zshrc", ".claude.json", ".claude/history.jsonl", ".claude/.credentials.json", ".kube/config",
              ".docker/config.json")
+# запрет чтения рядом с путём (bans): узкая форма, все повторы ограничены — журнал бывает в мегабайт
+MAX_PATH = 1024              # знаков в пути: длиннее путей macOS не бывает, а строка без пробелов бывает
+AFTER_WINDOW = 200           # знаков после пути, где ищутся его собственные слова
+BEFORE_WINDOW = 300          # знаков до пути, где ищутся слова перед перечнем
+GAP = 60                     # знаков между запретом и путём и между путями цепочки
+NOUN = r"(?:(?:файл|папк)\w{0,3}[ \t]{1,4})?"
+MARK = r"(?:(?:[-*•–—]|\d{1,3}[.)])[ \t]{1,4})?"
+OPEN, CLOSE = "[\"'`«(<\\[{]{0,3}", "[\"'`»)>\\]}]{0,3}"
+NOT_READ = re.compile(r"\bне[ \t\xa0]{1,4}(?:открывай|читай|смотри)(?:те)?\b", re.I)
+# от запрета до пути: «не открывай ~/x», «не открывай файлы:\n- ~/x»
+TO_PATH = re.compile(rf"[ \t]{{0,4}}{NOUN}(?:(?:файл|папк)\w{{0,3}})?:?[ \t]{{0,4}}(?:(?:\r?\n[ \t]{{0,8}}){{1,2}}{MARK})?{OPEN}", re.I)
+# между путями цепочки: в строке и с новой строки
+NEXT_INLINE = re.compile(rf"{CLOSE}[ \t]{{0,4}}(?:[,;][ \t]{{0,4}}(?:(?:и|или)[ \t]{{1,4}})?|(?:и|или)[ \t]{{1,4}}){NOUN}{OPEN}", re.I)
+NEXT_LINE = re.compile(rf"{CLOSE}[ \t]{{0,4}}[,;]?[ \t]{{0,4}}\r?\n[ \t]{{0,8}}{MARK}{NOUN}{OPEN}", re.I)
+# свои слова пути в строке: «~/b посчитай», «~/b — выписка»; запятая и союз начинают уже другое
+OWN_WORDS = re.compile(rf"{CLOSE}[ \t]{{0,4}}(?:[—–:-]{{1,2}}[ \t]{{0,4}})?(?!(?:и|или|а|но|пожалуйста|пока|вообще)\b)\w", re.I)
+FILLER = re.compile(r"\b(?:и|или|пожалуйста|(?:файл|папк)\w{0,3})\b", re.I)
+QUESTION = re.compile(rf"{CLOSE}[ \t]{{0,4}}\?")
+# запрет после пути: «~/x не открывай», «~/x, не открывай его», «~/x — не открывай, там ключи»
+FROM_PATH = re.compile(rf"{CLOSE}[ \t]{{0,4}}[,:—–-]{{0,2}}[ \t]{{0,4}}")
+NO_OBJECT = re.compile(r"(?:[ \t]{1,4}(?:его|её|ее|их|пока|вообще|пожалуйста)\b){0,3}[ \t]{0,4}"
+                       r"(?:$|[\r\n.,!;:)»\"—–-]|(?:а|но|и|там|это|потому)\b)", re.I)
+# слова перед перечнем, которые ничего не просят: «файлы ~/a, ~/b не открывай»
+LIST_HEAD = re.compile(rf"[ \t]{{0,8}}{MARK}(?:(?:вот|эти|а|и|но)[ \t]{{1,4}}){{0,2}}{NOUN}{OPEN}", re.I)
+SENTENCE = re.compile(r"\n|[.!?:;…][ \t]")
+
 BAN_SUFFIX = (".pem", ".key", ".p12", ".pfx", ".keychain", ".keychain-db", ".age")
 
 
@@ -76,17 +113,29 @@ def log_name(environ):
     return name if role in LOG_ROLES and SESSION.fullmatch(name) else None
 
 
-def owner_entries(path, now):
-    """Записи журнала без пометки за последние FRESH секунд: [(время, текст)]."""
+_PARSED = {}  # путь журнала → (ключ файла, разбор): хвост в 1 МБ не разбирается заново, пока файл тот же
+PARSED_MAX = 16
+
+
+def _file_key(st):
+    return st.st_mtime_ns, st.st_size, st.st_ino
+
+
+def _parse_log(path):
+    """Хвост журнала → [(время, пометка, строка заголовка, [строки])]; от текущего времени не зависит — это держит кэш."""
     try:
+        key = _file_key(os.stat(path))
+        if path in _PARSED and _PARSED[path][0] == key:
+            return _PARSED[path][1]
         with open(path, "rb") as fh:
+            key = _file_key(os.fstat(fh.fileno()))  # до чтения: дописали посреди — ключ старый, разбор повторится
             fh.seek(0, os.SEEK_END)
             size = fh.tell()
             fh.seek(max(0, size - TAIL))
             data = fh.read().decode("utf-8", "replace")
     except OSError:
         return []
-    out, cur = [], None
+    out = []
     for ln in data.split("\n"):
         m = ENTRY_HEAD.match(ln)
         t = None
@@ -95,45 +144,155 @@ def owner_entries(path, now):
                 t = time.mktime(time.strptime(m.group(1), "%Y-%m-%d %H:%M:%S"))
             except ValueError:
                 t = None
-        if t is not None and t <= now + FUTURE:
-            cur = [t, m.group(2).strip(" ·"), []]
+        if t is not None:
+            out.append((t, m.group(2).strip(" ·"), ln, []))
+        elif out:
+            out[-1][3].append(ln)
+    if len(_PARSED) >= PARSED_MAX:
+        _PARSED.clear()
+    _PARSED[path] = (key, out)
+    return out
+
+
+def owner_entries(path, now):
+    """Записи журнала за последние FRESH секунд: [(время, текст, без пометки ли)]. Запись «из будущего» — не заголовок, а
+    текст прежней; срок и будущее считаются от now при каждом вызове, из кэша — только разбор."""
+    out, cur = [], None
+    for t, note, head, lines in _parse_log(path):
+        if t <= now + FUTURE:
+            cur = [t, note, list(lines)]
             out.append(cur)
         elif cur is not None:
-            cur[2].append(ln)
-    return [(t, "\n".join(body)) for t, note, body in out if not note and now - t <= FRESH]
+            cur[2] += [head, *lines]
+    return [(t, "\n".join(body), not note) for t, note, body in out if now - t <= FRESH]
 
 
-def mentioned(text, home):
-    """Пути из текста: [(путь, папка ли явно)]. У каждого начала («~/», «/») — концы до конца строки (пробел,
-    кавычка, скобка), с хвостом без знаков препинания: так находится и путь с пробелами в имени. «\\ » — пробел
-    (перетаскивание в терминал). Из концов одного начала (каждый — префикс следующего) берётся только самый длинный
-    из существующих: «~/Downloads report.csv» — это файл, а не папка ~/Downloads и слово рядом. Папка — явно, только
-    если упоминание оканчивается на «/»."""
-    out, starts = [], 0
+def _spots(text, home):
+    """Пути текста по порядку: [(начало, конец, путь или None — такого нет, папка ли явно)]. У каждого начала («~/», «/») —
+    концы до конца строки (пробел, кавычка, скобка), с хвостом без знаков препинания: так находится и путь с пробелами
+    в имени. «\\ » — пробел (перетаскивание в терминал). Из концов одного начала (каждый — префикс следующего) берётся
+    только самый длинный из существующих: «~/Downloads report.csv» — это файл, а не папка ~/Downloads и слово рядом.
+    Папка — явно, только если упоминание оканчивается на «/»."""
+    out = []
     for m in PATH_START.finditer(text):
-        s, ends, found = m.start(), 0, []
-        e = text.find("\n", s)
-        e = len(text) if e < 0 else e
+        s, ends, best = m.start(), 0, None
+        limit = min(len(text), s + MAX_PATH)
+        e = text.find("\n", s, limit)
+        e = limit if e < 0 else e
         for i in range(s + 1, e + 1):
             if i < e and not (text[i].isspace() or text[i] in PATH_STOP):
                 continue
-            c = text[s:i].rstrip(TRAIL).replace("\\ ", " ")
+            raw = text[s:i].rstrip(TRAIL)
+            c = raw.replace("\\ ", " ")
+            best = best or (s, s + len(raw), None, False)
             if len(c) > 2:
                 explicit = c.endswith("/")
                 c = os.path.join(home, c[2:]) if c.startswith("~/") else c
                 if os.path.exists(c):
-                    found.append((c, explicit))
+                    best = (s, s + len(raw), c, explicit)
             ends += 1
             if ends >= MAX_ENDS or (i < e and text[i] in PATH_STOP):
                 break
-        pick = found[-1:]
-        for x in pick:
-            if x not in out:
-                out.append(x)
-        starts += 1
-        if len(out) >= MAX_PATHS or starts >= MAX_PATHS:
+        if best:
+            out.append(best)
+        if len(out) >= MAX_PATHS:
             break
-    return out[:MAX_PATHS]
+    return out
+
+
+def _line_has_words(text, spots, i):
+    """Есть ли в строке пути spots[i] свои слова кроме самих путей и союзов (путь — с начала строки или пункта списка)."""
+    pos = spots[i][1]
+    end = text.find("\n", pos, pos + AFTER_WINDOW)
+    end = min(len(text), pos + AFTER_WINDOW) if end < 0 else end
+    rest = ""
+    for s, e, _, _ in spots[i + 1:]:
+        if s >= end:
+            break
+        if s >= pos:
+            rest, pos = rest + text[pos:s] + " ", e
+    return bool(re.search(r"\w", FILLER.sub(" ", rest + text[pos:end])))
+
+
+def _chain(text, spots, i):
+    """Номера путей, на которые идёт запрет перед путём spots[i]: он сам и следующие без своих слов."""
+    out = [i]
+    for k in range(i + 1, len(spots)):
+        gap = (spots[k - 1][1], min(spots[k][0], spots[k - 1][1] + GAP))
+        if gap[1] != spots[k][0]:
+            break
+        if NEXT_LINE.fullmatch(text, *gap):
+            own = _line_has_words(text, spots, k)
+        elif NEXT_INLINE.fullmatch(text, *gap):
+            own = OWN_WORDS.match(text, spots[k][1])
+        else:
+            break
+        if own:
+            break
+        out.append(k)
+    return out
+
+
+def _listed_before(text, spots, j):
+    """Номера путей, на которые идёт запрет после пути spots[j]: он сам и перечень перед ним в той же строке — если перед
+    перечнем нет слов («посмотри ~/a, ~/b не открывай» — только ~/b)."""
+    k = j
+    while k and spots[k][0] - spots[k - 1][1] <= GAP and NEXT_INLINE.fullmatch(text, spots[k - 1][1], spots[k][0]):
+        k -= 1
+    if k == j:
+        return [j]
+    frm = max(0, spots[k][0] - BEFORE_WINDOW)
+    for m in SENTENCE.finditer(text, frm, spots[k][0]):
+        frm = m.end()
+    return list(range(k, j + 1)) if LIST_HEAD.fullmatch(text, frm, spots[k][0]) else [j]
+
+
+def bans(text, spots):
+    """Номера путей из spots, которые владелец просил не читать: повелительное «не открывай», «не читай», «не смотри»
+    вплотную перед путём или сразу после него. Идём по запретам, а не по путям: текст просматривается один раз."""
+    out, starts = set(), [s for s, *_ in spots]
+    for m in NOT_READ.finditer(text) if spots else ():
+        i = bisect.bisect_left(starts, m.end())  # первый путь после запрета
+        got = []
+        if i < len(spots) and spots[i][0] - m.end() <= GAP and TO_PATH.fullmatch(text, m.end(), spots[i][0]):
+            gap = text[m.end():spots[i][0]]
+            line = text[max(0, m.start() - BEFORE_WINDOW):m.start()].rpartition("\n")[2]
+            if "\n" not in gap or ":" in gap or not line.strip():  # «~/a не открывай\n~/b …» — про ~/a
+                got = _chain(text, spots, i)
+        if not got and i and 0 <= m.start() - spots[i - 1][1] <= GAP and FROM_PATH.fullmatch(
+                text, spots[i - 1][1], m.start()) and NO_OBJECT.match(text, m.end()):
+            got = _listed_before(text, spots, i - 1)
+        elif got and QUESTION.match(text, spots[got[-1]][1]):
+            got = []  # вопрос, а не просьба
+        out.update(got)
+    return out
+
+
+def mentioned(text, home):
+    """Существующие пути из текста (_spots): [(путь, папка ли явно, просил ли владелец его не читать — bans)]. Повтор
+    того же пути стоит на месте последнего упоминания: оно и решает (last_word)."""
+    spots = _spots(text, home)
+    no, out = bans(text, spots), {}
+    for i, (_, _, c, explicit) in enumerate(spots):
+        if c is not None:
+            x = (c, explicit, i in no)
+            out.pop(x, None)
+            out[x] = None
+    return list(out)
+
+
+def last_word(said, real):
+    """Что одна запись говорит о файле real: said — [(настоящий путь, папка ли, запрет ли)] по порядку. → (о самом
+    файле, о папке над ним): True — открыт, False — запрещён, None — не назван. Папка — самая глубокая из названных;
+    запрет на неё закрывает всё внутри, согласие — только её собственные файлы."""
+    exact, folder, depth = None, None, -1
+    for r, is_dir, no in said:
+        if _key(r) == _key(real):
+            exact = not no
+        elif (no or is_dir) and _under(real, r) and len(r) >= depth:
+            if no or _key(r) == _key(os.path.dirname(real)):
+                folder, depth = not no, len(r)
+    return exact, folder
 
 
 def banned(path, home, private=()):
@@ -200,16 +359,21 @@ def consent(event, tool, tool_input, home, state_dir, environ, now=None, private
         return None
     now = time.time() if now is None else now
     wide = {_key(x) for x in ("/", home, os.path.realpath(home))}  # «~/» или «/» в тексте — не согласие на весь дом
-    for t, text in reversed(owner_entries(os.path.join(state_dir, "owner-log", name + ".md"), now)):
-        for c, folder in mentioned(text, home):
-            r = os.path.realpath(c)
-            if _key(r) in wide:
-                continue
-            folder = folder and os.path.isdir(r)  # папка — только явно: упоминание оканчивается на «/»
-            if is_dir:
-                ok = folder and _key(r) == _key(real)  # Glob — в самой папке из слова
-            else:
-                ok = _key(r) == _key(real) or (folder and _key(r) == _key(os.path.dirname(real)))
-            if ok:
-                return time.strftime("%d.%m %H:%M", time.localtime(t))
-    return None
+    log = os.path.join(state_dir, "owner-log")
+    entries = owner_entries(os.path.join(log, name + ".md"), now)
+    # неподтверждённое — только ради запретов
+    entries += [(t, text, False) for t, text, _ in owner_entries(os.path.join(log, "unconfirmed", name + ".md"), now)]
+    via_folder = None  # согласие на папку из более поздней записи: запрет на сам файл оно не снимает
+    for t, text, plain in sorted(reversed(entries), key=lambda x: x[0], reverse=True):  # время до секунды: при равном — позднейшая
+        said = [(os.path.realpath(c), folder and os.path.isdir(c), no) for c, folder, no in mentioned(text, home)]
+        said = [x for x in said if x[2] or _key(x[0]) not in wide]
+        exact, folder = last_word(said, real)
+        if is_dir and exact and not any(d and not no and _key(r) == _key(real) for r, d, no in said):
+            exact = None  # Glob — только в папке, названной явно (оканчивается на «/»)
+        if exact is False or exact is None and folder is False and via_folder is None:
+            return None  # свежий запрет владельца: ни эта запись, ни прежние чтение не открывают
+        if plain and exact:
+            return time.strftime("%d.%m %H:%M", time.localtime(t))
+        if plain and folder and not is_dir and via_folder is None:
+            via_folder = t
+    return via_folder and time.strftime("%d.%m %H:%M", time.localtime(via_folder))

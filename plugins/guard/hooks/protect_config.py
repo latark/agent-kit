@@ -33,14 +33,16 @@ G = None  # модуль guard_rules.py: присваивает он сам пр
 
 CLAUDE_ITEMS = ("hooks", "agents", "plugins", "pantheon", "settings.json", "settings.local.json", "sync.sh",
                 "statusline.sh", "bootstrap.sh", ".sync-held", ".sync-incoming", ".git", "tools", "CLAUDE.md", "rules",
-                "commands", "output-styles")
+                "commands", "output-styles",
+                # mods, которые пишет Claude: в режиме auto грузятся в этой же сессии без вопроса, код — вне песочницы
+                "dev-mods")
 HOME_ITEMS = (".zshrc", ".zprofile", ".zshenv", ".zlogin", ".bashrc", ".bash_profile", ".profile", ".gitconfig",
               ".config/git", ".ssh", ".claude.json", ".local/share/pantheon", ".local/bin", "Library/LaunchAgents",
               # демон хуков guard (metis-0330): сокет и собранный клиент; plist pantheon.svc.hookd — в Library/LaunchAgents
               ".cache/pantheon/hookd")
 SETTINGS_NAMES = {"settings.json", "settings.local.json"}
 # <репо>/.claude/<x> в любом репозитории, кроме ~/.claude: как agents (metis-0177). У ~/.claude свой список
-# CLAUDE_ITEMS: hooks и commands в нём есть, skills нет — ~/.claude/skills это правило не закрывает
+# CLAUDE_ITEMS: hooks и commands в нём есть, skills нет — в ~/.claude/skills закрыты только плагины (_skill_plugin)
 PROJECT_ITEMS = {"hooks", "skills", "commands"}
 
 # metis-0841 («да» владельца 05.11 16:04 и 16:09): координатор и лид направления правят навыки, команды и роли
@@ -389,12 +391,66 @@ def protected():
             [os.path.realpath(os.path.join(home, x)) for x in HOME_ITEMS])
 
 
-def _settings_file(p, mkdir_only=False, own=()):
+SKILLS_DIR = re.compile(r"[^\s'\"`;|&<>()=]*\.claude/skills(?![\w.-])", re.I)
+
+
+def _skill_roots(dirs=(), text=""):
+    """Настоящие папки навыков, до которых путь после realpath уже не назовёт .claude/skills: сами папки skills и
+    цели ссылок в них. Смотрим ~/.claude/skills, <папка>/.claude/skills для dirs и всех папок над ними и папки
+    skills, названные в text (команда Bash). → [(папка, сам ли навык)]."""
+    tops = {os.path.join(G.HOME, ".claude", "skills")}
+    for d in dirs:
+        while d and os.path.join(d, ".claude", "skills") not in tops:
+            tops.add(os.path.join(d, ".claude", "skills"))
+            d = os.path.dirname(d)
+    for w in SKILLS_DIR.findall(text)[:50]:
+        tops |= {G._expand(w, d) for d in dirs}
+    out = []
+    for top in tops:
+        try:
+            out += [(os.path.realpath(e.path), True) for e in os.scandir(top) if e.is_symlink()]
+        except OSError:
+            continue  # такой папки нет
+        out.append((os.path.realpath(top), False))
+    return out
+
+
+def _skill_starts(p, roots):
+    """Сколько первых частей пути p занимает папка навыков или навык по ссылке; [] — путь не в навыках."""
+    key, parts = G._key, p.split("/")
+    return [i + 2 for i, x in enumerate(parts[:-1]) if key(x) == ".claude" and key(parts[i + 1]) == "skills"] + [
+        len(r.split("/")) for r, _ in roots if G._inside(p, [r])]
+
+
+def _skill_plugin(p, roots=None):
+    """Плагин в папке навыков: <…>/.claude/skills/<имя> с .claude-plugin/ Claude Code грузит как плагин — его хуки и
+    mods (JS) идут вне песочницы и мимо PreToolUse. Закрыты сама .claude-plugin и любой файл папки, где она уже есть.
+    Навык ссылкой — тоже: p уже настоящий путь, поэтому roots (_skill_roots) — цели ссылок; None — только ~/.claude."""
+    starts = _skill_starts(p, _skill_roots() if roots is None else roots)
+    if not starts:
+        return False
+    parts, first = p.split("/"), min(starts)
+    return any(G._key(x) == ".claude-plugin" for x in parts[first:]) or any(
+        os.path.lexists(os.path.join("/".join(parts[:n]), ".claude-plugin")) for n in range(first, len(parts) + 1))
+
+
+def _skill_trees(cmds, cwd, targets, roots):
+    """Дерево в папку навыков (cp -R, ditto, rsync, tar, unzip, wget -r, git clone): внутри может лежать .claude-plugin,
+    а имён в дереве не видно — закрыто, есть ли там плагин сейчас или нет."""
+    dests = _tree_dests(cmds, cwd, targets) + _unpack_dests(cmds, cwd, targets) + \
+        _mirror_dests(cmds, cwd, targets) + _clone_dests(cmds, cwd)
+    return [p for p in dict.fromkeys(dests) if _skill_starts(p, roots)]
+
+
+def _settings_file(p, mkdir_only=False, own=(), roots=None):
     """Настройки, которые меняют разрешения, хуки или запускают код в любом репозитории: .claude/settings*.json,
     .claude/agents/ (роли проекта), сама папка .claude (цель записи, чьё последнее звено — .claude), .mcp.json,
     .git/hooks/… и .git/config. Внутри .claude остальное (worktrees/…) не защищено этим правилом.
     own — папки своего направления (metis-0841, own_folders): в них .claude/skills, commands и agents проекта не
-    считаются защитой — их текст судит own_text_problem; .claude/hooks, settings и всё прочее — как без own."""
+    считаются защитой — их текст судит own_text_problem; .claude/hooks, settings и всё прочее — как без own.
+    Плагин в папке навыков (_skill_plugin) закрыт везде, и в своём направлении; roots — _skill_roots."""
+    if _skill_plugin(p, roots):
+        return True
     key = G._key
     parent, base = os.path.split(p)
     # tar -x -C, unzip -d, wget -P дают цель «новый файл в папке» (ANY_FILE): смотрим саму папку
@@ -717,16 +773,18 @@ def check_protect_config(event, tool, tool_input):
                 "имя из подстановки может оказаться .mcp.json или config. Пиши в подпапку (`out/$f`) или в $TMPDIR.")
     targets = [p for p in targets if p != G.UNRESOLVED] + dirs
     prot = protected()
+    named = os.path.join(cwd, tool_input.get("file_path") or tool_input.get("notebook_path") or "")
+    roots = _skill_roots([cwd, pdir, os.path.normpath(named)], tool_input.get("command") or "")
     mk = tool == "Bash" and bool(MKDIR_ONLY.match(tool_input.get("command") or ""))
     bad = [p for p in targets
-           if G._inside(p, prot) or _settings_file(p, mk) or any(G._inside(x, [p]) for x in prot)]
+           if G._inside(p, prot) or _settings_file(p, mk, roots=roots) or any(G._inside(x, [p]) for x in prot)]
     # metis-0841: навыки, команды и роли проекта в папках своего направления — координатору и лиду, если текст
     # не даёт прав и не запускает код (own_text_problem). Копии дерева, распаковка, git checkout и clone ниже судят
     # без этого исключения: их текста не видно
     own = own_folders(role, sub, pdir) if bad else []
     dev = sub and role in DEV_ROLES
     opened = [p for p in bad if own and (not dev or _dev_skill_only(p, own)) and not G._inside(p, prot) and not any(G._inside(x, [p]) for x in prot)
-              and not _settings_file(p, mk, own)]
+              and not _settings_file(p, mk, own, roots)]
     bad = [p for p in bad if p not in opened]
     if tool == "Bash":
         cmds = G.bash_analysis(tool_input.get("command") or "", cwd)[1]
@@ -734,6 +792,7 @@ def check_protect_config(event, tool, tool_input):
         # распаковка и зеркало кладут дерево и в саму папку .claude (7z x -o<репо>/.claude, metis-0194)
         bad += [p for p in _unpack_dests(cmds, cwd, targets) + _mirror_dests(cmds, cwd, targets) if p not in bad and (
             _repo_or_above(p) or _settings_file(p) or G._inside(p, prot))]
+        bad += [p for p in _skill_trees(cmds, cwd, targets, roots) if p not in bad]
         bad += [p for p in _git_targets(cmds, cwd) if p not in bad and (
             G._inside(p, prot) or _settings_file(p) or any(G._inside(x, [p]) for x in prot))]
         bad += [p for p in _clone_dests(cmds, cwd) if p not in bad and (
@@ -763,8 +822,8 @@ def check_protect_config(event, tool, tool_input):
     return (f"Правило protect-config: роль «{role or 'субагент'}»{' (субагент)' if sub else ''} не правит защиты "
             f"({', '.join(p.replace(G.HOME, '~') for p in bad[:3])}): хуки, роли (в том числе проекта: <репо>/.claude и .claude/agents), плагины, policy.toml, настройки, "
             "sync.sh и ~/.zshrc меняет только metis-pantheon в своей сессии после «да» владельца. "
-            "Дерево в сам репозиторий или выше (tar -C, unzip -d, cp -R, rsync) — тоже защита: распакуй в подпапку "
-            "или назови точный файл (cp a.txt <репо>/a.txt). "
+            "Дерево в сам репозиторий или выше (tar -C, unzip -d, cp -R, rsync) и в папку навыков — тоже защита: распакуй в "
+            "другую подпапку или назови точный файл (cp a.txt <репо>/a.txt). "
             "Нужна правка — опиши её координатору metis-pantheon файлом в ~/ai/pantheon/directions/metis-pantheon/inbox/.")
 
 

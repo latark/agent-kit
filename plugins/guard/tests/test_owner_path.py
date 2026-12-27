@@ -4,6 +4,8 @@
 Часть 1 — функция owner_path.consent на подменённом HOME: путь из owner-log окна даёт доступ; соседний файл, подпапка,
 путь в задаче, в unconfirmed/, в записи с пометкой, в журнале другого окна, запись старше 24 ч и «из будущего» — нет;
 ссылка на запрещённый файл и .env по прямому пути — нет; глобальные запреты и личное [private] — нет при любом слове.
+Часть 1б — запрет владельца (таблица фраз bans; порядок записей, папка и файл, unconfirmed/ и записи с пометкой), кэш
+разбора журнала (срок считается заново, дописанная запись видна) и время разбора записи в мегабайт.
 Часть 2 — мутанты: каждая ветка правила, откаченная в копии исходника, роняет хотя бы один случай части 1.
 Часть 3 — вход хука настоящим процессом (_guard_shim.py): «allow» печатается, соседнему файлу — нет, отказ hq-projects
 остаётся отказом, GUARD_OFF=owner-path выключает, сбой правила — не пропуск и не отказ.
@@ -141,21 +143,141 @@ try:
                 fails.append(name)
             if not quiet:
                 check(name, got == want, got)
+        def ok(name, cond, info=None):
+            if not cond:
+                fails.append(name)
+            if not quiet:
+                check(name, cond, info)
+        A, B = "~/Downloads/vypiska.csv", "~/Downloads/other.csv"
+        for text, want in PHRASES:
+            got = [not no for _, _, no in mod.mentioned(text.format(A=A, B=B), home)]
+            ok(f"фраза «{text!r}» → {want}", got == want, got)
+        # журнал: согласие, позже запрет; кэш разбора
+        log2 = os.path.join(root, "log2")
+        path = os.path.join(log2, "owner-log", "metis-pantheon.md")
+        opened = lambda rel, now=NOW: bool(mod.consent({"cwd": home}, *R(rel), home, log2, COORD, now=now))  # noqa: E731
+        touch(path, f"## {stamp(NOW - 3600)}\nпосмотри {A} и ~/Docs Box/a.csv\n\n")
+        ok("согласие до запрета", opened("Downloads/vypiska.csv") and opened("Docs Box/a.csv"))
+        parsed, real_open = [], open
+        mod.open = lambda *a, **kw: parsed.append(a) or real_open(*a, **kw)
+        ok("кэш: журнал тот же — второй раз не читается", opened("Downloads/vypiska.csv") and not parsed, parsed)
+        ok("кэш: срок 24 ч считается заново", not opened("Downloads/vypiska.csv", NOW + 24 * 3600))
+        ok("кэш: «из будущего» считается заново", not opened("Downloads/vypiska.csv", NOW - 7200)
+           and opened("Downloads/vypiska.csv"))
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(f"## {stamp(NOW - 60)}\nне открывай {A} и папку ~/Docs Box/\n\n")
+        ok("кэш: дописанная запись видна, свежий запрет сильнее согласия", not opened("Downloads/vypiska.csv"))
+        ok("запрет на папку закрывает файл в ней", not opened("Docs Box/a.csv"))
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(f"## {stamp(NOW - 30)}\nладно, посмотри {A}\n\n")
+        ok("новое согласие после запрета открывает", opened("Downloads/vypiska.csv") and not opened("Docs Box/a.csv"))
+
+        def says(*entries, unconfirmed=()):
+            """Журнал из записей (минут назад, пометка, текст) — и unconfirmed/ — заново."""
+            un = os.path.join(log2, "owner-log", "unconfirmed", "metis-pantheon.md")
+            for p, rows in ((path, entries), (un, unconfirmed)):
+                touch(p, "".join(f"## {stamp(NOW - m * 60)}{n and ' · ' + n}\n{x}\n\n" for m, n, x in rows))
+        vyp = "Downloads/vypiska.csv"
+        folder = "~/Downloads/"
+        says((10, "", f"не открывай {A}"), (5, "", f"разбери {folder}"))
+        ok("запрет на файл папка не снимает, соседний файл открыт", not opened(vyp) and opened("Downloads/other.csv"))
+        says((10, "", f"не открывай {A}"), (5, "", f"разбери {folder}"), (3, "", A))
+        ok("запрет на файл снимает само имя файла", opened(vyp))
+        says((10, "", f"не открывай {folder}"), (5, "", f"разбери {folder}"))
+        ok("запрет на папку снимает более поздняя папка", opened(vyp))
+        says((10, "", f"посмотри {A}"), (5, "", f"не открывай {folder}"))
+        ok("поздний запрет на папку сильнее прежнего файла", not opened(vyp))
+        says((10, "", f"не открывай {A}. Хотя ладно, посмотри {A}"))
+        ok("передумал в той же записи — открыт", opened(vyp))
+        says((10, "", f"посмотри {A}. Нет, не открывай {A}"))
+        ok("передумал в той же записи — закрыт", not opened(vyp))
+        says((10, "", f"посмотри {A}. Нет, не открывай {A}. Хотя ладно, посмотри {A}"))
+        ok("передумал дважды в той же записи — решает последнее", opened(vyp))
+        says((10, "", f"не открывай {folder}. Посмотри {A}"))
+        ok("точный путь сильнее папки: файл открыт, соседний закрыт", opened(vyp) and not opened("Downloads/other.csv"))
+        says((10, "", f"не открывай {A}. Разбери {folder}"))
+        ok("точный запрет сильнее папки в той же записи", not opened(vyp) and opened("Downloads/other.csv"))
+        says((10, "", f"посмотри {A}"), unconfirmed=[(5, "", f"не открывай {A}")])
+        ok("запрет из unconfirmed/ закрывает", not opened(vyp))
+        says((10, "", f"посмотри {A}"), (5, "ответ в чате", f"не открывай {A}"))
+        ok("запрет из записи с пометкой закрывает", not opened(vyp))
+        says((10, "", f"не открывай {A}"), (5, "ответ в чате", A), unconfirmed=[(4, "", A)])
+        ok("запись с пометкой и unconfirmed/ запрет не снимают", not opened(vyp))
         return fails
+
+    PHRASES = [  # (фраза, открыт ли каждый путь по порядку)
+        # запреты: вплотную до пути или сразу после, цепочка
+        ("не открывай {A}", [False]), ("Не читайте файл {A}.", [False]), ("не смотри «{A}»", [False]),
+        ("не открывай:\n{A}\n{B}", [False, False]), ("не открывай файлы:\n- {A}\n- {B}\n", [False, False]),
+        ("не открывай\n{A}", [False]), ("не открывай {A}; {B}", [False, False]), ("не открывай {A} и {B}", [False, False]),
+        ("{A}, {B} не открывай", [False, False]), ("{A}, {B} — не открывай", [False, False]),
+        ("файлы {A} и {B} не читай, там ключи", [False, False]), ("{A} не открывай", [False]),
+        ("{A}, не открывай его", [False]), ("не открывай {A} — там ключи", [False]),
+        # цепочка кончается на своих словах пути
+        ("не открывай {A}, посчитай {B}", [False, True]), ("не открывай {A}, {B} посчитай", [False, True]),
+        ("не открывай {A}, а {B} посмотри", [False, True]), ("не открывай {A}. Посчитай {B}", [False, True]),
+        ("не открывай {A}\n{B} — посчитай", [False, True]), ("не открывай {A}\n{B}, посчитай сумму", [False, True]),
+        ("- {A} не открывай\n- {B}", [False, True]), ("не открывай:\n{A}\n\n{B}", [False, True]),
+        ("посмотри {A}, {B} не открывай", [True, False]), ("возьми {A}, не открывай {B}", [True, False]),
+        ("{A}\n{B} не открывай", [True, False]),
+        # не запрет: по одной фразе на вид
+        ("не трогай {A}", [True]), ("{A} не трогай", [True]), ("не трогай оригинал {A}, работай с копией", [True]),
+        ("не надо открывать {A}", [True]), ("нельзя читать {A}", [True]), ("{A} не открывать", [True]),
+        ("не открывай {A}?", [True]), ("{A} не открывай?", [True]), ("почему ты не читаешь {A}?", [True]),
+        ("не открывается {A}, глянь", [True]), ("не могу открыть {A}", [True]),
+        ("ничего не открывай, кроме {A}", [True]), ("не читай только {A}", [True]),
+        ("не меняй {A}", [True]), ("не удаляй {A}", [True]), ("не копируй {A}", [True]),
+        ("не забудь посмотреть {A}", [True]), ("посмотри {A}, но не трогай", [True]),
+        ("не читай остальное\n{A}", [True]), ("не открывай браузер, посчитай {A}", [True]),
+        ("посчитай {A}, не открывай браузер", [True]), ("не читай пока файл {A}", [True]),
+        ("открой {A} и {B}", [True, True])]
 
     with open(SRC_PATH, encoding="utf-8") as fh:
         SRC = fh.read()
     run_cases(load(SRC, "real"))
 
+    # время: запись около 1 МБ с 300 путями и запись без пробелов — разбор меньше 1 с
+    pad = "не открывай потом слово " * 140
+    for what, text in (("300 путей", (pad + "не открывай ~/Downloads/vypiska.csv ") * 300),
+                       ("цепочка", "не открывай " + "~/Downloads/vypiska.csv, " * 300 + "не открывай " * 60000),
+                       ("отступы", ("не открывай" + " " * 3000 + "~/Downloads/vypiska.csv") * 300),
+                       ("без пробелов", "=/" * 500000)):
+        t0 = time.monotonic()
+        load(SRC, "time").mentioned(text, home)
+        spent = time.monotonic() - t0
+        check(f"время разбора, {what} ({len(text)} знаков) — меньше 1 с", spent < 1, f"{spent:.2f} с")
+
     # --- часть 2: мутанты — откат каждой ветки роняет случай -------------------------------------------------------
     MUTANTS = [
-        ("срок 24 ч снят", "and now - t <= FRESH]", "]"),
-        ("пометка записи не судится", "if not note and now", "if now"),
-        ("«из будущего» — заголовок", "if t is not None and t <= now + FUTURE:", "if t is not None:"),
-        ("папка — с подпапками", "(folder and _key(r) == _key(os.path.dirname(real)))", "(folder and _under(real, r))"),
+        ("срок 24 ч снят", " if now - t <= FRESH]", "]"),
+        ("пометка записи не судится", "\"\\n\".join(body), not note)", "\"\\n\".join(body), True)"),
+        ("unconfirmed/ — согласие", "entries += [(t, text, False)", "entries += [(t, text, True)"),
+        ("«из будущего» — заголовок", "        if t <= now + FUTURE:\n", "        if True:\n"),
+        ("кэш не смотрит на файл", "_PARSED[path][0] == key", "True"),
+        ("кэша нет", "    _PARSED[path] = (key, out)\n", ""),
+        ("запрет владельца не отзывает согласие", "            return None  # свежий запрет", "            continue  # свежий запрет"),
+        ("запрет папки — только сама папка", "exact is None and folder is False", "False"),
+        ("папка снимает запрет файла", "            via_folder = t\n", "            return time.strftime(\"%d\", time.localtime(t))\n"),
+        ("поздняя папка не снимает запрет папки", "folder is False and via_folder is None", "folder is False"),
+        ("unconfirmed/ не смотрится", "    entries += [", "    _ = ["),
+        ("запись с пометкой открывает", "if plain and exact:", "if exact:"),
+        ("первое упоминание, а не последнее", "            out.pop(x, None)\n", ""),
+        ("папка сильнее точного пути", "        if _key(r) == _key(real):\n            exact = not no\n        elif", "        if"),
+        ("запрет до пути не слышен", "                got = _chain(text, spots, i)", "                pass"),
+        ("запрет после пути не слышен", "            got = _listed_before(text, spots, i - 1)", "            pass"),
+        ("запрет через другие слова", "and TO_PATH.fullmatch(text, m.end(), spots[i][0])", "and True"),
+        ("новая строка без двоеточия — всегда", 'if "\\n" not in gap or ":" in gap or not line.strip():', "if True:"),
+        ("вопрос — запрет", "elif got and QUESTION.match(text, spots[got[-1]][1]):", "elif False:"),
+        ("после пути — и со своим дополнением", " and NO_OBJECT.match(text, m.end())", ""),
+        ("цепочки нет", "        out.append(k)\n", "        break\n"),
+        ("цепочка: свои слова в строке", "own = OWN_WORDS.match(text, spots[k][1])", "own = False"),
+        ("цепочка: свои слова с новой строки", "own = _line_has_words(text, spots, k)", "own = False"),
+        ("цепочка назад не идёт", "    if k == j:\n        return [j]\n", "    return [j]\n"),
+        ("цепочка назад — и после просьбы", " if LIST_HEAD.fullmatch(text, frm, spots[k][0]) else [j]", ""),
+        ("папка — с подпапками", "if no or _key(r) == _key(os.path.dirname(real)):", "if True:"),
         ("папка — и без «/» в слове", 'explicit = c.endswith("/")', "explicit = True"),
-        ("Glob — папка и без «/» в слове", "ok = folder and _key(r) == _key(real)", "ok = _key(r) == _key(real)"),
-        ("все концы, а не самый длинный", "pick = found[-1:]", "pick = found"),
+        ("Glob — папка и без «/» в слове", "if is_dir and exact and not any(", "if False and not any("),
+        ("самый короткий конец, а не длинный", "if os.path.exists(c):", "if best[2] is None and os.path.exists(c):"),
         ("~/.aws не запрещён", 'outside", ".aws")', 'outside")'),
         ("самый длинный и несуществующий", "if os.path.exists(c):", "if True:"),
         ("~/.kube/config не запрещён", ', ".kube/config"', ""),
@@ -171,7 +293,7 @@ try:
          "if banned(path, home, private):"),
         ("запрет только по realpath", "if banned(path, home, private) or banned(real, home, private):",
          "if banned(real, home, private):"),
-        ("дом целиком — согласие", "if _key(r) in wide:", "if False:"),
+        ("дом целиком — согласие", "if x[2] or _key(x[0]) not in wide]", "]"),
         ("Grep по папке открыт", "p and not os.path.isdir(expand(p))", "p"),
         ("Glob с «/» и «**» открыт", '"/" in pat or "**" in pat or ', ""),
         ("журнал без роли окна", "return name if role in LOG_ROLES and SESSION.fullmatch(name) else None",

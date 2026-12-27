@@ -22,21 +22,36 @@ sandbox.filesystem.allowWrite этого файла и лежит прямо в 
 окно и так его читает, а копия увела бы правку не туда. Папка из сообщения не копируется.
 
 Копия: права 600, папки 700; запись без перехода по ссылкам (O_NOFOLLOW, O_EXCL, относительно открытой папки) —
-ссылка, которую окно подложило в owner-files, не уведёт запись хука наружу. Имя занято — суффикс «-2», «-3»…
+ссылка, которую окно подложило в owner-files, не уведёт запись хука наружу. Пишется временный файл «.tmp-…» в папке дня,
+имя он получает, только когда дописан (link: занятое имя не перезаписывается); сбой не оставляет ни того, ни другого,
+а остаток после SIGKILL уходит с папкой дня. Имя — от настоящего файла: путь через ссылку плодит не вторую копию, а ту же.
 
-Уборка: при каждом срабатывании папки дней owner-files старше 7 суток удаляются (shutil.rmtree только внутри
-owner-files этого окна; ссылка вместо папки дня не удаляется и не обходится).
+Повтор. Файл назван снова (в том же сообщении или в тот же день), а в папке дня уже есть его копия с тем же
+содержимым — агенту называется она. Сверяется само содержимое: оригинал изменился или окно правило копию — новая
+копия с суффиксом «-2», «-3»…, прежняя остаётся как есть.
+
+«Не открывай ~/x» (узкая форма — owner_path.bans) — не копируется, строкой «не скопирован». Решает последнее упоминание
+файла в сообщении; назван сам файл — запрет на его папку в том же сообщении слабее. Прежние записи хук не смотрит:
+новое сообщение с путём файла и есть более позднее слово.
+
+Уборка: при каждом срабатывании папки дней owner-files старше 7 суток удаляются — относительно открытых без перехода
+по ссылкам папок (кэш → owner-files → день), так что подмена папки ссылкой посреди уборки наружу не уводит; ссылка
+вместо папки дня не удаляется и не обходится.
 
 Сбой мягкий: строка «не скопирован: <путь> — причина», сообщение владельца не блокируется (выход 0 всегда); сбой самого
 хука — строка в журнале сбоев guard. Выключить: GUARD_OFF=owner-copy.
 """
+import contextlib
+import errno
 import json
 import os
 import re
+import secrets
 import shutil
 import stat
 import sys
 import time
+from itertools import zip_longest
 
 # тесты зовут хук с -I (папки скрипта нет в sys.path), как guard_rules — путь явно
 if "__file__" in globals():  # тест мутантов исполняет исходник без __file__ и путь ставит сам
@@ -46,7 +61,7 @@ import owner_path  # noqa: E402
 MAX_SIZE = 100 * 1024 * 1024   # байт на файл
 MAX_FILES = 5                  # копий на сообщение
 KEEP_DAYS = 7                  # папки дней старше — уборка
-BUDGET = 20                    # с на копирование: таймаут хука 30 с
+BUDGET = 20                    # с от входа в handle: разбор, уборка и копии; таймаут хука 30 с
 CHUNK = 1 << 20
 SUBDIR = "owner-files"
 CACHES = ("Library", "Caches", "pantheon-sandbox")
@@ -150,20 +165,24 @@ def open_dir(parent_fd, name, create):
 
 def cleanup(cache, now):
     """Папки дней owner-files старше KEEP_DAYS — удалить; ссылки и прочие имена не трогать."""
-    root = os.path.join(cache, SUBDIR)
+    cfd = os.open(cache, DIRFLAGS)
     try:
-        st = os.lstat(root)
-    except FileNotFoundError:
-        return
-    if not stat.S_ISDIR(st.st_mode):
-        return
-    edge = time.strftime("%Y-%m-%d", time.localtime(now - KEEP_DAYS * 86400))
-    for name in os.listdir(root):
-        p = os.path.join(root, name)
-        if not DAY.fullmatch(name) or name >= edge:
-            continue
-        if stat.S_ISDIR(os.lstat(p).st_mode):  # ссылка — не папка: не удаляется и не обходится
-            shutil.rmtree(p)
+        rfd = open_dir(cfd, SUBDIR, False)
+    except OSError as e:
+        if e.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+            return  # папки копий нет или вместо неё ссылка или файл
+        raise
+    finally:
+        os.close(cfd)
+    try:
+        edge = time.strftime("%Y-%m-%d", time.localtime(now - KEEP_DAYS * 86400))
+        for name in os.listdir(rfd):
+            if not DAY.fullmatch(name) or name >= edge:
+                continue
+            if stat.S_ISDIR(os.lstat(name, dir_fd=rfd).st_mode):  # ссылка — не папка: не удаляется и не обходится
+                shutil.rmtree(name, dir_fd=rfd)
+    finally:
+        os.close(rfd)
 
 
 def copy_one(src, name, cache, now, deadline):
@@ -186,16 +205,7 @@ def copy_one(src, name, cache, now, deadline):
         finally:
             os.close(rfd)
         try:
-            out, dst = make_target(dfd, name)
-            try:
-                with os.fdopen(out, "wb") as w:
-                    while chunk := os.read(fd, CHUNK):
-                        if time.monotonic() > deadline:
-                            raise Skip("время хука вышло")
-                        w.write(chunk)
-            except BaseException:
-                os.unlink(dst, dir_fd=dfd)
-                raise
+            dst = find_copy(dfd, name, fd, st.st_size, deadline) or write_copy(dfd, name, fd, deadline)
         finally:
             os.close(dfd)
         return os.path.join(cache, SUBDIR, day, dst)
@@ -203,29 +213,76 @@ def copy_one(src, name, cache, now, deadline):
         os.close(fd)
 
 
-def make_target(dfd, name):
-    """Новый файл name (или name-2, name-3…) в папке dfd с правами 600 → (fd, имя)."""
+def _names(name):
+    """Имена копии по порядку: name, name-2, name-3…"""
     stem, ext = os.path.splitext(name)
-    for i in range(1, 1000):
-        cand = name if i == 1 else f"{stem}-{i}{ext}"
+    yield name
+    yield from (f"{stem}-{i}{ext}" for i in range(2, 1000))
+
+
+def _chunks(fd, deadline):
+    os.lseek(fd, 0, os.SEEK_SET)
+    while chunk := os.read(fd, CHUNK):
+        if time.monotonic() > deadline:
+            raise Skip("время хука вышло")
+        yield chunk
+
+
+def find_copy(dfd, name, fd, size, deadline):
+    """Имя готовой копии в папке дня dfd с тем же содержимым, что у открытого fd, или None. Сверяется само содержимое, а не
+    размер и время: копию окно могло изменить. Ссылка и не обычный файл — не копия."""
+    for cand in _names(name):
         try:
-            fd = os.open(cand, os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW, 0o600, dir_fd=dfd)
-        except FileExistsError:
-            continue
-        os.fchmod(fd, 0o600)
-        return fd, cand
-    raise Skip("нет свободного имени")
+            got = os.open(cand, os.O_RDONLY | NOFOLLOW | getattr(os, "O_NONBLOCK", 0), dir_fd=dfd)
+        except FileNotFoundError:
+            return None
+        except OSError:
+            continue  # имя занято ссылкой или закрыто
+        try:
+            st = os.fstat(got)
+            if stat.S_ISREG(st.st_mode) and st.st_size == size and all(
+                    x == y for x, y in zip_longest(_chunks(fd, deadline), _chunks(got, deadline))):
+                return cand
+        finally:
+            os.close(got)
+    return None
+
+
+def write_copy(dfd, name, fd, deadline):
+    """Содержимое fd → новый файл в папке dfd (права 600) под первым свободным именем → имя. Пишется временный файл, имя —
+    через link: занятое не перезаписывается, недописанной копии под именем не бывает."""
+    tmp = ".tmp-" + secrets.token_hex(8)
+    out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW, 0o600, dir_fd=dfd)
+    try:
+        with os.fdopen(out, "wb") as w:
+            os.fchmod(out, 0o600)
+            for chunk in _chunks(fd, deadline):
+                w.write(chunk)
+        for cand in _names(name):
+            try:
+                os.link(tmp, cand, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
+            except FileExistsError:
+                continue
+            return cand
+        raise Skip("нет свободного имени")
+    finally:
+        with contextlib.suppress(FileNotFoundError):  # окно убрало временный файл само — копия уже с именем
+            os.unlink(tmp, dir_fd=dfd)
 
 
 DATA_VOLUME = "/System/Volumes/Data"
 
 
+def _no_volume(paths):
+    """Пути и их же имена без префикса тома данных macOS."""
+    pre = owner_path._key(DATA_VOLUME) + "/"
+    return paths + [q[len(DATA_VOLUME):] for q in paths if owner_path._key(q).startswith(pre)]
+
+
 def _paths(c, real):
     """Все имена файла для запретов: как дан, realpath, каждый шаг ссылок — и каждое без префикса тома данных macOS
     (/System/Volumes/Data/Users/… — тот же файл, что /Users/…, а realpath firmlink не раскрывает; ревью #625)."""
-    out = [os.path.abspath(c), real, *(_hops(c) or ())]
-    pre = owner_path._key(DATA_VOLUME) + "/"
-    return out + [q[len(DATA_VOLUME):] for q in out if owner_path._key(q).startswith(pre)]
+    return _no_volume([os.path.abspath(c), real, *(_hops(c) or ())])
 
 
 def _via_window(c, allow):
@@ -234,14 +291,14 @@ def _via_window(c, allow):
     hops = _hops(c)
     if hops is None:
         return True  # цепочка ссылок слишком длинная — не разбираю, не копирую
-    return any(owner_path._under(q, a) for q in hops for a in allow)
+    return any(owner_path._under(q, a) for q in _no_volume(hops) for a in allow)
 
 
 def judge(c, real, home, allow, private, guard_check, deny=()):
     """Почему файл не копировать (строка), «» — не копировать молча, None — копировать."""
     if os.path.isdir(real):
         return ""
-    if any(owner_path._under(real, a) for a in allow):
+    if any(owner_path._under(q, a) for q in _no_volume([real]) for a in allow):
         return ""  # уже в папках окна: копия не нужна
     if _via_window(c, allow):
         return "ссылка из папок окна наружу: её ставит не владелец"  # путь идёт через папку окна, а файл вне неё
@@ -261,18 +318,45 @@ def judge(c, real, home, allow, private, guard_check, deny=()):
     return None
 
 
+def copy_files(cands, cache, now, deadline, verdict):
+    """Копии названных файлов → строки для агента; verdict(путь, настоящий путь) — ответ judge."""
+    lines, done = [], {}  # done: настоящий путь → копия
+    last = {owner_path._key(os.path.realpath(c)): no for c, _, no in cands}  # решает последнее упоминание файла
+    for c in dict.fromkeys(c for c, _, _ in cands):
+        real = os.path.realpath(c)
+        why = verdict(c, real)
+        if why == "":
+            continue
+        dst = done.get(owner_path._key(real))
+        if why is None and last[owner_path._key(real)]:
+            why = "владелец просил его не открывать"
+        if why is None and dst is None and len(done) >= MAX_FILES:
+            why = f"больше {MAX_FILES} файлов в сообщении"
+        if why is None:
+            try:
+                dst = dst or copy_one(real, os.path.basename(real)[:200] or "file", cache, now, deadline)
+                done[owner_path._key(real)] = dst
+                lines.append(f"файл владельца скопирован: {c} → {dst}; обрабатывай копию")
+                continue
+            except (Skip, OSError) as e:
+                why = str(e) if isinstance(e, Skip) else f"сбой копирования ({type(e).__name__})"
+        lines.append(f"не скопирован: {c} — {why}")
+    return lines
+
+
 def handle(event, environ, home, state_dir, now=None, private=(), guard_check=None, owner=None):
     """Событие UserPromptSubmit → текст additionalContext или None."""
     if event.get("agent_id") or not owner_path.log_name(environ):
         return None
     if not (owner or _owner)(event):
         return None
+    deadline = time.monotonic() + BUDGET
     now = time.time() if now is None else now
     cands = owner_path.mentioned(event.get("prompt") or "", home)
     try:
         cache, allow, deny = window_dirs(environ, home, state_dir)
     except Skip as e:
-        files = [c for c, _ in cands if os.path.isfile(c)]
+        files = [c for c, _, no in cands if not no and os.path.isfile(c)]
         return "\n".join(f"не скопирован: {c} — {e}" for c in files[:MAX_FILES]) or None
     try:
         cleanup(cache, now)
@@ -281,23 +365,8 @@ def handle(event, environ, home, state_dir, now=None, private=(), guard_check=No
     else:
         lines_head = []
     guard_check = guard_check or (lambda p: None)
-    lines, copied, deadline = lines_head, 0, time.monotonic() + BUDGET
-    for c, _ in cands:
-        real = os.path.realpath(c)
-        why = judge(c, real, home, allow, private, guard_check, deny)
-        if why == "":
-            continue
-        if why is None and copied >= MAX_FILES:
-            why = f"больше {MAX_FILES} файлов в сообщении"
-        if why is None:
-            try:
-                dst = copy_one(real, os.path.basename(c)[:200] or "file", cache, now, deadline)
-                copied += 1
-                lines.append(f"файл владельца скопирован: {c} → {dst}; обрабатывай копию")
-                continue
-            except (Skip, OSError) as e:
-                why = str(e) if isinstance(e, Skip) else f"сбой копирования ({type(e).__name__})"
-        lines.append(f"не скопирован: {c} — {why}")
+    lines = lines_head + copy_files(cands, cache, now, deadline,
+                                    lambda c, real: judge(c, real, home, allow, private, guard_check, deny))
     if not lines:
         return None
     return ("Файлы из сообщения владельца (хук guard owner-copy): песочница Bash читает копию, а не оригинал.\n"

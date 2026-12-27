@@ -4,8 +4,10 @@
 Часть 1 — owner_copy.handle на подменённом HOME: обычный файл копируется (права 600, текст тот же, строка «скопирован»);
 .env, ~/.ssh/ключ, транскрипт сессии, ссылка на ключ, личное — нет; ссылка на обычный файл — по realpath; окно без
 PANTHEON_ROLE, сообщение другой сессии — ничего; больше 5 файлов — 5 копий; файл в папках окна и папка — молча нет;
-отказ guard на Read — нет; больше предела размера — нет; имя занято — суффикс; уборка: папки дней старше 7 суток
-удаляются, свежие и ссылка — нет; ссылка вместо папки дня — запись хука не уходит по ней.
+отказ guard на Read — нет; больше предела размера — нет; повтор — та же копия, изменённый оригинал или правленая окном
+копия — суффикс; сбой записи не оставляет ни копии, ни временного файла; «не открывай X» — нет; уборка: папки дней
+старше 7 суток удаляются, свежие и ссылка — нет, подмена папки ссылкой посреди уборки наружу не уводит; ссылка вместо
+папки дня — запись хука не уходит по ней.
 Часть 2 — мутанты: каждая ветка, откаченная в копии исходника, роняет хотя бы один случай части 1.
 Часть 3 — хук настоящим процессом (python -I owner_copy.py) и запись в hooks.json.
 
@@ -136,8 +138,78 @@ try:
         ok("строка «скопирован: оригинал → копия; обрабатывай копию»", t and
            f"файл владельца скопирован: {H('Downloads/vypiska.csv')} → {os.path.join(OUT, TODAY, 'vypiska.csv')}; "
            "обрабатывай копию" in t, t)
+        first, second = (os.path.join(OUT, TODAY, n) for n in ("vypiska.csv", "vypiska-2.csv"))
         t = go("ещё раз ~/Downloads/vypiska.csv")
-        ok("имя занято — суффикс -2", os.path.join(OUT, TODAY, "vypiska-2.csv") in copies(), (t, copies()))
+        ok("повтор в тот же день — та же копия, без -2", copies() == [first] and t and f"→ {first};" in t, (t, copies()))
+        t = go("~/Downloads/vypiska.csv, он же ~/Downloads/link-ok.csv и ~/Downloads/vypiska.csv")
+        ok("тот же файл под разными именами — одна копия, путь назван для обоих имён",
+           copies() == [first] and t and t.count(f"→ {first};") == 2, (t, copies()))
+        try:  # окно правило копию, размер и время — прежние: сверяется содержимое
+            was = os.stat(first)
+            touch(first, "DATA Downloads/vypiska.csv")
+            os.utime(first, ns=(was.st_atime_ns, was.st_mtime_ns))
+            t = go("~/Downloads/vypiska.csv")
+            ok("копию правило окно — рядом новая -2, правленая цела", copies() == [second, first]
+               and open(first).read().startswith("DATA") and t and f"→ {second};" in t, (t, copies()))
+            reset()
+            go("~/Downloads/vypiska.csv")
+            touch(H("Downloads/vypiska.csv"), "new! Downloads/vypiska.csv")
+            t = go("~/Downloads/vypiska.csv")
+            ok("оригинал изменился — новая копия -2, прежняя цела", copies() == [second, first]
+               and open(second).read().startswith("new!") and open(first).read().startswith("data"), (t, copies()))
+        finally:
+            touch(H("Downloads/vypiska.csv"), "data Downloads/vypiska.csv")
+        reset()
+        os.makedirs(os.path.join(OUT, TODAY), mode=0o700)
+        os.symlink(H("Downloads/vypiska.csv"), first)  # ссылка на месте копии: содержимое то же, но это не копия
+        t = go("~/Downloads/vypiska.csv")
+        ok("ссылка на месте копии — не копия, рядом -2", t and f"→ {second};" in t and not os.path.islink(second), t)
+
+        # сбой посреди записи: ни копии, ни временного файла
+        reset()
+        real_link, real_read, seen = os.link, os.read, []
+
+        def boom(_fd, _n):
+            seen.extend(copies())
+            raise OSError(5, "сбой чтения")
+        for what, name, fn in (("чтения", "read", boom), ("link", "link", lambda *a, **kw: boom(0, 0))):
+            try:
+                setattr(os, name, fn)
+                t = go("~/Downloads/vypiska.csv")
+            finally:
+                os.link, os.read = real_link, real_read
+            ok(f"сбой {what} — «не скопирован», ни копии, ни временного файла", not copies() and t
+               and "не скопирован" in t, (t, copies()))
+        ok("до конца записи под именем копии ничего нет", seen and not any(x.endswith("vypiska.csv") for x in seen), seen)
+
+        # «не открывай X»
+        for how, text, want in (("не открывай X", "не открывай ~/Downloads/vypiska.csv", 0),
+                                ("X не открывай", "~/Downloads/vypiska.csv не открывай", 0),
+                                ("не читай папку, но файл назван", "не читай ~/Downloads/. ~/Downloads/vypiska.csv", 1),
+                                ("не открывай X, потом X", "не открывай ~/Downloads/vypiska.csv. Хотя ладно, ~/Downloads/vypiska.csv", 1),
+                                ("X, потом не открывай X", "вот ~/Downloads/vypiska.csv. Нет, не открывай ~/Downloads/link-ok.csv", 0),
+                                ("не меняй X", "посчитай, но не меняй ~/Downloads/vypiska.csv", 1),
+                                ("не удаляй X", "не удаляй ~/Downloads/vypiska.csv", 1),
+                                ("запрет про другое", "не открывай браузер, посчитай ~/Downloads/vypiska.csv", 1)):
+            reset()
+            t = go(text)
+            ok(f"«{how}» — копий {want}", len(copies()) == want and t and (want or "просил его не открывать" in t),
+               (t, copies()))
+
+        # срок хука считается от входа: разбор и уборка съели его — копии нет
+        reset()
+        real_mono, real_clean, shift = time.monotonic, m.cleanup, [0]
+
+        def slow(*a):
+            shift[0] = 1000
+            return real_clean(*a)
+        try:
+            time.monotonic = lambda: real_mono() + shift[0]
+            m.cleanup = slow
+            t = go("~/Downloads/vypiska.csv")
+        finally:
+            time.monotonic, m.cleanup = real_mono, real_clean
+        ok("время вышло до копирования — «не скопирован»", not copies() and t and "время хука вышло" in t, (t, copies()))
 
         for how, path in (("ссылка-папка внутри окна", os.path.join(proj, "dl", "vypiska.csv")),
                           ("псевдоним папки окна", H("alias-proj/leak.csv"))):
@@ -164,6 +236,17 @@ try:
                 touch(dv)
                 t2 = go(dv)
                 ok(f"путь через том данных ({rel}) — не копируется", copies() == [] and t2 and why in t2, (t2, copies()))
+            reset()
+            dv = m.DATA_VOLUME + os.path.join(proj, "src/main.py")
+            touch(dv)
+            t2 = go(dv)
+            ok("файл окна через том данных — молча, без копий", t2 is None and not copies(), (t2, copies()))
+            dv = m.DATA_VOLUME + os.path.join(proj, "leak-dv.csv")
+            if not os.path.islink(dv):
+                os.symlink(H("Downloads/vypiska.csv"), dv)
+            t2 = go(dv)
+            ok("ссылка из папки окна через том данных — не копируется", copies() == [] and t2
+               and "ссылка из папок окна" in t2, (t2, copies()))
         finally:
             m.DATA_VOLUME = real_dv
         real_rl = os.readlink
@@ -204,7 +287,7 @@ try:
 
         reset()
         t = go("~/Downloads/link-ok.csv")
-        ok("ссылка на обычный файл — копия по realpath", copies() == [os.path.join(OUT, TODAY, "link-ok.csv")]
+        ok("ссылка на обычный файл — копия по realpath", copies() == [os.path.join(OUT, TODAY, "vypiska.csv")]
            and open(copies()[0]).read() == "data Downloads/vypiska.csv", (t, copies()))
 
         reset()
@@ -258,6 +341,30 @@ try:
         ok("уборка: свежая папка дня осталась", os.path.isfile(os.path.join(OUT, fresh, "new.txt")))
         ok("уборка: ссылка вместо папки дня не обходится", os.path.isfile(os.path.join(outside, "keep.txt")))
 
+        # owner-files подменили ссылкой посреди уборки (между списком и удалением): чужая папка дня цела
+        reset()
+        touch(os.path.join(OUT, old, "old.txt"))
+        decoy = os.path.join(root, "decoy")
+        touch(os.path.join(decoy, old, "keep.txt"))
+        moved, real_ls = OUT + "-moved", os.listdir
+
+        def swap(p):
+            names = real_ls(p)
+            if old in names and not os.path.islink(OUT):
+                os.rename(OUT, moved)
+                os.symlink(decoy, OUT)
+            return names
+        try:
+            os.listdir = swap
+            m.cleanup(cache, NOW)
+        finally:
+            os.listdir = real_ls
+            swapped = os.path.islink(OUT)
+            if swapped:
+                os.unlink(OUT)
+            shutil.rmtree(moved, ignore_errors=True)
+        ok("уборка: подмена папки ссылкой наружу не уводит", swapped and os.path.isfile(os.path.join(decoy, old, "keep.txt")))
+
         # ссылка вместо папки дня: запись хука по ней не уходит
         reset()
         trap = os.path.join(root, "trap")
@@ -279,10 +386,21 @@ try:
     # --- часть 2: мутанты ------------------------------------------------------------------------------------------
     MUTANTS = [
         ("ссылка из папки окна не проверяется", "    if _via_window(c, allow):", "    if False:"),
+        ("том данных: файл окна не узнан", "for q in _no_volume([real]) for a in allow", "for q in [real] for a in allow"),
+        ("том данных: ссылка окна не узнана", "for q in _no_volume(hops) for a in allow", "for q in hops for a in allow"),
+        ("повтор — всегда новая копия", "find_copy(dfd, name, fd, st.st_size, deadline) or ", ""),
+        ("копия сверяется только по размеру", "zip_longest(_chunks(fd, deadline), _chunks(got, deadline))", "()"),
+        ("имя копии — от ссылки", "os.path.basename(real)[:200]", "os.path.basename(c)[:200]"),
+        ("готовая копия — и по ссылке", "os.open(cand, os.O_RDONLY | NOFOLLOW |", "os.open(cand, os.O_RDONLY |"),
+        ("временный файл остаётся", "            os.unlink(tmp, dir_fd=dfd)", "            pass"),
+        ("запись сразу под именем", '    tmp = ".tmp-" + secrets.token_hex(8)', '    tmp = name'),
+        ("«не открывай» не слышит", "if why is None and last[owner_path._key(real)]:", "if False:"),
+        ("срок — от копирования, а не от входа", "    lines, done = [], {}  #", "    lines, done, deadline = [], {}, time.monotonic() + BUDGET  #"),
+        ("уборка по пути, а не от папки", "shutil.rmtree(name, dir_fd=rfd)", "shutil.rmtree(os.path.join(cache, SUBDIR, name))"),
         ("цепочка ссылок — одним realpath", "    hops = _hops(c)\n", "    hops = [os.path.abspath(c), os.path.realpath(c)]\n"),
         ("предки пути не проверяются", "        seen.append(nxt)", "        pass"),
         ("секреты окна не проверяются", "    if any(rx.fullmatch(owner_path._key(q)) for rx in deny for q in names):", "    if False:"),
-        ("том данных macOS не снимается", "    return out + [q[len(DATA_VOLUME):]", "    return out + [q"),
+        ("том данных macOS не снимается", "    return paths + [q[len(DATA_VOLUME):]", "    return paths + [q"),
         ("Read(…) окна не читаются", 'if isinstance(r, str) and r.startswith("Read(") and r.endswith(")")]', 'if False]'),
         ("скрытое в доме копируется", "    if any(hidden_home(q, home)", "    if False and any(hidden_home(q, home)"),
         ("iCloud Drive закрыт", "len(first) > 1 and first[1] != icloud", "len(first) > 1"),
@@ -296,14 +414,14 @@ try:
         ("личное не передаётся", "owner_path.banned(q, home, private) for q in names", "owner_path.banned(q, home) for q in names"),
         ("запрет только по realpath", "    names = _paths(c, real)\n", "    names = [real]\n"),
         ("guard не спрашивается", "        why = guard_check(p)\n", "        why = None\n"),
-        ("предел 5 снят", "if why is None and copied >= MAX_FILES:", "if False:"),
+        ("предел 5 снят", "if why is None and dst is None and len(done) >= MAX_FILES:", "if False:"),
         ("предел размера снят", "if st.st_size > MAX_SIZE:", "if False:"),
         ("файл окна — тоже копия", "        return \"\"  # уже в папках окна", "        pass  # уже в папках окна"),
-        ("права копии не 600", "os.fchmod(fd, 0o600)", "os.fchmod(fd, 0o644)"),
-        ("без суффикса", "        except FileExistsError:\n            continue", "        except FileExistsError:\n            raise"),
-        ("уборка выключена", "            shutil.rmtree(p)", "            pass"),
+        ("права копии не 600", "os.fchmod(out, 0o600)", "os.fchmod(out, 0o644)"),
+        ("без суффикса", "            except FileExistsError:\n                continue", "            except FileExistsError:\n                raise"),
+        ("уборка выключена", "                shutil.rmtree(name, dir_fd=rfd)", "                pass"),
         ("уборка свежих", "if not DAY.fullmatch(name) or name >= edge:", "if not DAY.fullmatch(name):"),
-        ("уборка по ссылке", "if stat.S_ISDIR(os.lstat(p).st_mode):", "if True:"),
+        ("уборка по ссылке", "if stat.S_ISDIR(os.lstat(name, dir_fd=rfd).st_mode):", "if True:"),
         ("запись по ссылке", "DIRFLAGS = os.O_RDONLY | getattr(os, \"O_DIRECTORY\", 0) | NOFOLLOW",
          "DIRFLAGS = os.O_RDONLY"),
         ("кэш не сверяется с песочницей", "or cache not in allow or", "or"),
