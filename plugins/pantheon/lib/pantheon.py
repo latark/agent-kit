@@ -1421,9 +1421,11 @@ def _fp_board_inputs():
 
 def _fp_board_auto():
     """Входы автоблока board-auto.md (metis-0397): ревью, STATUS.md, decisions.md, журнал владельца — размер и время
-    правки; открытые PR и неделя — по содержимому кэша и целым процентам (fetch и строка статуса пишут их часто)."""
+    правки; открытые PR и неделя — по содержимому кэша и целым процентам (fetch и строка статуса пишут их часто).
+    Планы направлений и их список в directions.toml — тоже вход: строки «План …: расхождений N» (metis-1238)."""
     B = boardtext_mod()
-    return _fp_files(B.watch_files(PANTHEON, STATE)) + [("open_prs", B.open_prs(path("autoclose-prs.json"))),
+    plans = [p for p, _ in _plugin_map_mod("plancheck").plans(PANTHEON, now())]
+    return _fp_files(B.watch_files(PANTHEON, STATE) + [os.path.join(PANTHEON, "directions.toml")] + plans) + [("open_prs", B.open_prs(path("autoclose-prs.json"))),
                                                         ("pr_stale", B.pr_stale(path("autoclose-prs.json"))),
                                                         ("week", board_week()),
                                                         ("merge_queue", B.merge_queue(STATE)),  # waiting-auto (0829)
@@ -2245,6 +2247,7 @@ def status():
         lines[0] += " — СТОИТ"
     if os.path.exists(path("paused")):
         lines.append("весь планировщик на паузе (pantheon jobs resume --all)")
+        warn.append("пауза")  # итог первой строки не говорит «всё в порядке», когда всё стоит (metis-1030)
     try:
         jobs_list = load_schedule().get("job") or []
     except (OSError, ValueError) as e:
@@ -2309,10 +2312,10 @@ def status():
     section("Плановый проход", lines)
 
     # сессии
-    data = agents_all()
+    data, why = _plugin_map_mod("status_words").sessions(agents_all)
     lines = []
     if data is None:
-        lines.append("claude agents не ответил")
+        lines.append(why)
         warn.append("claude agents")
     else:
         by = {}
@@ -2393,13 +2396,8 @@ def status():
     section("Защиты", lines)
 
     # синхронизация ~/.claude
-    lines, cfg = [], os.path.join(HOME, ".claude")
-    marks = {".sync-held": "карантин правок — ответ на доске", ".sync-incoming": "правка с другого компьютера — на доске",
-             ".sync-conflict": "конфликт с другим компьютером", ".sync-error": "ошибка синхронизации"}
-    for f, what in marks.items():
-        if os.path.exists(os.path.join(cfg, f)):
-            lines.append(what)
-            warn.append("sync")
+    lines = _plugin_map_mod("status_words").sync_lines(os.path.join(HOME, ".claude"))
+    warn += ["sync"] * len(lines)
     section("Синхронизация ~/.claude", lines or ["в порядке"])
 
     # недельный лимит и ночь (metis-0127, 0129)
@@ -2443,7 +2441,7 @@ def status():
     section("Mac", lines)
 
     head = "всё в порядке" if not warn else f"требует внимания: {len(warn)} — " + ", ".join(dict.fromkeys(warn))
-    print(f"Пантеон · {host()} · {stamp(t)[:16].replace('T', ' ')} · {head}\n")
+    print(f"Пантеон · {_plugin_map_mod('status_words').host_name()} · {stamp(t)[:16].replace('T', ' ')} · {head}\n")
     for title, lines in sections:
         print(title)
         for ln in lines:
@@ -10619,6 +10617,7 @@ _attach("gitout")         # git push|fetch окна мимо песочницы 
 _attach("perm")           # запрос разрешения окна роли — Зевсу, ответ владельца — окну (metis-1250)
 _attach("layout")         # карта «что где» и папки вне раскладки (metis-0899)
 _attach("core_review")    # pantheon gate core-review off|on|status — заявкой owner-edit (metis-1445)
+_attach("notify_now")     # pantheon notify: код доставки и учёт в политике (metis-0917)
 _attach("cardcheck")      # check: задача без карточки и карточка без задачи (metis-0579)
 
 
@@ -10665,24 +10664,8 @@ def main(argv):
             # прислал, имя — в тексте со словами «со слов». Сразу всегда (и ночью), но в счёт бюджета и в журнал
             notify_critical(f"{' '.join(rest)[:200]} (со слов: {' '.join(who.split())[:40]})")
         return 0
-    if cmd == "notify" and rest:  # metis-0907: уведомление macOS сразу (хук wait-owner); щелчок — доска или --target
-        opts = {"--title": "Пантеон", "--group": None, "--target": None}
-        words = []
-        it = iter(rest)
-        for a in it:
-            if a in opts:
-                v = next(it, None)
-                if v is None:
-                    print(f"pantheon notify: после {a} нужно значение", file=sys.stderr)
-                    return 2
-                opts[a] = v
-            else:
-                words.append(a)
-        if not " ".join(words).strip():
-            print("pantheon notify: пустой текст", file=sys.stderr)
-            return 2
-        notify(" ".join(words)[:300], title=opts["--title"], target=opts["--target"], group=opts["--group"])
-        return 0
+    if cmd == "notify" and rest:  # уведомление macOS сразу (хук wait-owner), код доставки и учёт — lib/notify_now.py
+        return notify_cmd(rest)
     if cmd == "archive":
         return archive()
     if cmd == "domains" and rest[:1] == ["build"]:
