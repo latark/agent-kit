@@ -127,7 +127,8 @@
           {
             "type": "command",
             "command": "[ -n \"$PANTHEON_ADDONS\" ] || exit 0; exec /bin/sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/ctx.py\" addon-gate",
-            "timeout": 10
+            "timeout": 10,
+            "onFailure": "block"
           }
         ]
       }

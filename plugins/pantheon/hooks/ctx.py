@@ -2460,7 +2460,8 @@ def addon_marks_drop(ev):
 def cmd_addon_gate(ev):
     """Правка файла аддона — после чтения его правил (27.12): в старт они не загружены, а строка-указатель — лишь просьба.
     PostToolUse Read ставит отметку, PreToolUse Edit|Write без отметок — отказ со списком файлов. Запись через Bash не
-    ловит; сбой хука правку пропускает."""
+    ловит. Хук не запустился (нет Python или файла, вышло время) — правка отклонена (onFailure=block); исключение внутри —
+    строка в журнале сбоев, правка идёт, как у остальных команд ctx.py (main)."""
     ti = ev.get("tool_input") if isinstance(ev.get("tool_input"), dict) else {}
     fp = ti.get("file_path") or ti.get("notebook_path")
     if not isinstance(fp, str) or not fp:
