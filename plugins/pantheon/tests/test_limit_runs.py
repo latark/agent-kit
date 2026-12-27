@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""Запуски по разрешению с runs (lib/limit_runs.py, metis-1552) и имя запуска в шлюзах (metis-1547).
+
+runs = 1 при неделе выше потолка: субагенты запущенного направления работают, второй старт — нет; проверка и списание
+идут под одним замком; неудачный старт запуск возвращает; каждый путь запуска называет шлюзу имя окна.
+
+Запуск: python3 -I plugins/pantheon/tests/test_limit_runs.py  (код выхода 0 — все прошли)
+Помощники — из test_owner_cap.py и test_night.py.
+"""
+import ast
+import os
+import subprocess
+import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _py311  # noqa: E402, F401 — перезапуск на Python 3.11+
+
+import test_owner_cap as OC  # noqa: E402
+
+TN, N, P, T, env, check = OC.TN, OC.N, OC.P, OC.T, OC.env, OC.check
+R = N._limit_runs()
+DEC = "limit-1552-test"
+CAP90 = '[limits.owner_cap]\npct = 90\ndecision = "zeus-limit"\n'
+CAP100 = '[limits.owner_cap]\npct = 100\ndecision = "zeus-limit"\n'
+
+
+def allow(targets='["dir-alpha", "dir-beta"]', runs=1, pct=100, until="2030-01-01"):
+    return (f'[limits.allow]\npct = {pct}\nuntil = "{until}"\ndecision = "{DEC}"\ntarget = {targets}\nruns = {runs}\n')
+
+
+def fresh(used, sec):
+    R._LEAN.clear()
+    R._DEAD.clear()
+    del R._RIDE[:]
+    os.environ.pop(R.LEAN_ENV, None)
+    return env(used, 95.0, sec=sec)
+
+
+def agents_ok(ses):
+    """Субагент из окна ses: None — можно, иначе причина отказа."""
+    return OC.with_session(ses, lambda: OC.with_role("domain-coordinator", lambda: N.agent_gate(T)))
+
+
+def gate(name):
+    return N.gate("autostart", T, heavy=0, target=name)[0]
+
+
+def run(name, start=lambda: 0, lost=lambda why: "lost"):
+    return N.one_run(name, start, lost, t=T)
+
+
+def spent():
+    return R._count(R._load(), DEC)
+
+
+def test_agents_of_started_window():
+    """П. 1 metis-1552: запуск взят, неделя выше потолка — субагенты взявшего окна идут, прочим и новым стартам отказ."""
+    fresh(95.0, CAP90 + allow())
+    check(gate("dir-alpha") and run("dir-alpha") == 0 and spent() == 1, "запуск dir-alpha не взят")
+    check(agents_ok("dir-alpha") is None, f"субагенты запущенного dir-alpha отказаны: {agents_ok('dir-alpha')!r}")
+    for ses in ("dir-beta", "dir-gamma", ""):  # назван, но не запускался; не назван; без имени
+        check("потолок владельца 90 %" in (agents_ok(ses) or ""), f"субагенты окна {ses!r} открыты чужим запуском")
+    for name in ("dir-alpha", "dir-beta"):
+        check(not gate(name) and N.launch_cap("tick", t=T, target=name), f"второй запуск {name} при runs = 1 открыт")
+    # pct и until разрешения держат и взявшего
+    runs = P.path("limit-runs.json")
+    st = P.read_json(runs, {})
+    for sec in (CAP90 + allow(pct=94), CAP90 + allow(until="2020-01-01")):
+        fresh(95.0, sec)
+        P.write_json(P.path("limit-runs.json"), st)
+        check(agents_ok("dir-alpha"), f"pct или until разрешения не держит взявшего: {sec!r}")
+    # прежний вид файла (без holders): счёт действует, взявшие неизвестны
+    fresh(95.0, CAP90 + allow())
+    P.write_json(P.path("limit-runs.json"), {DEC: 1})
+    check(not gate("dir-alpha") and agents_ok("dir-alpha"), "прежний вид limit-runs.json: счёт не действует")
+
+
+def test_agents_by_request():
+    """То же для заявки `pantheon limit request --runs 1`."""
+    e = fresh(95.0, CAP90)
+    rc, q, out = OC._request("--pct", "99", "--until", "2030-01-01 23:00", "--target", "dir-alpha", "--runs", "1",
+                             "--why", "запуск")
+    check(rc == 0 and q, f"заявка: {rc} {out!r}")
+    OC._say(e, q, "А — Да, разрешить")
+    check(gate("dir-alpha") and run("dir-alpha") == 0, "запуск по заявке не прошёл")
+    check(agents_ok("dir-alpha") is None and agents_ok("dir-beta"), "заявка: субагенты взявшего окна")
+    check(not gate("dir-alpha"), "заявка: второй запуск открыт")
+
+
+def test_two_names_one_run():
+    """П. 2 metis-1552: оба старта прошли шлюз при runs = 1 — запускается ровно один, и в красной зоне, и на потолке."""
+    for sec in (CAP100, CAP90):
+        fresh(95.0, sec + allow())
+        started, whys = [], []
+
+        def lost(why):
+            whys.append(why)  # noqa: B023
+            return "lost"
+
+        def beta():
+            started.append("dir-beta")  # noqa: B023
+            return 0
+
+        def alpha():  # пока dir-alpha стартует, приходит dir-beta: списание после старта пустило бы оба
+            started.append("dir-alpha")  # noqa: B023
+            check(run("dir-beta", beta, lost) == "lost", "второй старт при runs = 1 прошёл")  # noqa: B023
+            return 0
+        check(gate("dir-alpha") and gate("dir-beta"), "шлюз до старта закрыт")
+        check(run("dir-alpha", alpha) == 0, "первый старт не прошёл")
+        check(started == ["dir-alpha"] and spent() == 1, f"запущено {started}, списано {spent()}")
+        check(whys and DEC in whys[0], f"причина пропуска: {whys}")
+
+
+def test_two_processes_one_run():
+    """П. 2: два процесса сразу — замок общий, списан один запуск; дочернему pantheon start пропуск шлюза передан."""
+    e = fresh(95.0, CAP100 + allow())
+    check(gate("dir-alpha") and gate("dir-beta"), "шлюз до старта закрыт")
+    code = (f"import sys; sys.path.insert(0, {TN.LIB!r}); import pantheon as P\n"
+            "print(P.night_mod().one_run(sys.argv[1], lambda: 0, lambda why: 'lost'))")
+    procs = []
+    for name in ("dir-alpha", "dir-beta"):
+        pe = {**OC._cli_env(e, T, role=None), **{k: v for k, v in N.child_env(name).items() if k == R.LEAN_ENV}}
+        check(pe.get(R.LEAN_ENV) == f"{name} {DEC}", f"дочернему старту пропуск не передан: {pe.get(R.LEAN_ENV)!r}")
+        procs.append(subprocess.Popen([OC.PY311, "-I", "-c", code, name], env=pe, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True))
+    got = [p.communicate(timeout=60) for p in procs]
+    outs = sorted(o.strip() for o, _ in got)
+    check(outs == ["0", "lost"] and spent() == 1, f"процессы: {got}, списано {spent()}")
+    # исчерпанное: дочерний старт с переданным пропуском, но без свободного запуска не идёт
+    P.write_json(P.path("limit-runs.json"), {DEC: 1, "holders": {DEC: ["dir-alpha"]}})
+    pe = {**OC._cli_env(e, T, role=None), R.LEAN_ENV: f"dir-beta {DEC}"}
+    r = subprocess.run([OC.PY311, "-I", "-c", code, "dir-beta"], env=pe, capture_output=True, text=True, timeout=60)
+    check(r.stdout.strip() == "lost" and "пропуск" in r.stderr, f"дочерний старт без запуска: {r.stdout!r} {r.stderr!r}")
+
+
+def test_failed_start_returns_run():
+    """Старт не вышел (код, пропуск, исключение) — запуск вернулся; срок вышел — окно могло подняться, остаётся взятым."""
+    for got, left in ((1, 0), (P.SKIPPED, 0), ((1, None), 0), (0, 1), ((0, "id"), 1), (124, 1)):
+        fresh(95.0, CAP90 + allow())
+        check(gate("dir-alpha") and run("dir-alpha", lambda: got) == got and spent() == left,  # noqa: B023
+              f"старт → {got!r}: списано {spent()}, ждали {left}")
+    for exc, left in ((OSError("x"), 0), (subprocess.TimeoutExpired("start", 1), 1)):
+        fresh(95.0, CAP90 + allow())
+
+        def boom():
+            raise exc  # noqa: B023
+        try:
+            run("dir-alpha", boom)
+            check(False, "исключение старта проглочено")
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        check(spent() == left and not R._RIDE, f"{type(exc).__name__}: списано {spent()}, ждали {left}")
+
+
+def test_unwritable_and_not_needed():
+    """Списать нельзя — старт, которому нужно разрешение, не идёт; неделя ниже потолка — старт идёт и без запуска."""
+    import contextlib
+    import io
+    fresh(95.0, CAP90 + allow())
+    check(gate("dir-alpha"), "шлюз закрыт")
+    real, err = P.write_json, io.StringIO()
+
+    def deny(p, data):
+        if p.endswith("limit-runs.json"):
+            raise PermissionError(1, "нет права")
+        return real(p, data)
+    P.write_json = deny
+    try:
+        with contextlib.redirect_stderr(err):
+            got = run("dir-alpha")
+    finally:
+        P.write_json = real
+    check(got == "lost" and "не списан" in err.getvalue(), f"без записи счёта старт прошёл: {got!r} {err.getvalue()!r}")
+    fresh(20.0, CAP90 + allow())
+    P.write_json(P.path("limit-runs.json"), {DEC: 1})
+    check(gate("dir-beta") and run("dir-beta") == 0 and spent() == 1, "исчерпанное разрешение держит обычный старт")
+
+
+def test_session_paths_use_one_run():
+    """Продолжение, свежий старт и pantheon start берут запуск через one_run до самого старта."""
+    fresh(20.0, "")
+    real, seen = N.one_run, []
+
+    def spy(name, start, lost, t=None):
+        seen.append(name)
+        return "spy"
+    N.one_run = spy
+    try:
+        a = {"id": "aaaaaaaa", "sessionId": "aaaaaaaa-1"}
+        got = (P.resume_session("dir-alpha", a, "текст", "tick"), P.fresh_start("dir-beta", a, "текст", "tick"))
+    finally:
+        N.one_run = real
+    check(got == ("spy", "spy") and seen == ["dir-alpha", "dir-beta"], f"старт мимо one_run: {got} {seen}")
+    fn = next(f for f in tree("sessions.py").body if isinstance(f, ast.FunctionDef) and f.name == "start")
+    check(any(isinstance(c, ast.Call) and getattr(c.func, "attr", "") == "one_run" for c in ast.walk(fn)),
+          "pantheon start не берёт запуск через one_run")
+
+
+def tree(name, text=None):
+    if text is None:
+        with open(os.path.join(TN.LIB, name), encoding="utf-8") as fh:
+            text = fh.read()
+    return ast.parse(text)
+
+
+def untargeted(name, text=None):
+    """{файл:функция} вызовов night.gate, awake.gate и launch_cap без имени окна (target=<выражение>)."""
+    out = set()
+    for fn in (f for f in tree(name, text).body if isinstance(f, ast.FunctionDef)):
+        for c in ast.walk(fn):
+            if not isinstance(c, ast.Call):
+                continue
+            called = getattr(c.func, "attr", None) or getattr(c.func, "id", None)
+            if called not in ("gate", "launch_cap"):
+                continue
+            tg = [k.value for k in c.keywords if k.arg == "target"]
+            if not tg or isinstance(tg[0], ast.Constant):
+                out.add(f"{name}:{fn.name}")
+    return out
+
+
+def test_target_reaches_gate_1547():
+    """metis-1547 п. 3: каждый путь запуска окна называет шлюзу имя — иначе разрешение с target его не открывает. Без
+    имени — только задачи тика (окна нет) и общий `pantheon wake`: он не про одно окно и при потолке отказывает целиком
+    (metis-0444), поимённый wake имя передаёт."""
+    lone = {"pantheon.py:job_cap_hold", "sessions.py:_wake"}
+    got = set()
+    for name in ("awake.py", "watch.py", "sessions.py", "pantheon.py"):
+        got |= untargeted(name)
+    check(got == lone, f"шлюз зовут без target: {sorted(got ^ lone)}")
+    with open(os.path.join(TN.LIB, "watch.py"), encoding="utf-8") as fh:
+        text = fh.read()
+    for cut in (", target=name", ", target=d"):
+        check(cut in text and untargeted("watch.py", text.replace(cut, "")), f"мутант без {cut!r} не пойман")
+    # запуск по ответу владельца: названному открыт выше потолка, чужому — нет
+    W = P.watch_mod()
+    fresh(95.0, CAP90 + allow('"dir-alpha"', runs=3))
+    want = {"dir-alpha": "уже поднято этим проходом", "dir-gamma": "не исполняю: недельный потолок"}
+    now = os.environ.get("PANTHEON_NOW")
+    os.environ["PANTHEON_NOW"] = str(T)  # _word_do зовёт шлюз без времени: по часам машины снимок недели давно сброшен
+    try:
+        for name, res in want.items():
+            W.ONESHOT_STARTED.append(name)
+            try:
+                got = W._word_do("запустить", name, "metis-0001", "2026-10-14 12:00:00", f"Да — запустить {name}", [], [])
+            finally:
+                W.ONESHOT_STARTED.remove(name)
+            check(got.startswith(res), f"запуск по ответу, {name}: {got!r}")
+    finally:
+        if now is None:
+            del os.environ["PANTHEON_NOW"]
+        else:
+            os.environ["PANTHEON_NOW"] = now
+
+
+if __name__ == "__main__":
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
+    for fn in tests:
+        try:
+            fn()
+        except Exception as ex:  # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+            TN.FAILS.append(f"{fn.__name__}: {type(ex).__name__}: {ex}")
+    print(f"тестов: {len(tests)}, не прошло: {len(TN.FAILS)}")
+    sys.exit(1 if TN.FAILS else 0)

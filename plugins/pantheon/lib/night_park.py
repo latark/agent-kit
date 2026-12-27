@@ -25,14 +25,21 @@ PARK_OVER = re.compile(r"красн\w*\s+зон\w*[^.;]{0,40}?(?<!не\s)\b(сн
 
 
 # Кроме стоянки в заметке есть дело (metis-1526): «готово» или своя фраза перед красной зоной («PR 5 слит. Красная …») —
-# заметка идёт в карточку целиком, чтобы дело не пропало
+# заметка идёт в карточку целиком, чтобы дело не пропало. Фраза кончается точкой, «;», строкой или запятой («PR 5 слит,
+# красная …», metis-1546); дата («28.11.») и слова о самой стоянке («Очередь стоит.») — не дело
 PARK_DONE = re.compile(r"\bготово\b", re.I)
-PARK_SENTENCE = re.compile(r"\S[ \t]*([.!?;](\s|$)|\n)")
+PARK_SPLIT = re.compile(r"[.!?;](?:\s|$)|\n|,(?!\d)")
+PARK_IDLE = re.compile(
+    r"\s*(\d\d\.\d\d(\.\d{2,4})?(\s+\d\d:\d[\dxх])?:?)?\s*(очеред\w*\s+([\w-]+\s+)?(сто[ия]т|жд[её]т)|"
+    r"((очеред|нов)\w*\s+(\w+\s+)?)?не\s+бер(у|[её]м|[её]т)|без\s+слова\s+владельца|" + _PARK_WAIT
+    + r"(\s+((недел|лимит)\w*|(пн|вт|ср|чт|пт|сб|вс)|\d\d[.:]\d\d))*)?\s*", re.I)
 
 
 def has_more(note):
     head = re.split("красн", note, maxsplit=1, flags=re.I)[0]
-    return bool(PARK_DONE.search(note) or PARK_SENTENCE.search(head))
+    head = re.sub(r"\([^()]*$", lambda m: m[0].replace(",", " "), head)  # «(64 %, красная зона)» — одна фраза
+    parts = PARK_SPLIT.split(head)[:-1]  # последний кусок не закончен — это начало фразы о красной зоне
+    return bool(PARK_DONE.search(note) or any(not PARK_IDLE.fullmatch(x) for x in parts))
 
 
 def is_park(note):

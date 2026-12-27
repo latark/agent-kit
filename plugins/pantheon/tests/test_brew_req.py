@@ -6,7 +6,8 @@
   [имя]     флаги, пути, URL, чужой tap, --HEAD, --build-from-source, лишние слова — отказ, заявки нет;
   [без да]  заявка без ответа не исполняется; «нет» — снята; «да» на чужой текст — не исполняется;
   [да]      «да» в окне вопросов — brew вызван по абсолютному пути с нужными аргументами, итог в status и журнале;
-  [повтор]  одно «да» — одно исполнение; сбой brew — failed с кодом; из окна Claude Code проход отказывает.
+  [повтор]  одно «да» — одно исполнение; сбой brew — failed с кодом; из окна Claude Code проход отказывает;
+  [прерван] проход убит во время brew: status показывает заявку, следующий проход пишет failed, brew не повторяет.
 """
 import atexit
 import contextlib
@@ -273,6 +274,34 @@ os.environ["CLAUDECODE"] = "1"
 rc, _, errs = quiet(B.main, ["run"])
 check("из окна Claude Code проход отказывает кодом 2", rc == 2 and "только плановый проход" in errs, (rc, errs))
 os.environ.pop("CLAUDECODE", None)
+# --- [прерван] проход убит во время brew: остался .req.json.taken (metis-1552) ---------------------------------------
+fresh()
+request("install", "jq")
+req = reqs()[0]
+answer(B.question(req, plain=True), "А — Да, выполнить")
+rp = os.path.join(CACHES, WIN, "brew-req", f"{req['id']}.req.json")
+os.rename(rp, rp + ".taken")
+_, shown, _ = quiet(B.main, ["status", req["id"]])
+check("1552: взятая заявка видна в status", req["id"] in shown and "выполняется" in shown and "install jq" in shown, shown)
+check("1552: взятая заявка будит проход", B.pending() is True)
+run()
+check("1552: прерванный brew не повторён, итог failed", calls() == [] and result(req).get("state") == "failed"
+      and "прерван" in result(req)["note"] and not os.path.exists(rp + ".taken"), (calls(), result(req)))
+_, shown, _ = quiet(B.main, ["status", req["id"]])
+check("1552: итог прерванной — в status одной строкой", shown.count(req["id"]) >= 1 and "failed" in shown
+      and "выполняется" not in shown, shown)
+n = len(journal())
+with open(rp + ".taken", "w", encoding="utf-8") as fh:   # убит уже после записи итога
+    json.dump(req, fh)
+_, shown, _ = quiet(B.main, ["status", req["id"]])
+check("1552: итог есть — взятая не дублирует строку", "выполняется" not in shown and "failed" in shown, shown)
+run()
+check("1552: итог уже есть — второй не пишется, файл убран", len(journal()) == n and not os.path.exists(rp + ".taken"),
+      journal()[-2:])
+with open(rp + ".taken", "w", encoding="utf-8") as fh:
+    fh.write("{")
+run()
+check("1552: кривой взятый файл убран, brew нет", calls() == [] and not os.path.exists(rp + ".taken"), calls())
 fresh()
 check("pending: пусто → False, заявка → True", B.pending() is False and (request("install", "jq") and B.pending() is True))
 
