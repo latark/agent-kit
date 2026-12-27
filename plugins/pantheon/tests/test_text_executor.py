@@ -180,8 +180,22 @@ def hook_tests():
     r = stop(rep(bad), extra_env={"PANTHEON_TEXT_STOP_OFF": "1"})
     check("text-stop: PANTHEON_TEXT_STOP_OFF=1 — выключен", r.returncode == 0)
 
+    odd_transcript_test(stop, tmp)
     main_transcript_test(env, tmp)
     direction_tests(stop, rep, tmp, home, state, drafts, good)
+
+
+def odd_transcript_test(stop, tmp):
+    # metis-1575: странная строка транскрипта не роняет хук (падение он глушит выходом 0 — итог прошёл бы без проверки)
+    odd = {"строка не объект": [[1], "x", 5, None],
+           "message не объект": [{"type": "assistant", "message": "x"}],
+           "text не строка": [{"type": "assistant", "message": {"content": [{"type": "text", "text": 5}]}}]}
+    last = {"type": "assistant", "message": {"content": "Готово."}}
+    for i, (name, lines) in enumerate(odd.items()):
+        tr = os.path.join(tmp, f"odd-{i}.jsonl")
+        write(tr, "".join(json.dumps(x) + "\n" for x in [last, *lines]))
+        r = stop(transcript=tr)
+        check(f"text-stop: транскрипт, {name} — проверка идёт, отказ", r.returncode == 2 and "Итог:" in r.stderr)
 
 
 def main_transcript_test(env, tmp):
@@ -314,6 +328,9 @@ def template_tests():
           and os.path.isfile(os.path.join(PLUGIN, "hooks", m.group(1))))
     check("palamedes.tmpl: в отчёте строка «Итог: <путь>» и таблица «утверждение → источник»",
           "`Итог: <абсолютный путь к файлу>`" in pal and "| Утверждение | Источник |" in pal)
+    stop_part = pal.partition("## Stop-хук")[2].partition("\n## ")[0]
+    check("palamedes.tmpl: раздел Stop-хук называет stop-words.txt и отказ вне drafts (metis-1575)",
+          "stop-words.txt" in stop_part and "drafts/`" in stop_part)
     dc = t["domain-coordinator"]
     check("domain-coordinator.tmpl: isolation лиду — только из папки в git, иначе без неё",
           'Лиду `isolation: "worktree"` передаёшь в вызове, только если твоя папка в git' in dc

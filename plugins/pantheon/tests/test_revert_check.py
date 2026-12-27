@@ -47,6 +47,7 @@ _m.STUBS = {{**_m.STUBS, **{stubs!r}}}
 STUBS, PLATFORM, make_stubs = _m.STUBS, _m.PLATFORM, _m.make_stubs
 SKIP_NOT_MAC = {skip!r}
 QUARANTINE = {quarantine!r}
+Q = _m.Q
 SLOW = {slow!r}
 TIMEOUT = {timeout!r}
 """
@@ -263,6 +264,14 @@ def t_runner_lists():
     check("Д4: на darwin SKIP_NOT_MAC не пропускает — test_mac.py идёт и падает на HEAD",
           "не мерило: падает и на HEAD — plugins/demo/tests/test_mac.py" in r.stdout
           and "пропуск файла: plugins/demo/tests/test_mac.py" not in r.stdout, r.stdout + r.stderr)
+
+    # metis-1370: просроченная запись карантина файл из revert-check не исключает
+    runner = fake_runner("expired", quarantine={"demo/test_q.py": ("metis-9999", "2020-01-01")})
+    repo = make("expired", {"plugins/demo/lib.py": LIB2, "plugins/demo/tests/test_q.py": DEMO_TEST.format(body=CATCH)})
+    r = run(repo, "--runner", runner)
+    check("просроченная запись карантина не исключает файл — он идёт и ловит откат",
+          r.returncode == 0 and "карантин раннера" not in r.stdout
+          and "упал на merge-base: plugins/demo/tests/test_q.py" in r.stdout, r.stdout + r.stderr)
 
 
 def t_limits():

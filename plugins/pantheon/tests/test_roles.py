@@ -50,6 +50,14 @@ REG = ('[[direction]]\nname = "iris-demo"\nproject = "demo"\nfolders = ["~/proje
        'does = "Демо"\ndoes_not = "Чужое — соседям"\nexamples = ["раз", "два", "три"]\n')
 
 
+def check_skill_path(flat):
+    """metis-1528: у dev-opus нет Skill — путь к SKILL.md называет тот, кто даёт поручение (brief.part)."""
+    miss = [f for f in ("hephaestus-demo.md", "apollo-demo.md", "domain-coordinator.md")
+            if "Нужен навык — поручение dev-opus называет путь к его `SKILL.md`." not in flat.get(f, "")]
+    check("лиды и координатор: поручение dev-opus называет путь к SKILL.md, если нужен навык (metis-1528)"
+          + (f" (нет у: {miss})" if miss else ""), not miss)
+
+
 def check_marks(out_real, devs):
     """Пункты «Готово, когда» у argus и в самопроверке исполнителей (selfcheck.part): metis-1237 — пункт после слияния
     argus принимает на head слияния (догон metis-1235 отметит); metis-1260 — три отметки на каждом пункте."""
@@ -937,6 +945,7 @@ def main():
           all("Самопроверка: разработчику — «в отчёте строка по шести пунктам самопроверки роли: сделано "
               "(доказательство), не применимо (почему) или по отчёту Codex: путь»" in texts.get(f, "")
               for f in ("hephaestus-demo.md", "apollo-demo.md", "domain-coordinator.md", "hq.md")))
+    check_skill_path(flat)
     # metis-0583: автозакрытие закрывает задачу по «Closes <id>» в теле PR — правило у тех, кто открывает и сливает PR
     closes_rule = ("Тело PR называет каждую задачу, которую он закрывает: `Closes <id>` или списком `Closes metis-0522, "
                    "metis-0534 и 0535`. Это правило — для PR в любом репозитории направления (agent-kit, BA, сайт): автозакрытие читает тела PR всех репозиториев из [merge_repos]. По этой строке плановый проход ставит задаче done при слиянии, и под общей веткой "

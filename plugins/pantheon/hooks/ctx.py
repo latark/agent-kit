@@ -73,7 +73,8 @@
                      Пантеона (hq, domain-coordinator, workshop; не субагентам и не вне окон ролей). Модель
                      оценивает время на глаз и ошибается на час; PANTHEON_NOW подменяет часы для тестов. Перед
                      часами — отложенная вставка после сжатия, если она дождалась границы (metis-0788).
-  ctx.py addons      SubagentStart: где прочитать правила аддонов направления (PANTHEON_ADDONS окна).
+  ctx.py addons      SessionStart, SubagentStart: где прочитать правила аддонов направления (PANTHEON_ADDONS окна).
+  ctx.py addon-gate  PreToolUse Edit|Write, PostToolUse Read: правка в аддоне — после чтения его правил.
   ctx.py dir-added   DirectoryAdded: штабу открыли папку через /add-dir — строка в alerts.md (SEC-26).
   ctx.py state-len   PostToolUse Write|Edit|MultiEdit по ~/ai/pantheon/** (metis-0274): правленый файл состояния
                      (board.md, STATUS.md направления) длиннее STATE_FILE_LIMIT знаков → модели additionalContext
@@ -120,12 +121,14 @@
 PANTHEON_CTX_STEP; папки — PANTHEON_HOME, PANTHEON_STATE (для проверок). Python 3.11+: хуки запускает
 hooks/python.sh (metis-0571).
 """
+import contextlib
 import fcntl
 import glob
 import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -1897,6 +1900,9 @@ def cmd_start(ev):
     if not automation():
         adopt_marks(ev.get("session_id"))  # до снятия ниже: сжатие без субагентов снимает и перенесённую (metis-0816)
     source = ev.get("source")
+    if os.environ.get("PANTHEON_ADDONS"):
+        with contextlib.suppress(OSError):
+            addon_marks_drop(ev)
     if source == "compact":
         try:
             os.remove(mark_path(ev.get("session_id")))  # сжатие — отсчёт порогов подсказки заново
@@ -2348,13 +2354,155 @@ def cmd_dir_added(ev):
     return 0
 
 
+ADDON_RULES = ("CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", "AGENTS.md")
+
+
+def addon_dirs():
+    return [d for d in (os.environ.get("PANTHEON_ADDONS") or "").split(os.pathsep) if d and os.path.isdir(d)]
+
+
+def addon_trusted(folder):
+    """Папке дано доверие Claude Code (как folder_trusted в lib/pantheon.py: своё «Да» по корню git, без git — от
+    родителя), и её не подменили ссылкой после сборки. Без доверия окно папку не подключает — звать следовать её
+    правилам нельзя."""
+    d = os.path.realpath(folder)
+    try:
+        with open(os.path.join(HOME, ".claude.json"), encoding="utf-8") as fh:
+            proj = json.load(fh).get("projects") or {}
+    except (OSError, ValueError, AttributeError):
+        return False
+    if d != folder or not isinstance(proj, dict):
+        return False
+    while True:
+        if isinstance(proj.get(d), dict) and proj[d].get("hasTrustDialogAccepted"):
+            return True
+        if os.path.isdir(os.path.join(d, ".git")) or d in (HOME, os.sep) or os.path.dirname(d) == d:
+            return False
+        d = os.path.dirname(d)
+
+
+def worktree_main(d):
+    """Папка, чьим git worktree является d, или "". Файлу .git в d одному не верим: его могли положить в чужую папку
+    (архив). У настоящей копии репозиторий ссылается обратно — .git/worktrees/<имя>/gitdir называет <d>/.git; сам .git
+    — обычный файл: ссылка на .git другой копии прошла бы сверку путей."""
+    git = os.path.join(d, ".git")
+    try:
+        if os.path.islink(git) or not os.path.isfile(git):
+            return ""
+        with open(git, encoding="utf-8", errors="replace") as fh:
+            link = os.path.join(d, fh.read(4096).partition("gitdir:")[2].strip())
+        main, sep, name = link.partition("/.git/worktrees/")
+        if not sep or not name or "/" in name or name in (".", ".."):
+            return ""
+        with open(os.path.join(link, "gitdir"), encoding="utf-8", errors="replace") as fh:
+            back = os.path.join(link, fh.read(4096).strip())
+        return main if os.path.basename(back) == ".git" and _key(os.path.dirname(back)) == _key(d) else ""
+    except (OSError, ValueError):
+        return ""
+
+
+def addon_of(path, real=True):
+    """(аддон, корень его копии) для файла path или None. Копия — сам аддон или его git worktree, где бы она ни лежала:
+    у worktree .git — файл «gitdir: <аддон>/.git/worktrees/<имя>». real=False — подъём по пути как он написан, не
+    раскрывая ссылок."""
+    dirs, d = {_key(a): a for a in addon_dirs()}, os.path.dirname(os.path.realpath(path) if real else os.path.abspath(path))
+    while d != os.path.dirname(d):
+        if _key(d) in dirs:
+            return dirs[_key(d)], d
+        main = worktree_main(d)
+        if main and _key(main) in dirs:
+            return dirs[_key(main)], d
+        d = os.path.dirname(d)
+    return None
+
+
+def addon_rule_key(path):
+    """Ключ файла правил — по настоящему файлу, а не по имени: CLAUDE.md бывает ссылкой на AGENTS.md или на файл вне
+    аддона. Внутри аддона — «аддон|путь», один на все его worktree; вне — сам путь."""
+    real = os.path.realpath(path)
+    hit = addon_of(real)
+    return "%s|%s" % (_key(hit[0]), os.path.relpath(real, hit[1]).lower()) if hit else _key(real)
+
+
+def addon_rules(root):
+    """[(файл правил, его ключ)] копии аддона root; два имени одного файла — одна строка."""
+    out = {}
+    for r in ADDON_RULES:
+        p = os.path.join(root, r)
+        if os.path.isfile(p):
+            out.setdefault(addon_rule_key(p), p)
+    return [(p, k) for k, p in out.items()]
+
+
+def addon_mark(ev, key):
+    """Отметка «правило прочитано»: на сессию, агента и файл правил (addon_rule_key)."""
+    return os.path.join(STATE, "ctx", "addon-read", _h(str(ev.get("session_id"))) + "." + _h(str(ev.get("agent_id") or "")),
+                        _h(key))
+
+
+def addon_marks_drop(ev):
+    """Начало сессии и сжатие: прочитанного в контексте больше нет — отметки её главного агента снять; чужие старше
+    недели — тоже."""
+    base = os.path.join(STATE, "ctx", "addon-read")
+    if not os.path.isdir(base):
+        return
+    mine = _h(str(ev.get("session_id"))) + "." + _h("")
+    for n in os.listdir(base):
+        d = os.path.join(base, n)
+        try:
+            old = time.time() - os.path.getmtime(d) > 7 * 86400
+        except OSError:  # её только что убрала соседняя сессия
+            continue
+        if old or (n == mine and ev.get("source") != "resume"):
+            shutil.rmtree(d, ignore_errors=True)
+
+
+def cmd_addon_gate(ev):
+    """Правка файла аддона — после чтения его правил (27.12): в старт они не загружены, а строка-указатель — лишь просьба.
+    PostToolUse Read ставит отметку, PreToolUse Edit|Write без отметок — отказ со списком файлов. Запись через Bash не
+    ловит. Хук не запустился (нет Python или файла, вышло время) — правка отклонена (onFailure=block); исключение внутри —
+    строка в журнале сбоев, правка идёт, как у остальных команд ctx.py (main)."""
+    ti = ev.get("tool_input") if isinstance(ev.get("tool_input"), dict) else {}
+    fp = ti.get("file_path") or ti.get("notebook_path")
+    if not isinstance(fp, str) or not fp:
+        return 0
+    fp = os.path.join(str(ev.get("cwd") or ""), os.path.expanduser(fp))
+    hit = addon_of(fp)
+    if ev.get("hook_event_name") == "PostToolUse":
+        # копия, где лежит сам файл; копия, где лежит ссылка на него (worktree); аддоны — цель их ссылки бывает снаружи
+        by_name = addon_of(fp, real=False)
+        roots = dict.fromkeys([h[1] for h in (hit, by_name) if h] + addon_dirs())
+        key = addon_rule_key(fp)
+        if any(key == k for r in roots for _, k in addon_rules(r)):
+            mark = addon_mark(ev, key)
+            private_dir(os.path.dirname(mark))
+            with open(mark, "w"):
+                pass
+        return 0
+    if not hit or not addon_trusted(hit[0]):
+        return 0
+    addon, root = hit
+    need = [p for p, k in addon_rules(root) if not os.path.exists(addon_mark(ev, k))]
+    if need:
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": "[Пантеон: аддоны] Правила проекта %s в контекст не загружены. Прочитай "
+            "инструментом Read: %s%s — и повтори правку." % (tilde(addon), ", ".join(tilde(n) for n in need),
+                " (и подходящие к файлу правила из .claude/rules)" if os.path.isdir(os.path.join(root, ".claude", "rules"))
+                else "")}},
+            ensure_ascii=False))
+    return 0
+
+
 def cmd_addons(ev):
-    """SubagentStart: правила аддонов направления (addons реестра) в старт не загружены — строка, где их прочитать."""
-    dirs = [tilde(d) for d in (os.environ.get("PANTHEON_ADDONS") or "").split(os.pathsep) if d]
+    """SessionStart и SubagentStart: правила аддонов направления (addons реестра) в старт не загружены — строка, где их
+    прочитать."""
+    dirs = [tilde(d) for d in addon_dirs() if addon_trusted(d)]
     if dirs:
-        emit("SubagentStart", ["[Пантеон: аддоны] Правила этих проектов в контекст не загружены: " + ", ".join(dirs)
-                               + ". Если работаешь в одном из них — сначала прочитай его CLAUDE.md и AGENTS.md (какие "
-                               "есть) и следуй им."])
+        event = "SubagentStart" if ev.get("hook_event_name") == "SubagentStart" else "SessionStart"
+        emit(event, ["[Пантеон: аддоны] Правила этих проектов в контекст не загружены: " + ", ".join(dirs)
+                               + ". Если работаешь в одном из них — сначала прочитай его CLAUDE.md, CLAUDE.local.md, AGENTS.md "
+                               "и .claude/rules (что есть) и следуй им."])
     return 0
 
 
@@ -2890,9 +3038,10 @@ def main():
     fn = {"owner-log": cmd_owner_log, "answer": cmd_answer, "stop": cmd_stop, "start": cmd_start, "clock": cmd_clock,
           "rewake": cmd_rewake, "dir-added": cmd_dir_added, "maint-post": cmd_maint_post, "deferred": cmd_deferred,
           "maint-pre": cmd_maint_pre, "push": cmd_push, "qmd-query": cmd_qmd_query,
-          "state-len": cmd_state_len, "addons": cmd_addons}.get(cmd)
+          "state-len": cmd_state_len, "addons": cmd_addons,
+          "addon-gate": cmd_addon_gate}.get(cmd)
     if not fn:
-        print("ctx.py: owner-log | answer | stop | start | clock | rewake | dir-added | maint-post | deferred | maint-pre | push | qmd-query | state-len | addons",
+        print("ctx.py: owner-log | answer | stop | start | clock | rewake | dir-added | maint-post | deferred | maint-pre | push | qmd-query | state-len | addons | addon-gate",
               file=sys.stderr)
         return 0
     try:
