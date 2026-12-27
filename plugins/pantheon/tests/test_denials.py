@@ -297,6 +297,24 @@ for sample in ("mkdir -p dir", "git log -p", "git log -p -- src", "find . -print
 check("scrub: кавычка после Cookie и адрес остаются",
       DM.scrub("curl -H 'Cookie: a=1; b=2' http://h") == "curl -H '‹скрыто›' http://h",
       DM.scrub("curl -H 'Cookie: a=1; b=2' http://h"))
+# metis-1627 п. 1, metis-1629 п. 2: значения вымышленные; граница маски — комментарий у SECRET_RX
+for sample in ("password Kanar21x", "the password is Kanar21x, retry", "token Kanar21x", "secret p@Kanar", "api key Kanar21x",
+               "token 'two Kanar21'", 'password "Kanar"', "password seKanar", "db_password Kanar21x", "password 77Kanar",
+               'Cookie: a="Kanar"', 'Cookie: a="1"; b="two Kanar"', "curl -H 'Cookie: a=\"Kanar\"' http://h",
+               "{'Cookie': 'sid=Kanar'}", '{"Cookie": "a=1; sid=Kanar"}', '{\\"Cookie\\": \\"sid=Kanar\\"}', "{'Cookie': 'sid=Kanar",
+               "curl -b sid=Kanar http://h", "curl -b 'a=1; sid=Kanar' http://h", "curl -sb sid=Kanar http://h",
+               "curl -bsid=Kanar http://h", "mysql -p'a Kanar' db", 'mysql -p"a Kanar" db', "mysql -pa'b Kanar' db",
+               "curl -u 'bob:two Kanar' http://h", '{"token": "two Kanar"}', "privateKey: Kanar", "commonKey: Kanar",
+               "Authorization: token Kanar"):
+    out = DM.scrub(sample)
+    check(f"scrub 1627: «{sample}» → без значения", "Kanar" not in out and "‹скрыто›" in out, out)
+for sample in ("monkey: a", "monkey=1", "Turkey: visa", "token usage 5k", "password reset page", "token 5k left", "token 200",
+               "password manager opens", "secret scanning is on", "git checkout -b metis-1", "git checkout -b name HEAD",
+               "the token was revoked", "token -h", "cookies are off", "sort -b file", "password file is missing."):
+    check(f"scrub 1627: «{sample}» не портится", DM.scrub(sample) == sample, DM.scrub(sample))
+check("scrub 1627: команда вокруг Cookie, -b и -p остаётся",
+      [DM.scrub(s) for s in ("curl -H 'Cookie: a=\"x\"; b=2' http://h", "curl -b sid=x http://h", "mysql -p'a b' db")]
+      == ["curl -H '‹скрыто›' http://h", "curl ‹скрыто› http://h", "mysql ‹скрыто› db"])
 
 # metis-1163: сессия в самом HOME — окно не «users-<имя>»
 keep_home = os.environ.get("HOME")
