@@ -22,6 +22,8 @@ import json
 import os
 import re
 import shutil
+import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -48,6 +50,10 @@ MD_GLOB = re.compile(r"[^{}()|@+!]*\.md")
 EMBED_LIMIT = 3500  # с на всю задачу qmd-embed: у неё в schedule.toml timeout 3600
 CLEANUP_EVERY = 20 * 3600  # меньше суток: задача идёт раз в час, и срок не сползает на час каждый день
 CLEANUP_MIN = 1500  # с: осталось меньше — уборку делает следующий запуск, у которого новых кусков мало
+
+
+STOP_GRACE = 2  # с от SIGTERM до SIGKILL группе qmd; дважды — меньше 5 с, которые даёт jobs.py
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 
 
 def set_core(core):
@@ -267,9 +273,72 @@ def run(args, timeout=None):
     binary, _ = _prepare()
     if not binary:
         return 1
-    r = subprocess.run([binary, *INDEX, *args], env=qmd_env(binary), cwd=workdir(), stdin=subprocess.DEVNULL,
-                       timeout=timeout)
-    return r.returncode
+    return run_group([binary, *INDEX, *args], qmd_env(binary), workdir(), timeout)
+
+
+class Interrupted(BaseException):
+    """Обёртке пришёл сигнал остановки. BaseException — чтобы его не проглотил except Exception."""
+
+
+def _group_gone(proc):
+    proc.poll()  # забрать код главного: зомби держит группу
+    try:
+        os.killpg(proc.pid, 0)
+    except (ProcessLookupError, PermissionError):  # PermissionError — macOS о группе из одних зомби
+        return True
+    return False
+
+
+def stop_group(proc):
+    """SIGTERM группе, через STOP_GRACE — SIGKILL тем, кто остался: главный мог выйти, а дочерний — нет."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, sig)
+        end = time.monotonic() + STOP_GRACE
+        while not _group_gone(proc):
+            if time.monotonic() >= end:
+                break
+            time.sleep(0.05)
+        else:
+            return
+
+
+def run_group(argv, env, cwd, timeout):
+    """qmd в своей группе процессов → код выхода; по таймауту гасится вся группа, затем TimeoutExpired.
+
+    `qmd` — обёртка, работу делает её дочерний node: kill одной обёртки оставлял его работать дальше. Но своя сессия
+    выводит обоих из группы задачи, и killpg из jobs.py (предел задачи) их не достаёт. Поэтому SIGTERM, который jobs.py
+    шлёт нам, передаём дальше: гасим группу qmd и выходим с 128+сигнал. На это уходит до 2×STOP_GRACE — меньше 5 с,
+    через которые jobs.py шлёт SIGKILL. Остаток: SIGKILL сразу нам, без SIGTERM, — тогда передать некому."""
+    got, waiting = [], False
+
+    def on_signal(signum, _frame):
+        nonlocal waiting
+        got.append(signum)
+        if waiting:  # во время Popen и гашения только запоминаем: исключение там потеряло бы процесс
+            waiting = False
+            raise Interrupted
+
+    old = {s: signal.signal(s, on_signal) for s in STOP_SIGNALS}
+    try:
+        proc = subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL, start_new_session=True)
+        try:
+            waiting = True
+            if got:
+                raise Interrupted
+            code = proc.wait(timeout=timeout)
+            waiting = False
+            return code
+        except BaseException:
+            waiting = False
+            stop_group(proc)
+            raise
+    except Interrupted:
+        print(f"qmd остановлен: пришёл сигнал {got[0]}", file=sys.stderr)
+        raise SystemExit(128 + got[0]) from None
+    finally:
+        for s, h in old.items():
+            signal.signal(s, h)
 
 
 def cleanup_stamp():
@@ -285,6 +354,20 @@ def cleanup_due():
     return not 0 <= age < CLEANUP_EVERY  # отметка из будущего (сбились часы) уборку не запирает
 
 
+def vec_blocks():
+    """Блоков в индексе векторов (строк vectors_vec_chunks) или причина, почему не узнать.
+
+    Поиск по смыслу читает все блоки, а sqlite-vec освобождает блок, только когда живых векторов в нём не осталось:
+    число до и после уборки показывает, могла ли она вернуть скорость. Таблица обычная, расширение vec0 не нужно; база
+    открывается только на чтение, плановый проход и так работает с ней вне песочницы."""
+    path = os.path.join(P.HOME, ".cache", "qmd", "index.sqlite")  # XDG_CACHE_HOME и INDEX_PATH снимает qmd_env
+    try:
+        with contextlib.closing(sqlite3.connect(f"file:{urllib.parse.quote(path)}?mode=ro", uri=True, timeout=5)) as db:
+            return str(db.execute("SELECT count(*) FROM vectors_vec_chunks").fetchone()[0])
+    except sqlite3.Error as e:
+        return f"неизвестно ({e})"
+
+
 def embed():
     """Векторы новых кусков, затем раз в сутки — уборка векторов старых версий (metis-1643)."""
     end = time.monotonic() + EMBED_LIMIT
@@ -297,6 +380,7 @@ def embed():
         return 0
     # Отметка — до запуска: неудачная уборка повторится завтра, а не займёт тяжёлую задачу каждый час.
     P.write_atomic(cleanup_stamp(), f"{int(P.now())}\n")
+    before = vec_blocks()
     try:
         code = run(["cleanup"], timeout=left)
     except subprocess.TimeoutExpired:
@@ -304,6 +388,8 @@ def embed():
         return 1
     if code:
         print(f"qmd cleanup: код {code}; векторы посчитаны, уборка не прошла, повтор — через сутки", file=sys.stderr)
+    else:
+        print(f"блоков векторов до уборки: {before}, после: {vec_blocks()}")
     return code
 
 
