@@ -95,6 +95,7 @@ GA = _load_beside("ghost_ask")        # вопрос владельцу из у�
 RO = _load_beside("restart_owner")    # перезапуск окон по «да» владельца (metis-1143)
 SW = _load_beside("sandbox_walk")     # возраст записей кэша песочниц, память обходов (metis-1243)
 WS = _load_beside("wt_safe")          # уборка копий: что нельзя сохранить (metis-1629)
+OL = _load_beside("owner_log_keep")   # срок журналов ваших слов, общий с копиями (COMM-10, metis-1028)
 ST = _load_beside("wt_storm")         # разрастание копий: число и объём по репозиториям (metis-0619)
 _open_paths, _open_dir, _unlock_tree = SW.open_paths, SW.open_dir, SW.unlock_tree
 _du_mb, _top_sig = SW.du_mb, SW.top_sig
@@ -127,7 +128,6 @@ AUTOSTART_FAILS_MAX = 3      # три сбоя подряд — самозапу
 AUTOSTART_HEALTHY = 1800     # сессия проработала столько — сбои забыты
 OWNER_SANCTION_DAYS = 30     # решение владельца по задаче старше — не основание будить
 MAINT_HOURS = 2              # метка технического перезапуска живёт столько, потом снимается с тревогой
-OWNER_LOG_DAYS = 30          # журналы ваших слов (COMM-10)
 HOOK_LOG_MAX = 400_000       # журнал сбоев хуков ctx-hooks.log, байт
 WAKE_PUSH = ("[Пантеон: передача задания] Посмотри входящие: inbox/ и задачи направления, STATUS.md. Продолжай со своего "
              "следующего шага; что ждёт владельца — Зевсу строкой.")
@@ -3971,8 +3971,6 @@ def start_timeout():
 # журналов: если старая часть журнала изменилась не уборкой — тревога. Сбои хуков ctx-hooks.log за сутки — тревога,
 # журнал длиннее HOOK_LOG_MAX — обрезается.
 
-ENTRY_HEAD = re.compile(r"^## (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(.*)$")
-
 
 def daily(t):
     mark = P.path("watch-daily")
@@ -3982,18 +3980,6 @@ def daily(t):
     owner_logs(t)
     hook_log(t)
     P.write_atomic(mark, today(t) + "\n")
-
-
-def _log_entries(text):
-    out, cur = [], None
-    for ln in text.split("\n"):
-        m = ENTRY_HEAD.match(ln)
-        if m:
-            cur = [m.group(1), m.group(2), []]
-            out.append(cur)
-        elif cur is not None:
-            cur[2].append(ln)
-    return out
 
 
 def _sha(b):
@@ -4006,9 +3992,8 @@ def owner_logs(t):
         return
     hashes_p = P.path("owner-log-hashes.json")
     hashes = P.read_json(hashes_p, {})
-    edge = datetime.fromtimestamp(t - OWNER_LOG_DAYS * 86400).strftime("%Y-%m-%d %H:%M:%S")
+    edge = OL.edge(t)
     future = datetime.fromtimestamp(t + 300).strftime("%Y-%m-%d %H:%M:%S")
-    edge_iso = edge.replace(" ", "T")
     files = []
     for sub in ("", "unconfirmed"):
         d = os.path.join(base, sub)
@@ -4037,13 +4022,8 @@ def owner_logs(t):
                 os.chmod(f, 0o600)
                 P.alert_once(f"owner-log-perm-{key}", "1", f"журнал ваших слов {key} был открыт другим — права сужены "
                              "до 0600", "watch")
-            text = raw.decode("utf-8", "replace")
-            if f.endswith(".jsonl"):
-                # только по \n: splitlines() режет и по U+2028, U+0085, которые json.dumps не экранирует (ревью argus)
-                lines = [ln for ln in text.split("\n") if ln]
-                keep = [ln for ln in lines if not _old_json(ln, edge_iso)]
-            else:
-                items = _log_entries(text)
+            if f.endswith(".md"):
+                items = OL.entries(raw.decode("utf-8", "replace"))
                 if any(ts > future for ts, _, _ in items):
                     P.alert_once(f"owner-log-future-{key}", "1", f"журнал ваших слов {key}: запись с временем из "
                                  "будущего — подделка или сбой часов", "watch")
@@ -4051,22 +4031,18 @@ def owner_logs(t):
                 if empty:
                     P.alert_once(f"owner-log-empty-{key}", empty[-1], f"журнал ваших слов {key}: заголовок без текста "
                                  f"({empty[-1]}) — запись оборвана", "watch")
-                keep_items = [x for x in items if x[0] >= edge]
-                lines = items
-                keep = keep_items
-            if len(keep) != len(lines):
-                if not keep:
+            new = OL.trim(raw, key, edge)
+            if new != raw:
+                if not new:
                     os.remove(f)
                     hashes.pop(key, None)
                     continue
-                new = ("\n".join(keep) + "\n") if f.endswith(".jsonl") else "".join(
-                    f"## {ts}{note}\n" + "\n".join(body).strip("\n") + "\n\n" for ts, note, body in keep)
                 tmp = f + ".tmp"
                 fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                with os.fdopen(fd, "wb") as fh:
                     fh.write(new)
                 os.replace(tmp, f)
-                raw = new.encode("utf-8")
+                raw = new
             hashes[key] = {"size": len(raw), "sha": _sha(raw), "time": t}
     for key in list(hashes):
         if key not in seen:
@@ -4088,13 +4064,6 @@ def _file_lock(p):
         yield
     finally:
         os.close(fd)
-
-
-def _old_json(line, edge_iso):
-    try:
-        return str(json.loads(line).get("time", ""))[:19] < edge_iso
-    except (ValueError, AttributeError):
-        return False
 
 
 HOOK_FAIL = re.compile(r"\b[A-Z]\w*(?:Error|Exception|Exit)\b: |без доставки")
