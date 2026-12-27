@@ -133,7 +133,7 @@ def question_of(a, why):
     cut = [_clean(o, OPT_MAX) for o in opts]
     options = [o for o, _ in cut]
     real = whole and len(options) > 1 and all(ok and o for o, ok in cut) and len(set(options)) == len(options)
-    return {"question": question, "options": options if real else [], "real": real, "why": _clean(note, ASK_MAX)[0]}
+    return {"found": bool(q), "question": question, "options": options if real else [], "real": real, "why": _clean(note, ASK_MAX)[0]}
 
 
 def _new(name, sid, why, q, key, t):
@@ -179,15 +179,36 @@ def _close(rec, t, result):
 
 
 # --- дежурный видит призрака -------------------------------------------------------------------------------------------
-def _find(st, a, name, sid, why):
-    """→ (ключ записи, вопрос или None, если он уже в записи). Та же сессия с тем же needs — журнал не перечитывается;
-    другая сессия с тем же вопросом — та же запись."""
+def _key(name, q):
+    return hashlib.sha256("\0".join([name, q["question"], *q["options"]]).encode()).hexdigest()[:8]
+
+
+def _find(st, a, name, sid, why, t):
+    """→ (ключ записи, вопрос или None, если он уже в записи). Та же сессия с тем же needs — сверка с журналом: в нём
+    другой вопрос — прежний снят; вопроса в журнале не видно (не прочитать, после него писали) — прежний остаётся.
+    Другая сессия с тем же вопросом — та же запись."""
+    q = question_of(a, why)
+    key = _key(name, q)
     for k, r in st.items():
         if sid in r["sids"] and r["why"] == why and not r.get("done"):
-            return k, None
-    q = question_of(a, why)
-    key = hashlib.sha256("\0".join([name, q["question"], *q["options"]]).encode()).hexdigest()[:8]
+            if k == key or not q["found"]:
+                return k, None
+            _outdate(st, k, sid, t)
+            break
     return key, q
+
+
+def _outdate(st, key, sid, t):
+    """Окно сессии sid спросило заново: убрать её из прежнего вопроса; не осталось никого — закрыть и его карточку."""
+    rec = st[key]
+    rec["sids"].remove(sid)
+    if rec["sids"]:
+        return
+    rec["done"] = {"t": t, "how": "stale"}
+    _close(rec, t, f"Окно {rec['name']} спросило заново — прежний вопрос снят")
+    P.clear_fault(f"ghost-{key}")
+    if not rec.get("close"):
+        del st[key]
 
 
 def _settled(rec, sid, name, agents, t):
@@ -219,7 +240,7 @@ def seen(a, name, sid, why, agents, t):
         P.alert_daily(f"ghost-{name}-{hashlib.sha256(why.encode()).hexdigest()[:8]}", text, "watch")
         return True
     st = _load()
-    key, q = _find(st, a, name, sid, why)
+    key, q = _find(st, a, name, sid, why, t)
     rec = st.get(key)
     if rec and _settled(rec, sid, name, agents, t):
         return False
@@ -297,14 +318,14 @@ def _said(t):
         if not A.is_answer_head(m.group(2)):
             continue
         body = A.answer_body(m.group(2), text[m.end():nxt.start() if nxt else len(text)].strip()).split("\n")
-        if len(body) not in (2, 3) or not body[0].startswith("вопрос: ") or not body[1].startswith("ответ: ") \
-                or (len(body) == 3 and not body[2].startswith("заметка: ")):
+        if len(body) < 2 or not body[0].startswith("вопрос: ") or not body[1].startswith("ответ: ") \
+                or (len(body) > 2 and not body[2].startswith("заметка: ")):
             continue
         with contextlib.suppress(ValueError):
             ts = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S").timestamp()
             if ts <= t + 60:
                 out.append((ts, m.group(1), body[0][len("вопрос: "):], body[1][len("ответ: "):].strip(),
-                            body[2][len("заметка: "):].strip() if len(body) == 3 else ""))
+                            " ".join(x.strip() for x in body[2:] if x.strip()).removeprefix("заметка: ")))
     return out
 
 

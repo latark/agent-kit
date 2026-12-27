@@ -19,7 +19,9 @@
 - открытые PR — кэш `pantheon autoclose fetch` (STATE/autoclose-prs.json, ключ open_prs из `gh pr list --state open`:
   номер, head, задачи, задето ли ядро); ядро — сливает владелец, не ядро — «принять» Зевса;
 - вердикты argus — directions/*/review-<N>-argus*.md: «Вердикт: …» и head из начала файла; у каждой дорожки (a, b, без
-  буквы) — самый свежий файл; вердикт на другом head помечен «старый head»;
+  буквы) — самый свежий файл; вердикт на другом head помечен «старый head». Репозиторий файла — owner/repo#N с его
+  номером в первых REPO_LINES строках (metis-0407): вердикт другого репозитория у PR не показывается; репозиторий не
+  назван, а номер есть у нескольких — «вердикт не привязан»;
 - пачки — карточки type story не done/dropped с задачами в doing, review или waiting (только id, счёт и номер PR пачки
   из поля pr — metis-0757; поля нет — PR с ветки batch/<id> из того же кэша, metis-0799);
 - неделя — целые проценты снимка лимита (их даёт вызывающий);
@@ -74,7 +76,8 @@ REVIEW_RE = re.compile(r"review-([1-9]\d{0,5})-argus(?:-?([a-z]?)(\d*))?\.md")
 VERDICT_RE = re.compile(r"Вердикт\**\s*:\s*\**\s*([А-Яа-яЁё]+)")
 VERDICTS = ("принять", "вернуть", "частично", "отклонить")
 HEAD_RE = re.compile(r"\bHead\b\**:?\**\s*`?([0-9a-f]{7,40})\b")
-REPO_RE = re.compile(r"([\w.-]+/[\w.-]+)#(\d+)")
+REPO_RE = re.compile(r"(?<![\w.-])([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+) ?#(\d+)")  # «agent-kit #152» — тоже (metis-0407)
+REPO_LINES = 10  # шапка ревью: «модель:», «Head:», заголовок; ниже — ссылки на чужие PR
 ID_RE = re.compile(r"[a-z][a-z0-9]{0,30}(?:-[a-z0-9]{1,30}){0,4}")
 SHA_RE = re.compile(r"[0-9a-f]{4,40}")
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,60}")
@@ -173,9 +176,15 @@ def review_files(pantheon):
     return sorted(glob.glob(os.path.join(pantheon, "directions", "*", "review-*-argus*.md")))
 
 
+def review_repo(text, number):
+    """owner/repo из шапки ревью PR number (первые REPO_LINES строк) или пусто — репозиторий не назван."""
+    head = "\n".join(text.split("\n", REPO_LINES)[:REPO_LINES])
+    return next((r.group(1) for r in REPO_RE.finditer(head) if r.group(2) == number), "")
+
+
 def reviews(pantheon):
-    """{номер PR: {дорожка: {verdict, head, repo, mtime}}} — у дорожки самый свежий файл ревью. Вердикт вне VERDICTS —
-    «иное»: слово из файла в блок не идёт."""
+    """{номер PR: {(дорожка, репозиторий или ""): {verdict, head, mtime}}} — у пары самый свежий файл ревью: файл
+    другого репозитория не вытесняет свой. Вердикт вне VERDICTS — «иное»: слово из файла в блок не идёт."""
     out = {}
     for p in review_files(pantheon):
         m = REVIEW_RE.fullmatch(os.path.basename(p))
@@ -186,13 +195,12 @@ def reviews(pantheon):
         text = _read(p, 6000) or ""
         v = VERDICT_RE.search(text)
         h = HEAD_RE.search(text)
-        r = REPO_RE.search(text.split("\n", 1)[0])
         verdict = (v.group(1).lower() if v.group(1).lower() in VERDICTS else "иное") if v else ""
-        rec = {"verdict": verdict, "head": h.group(1) if h else "",
-               "repo": r.group(1) if r and r.group(2) == m.group(1) else "", "mtime": mt}
-        cur = out.setdefault(int(m.group(1)), {}).get(lane)
+        rec = {"verdict": verdict, "head": h.group(1) if h else "", "mtime": mt}
+        key = (lane, review_repo(text, m.group(1)).lower())
+        cur = out.setdefault(int(m.group(1)), {}).get(key)
         if cur is None or mt > cur["mtime"]:
-            out[int(m.group(1))][lane] = rec
+            out[int(m.group(1))][key] = rec
     return out
 
 
@@ -532,15 +540,29 @@ def collect(pantheon, state, tasks, t, week=None, owner=None, own_of=None, windo
 
 # --- блок -------------------------------------------------------------------------------------------------------
 
-def pr_line(p, revs):
-    lanes = revs.get(p["number"]) or {}
-    lanes = {k: v for k, v in lanes.items() if not v["repo"] or v["repo"] == p["repo"]}
+def pr_lanes(p, revs, shared):
+    """({дорожка: ревью этого PR}, есть ли непривязанное). Файл без репозитория — этого PR, только пока номер один:
+    он не в shared (открытые PR двух репозиториев) и нет ревью с этим номером из другого репозитория."""
+    recs, own = revs.get(p["number"]) or {}, p["repo"].lower()
+    ambiguous = p["number"] in shared or any(repo not in ("", own) for _, repo in recs)
+    lanes, unbound = {}, False
+    for (lane, repo), r in recs.items():
+        if not repo and ambiguous:
+            unbound = True
+        elif repo in ("", own) and (lane not in lanes or r["mtime"] > lanes[lane]["mtime"]):
+            lanes[lane] = r
+    return lanes, unbound
+
+
+def pr_line(p, revs, shared=()):
+    lanes, unbound = pr_lanes(p, revs, shared)
     parts = []
     for lane in sorted(lanes):
         r = lanes[lane]
         old = p["head"] and r["head"] and not p["head"].startswith(r["head"]) and not r["head"].startswith(p["head"])
         parts.append((lane + " " if lane else "") + (r["verdict"] or "без вердикта")
                      + (f" на старом head {r['head'][:7]}" if old else ""))
+    parts += ["вердикт не привязан"] if unbound else []
     who = "ядро → сливает владелец" if p["core"] else "не ядро → «принять» Зевса"
     ids = f" ({', '.join(p['ids'][:MAX_IDS])})" if p["ids"] else ""
     repo = p["repo"].rsplit("/", 1)[-1]
@@ -634,7 +656,9 @@ def lines(data, t=None):
         out.append(stale or "- Открытых PR нет.")
         stale = ""
     else:
-        out += [pr_line(p, data.get("reviews") or {}) for p in prs[:MAX_PR]]
+        numbers = [p["number"] for p in prs]  # open_prs — по одной записи на (repo, номер)
+        shared = {n for n in numbers if numbers.count(n) > 1}
+        out += [pr_line(p, data.get("reviews") or {}, shared) for p in prs[:MAX_PR]]
         if len(prs) > MAX_PR:
             out.append(f"- …и ещё PR: {len(prs) - MAX_PR}.")
     if stale and prs is not None:
