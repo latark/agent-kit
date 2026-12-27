@@ -183,6 +183,32 @@ def test_export_limit():
           got == [READ.EXPORT_TIMEOUT, READ.EXPORT_TIMEOUT, 5000 - READ.VERIFY_BUDGET], got)
 
 
+def test_more_than_asked():
+    """Выгружено больше, чем показано в вопросе, — названо в карточке итога и в разборе; не больше — ни слова."""
+    for of, over in (([4, 0], True), ([10, 5_000_000], False)):
+        b = Box()
+        r, rid, q = b.request(extra=sizes(of={CHAT: of}))
+        b.answer(T0 + 60, q, "Да")
+        r = b.run(T0 + 120)
+        st = b.st(rid)
+        with open(os.path.join(b.folder(rid), "summary.md"), encoding="utf-8") as fh:
+            summary = fh.read()
+        line = f"Выгружено больше, чем было в вопросе: сообщений 10 вместо 4; объём {ASK.size_text(st['dump_bytes'])} вместо 0 КБ."
+        check(f"в вопросе {of}: превышение в карточке и разборе — {over}", st["phase"] == "summarized"
+              and all((line in x) if over else ("Выгружено больше" not in x) for x in (b.zeus_cards(), summary)),
+              (st, r.stdout))
+
+
+def test_over_text():
+    chats = [{"messages": 5, "bytes": 4100}, {"messages": None, "bytes": None}]
+    for st, want, why in (
+            ({"chat_messages": [5, 900], "chat_bytes": [4900, 9_000_000]}, "", "чат без числа и рост внутри 5 КБ — не превышение"),
+            ({"chat_messages": [7, 900], "chat_bytes": [4100, 9]}, "Выгружено больше, чем было в вопросе: сообщений 7 вместо 5 "
+             "(по 1 из 2 чатов, у остальных было неизвестно).", "только чаты с известным числом"),
+            ({}, "", "этап начат до обновления: размеров чатов нет")):
+        check(f"превышение: {why}", ASK.over_text(chats, st) == want, ASK.over_text(chats, st))
+
+
 def test_chat_number_over_999():
     check("чат № 1000: выгрузка узнаётся и удаляется, ссылка пункта разбирается", READ.RAW_RE.fullmatch(READ.raw_name(1000))
           and re.search(READ.CHAT_REF_RE, "срок | чат 1000, #5, 2026-10-18"))

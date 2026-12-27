@@ -561,7 +561,7 @@ def pick_answer(rid, st, n):
     """Последний ответ владельца на вопрос о чате после самого вопроса: номер, 0 или None."""
     last = None
     for t, q, a in R.owner_answers(f"read-{rid}-chat"):
-        if t > int(st.get("pick_at") or 0) and (R._has_hash(q, st["pick_hash"]) or not R.HASH_TOKEN.search(q)):
+        if t > int(st.get("pick_at") or 0) and (R._has_hash(q, st["pick_hash"]) or not R.ASK.HASH_TOKEN.search(q)):
             last = parse_pick(a, n)
     return last
 

@@ -103,6 +103,20 @@ def ask_card(rid, req, chats, q):
         return None
 
 
+def over_text(chats, st):
+    """Выгружено больше, чем владелец видел в вопросе, — строка для разбора и карточки итога, иначе "". Сравниваются
+    только чаты, чьё число было в вопросе; объём — как показан (size_text), чтобы не писать «5 КБ вместо 5 КБ»."""
+    out = []
+    for key, what, show, fact in (("messages", "сообщений", str, st.get("chat_messages")),
+                                  ("bytes", "объём", size_text, st.get("chat_bytes"))):
+        pairs = [(c[key], n) for c, n in zip(chats, fact or [], strict=False) if c.get(key) is not None]
+        was, got = sum(p[0] for p in pairs), sum(p[1] for p in pairs)
+        if got > was and show(got) != show(was):
+            part = f" (по {len(pairs)} из {len(chats)} чатов, у остальных было неизвестно)" if len(pairs) < len(chats) else ""
+            out.append(f"{what} {show(got)} вместо {show(was)}{part}")
+    return f"Выгружено больше, чем было в вопросе: {'; '.join(out)}." if out else ""
+
+
 # --- согласие ---------------------------------------------------------------------------------------------------------
 
 def own_question(req, h, st):

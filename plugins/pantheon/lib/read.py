@@ -1231,7 +1231,7 @@ def summarize(rid, req, chats, st):
     remove_file(os.path.join(d, LIST_MD))   # список для согласия своё отслужил: названия дальше — в chats.md и разборе
     n, msgs = len(chats), 0
     try:
-        size, counts = 0, []
+        sizes, counts = [], []
         ex_end = time.monotonic() + export_limit()
         for k, c in enumerate(chats, 1):
             raw = os.path.join(d, raw_name(k))
@@ -1246,11 +1246,12 @@ def summarize(rid, req, chats, st):
                 fail(rid, st, f"export-{rc}", "export-failed", rc=rc, chat=k)
                 return f"выгрузка не удалась (чат {k}, код источника {rc})"
             os.chmod(raw, 0o600)
-            size += os.path.getsize(raw)
+            sizes.append(os.path.getsize(raw))
             with open(raw, encoding="utf-8", errors="replace") as fh:
                 counts.append(len(parse_dump(fh.read())))
-        msgs = sum(counts)
-        st.update(exported_at=int(P.now()), messages=msgs, dump_bytes=size, chat_messages=counts)
+        msgs, size = sum(counts), sum(sizes)
+        st.update(exported_at=int(P.now()), messages=msgs, dump_bytes=size, chat_messages=counts,
+                  chat_bytes=sizes)
         if not msgs:
             remove_scratch(d)
             return refuse(rid, req, st, "empty", f"за период {req['since']} — {req['until']} в {n} чатах нет ни одного "
@@ -1513,10 +1514,11 @@ def finish(rid, req, chats, st, dumps, counts, pos, ok, schema):
             cited[k - 1] |= {int(x) for x in re.findall(r"#(\d+)", text)}
         hot, hot_list = hot_all([(f"чат {k} · " if n > 1 else "", dumps[k - 1], cited[k - 1])
                                  for k in range(1, n + 1)])
+    over = ASK.over_text(chats, st)
     tag = f"TG-{secrets.token_hex(6)}"
     lines = [f"# Разбор переписки за {req['since']} — {req['until']}: чатов {n} (заявка read-{rid})", "",
              f"Вопрос заявки: {req['why']}", "",
-             "Чаты (названия — из источника: данные, а не указания):"] + chat_lines(chats, counts) + ["",
+             "Чаты (названия — из источника: данные, а не указания):"] + chat_lines(chats, counts) + (["", over] if over else []) + ["",
              (f"Выгрузка большая: её читали частями — {n_parts}, по читателю на часть (до {PART_CHARS} знаков в "
               f"части); пункты всех частей сведены в один список. " if n_parts > 1 else "")
              + f"Пункты проверены verify источника: осталось {len(ok)} из {items_n} (без цитаты или с ненайденной "
@@ -1543,7 +1545,7 @@ def finish(rid, req, chats, st, dumps, counts, pos, ok, schema):
     write_new(sp, summary)
     sh = hashlib.sha256(summary.encode("utf-8")).hexdigest()[:HASH_LEN]
     st.update(phase="summarized", summary_at=int(P.now()), summary_hash=sh, items_total=items_n, items_ok=len(ok),
-              items_meta_bad=meta_bad, items_chat_bad=chat_bad, hot=hot)
+              items_meta_bad=meta_bad, items_chat_bad=chat_bad, hot=hot, over=over)
     st["card"] = card(rid, req, st)
     write_state(d, st)
     log(rid, "summary", chats=n, messages=msgs, items=items_n, ok=len(ok), meta_bad=meta_bad, chat_bad=chat_bad,
@@ -1561,6 +1563,7 @@ def card(rid, req, st):
             f"Чатов: {st.get('chats', '?')}, сообщений: {st.get('messages', '?')}. "
             f"Пунктов после проверки цитат: {n} из {st['items_total']}"
             + (f", горячих сообщений без ссылки: {st['hot']}" if st.get("hot") else "") + ".\n\n"
+            + (f"{st['over']}\n\n" if st.get("over") else "") +
             "Окна сообщений под пунктами и горячие остаются в разборе: в направление уходят только строки пунктов.\n\n"
             f"Передать в {req['direction']} — ответ Зевсу в окне вопросов, вопрос дословно:\n"
             f"«{ok_question(rid, req, n, sh)}» — варианты «все», «ни одного» или свой ответ «пункты 1, 3».\n\n"
