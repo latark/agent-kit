@@ -599,7 +599,7 @@ def _python_writes(code, aliases):
 def _git_reads(args):
     while args and args[0].startswith("-"):
         args = args[2:] if args[0] in ("-C", "-c") else args[1:]
-    return bool(args) and args[0] in GIT_READERS and "-w" not in args
+    return bool(args) and args[0] in GIT_READERS and not (args[0] == "hash-object" and "-w" in args)
 
 
 def _segment_level(words, targets, aliases):
