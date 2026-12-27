@@ -4523,7 +4523,7 @@ def plugins_respawn(agents, doms, t):
     if not agents:
         return  # пустой claude agents (сбой или перезапуск Claude Code) — не «все перезапущены»: отметку не снимаем
     since = float(m.get("since") or 0)
-    done, wait = [], []
+    done, wait, skipped = [], [], False
     for a in respawn_candidates(agents, doms, m):
         name, sid = a["name"], a["sessionId"]
         why = respawn_busy(a, doms, since, t)
@@ -4531,6 +4531,9 @@ def plugins_respawn(agents, doms, t):
             wait.append(f"{name} ({why})")
             continue
         rc = P.resume_session(name, a, RESPAWN_TEXT, "plugins-respawn", recheck=respawn_recheck(name, sid, doms, since))[0]
+        if rc == P.SKIPPED:  # metis-0301: под блокировкой имени «не надо» (окно взяло ход, поднимает другой) — не сбой:
+            skipped = True   # без тревоги, отметка стоит, причина — resume-skip в start.log; занято дольше — «ждёт»
+            continue
         if rc != 0:
             wait.append(f"{name} (код {rc})")
             continue
@@ -4553,6 +4556,7 @@ def plugins_respawn(agents, doms, t):
         P.alert_once("plugins-respawn-wait", names, f"перезапуск после обновления плагинов "
                      f"({', '.join(m.get('plugins') or [])}) ждёт: {', '.join(wait)}. Окно, готовое раньше: pantheon "
                      "saved --by <имя> --state <путь>", "watch")
+    if wait or skipped:
         return
     P.clear_once("plugins-respawn-wait")
     with P.lock("plugins-respawn"):

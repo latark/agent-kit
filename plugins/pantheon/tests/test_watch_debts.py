@@ -102,6 +102,39 @@ def test_zeus_renewed_mark_without_pid_1376():
         check(os.path.exists(e.st("maintenance.json")) != gone, f"{what}: снята={not gone} {r.stdout!r} {r.stderr[-200:]!r}")
 
 
+def test_wake_one_skip_under_lock_0301():
+    """metis-0301 (мутант M7): `pantheon wake <имя>` — к повторной проверке под блокировкой окно уже работает: строка
+    «пропуск», код 0, respawn не зовётся, тревоги нет."""
+    e = Env()
+    e.direction("wk-dir")
+    a = bg("wk-dir", "stopped", SID_A)
+    e.agents([a])
+    nxt = os.path.join(e.tmp, "agents-next.json")
+    with open(nxt, "w", encoding="utf-8") as fh:
+        json.dump([a, bg("wk-dir", "working", SID_B, pid=os.getpid(), started=9)], fh)
+    r = e.run("wake", "wk-dir", t=T0, extra={"FAKE_AGENTS_NEXT": nxt})
+    check(r.returncode == 0 and "пропуск: wk-dir — уже работает" in r.stdout and "не поднялась" not in r.stdout,
+          f"wake wk-dir: {r.returncode} {r.stdout!r} {r.stderr[-300:]!r}")
+    check(not [c for c in e.calls() if c[:1] in (["respawn"], ["--bg"])], f"поднято: {e.calls()}")
+    check("wk-dir" not in e.alerts(), f"тревога на пропуск: {e.alerts()!r}")
+
+
+def test_plugins_respawn_skip_no_alert_0301():
+    """metis-0301: перезапуск после плагинов — окно взяло ход между проходом и блокировкой (код 4): тревоги нет, отметка
+    стоит; в следующем проходе окно свободно — перезапущено."""
+    e, a, tp = respawn_env("sk-dir", "a7a7a7a7-1")
+    nxt = os.path.join(e.tmp, "agents-next.json")
+    with open(nxt, "w", encoding="utf-8") as fh:
+        json.dump([dict(a, state="working", status="busy")], fh)
+    e.run("watch", t=T0, extra={"FAKE_AGENTS_NEXT": nxt})
+    check("sk-dir" not in e.alerts(), f"тревога на пропуск: {e.alerts()!r}")
+    check(not respawned(e, "a7a7a7a7") and os.path.exists(e.st("plugins", "respawn.json")),
+          f"перезапущено или отметка снята: {e.calls()}")
+    e.run("watch", t=T0 + 60)
+    check(respawned(e, "a7a7a7a7") and not os.path.exists(e.st("plugins", "respawn.json")),
+          f"после пропуска не перезапущено: {e.calls()}")
+
+
 if __name__ == "__main__":
     sys.path.append(os.path.join(os.path.dirname(ROOT), "guard", "tests"))
     from _par import run_cases  # случаи параллельно, каждый в своём fork (metis-0544)
