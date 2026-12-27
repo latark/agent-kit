@@ -631,8 +631,11 @@ def test_ghost_question_already_answered_1453():
             ("ответ до сессии", lambda e: _zeus_answer(e, T0 - 90000, q, "Б — старый ответ"), None),
             ("обрезанный вопрос с тем же id", lambda e: _zeus_answer(e, t + 20, q[:-6], "Б — не подавать"),
              "отвечал по [zz-0001]"),
-            ("чужое направление, тот же id", lambda e: (e.task("yy-0001", "zz-other", status="doing"),
-                                                        _zeus_answer(e, t + 20, "[yy-0001]" + q[9:], "Б — тайна")), None),
+            ("чужое направление, тот же id", lambda e: (  # waiting с будущей датой — самозапуск zz-other не берёт
+                e.direction("zz-other"),
+                e.task("yy-0001", "zz-other", status="waiting",
+                       extra="next: ждём\nwaiting_on: human\ndue: 2099-01-01\n"),
+                _zeus_answer(e, t + 20, "[yy-0001]" + q[9:], "Б — тайна")), None),
             ("битая дата в журнале", lambda e: open(e.st("owner-log", "zeus.md"), "a", encoding="utf-8").write(
                 f"## 2026-13-45 99:99:99 · окно вопросов\nвопрос: {q}\nответ: Б — тайна\n\n"), None),
             ("asks-repeat не JSON", lambda e: open(e.st("asks-repeat.json"), "w").write("{"), None),
