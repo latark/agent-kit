@@ -102,7 +102,7 @@ echo "$h неожиданно: $*" >>"$HOME/install.log"
 exit 64
 '''
 
-# Поддельная сводка: режим — $HOME/stats-mode (0, 3, 1, junk); каждый вызов — строка в $HOME/stats.log
+# Поддельная сводка: режим — $HOME/stats-mode (0, 3, 1, junk, share — откатов 10%); каждый вызов — строка в $HOME/stats.log
 STATS = r'''import json, os, sys
 home = os.environ["HOME"]
 with open(os.path.join(home, "stats.log"), "a") as fh:
@@ -115,8 +115,9 @@ if mode == "1":
     print("hookd-stats: журнал не прочесть: нет доступа", file=sys.stderr)
     sys.exit(1)
 n = 2 if mode == "3" else 0
-print(json.dumps({"calls": 10, "daemon": 9, "fallbacks": 1, "share": 0.1, "canary_diff": n}))
-sys.exit(int(mode))
+fb = 10 if mode == "share" else 5
+print(json.dumps({"calls": 100, "daemon": 100 - fb, "fallbacks": fb, "share": fb / 100, "canary_diff": n}))
+sys.exit(3 if mode == "3" else 0)
 '''
 
 
@@ -540,8 +541,8 @@ def test_stats():
     stats(h, T0)
     st = json.load(open(os.path.join(h, "state", "hookd-stats.json")))
     check("служба стоит — hookd-stats --json из проверенного дерева, код 0, тревог нет, итог в hookd-stats.json",
-          slog(h) == ["--json"] and st.get("code") == 0 and st.get("stats", {}).get("calls") == 10
-          and "canary" not in alerts(h) and "сводка" not in alerts(h), (slog(h), st, alerts(h)[-300:]))
+          slog(h) == ["--json"] and st.get("code") == 0 and st.get("stats", {}).get("calls") == 100
+          and "canary" not in alerts(h) and "сводка" not in alerts(h) and "откатов" not in alerts(h), (slog(h), st, alerts(h)[-300:]))
     stats(h, T0 + 3600)
     check("второй раз за сутки — не зовётся", len(slog(h)) == 1, slog(h))
 
@@ -563,10 +564,25 @@ def test_stats():
         r = stats(h, t)
         check(f"сводка: {mode} — вызов не падает, тревога «сводка не прошла»",
               r.returncode == 0 and want in alerts(h), (r.returncode, alerts(h)[-400:]))
+    # доля откатов (metis-0977): 5% (предел) — тихо, 10% — тревога, через день снова; упала — метка снята
+    mark = os.path.join(h, "state", "once")
+    marked = lambda: [x for x in os.listdir(mark) if x.startswith("hookd-share")]  # noqa: E731
+    check("доля откатов 5% — тревоги нет", "откатов на медленный путь" not in alerts(h), alerts(h)[-400:])
+    write(os.path.join(h, "stats-mode"), "share")
+    stats(h, T0 + 4 * 86400)
+    check("доля откатов 10% при коде 0 — тревога с числами", alerts(h).count("откатов на медленный путь 10 из 100") == 1
+          and "10.0%, предел 5%" in alerts(h) and marked(), alerts(h)[-400:])
+    stats(h, T0 + 5 * 86400)
+    check("доля всё ещё высокая — на другой день тревога снова", alerts(h).count("откатов на медленный путь") == 2,
+          alerts(h)[-400:])
+    write(os.path.join(h, "stats-mode"), "0")
+    stats(h, T0 + 6 * 86400)
+    check("доля упала до предела — тревоги нет, метка снята", alerts(h).count("откатов на медленный путь") == 2
+          and not marked(), marked())
     # нет python.sh в дереве — тоже тревога, не исключение
     os.remove(os.path.join(g, "scripts", "hookd-stats.py"))
     install_guard(h, g, "1.0.0")
-    r = stats(h, T0 + 4 * 86400)
+    r = stats(h, T0 + 7 * 86400)
     check("нет hookd-stats.py в дереве guard — тревога, без исключения",
           r.returncode == 0 and "нет hookd-stats.py в проверенном дереве guard" in alerts(h), alerts(h)[-300:])
 
