@@ -375,6 +375,7 @@ hosts = "primary" идут только на главном Mac (primary_host).
 notify-log.jsonl в ~/.local/state/pantheon/.
 Для синтетических тестов: PANTHEON_HOME, PANTHEON_STATE, PANTHEON_NOW — «сейчас», PANTHEON_HOST,
 PANTHEON_FAKE_WAKE, PANTHEON_FAKE_AC, PANTHEON_FAKE_IDLE — простой в секундах, PANTHEON_FAKE_LIMIT, PANTHEON_DRYRUN,
+PANTHEON_HOOKD_INSTALL_IN_DRYRUN — звать установщик hookd и в сухом прогоне (только с поддельным guard),
 PANTHEON_NO_NOTIFY — без уведомлений, PANTHEON_NOTIFY_LOG — уведомления строкой «заголовок|текст|ссылка|группа» в файл.
 Тест или проба (PANTHEON_TEST или папка состояния не настоящая) на экран уведомлений не шлёт: они идут строкой
 в STATE/notify-test.log (metis-0307).
@@ -1954,13 +1955,66 @@ def _last_line(*texts):
     return ""
 
 
+def _hookd_install(inst):
+    """`hookd-install.sh --no-probe` → (код, причина). Своя группа процессов: по таймауту гасится вся (sh, cc, codesign,
+    launchctl), а не один /bin/sh — брошенная сборка дописывала бы pantheon-hookd уже после отбоя (metis-0845)."""
+    try:
+        p = subprocess.Popen(["/bin/sh", inst, "--no-probe"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             env=_hookd_env(), stdin=subprocess.DEVNULL, start_new_session=True)
+    except OSError as e:
+        return type(e).__name__, str(e)
+    try:
+        out, err = p.communicate(timeout=HOOKD_INSTALL_TIMEOUT)
+        return p.returncode, _last_line(err, out)
+    except BaseException as e:
+        with contextlib.suppress(OSError):
+            os.killpg(p.pid, signal.SIGKILL)  # pid группы = pid sh; sh ещё не дождались — номер не переиспользован
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            p.communicate(timeout=10)
+        if not isinstance(e, subprocess.TimeoutExpired):
+            raise
+        return "timeout", f"не уложился в {HOOKD_INSTALL_TIMEOUT} с"
+
+
+def _hookd_dry(ver, code):
+    """Сухой прогон: строка установки в dryrun.log и мнимое «служба загружена», как у _launchctl bootstrap."""
+    with open(path("dryrun.log"), "a") as fh:
+        fh.write(f"{int(now())} svc-hookd-install {ver} {code}\n")
+    if code in (0, "dry"):
+        dry = read_json(path("svc-dry.json"))
+        dry[HOOKD_SVC] = 0
+        write_json(path("svc-dry.json"), dry)
+
+
+def _hookd_tcc(ver, inst, known, after):
+    """pantheon-hookd не тот, о котором владелец уже знает (метка .sum known → after): macOS спросит доступ к папкам
+    заново; пробы из фона нет — тревога с командой владельца."""
+    if after != known:
+        alert_once("svc-hookd-tcc", (after or "").strip()[:16], f"служба hookd поставлена из guard {ver}, "
+                   f"pantheon-hookd {'пересобран' if known else 'поставлен впервые'}: доступ к Рабочему столу, "
+                   f"Документам, Загрузкам и iCloud Drive не проверен — в терминале: /bin/sh {inst.replace(HOME, '~')} "
+                   "--check", "pantheon-tick", note="Демон хуков: проверьте доступ к папкам")
+
+
+def _hookd_settled(ver, inst, st, cur):
+    """Всё совпало, ставить нечего. Прошлая установка упала уже после пересборки — тревога о доступе, которую она не
+    дала. Без сбоя метку сменил владелец своей установкой с пробой доступа — просто запомнить."""
+    if "failed_tree" in st and "sum" in st:
+        _hookd_tcc(ver, inst, st["sum"], cur)
+    new = {k: v for k, v in st.items() if not k.startswith("failed_")} | {"sum": cur}
+    if new != st:
+        write_json(path("svc-hookd.json"), new)
+    clear_once("svc-hookd")
+
+
 def _hookd_sync():
     """Служба hookd нужна: поставить или переставить её установщиком guard из проверенного дерева (metis-0845).
     Ничего не делает и launchd не трогает, если всё совпало: pantheon-hookd.hooks называет папку hooks этого дерева
     (после выпуска guard там прежняя версия — демон отвечал бы «F stale» на каждый вызов), plist — ровно то, что даёт
     `hookd-install.sh --print`, служба загружена. Иначе — `hookd-install.sh --no-probe`: окна macOS о доступе к папкам
-    из фона не всплывают, проход не ждёт. pantheon-hookd поставлен впервые или пересобран (метка .sum другая) — тревога
-    «проверьте доступ» с командой --check. Сбой — тревога с последней строкой вывода; повтор из того же дерева — через
+    из фона не всплывают, проход не ждёт. pantheon-hookd поставлен впервые или пересобран (метка .sum не та, что записана
+    в svc-hookd.json, ключ sum, — о ней владелец уже знает) — тревога «проверьте доступ» с командой --check. Метка в
+    записи переживает сбой установки после пересборки. Сухой прогон (PANTHEON_DRYRUN) установщик не зовёт. Сбой — тревога с последней строкой вывода; повтор из того же дерева — через
     HOOKD_RETRY. Нет проверенного дерева guard или в нём нет установщика — тревога, служба не трогается."""
     tree = installed_dir("guard")
     if not tree:
@@ -1976,6 +2030,8 @@ def _hookd_sync():
     svc_bin = os.path.join(HOOKD_DIR, "bin", "pantheon-hookd")
     pin = (_read_text(svc_bin + ".hooks") or "").strip()
     plist = _svc_plist(HOOKD_SVC)
+    st = read_json(path("svc-hookd.json"))
+    st = st if isinstance(st, dict) else {}
     try:
         r = subprocess.run(["/bin/sh", inst, "--print"], capture_output=True, text=True, timeout=30, env=_hookd_env(),
                            stdin=subprocess.DEVNULL)
@@ -1983,29 +2039,19 @@ def _hookd_sync():
     except (OSError, subprocess.SubprocessError):
         printed = None
     if pin == hooks and printed is not None and _read_text(plist) == printed and svc_running(HOOKD_SVC) is not None:
-        clear_once("svc-hookd")
+        _hookd_settled(ver, inst, st, _read_text(svc_bin + ".sum"))
         return
-    st = read_json(path("svc-hookd.json"))
-    st = st if isinstance(st, dict) else {}
     with contextlib.suppress(TypeError, ValueError):
         if st.get("failed_tree") == tree and 0 <= now() - float(st.get("failed_at") or 0) < HOOKD_RETRY:
             return
-    before = _read_text(svc_bin + ".sum")
-    try:
-        r = subprocess.run(["/bin/sh", inst, "--no-probe"], capture_output=True, text=True,
-                           timeout=HOOKD_INSTALL_TIMEOUT, env=_hookd_env(), stdin=subprocess.DEVNULL)
-        code, why = r.returncode, _last_line(r.stderr, r.stdout)
-    except subprocess.TimeoutExpired:
-        code, why = "timeout", f"не уложился в {HOOKD_INSTALL_TIMEOUT} с"
-    except OSError as e:
-        code, why = type(e).__name__, str(e)
-    if os.environ.get("PANTHEON_DRYRUN") == "1":
-        with open(path("dryrun.log"), "a") as fh:
-            fh.write(f"{int(now())} svc-hookd-install {ver} {code}\n")
-        if code == 0:  # мнимое состояние launchd — как у _launchctl bootstrap
-            dry = read_json(path("svc-dry.json"))
-            dry[HOOKD_SVC] = 0
-            write_json(path("svc-dry.json"), dry)
+    is_dry = os.environ.get("PANTHEON_DRYRUN") == "1"
+    if is_dry and os.environ.get("PANTHEON_HOOKD_INSTALL_IN_DRYRUN") != "1":
+        _hookd_dry(ver, "dry")  # сухой прогон ничего не ставит: установщик пишет в HOME и зовёт launchctl
+        return
+    st.setdefault("sum", _read_text(svc_bin + ".sum"))
+    code, why = _hookd_install(inst)
+    if is_dry:
+        _hookd_dry(ver, code)
     if code != 0:
         st.update(failed_tree=tree, failed_at=now(), failed_code=code)
         write_json(path("svc-hookd.json"), st)
@@ -2013,15 +2059,10 @@ def _hookd_sync():
                    f"{why or 'без вывода'}; повтор через час или руками: /bin/sh {inst.replace(HOME, '~')}",
                    "pantheon-tick", note="Демон хуков не поставлен")
         return
-    write_json(path("svc-hookd.json"), {"tree": tree, "at": now(), "from": pin or None})
-    clear_once("svc-hookd")
     after = _read_text(svc_bin + ".sum")
-    if after != before:
-        # pantheon-hookd новый — macOS спросит доступ к папкам заново; пробы из фона нет, спросит команда владельца
-        alert_once("svc-hookd-tcc", (after or "").strip()[:16], f"служба hookd поставлена из guard {ver}, "
-                   f"pantheon-hookd {'пересобран' if before else 'поставлен впервые'}: доступ к Рабочему столу, "
-                   f"Документам, Загрузкам и iCloud Drive не проверен — в терминале: /bin/sh {inst.replace(HOME, '~')} "
-                   "--check", "pantheon-tick", note="Демон хуков: проверьте доступ к папкам")
+    _hookd_tcc(ver, inst, st["sum"], after)
+    write_json(path("svc-hookd.json"), {"tree": tree, "at": now(), "from": pin or None, "sum": after})
+    clear_once("svc-hookd")
 
 
 def hookd_stats_tick(t):
