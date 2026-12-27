@@ -430,7 +430,7 @@ def main():
     reg2 = os.path.join(env["PANTHEON_HOME"], "directions.toml")
     lead_reg = REG.replace('examples', 'leads = ["hephaestus", "apollo"]\nexamples')
     tmpls = sorted(f[:-5] for f in os.listdir(real) if f.endswith(".tmpl"))
-    owner_lines = ("Браузер владельца у этого Пантеона:", "Коллекции направлений:")
+    owner_lines = ("Коллекции направлений:",)
     for label, extra in (("без [person]", ""), ("с [person]", '[person]\nqmd_collections = ["legal", "docs (справка)"]\n'
                                                              'browser = "Nova — демон CDP 127.0.0.1:9400"\n')):
         write(reg2, lead_reg + extra)
@@ -451,9 +451,10 @@ def main():
               and not any("{{" in t for t in texts.values()))
         has = {ln for t in texts.values() for ln in owner_lines if ln in t}
         check(f"общие шаблоны плагина {label}: строки о браузере и коллекциях "
-              + ("выпали" if not extra else "подставлены"),
-              not has if not extra else (has == set(owner_lines)
-                                         and "Коллекции направлений: legal, docs (справка)." in texts["argus.md"]))
+              + ("выпали" if not extra else "подставлены") + ", разработчикам браузер владельца не назван (metis-0486)",
+              not any("Браузер владельца у этого Пантеона" in t for t in texts.values())
+              and (not has if not extra else (has == set(owner_lines)
+                                         and "Коллекции направлений: legal, docs (справка)." in texts["argus.md"])))
     check("координатор: в приёмке ночи есть шаг pantheon task set <id> --acceptance принято|вернуть|к владельцу",
           "pantheon task set <id> --acceptance принято|вернуть|к владельцу" in texts.get("domain-coordinator.md", ""))
     check("координатор: acceptance с --note-вердиктом и для своих/ядра/спорных только после «принять» Зевса",
@@ -491,7 +492,7 @@ def main():
     # +~350/+~440 — код 1 у accept только без тестов и CI, узкая запись вне ядра (merge.part), high после красной
     # записи или Б (brief, triage)
     check("размер роли после выноса: координатор и лиды не больше потолка (знаков)",
-          len(raw_texts["domain-coordinator.md"]) <= 34920 and len(raw_texts["hephaestus-demo.md"]) <= 29070)  # metis-1051: +70 (supabase_migrate.py в ядре merge.part); metis-1115: +~230/+~340 (merge.part и hephaestus: строка ci: — тесты в CI); metis-0951: +150 (packs и window_launch в ядре merge.part); metis-0900: +244 (external.part «жду вас в окне»); metis-0832: +400/+500 (handoff.part, [person]); metis-0859: +~1150 (triage.part); metis-0858: +~150 (review_rules.py, answers.py в ядре merge.part)
+          len(raw_texts["domain-coordinator.md"]) <= 35430 and len(raw_texts["hephaestus-demo.md"]) <= 29770)  # metis-1608 (пачка core-roles): +~510/+~690 (с metis-0913 в handoff.part) (путь _ref и словаря, снятие «вернуть», talos и outside login, outside auth, push координатора, worktree и «не латать» у лида); metis-1051: +70 (supabase_migrate.py в ядре merge.part); metis-1115: +~230/+~340 (merge.part и hephaestus: строка ci: — тесты в CI); metis-0951: +150 (packs и window_launch в ядре merge.part); metis-0900: +244 (external.part «жду вас в окне»); metis-0832: +400/+500 (handoff.part, [person]); metis-0859: +~1150 (triage.part); metis-0858: +~150 (review_rules.py, answers.py в ядре merge.part)
     for f in ("domain-coordinator.md", "hephaestus-demo.md", "apollo-demo.md"):
         check(f"{f}: перед раздачей — pantheon task overlap, очередь или ветка от ветки PR, argus — только дельта (metis-0665)",
               all(x in " ".join(raw_texts[f].split()) for x in ("Перед раздачей — `pantheon task overlap <id>`",
@@ -1185,6 +1186,78 @@ def main():
         check(f"{f}: перед подтверждением владельца в окне — строка Зевсу «[id] жду вас в окне <роль>: <что>» (metis-0900)",
               "сначала строка Зевсу «[id] жду вас в окне <роль>: <что>», потом действие" in text
               and "Окну Зевса не нужно" in text)
+
+    # пачка core-roles (metis-1608): одна проверка на задачу — краснеет на откате её формулировки
+    def built_flat(name):
+        return " ".join(read(os.path.join(out_real, name + ".md")).split())
+
+    everyone = [f[:-3] for f in sorted(os.listdir(out_real)) if f.endswith(".md")]
+    lead, coord = "hephaestus-demo", "domain-coordinator"
+    for name, role, phrases in (
+        ("metis-0104: чек-листы SQL и платежей", "argus",
+         ("Дифф с SQL или миграцией — проверь: N+1", "индекс под новый фильтр", "блокировки (ALTER",
+          "идемпотентность (повтор события не спишет и не начислит дважды)")),
+        ("metis-0675: задетый правкой код — в дельте", "argus",
+         ("Вызывающих и соседний код, которые правка задевает, проверяй",)),
+        ("metis-0675: путь словаря терминов", "argus", ("`~/.local/share/pantheon/current/glossary.toml`",)),
+        ("metis-0675: «не латать по одной» у лида", lead, ("Дыру в защите не латай по одной (решение 25.10)",)),
+        ("metis-1096: Б на отстающем head", "argus", ("Уже нашёл Б — всё равно «вернуть»",)),
+        ("metis-1198: шаблон роли без текстовой проверки — Д", "argus",
+         ("шаблона роли — не Б, но без текстовой проверки это Д в «Долг»",)),
+        ("metis-1209: «обход защит» — с ущербом SEC-27 и путём", "argus",
+         ("обход защит (по п. 4 SEC-40: назови ущерб SEC-27", "путь к нему мимо всех ступеней",
+          "дыры п. 3 SEC-40 — тоже Б")),
+        ("metis-1241: пункты задачи с «PR #N» в журнале", "argus",
+         ("в журнале которой стоит «PR #N», плановый проход отмечает по твоему `--criteria`",)),
+        ("metis-1323: кто снимает «вернуть»", lead,
+         ("«вернуть» снимает «принять» того же argus или другого на другом коде", "новый коммит сам не снимает")),
+        ("metis-1145: экраны за входом — talos", lead, ("экраны за входом — тоже ему", "`pantheon outside login`")),
+        ("metis-0908: промежуточное уведомление — Зевсу", "hq",
+         ("«is waiting on its own background work»", "отчёт придёт тем же task-id")),
+        ("metis-0908: промежуточное уведомление — мастерской", "workshop",
+         ("«is waiting on its own background work»", "`TaskStop` ему не делай")),
+        ("metis-0202: роли и window_rules.py в ядре", "hq",
+         ("роли `plugins/pantheon/roles/`", "`window_rules.py`")),
+        ("metis-0487: сайт со входом — charon", "hq", ("сайт со входом владельца — субагент charon",)),
+        ("metis-0487: мастерская не откатилась", "workshop", ("сайт со входом проверяет Харон",)),
+        ("metis-0487: prometheus не откатился", "prometheus", ("браузера владельца у тебя нет",)),
+        ("metis-1373: restart --done", "hq", ("`pantheon restart --done`",)),
+        ("metis-0374: правило временных файлов уходит в Codex", "codex-dev",
+         ("И строку: «Временные файлы — только в своей папке", "чужой файл из `$TMPDIR` не запускать")),
+        ("metis-0472: лид без isolation берёт worktree", lead, ("Позвали без `isolation`", "pantheon worktree add")),
+        ("metis-0472: лид дизайна без isolation берёт worktree", "apollo-demo",
+         ("Позвали без `isolation`", "pantheon worktree add")),
+        ("metis-0776: «Сейчас» после PR", coord, ("«Сейчас» обновляй после каждого PR и смены задачи",)),
+        ("metis-1129: координатор сам пушит и открывает PR", coord,
+         ("ветку отправляешь и PR открываешь сам, без вопроса",)),
+        ("metis-1142: cookie сессии не переносить", "talos",
+         ("Cookie сессии (`sb-*-auth-token`) никуда не переноси",)),
+        ("metis-1330: своя вкладка talos", "talos", ("`new_page` с `isolatedContext` = номер заявки",)),
+        ("metis-1184: вход MCP — outside auth", lead, ("`pantheon outside auth <адрес>`, а не через Зевса",)),
+        ("metis-1154: charon — докачка и код 75", "charon", ("без неё — до 200 МБ", "Код 75 — не докачан")),
+        ("metis-1154: charon — browser show", "charon", ("`pantheon browser show НОМЕР`",)),
+        ("metis-0913: правка файла владельца — заявкой", lead,
+         ("заявкой `pantheon owner-edit propose`; `owner-edit run` ролям закрыт",)),
+        ("metis-1245: копию убирают не стоя в ней", "dev-sonnet", ("Убирай, не стоя в этой копии: сначала назад в свою",)),
+    ):
+        text = built_flat(role)
+        check(f"{role}: {name} — нет: {[x for x in phrases if x not in text]}", all(x in text for x in phrases))
+    argus_role = built_flat("argus")
+    check("argus: пути узкого повтора по решению лида — в _ref, роль называет файл и условие, отказ чтения — полный круг",
+          all(x in argus_role for x in ("Получил такое — до проверки открой `~/.local/share/pantheon/current/roles/_ref/argus-wording.md` (Read)",
+                                        "причиной «порядок не прочитан — полный круг»"))
+          and "Эти пути ведут вернувшие argus" not in argus_role)
+    check("metis-1323: нигде нет «или новый коммит»",
+          not any("тот же argus или новый коммит" in built_flat(n) for n in everyone))
+    rounds = " ".join(read(os.path.join(real, "_ref", "merge-rounds.md")).split())
+    check("metis-1209, metis-0635: merge-rounds — ущерб SEC-27; сортировка и на «принять» с Долгом",
+          "обход защит с названным ущербом SEC-27" in rounds and "После каждого возврата и «принять» с Долгом" in rounds)
+    ref = "~/.local/share/pantheon/current/roles/_ref/"
+    check("metis-0635: _ref — по пути установленной версии, с условием «когда читать»",
+          all(ref + "merge-rounds.md` (Read). Открой его перед вторым вызовом argus, решением после возврата или Долгом"
+              in built_flat(n) for n in (lead, coord, "apollo-demo"))
+          and ref + "night-accept.md` (Read, перед приёмкой)" in built_flat(coord)
+          and not any("marketplaces/agent-kit" in built_flat(n) for n in everyone))
 
     print(f"\n{sum(results)}/{len(results)} прошли")
     return 0 if all(results) else 1
