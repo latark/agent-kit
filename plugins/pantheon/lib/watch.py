@@ -91,11 +91,13 @@ def _load_beside(name):
 
 LIVE = _load_beside("live_subagent")  # правило «живой субагент», общее с хуком ctx (metis-0904)
 ZT = _load_beside("zeus_tail")        # несохранённый разговор Зевса цитатами (metis-0136, metis-1532)
+GA = _load_beside("ghost_ask")        # вопрос владельцу из умершего окна (metis-1564)
 
 
 def set_core(mod):
     global P
     P = mod
+    GA.set_core(mod, word_hold, word_lift)
 
 
 # Пороги (выбрано при сборке 15.10; поменять — здесь или в [defaults] schedule.toml)
@@ -438,6 +440,7 @@ def _watch(dry=False):
               ("разовые запуски", lambda: oneshots(agents, reg, doms, t)),
               # после разовых (они чистят ONESHOT_STARTED), до самозапуска: поднятое здесь самозапуск не тронет
               ("окна по вашему ответу", lambda: word_launch(agents, reg, doms, t)),
+              ("ответы на вопросы умерших окон", lambda: GA.answers(agents, reg, doms, t)),  # metis-1564
               ("самозапуск", lambda: autostart(agents, reg, doms, t)),
               ("возобновление после недельного лимита", lambda: awake().limit_resume(agents, reg, doms, t)),
               ("возобновление ждущих сессий", lambda: awake().wake_waiting(agents, reg, doms, t)),
@@ -508,7 +511,7 @@ def gave_up_note(d, s):
 
 
 # metis-1248: вопрос окна с умершим процессом — через окно Зевса, а не claude attach (там пусто: вопрос жил в процессе)
-GHOST_ASK = "ждёт вашего ответа — вопрос передан в окно Зевса"
+GHOST_ASK = GA.GHOST_ASK
 RELAY_EVERY = 900  # metis-0277: «ждёт вас» уходит живому Зевсу не чаще раза в 15 мин на сессию и раз на пункт
 WHY_LIMIT = 120
 GENERIC_WHY = re.compile(r"(?:permission(?: prompt)?|input needed|waiting(?: for (?:input|permission))?|blocked)\W*",
@@ -645,9 +648,7 @@ def relay_zeus(agents, items, t):
         ghosts = {str(a.get("id") or a.get("sessionId")) for a in agents if a.get("ghost")}
 
         def how(name, sid):
-            # metis-1248: у призрака вопрос жил в умершем процессе — claude attach покажет пустое окно
-            return (f"процесс умер: спроси владельца окном вопросов, ответ передай сообщением SendMessage {name}"
-                    if sid in ghosts else f"claude attach {sid}")
+            return GA.how(name, sid) if sid in ghosts else f"claude attach {sid}"
         if len(due) == 1:
             name, sid, why = due[0]
             text = f"{P.START_MARK} {name} ({sid}) ждёт вас: {why} — {how(name, sid)}"
@@ -784,7 +785,7 @@ def sessions(agents, doms, t=None):
     целью запроса; дольше 5 мин — карточка владельцу, дольше 30 — повтор (wait_cards, metis-1122)."""
     t = P.now() if t is None else t
     word = {"blocked": "ждёт вас", "failed": "упала"}
-    waiting = []  # blocked этого прохода: [(имя, sid, что ждёт)] — Зевсу одним сообщением
+    waiting, dead = [], []  # blocked этого прохода: [(имя, sid, что ждёт)] — Зевсу одним сообщением; dead — призраки
     covered = set()  # имена окон, чей запрос уже у Зевса живой заявкой perm (metis-1254)
     for a in agents:
         name, sid, state = a.get("name") or "", a.get("id") or a.get("sessionId") or "", a.get("state")
@@ -822,28 +823,23 @@ def sessions(agents, doms, t=None):
             covered.add(name)
             waiting.append((name, sid, why))
             continue
-        if a.get("ghost"):  # metis-0651: процесс умер, запись осталась — одна тревога на сессию, пока призрак виден
-            P.alert_once(key, "ghost", f"{name} ({sid}): процесс умер, в claude agents осталась запись "
-                         f"«{a.get('listedState')}»" + (f", ждала: {why}" if why else "")
-                         # metis-0662 С1: с вопросом wake и start не поднимают — совет тот же, что у отказа start
-                         + (f" — {GHOST_ASK}" if ghost_asks
-                            else f" — имя свободно, поднять: pantheon wake {name}"), "watch")
-            if not ghost_asks:
-                continue
-        else:
-            P.alert_once(key, state, f"{name} ({sid}) {word[state]}" + (f": {why}" if why else "")
-                         + f" — claude attach {sid}", "watch")
+        if a.get("ghost"):  # metis-0651, 1564: процесс умер, запись осталась; вопрос — Зевсу, в карточку, тревога раз в сутки
+            dead += GA.ghost(a, (name, sid, why), key if ghost_asks else None, agents, t)
+            continue
+        P.alert_once(key, state, f"{name} ({sid}) {word[state]}" + (f": {why}" if why else "")
+                     + f" — claude attach {sid}", "watch")
         # ключ события — сессия и состояние: «упала» после «ждёт вас» — своё уведомление, вид — один на сессию
         P.notify_soon(f"watch-{state}-{sid}", f"{name} {word[state]}" + (f": {why[:80]}" if why else ""),
                       group=f"session-{name}", once=True)
         if state == "blocked":
             waiting.append((name, sid, why))
-    relay_zeus(agents, [w for w in waiting if w[0] not in covered], t)
+    relay_zeus(agents, [w for w in waiting if w[0] not in covered] + dead, t)
+    GA.relayed([w[1] for w in dead], t)
     wait_cards(agents, waiting, t, covered)  # metis-1122: дольше 5 мин — карточка владельцу, дольше 30 — повтор
     # вышла из blocked — запись снимаем: вернётся в blocked, будет новый пункт (передача раз на пункт)
     st = P.read_json(P.path("relay.json"), {})
     if isinstance(st, dict) and st:
-        keep = {k: v for k, v in st.items() if k in {w[1] for w in waiting}}
+        keep = {k: v for k, v in st.items() if k in {w[1] for w in waiting + dead}}
         if keep != st:
             P.write_json(P.path("relay.json"), keep)
 
@@ -3790,21 +3786,25 @@ def _asks_done(asked, count_asks):
     count_asks()
 
 
-def _word_do(verb, name, qid, ts, ans, agents, registry):
-    text = word_text(qid, ts, ans)
-    if verb == "вернуть":  # как pantheon resume: метка, имя в «остановить всё», сброс самозапуска — затем подъём
-        _word_unstop(name)
+def word_hold(name):
+    """Почему по ответу владельца окно name сейчас не поднимать («остановлено вами», недельный потолок), или None."""
     # metis-1329 Д1, решение «нет»: ответ, отклонённый меткой «остановлено вами» или недельным потолком, метку
     # asks-answered не ставит — обе проверки стоят до word_answer_ghosts. Метка сняла бы «ждёт вас», и позднейший подъём
     # (самозапуск после resume или сброса недели) поднял бы окно без строки «ответа на твой вопрос нет»: окно
     # продолжило бы по догадке. Призрак остаётся «ждёт вас» на доске; ответ после снятия причины его поднимает.
     if os.path.exists(P.path("stopped", name)):
-        return ("не исполняю: «остановлено вами» — снимает ответ «Да — вернуть " + name + "» или ваша команда "
-                "pantheon resume")
+        return "«остановлено вами» — снимает ответ «Да — вернуть " + name + "» или ваша команда pantheon resume"
     # metis-0444: недельный потолок держит и запуск по ответу — сверх потолка только ваш терминал (--over-cap)
-    cap = None if name in P.CAP_FREE else P.night_mod().launch_cap("tick", target=name)  # Гестию потолок не держит (29.10)
-    if cap:
-        return f"не исполняю: {cap}"
+    return None if name in P.CAP_FREE else P.night_mod().launch_cap("tick", target=name)  # Гестию потолок не держит (29.10)
+
+
+def _word_do(verb, name, qid, ts, ans, agents, registry):
+    text = word_text(qid, ts, ans)
+    if verb == "вернуть":  # как pantheon resume: метка, имя в «остановить всё», сброс самозапуска — затем подъём
+        _word_unstop(name)
+    hold = word_hold(name)
+    if hold:
+        return f"не исполняю: {hold}"
     asked, count_asks = word_answer_ghosts(name, agents, qid, ts), lambda: None
     if asked:  # замечание к #535: «Да — запустить» поднимает окно, но на его вопрос не отвечает — окно должно это знать
         ids = {aid for aid, _ in asked}  # startedAt у отмеченных уже проверен в word_answer_ghosts
@@ -3820,6 +3820,11 @@ def _word_do(verb, name, qid, ts, ans, agents, registry):
             ONESHOT_STARTED.append(name)
             _asks_done(asked, count_asks)
         return "перезапущено" if rc == 0 else f"не вышло, код {rc}" + (f": {last}" if last else "")
+    return word_lift(name, agents, registry, text, lambda: _asks_done(asked, count_asks))
+
+
+def word_lift(name, agents, registry, text, done):
+    """Поднять окно name с текстом по ответу владельца → исход словами; done() — только после удачного подъёма."""
     if name in ONESHOT_STARTED or name in awake().RESUMED:
         return "уже поднято этим проходом"
     if P.live_copies(name, agents, registry=registry):
@@ -3830,7 +3835,7 @@ def _word_do(verb, name, qid, ts, ans, agents, registry):
     if rc == 0:
         awake().RESUMED.append(name)
         ONESHOT_STARTED.append(name)  # самозапуск этого прохода направление не тронет
-        _asks_done(asked, count_asks)
+        done()
         return "поднято"
     return f"не вышло, код {rc}"
 
