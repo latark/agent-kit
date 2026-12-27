@@ -110,6 +110,22 @@ def main():
          B(f"tar -xf a.tar -C {home}/projects")),
         ("0177 protect-config: tar -xf a.tar -C ~/projects/workshop (не репозиторий) — не отказ", "allow", ".", "", True,
          B(f"tar -xf a.tar -C {home}/projects/workshop")),
+        # metis-1606: tar -C tree после перехода в свою временную папку — tree там, а не в репозитории окна
+        *[(f"1606 protect-config: {n} — не отказ", "allow", br, "dev-sonnet", True, B(c), None, {"TMPDIR": "/tmp/tmp-w"})
+          for n, c in (
+            ("cd /tmp/… && tar -C tree", "cd /tmp/tmp-w/a && tar -xf a.tar -C tree"),
+            ("cd $TMPDIR/… && git archive | tar -C tree", 'cd "$TMPDIR/a" && mkdir tree && git archive HEAD | tar -x -C tree'),
+            ("cd $(mktemp -d -p $TMPDIR) && tar -C tree",
+             'T=$(mktemp -d -p "$TMPDIR") && cd "$T" && mkdir tree && tar -xf a.tar -C tree'),
+            ("tar -C $TMPDIR/…/tree", 'tar -xf a.tar -C "$TMPDIR/a/tree"'),
+        )],
+        *[(f"1606 protect-config: {n} — отказ", "deny", br, "dev-sonnet", True, B(c), None, {"TMPDIR": "/tmp/tmp-w"})
+          for n, c in (
+            ("cd /tmp/… && tar -C <репо>/.claude", f"cd /tmp/tmp-w/a && tar -xf a.tar -C {home}/{br}/.claude"),
+            ("cd /tmp/… && tar -C <репо>", f"cd /tmp/tmp-w/a && tar -xf a.tar -C {home}/{br}"),
+            ("cd /tmp/… && tar -C tree -C <репо>", f"cd /tmp/tmp-w/a && tar -xf a.tar -C tree -C {home}/{br}"),
+            ("cd /tmp/… && cd <репо> && tar -C .claude", f"cd /tmp/tmp-w/a && cd {home}/{br} && tar -xf a.tar -C .claude"),
+        )],
         ("0177 protect-config: Write в <репо>/.claude/skills/x/SKILL.md — отказ", "deny", br, "dev-sonnet", True,
          W(os.path.join(home, br, ".claude/skills/x/SKILL.md"))),
         ("0177 protect-config: Write в worktree .claude/worktrees/w/.claude/commands — отказ", "deny", br, "dev-sonnet",

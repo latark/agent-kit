@@ -441,11 +441,10 @@ PY_LOADER = re.compile(
     r"\brunpy\b|\bimportlib\b|\bspec_from_file_location\b|\bSourceFileLoader\b|\bload_source\b"
     r"|(?:(?<![\w.])|(?<=builtins\.)|(?<=__builtins__\.))(?:exec|compile)\s*\(|\b__import__\b"
 )
-# Текст tg_read.py, поданный в Python: $(cat tg_read.py), cat tg_read.py | python3 -, python3 - < tg_read.py
+# Текст tg_read.py, поданный в Python: $(cat tg_read.py), cat tg_read.py | python3 -, python3 - < tg_read.py;
+# test_tg_read.py — другой файл (граница слева, как у TG_FILE; metis-1606)
 TG_SOURCE = re.compile(
-    r"\$\([^)]*tg_read\.py|`[^`]*tg_read\.py|\b(?:cat|head|tail|sed|awk|perl|less|more|bat)\b[^|;&\n]*tg_read\.py"
-    r"|<\s*['\"]?\S*tg_read\.py"
-)
+    r"(?:\$\([^)]*|`[^`]*|\b(?:cat|head|tail|sed|awk|perl|less|more|bat)\b[^|;&\n]*|<\s*['\"]?\S*)(?<![\w-])tg_read\.py")
 WRITES_PY = re.compile(r"(?:>>?|\btee\b(?:\s+-a)?)\s*['\"]?[^\s;|&'\"]*\.py\b")
 # Тексты сообщений (git commit -m, gh pr --body) — не код: их из проверки импорта убираем
 MESSAGE_ARGS = re.compile(r"""(?<=\s)(?:-m|--message|--body|--title|-b|-t)(?:=|\s+)(?:"(?:\\.|[^"\\])*"|'[^']*')""")
