@@ -2534,7 +2534,7 @@ def domains_build(if_changed=False):
         priv = {}
     norm = lambda p: os.path.realpath(os.path.expanduser(p))
     overlap = lambda a, b: a == b or a.startswith(b.rstrip("/") + "/") or b.startswith(a.rstrip("/") + "/")
-    domains, stores, leads = {}, {}, {}
+    domains, stores, leads, addons = {}, {}, {}, {}
     for d in reg.get("direction") or []:
         name = d.get("name", "")
         if not re.fullmatch(r"[a-z0-9-]+", name):
@@ -2556,6 +2556,14 @@ def domains_build(if_changed=False):
         domains[name] = folders
         if isinstance(d.get("pnpm_store"), str):
             stores[name] = d["pnpm_store"]
+        if "addons" in d:
+            addons[name], bad = addon_folders(folders, d["addons"])
+            if bad:
+                alert_once(f"addons-{name}", repr(bad), f"directions.toml: addons направления {name} не взяты — "
+                           f"{', '.join(map(str, bad))}: аддон — папка из folders этого направления, кроме первой (папки "
+                           "запуска)", "pantheon")
+            else:
+                clear_once(f"addons-{name}")
         # лиды направления — субагенты его окна (P0-6); имена как у roles_build
         bases = d.get("leads") if isinstance(d.get("leads"), list) else []
         if re.fullmatch(r"[a-z0-9]+-[a-z0-9-]+", name):
@@ -2563,11 +2571,11 @@ def domains_build(if_changed=False):
             leads[name] = [f"{b}-{short}" for b in LEAD_ROLES if b in bases]
     write_json(path("domains.json"), {
         "_comment": "Собрано `pantheon domains build` из ~/ai/pantheon/directions.toml. Руками не править.",
-        "built": stamp(), "built_ts": now(), "domains": domains, "grants_next": grants_load()[1],
+        "built": stamp(), "built_ts": now(), "domains": domains, "addons": addons, "grants_next": grants_load()[1],
         "workshop": workshop_dir()})
     # живую сессию с проблемой проектных allow останавливает только путь тика (--if-changed): ручная сборка и тесты
     # зовут её с настоящим claude в PATH — claude stop из них остановил бы ваши сессии
-    built = sandbox_build(domains, policy_path, stores, leads, stop_live=if_changed)
+    built = sandbox_build(domains, policy_path, stores, leads, stop_live=if_changed, addons=addons)
     with contextlib.suppress(OSError):  # файл или ссылка на месте папки — не повод ронять сборку
         os.makedirs(path("locks", "heavy-queue"), exist_ok=True)  # билеты очереди обёртки heavy (metis-0659)
     os.makedirs(path("locks"), exist_ok=True)
@@ -4156,6 +4164,32 @@ def window_dirs(folders):
     return launch, [d for d in dict.fromkeys(dirs) if d != wf[0] and os.path.isdir(d)]
 
 
+# Аддоны направления (слово владельца 27.12: «загружать только тогда, когда это требуется»): поле addons реестра —
+# папки из folders, чьи проекты к работе направления относятся не всегда (sessync, tg-read у Метиды). Папка остаётся
+# рабочей (--add-dir, права, хуки пакета), но её CLAUDE.md, .claude/rules и AGENTS.md в старт окна и каждого субагента
+# не идут. Сам Claude Code правила папки --add-dir при чтении её файла не подгружает (проба 27.12, 2.1.358), поэтому
+# окно получает указатель в файле AGENTS.md, а субагент — строку хука SubagentStart (ctx.py addons, ADDONS_ENV).
+# Исключаются только файлы самих папок: в worktree аддона (.claude/worktrees/<имя>) правила грузятся как обычно.
+ADDONS_ENV = "PANTHEON_ADDONS"
+ADDON_MEMORY = ("CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/rules/**")
+
+
+def addon_folders(folders, addons):
+    """Поле addons реестра → ([настоящие пути], [что не взято]): только папки из folders и не папка запуска."""
+    if not isinstance(addons, list):
+        return [], [addons]
+    allowed, good, bad = window_folders(folders)[1:], [], []
+    for a in addons:
+        p = os.path.realpath(os.path.expanduser(a)) if isinstance(a, str) and a else None
+        (good if p in allowed else bad).append(p if p in allowed else a)
+    return list(dict.fromkeys(good)), bad
+
+
+def addon_excludes(dirs, addons):
+    """claudeMdExcludes окна: файлы памяти папок --add-dir, которые лежат в аддонах (и вложенных в них проектов)."""
+    return [os.path.join(d, m) for d in dirs if any(_under(d, a) for a in addons) for m in ADDON_MEMORY]
+
+
 FOLDER_TEXT_LIMIT = 256 << 10  # AGENTS.md и CLAUDE.md папки окна: больше — не вклеиваем в системную подсказку
 
 
@@ -4808,10 +4842,12 @@ def window_flags(window, name=None):
     кончен — ни того, ни другого, PACKS_LOCAL.window_hold, metis-1100). Плагин и _bin — из снимка pack_snapshot
     (${PANTHEON_PACK_BIN} в mcp.json — папка _bin снимка, файл — settings/run/<name>.mcp.json), не из папки пакета. Папки --add-dir и снимок считаются один раз, до старта окна; окно их не
     обновляет. Не направление (мастерская, штаб, задачи) — []."""
-    folders = (read_json(path("domains.json"), {}).get("domains") or {}).get(window)
+    built = read_json(path("domains.json"), {})
+    folders = (built.get("domains") or {}).get(window)
     if not isinstance(folders, list) or not folders:
         return []
     launch, dirs = window_dirs(folders)
+    side = addon_folders(folders, (built.get("addons") or {}).get(window) or [])[0]
     # metis-1456: claude --bg с --add-dir на папку без доверия падает кодом 1 («Added folder not trusted») — окно
     # направления не поднималось целиком из-за одной новой папки реестра. Такую папку не даём (окно видит меньше, не
     # больше), а владельцу — тревога, как дать доверие; доверие ставит только он сам.
@@ -4826,7 +4862,12 @@ def window_flags(window, name=None):
         clear_once(f"untrusted-dir-{window}")
     args = [x for d in dirs for x in ("--add-dir", d)]
     parts = [f"# Правила проекта {tilde(os.path.dirname(a))} (AGENTS.md)\n\n{text}"
-             for a, text in window_agents_md(launch, dirs)]
+             for a, text in window_agents_md(launch, [d for d in dirs if not any(_under(d, a) for a in side)])]
+    side = [a for a in side if a in dirs]
+    if side:
+        parts.append("# Аддоны направления\n\nПравила этих проектов в контекст не загружены. Перед работой в любом из них "
+                     "прочитай его CLAUDE.md и AGENTS.md (какие есть) и следуй им; поручаешь работу там субагенту — назови "
+                     "ему папку проекта: " + ", ".join(tilde(a) for a in side) + ".")
 
     def run_file(ext, text):
         out = path("settings", "run", f"{name or window}.{ext}")
@@ -5089,7 +5130,7 @@ def _record_origins(name, folders, data, repos):
               "откажет", file=sys.stderr)
 
 
-def sandbox_build(domains, policy_path, stores=None, leads=None, stop_live=False):
+def sandbox_build(domains, policy_path, stores=None, leads=None, stop_live=False, addons=None):
     """domains.json и policy.toml → ~/.local/state/pantheon/settings/<направление>.json и workshop.json.
     leads — {направление: ["hephaestus-<коротко>", "apollo-<коротко>"]}: субагенты окна (P0-6). stop_live — путь тика
     (domains build --if-changed): живую сессию направления с проблемой проектных allow остановить."""
@@ -5171,6 +5212,10 @@ def sandbox_build(domains, policy_path, stores=None, leads=None, stop_live=False
             # `pantheon worktree add` (WORKTREE_OUT, metis-1225) и входит EnterWorktree с path; пакет направления только сужает
             # (window_extra_apply), мимо песочницы — только WINDOW_EXCLUDED ядра
             data["env"][ADD_DIRS_ENV] = "1"
+            side = (addons or {}).get(name)
+            if side:  # правила аддонов — не в старт окна и субагентов, а строкой-указателем (addon_excludes)
+                data["claudeMdExcludes"] = addon_excludes(window_dirs(folders)[1], side)
+                data["env"][ADDONS_ENV] = os.pathsep.join(side)
             deny_list = data["permissions"].setdefault("deny", [])
             deny_list += [t for t in WORKTREE_TOOLS if t not in deny_list]
             data["sandbox"]["excludedCommands"] += window_excluded(name)
