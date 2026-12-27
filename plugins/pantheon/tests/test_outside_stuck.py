@@ -3,8 +3,9 @@
 
 Запуск: python3 -I plugins/pantheon/tests/test_outside_stuck.py  (код выхода 0 — все прошли)
 Проверяет: HEAD, ушедший на одну сверку, прогон не снимает, срез процессов — только в папке заявки (0925); пометка
-«заход прерван» — только если сырой журнал удалил этот вызов (1106). Общая часть — _outside_common.py, kit —
-_outside_kit.py.
+«заход прерван» — только если сырой журнал удалил этот вызов (1106); полный набор
+под нагрузкой: прождавший срок идёт первым, --sha ждёт до копии, ожидание убитого прохода — не живая заявка (1086).
+Общая часть — _outside_common.py, kit — _outside_kit.py.
 """
 import os
 import sys
@@ -101,6 +102,143 @@ with open(O.root("runs", r_left + ".log")) as fh:
     text = fh.read()
 check("1106: журнал удалила уборка — пометка и событие есть",
       "заход прерван" in text and len(events(r_left, "recovered")) == 1 and not os.path.exists(RAW), events(r_left))
+
+# --- metis-1086: полный набор под нагрузкой ------------------------------------------------------------------------
+LOAD = [50.0]
+O.load_state = lambda: (LOAD[0], 10.0)
+O.LOAD_POLL = 0.2
+
+# Д1: прождавший LOAD_WAIT_MAX идёт первым, хотя новые заявки приходят всё время
+full = put_req(qkit, KIT)
+put_req(qkit, KIT, script="lint")
+order, _handle = [], O.handle
+
+
+def _busy(qdir, _window, rid, _req, defer=None):
+    """Набор уступает очередь один раз (ждёт уже дольше срока); после каждой чужой заявки приходит ещё одна, всего 5."""
+    order.append(rid)
+    if rid == full and order.count(full) == 1:
+        defer.back({"kind": "test"}, time.time() - O.LOAD_WAIT_MAX - 1, O.LOAD_WHY)
+    elif rid != full and len(order) < 6:
+        put_req(qkit, KIT, script="lint")
+
+
+O.handle = _busy
+try:
+    O.run_test_queue()
+finally:
+    O.handle = _handle
+check("1086 Д1: набор, прождавший LOAD_WAIT_MAX, берётся следующим, а не после всех новых заявок",
+      len(order) > 2 and order[0] == full and order[1] == full, order)
+
+# Д2: заявку в очередь не вернуть — ждём дальше, а не «пропущены вперёд»
+rid = new_id()
+O.save_result(qkit, rid, {"state": "queued", "kind": "test", "why": "прежний итог"})
+dfr, _write = O.Defer(qkit, rid, {"id": rid}, {}), O._write_in
+
+
+def _no_write(*_a, **_k):
+    raise PermissionError(1, "Operation not permitted")
+
+
+O._write_in = _no_write
+try:
+    ok = dfr.back({"kind": "test"}, 5.0, O.LOAD_WHY)
+finally:
+    O._write_in = _write
+check("1086 Д2: заявку не записать — back False, не уступила, срок не помечен, итог прежний",
+      ok is False and not dfr.yielded and not dfr.deferred and result(qkit, rid).get("why") == "прежний итог",
+      (ok, dfr.yielded, dfr.deferred, result(qkit, rid)))
+
+# Д3: ждущий спада итог без .req.json — живая заявка, только пока он обновляется
+K3 = commit(KIT, {"t.py": GREEN + "# stuck 3\n"}, "stuck 3")
+rid = new_id()
+WAITS = {"state": "queued", "kind": "test", "sha": K3, "dir": KIT, "why": O.LOAD_WHY + " (load 50, порог 10)"}
+O.save_result(qkit, rid, WAITS)
+fresh = O.live_test(KIT, K3)
+O.save_result(qkit, rid, {**WAITS, "updated": P.stamp(time.time() - O.LOST_AFTER - 120)})
+check("1086 Д3: ожидание спада обновлялось недавно — та же живая заявка; старше LOST_AFTER — нет",
+      fresh == (qkit, rid) and O.live_test(KIT, K3) is None, (fresh, O.live_test(KIT, K3)))
+
+# Д4: набор --sha ждёт спада до копии
+D, ROOTS = O.resolve_dir(KIT, "metis-k")
+copies, _checkout = [], O.checkout
+O.checkout = lambda *a, **k: (copies.append(a), "копия тесту не нужна")[1]
+
+
+def at(rid, deferred):
+    """run_test_at заявки --sha на K3 из очереди → (итог, Defer)."""
+    req = {"v": 1, "id": rid, "kind": "test", "dir": KIT, "sha": K3, "pin": True}
+    d = O.Defer(qkit, rid, req, deferred)
+    copies.clear()
+    return O.run_test_at(rid, D, req, "metis-k", qkit, ROOTS, defer=d), d
+
+
+def _drop(at_call):
+    """load_state: высокий load, а с вызова at_call — 1.0."""
+    n = [0]
+
+    def read():
+        n[0] += 1
+        return (50.0 if n[0] < at_call else 1.0), 10.0
+    return read
+
+
+try:
+    rid, other = new_id(), put_req(qother, OTHER, script="lint")
+    res, dfr = at(rid, {})
+    check("1086 Д4: набор --sha под нагрузкой уступил очередь — копии и установки зависимостей не было",
+          not copies and dfr.yielded and res.get("state") == "queued" and "вперёд пропущены" in res.get("why", "")
+          and os.path.isfile(os.path.join(qkit, rid + ".req.json")) and len(events(rid, "test-defer")) == 1, (copies, res))
+    os.unlink(os.path.join(qother, other + ".req.json"))
+    os.unlink(os.path.join(qkit, rid + ".req.json"))
+    at(rid, {(qkit, rid): time.time() - O.LOAD_WAIT_MAX - 5})
+    check("1086 Д4: общий срок ожидания вышел — копия делается сразу", len(copies) == 1, copies)
+    O.load_state, t0 = _drop(3), time.time()
+    _res, dfr = at(new_id(), {})
+    since = dfr.since()
+    check("1086 Д4: дождалась спада — копия делается, начало ожидания помнит проход",
+          len(copies) == 1 and since is not None and t0 <= since <= time.time(), (copies, since))
+    rid, n = new_id(), []
+
+    def _stop_later():
+        n.append(1)
+        if len(n) == 3:
+            _touch(qkit, rid + ".stop")
+        return 50.0, 10.0
+    O.load_state = _stop_later
+    res, _d = at(rid, {})
+    O.load_state = lambda: (LOAD[0], 10.0)
+    check("1086 Д4: «стоп» во время ожидания — итог stopped, копии не было",
+          not copies and res.get("state") == "stopped" and "стоп" in res.get("why", ""), (copies, res))
+    _tree = O.tree_record
+    O.tree_record = lambda *a, **k: {"state": "done", "record": True}
+    try:
+        res, _d = at(new_id(), {})
+    finally:
+        O.tree_record = _tree
+    check("1086 Д4: запись по дереву есть — итог сразу, без ожидания и копии", not copies and res.get("record") is True, res)
+finally:
+    O.checkout, O.load_state = _checkout, (lambda: (0.0, 10.0))
+
+# дорожка: ждущий спада queued убитого прохода и папка без ответа git
+rid = new_id()
+O._LANE.name = "full"
+O.save_result(qkit, rid, WAITS)
+O._LANE.name = None
+fresh, t = O.run_lane(rid), time.time() - O.LOAD_WAIT_MAX - O.LOST_AFTER - 60
+os.utime(O.root("runs", rid + ".json"), (t, t))
+check("1086: queued с lane старше LOAD_WAIT_MAX + LOST_AFTER — проход убит, прогон не идёт",
+      fresh == "full" and O.run_lane(rid) is None, (fresh, O.run_lane(rid)))
+rid, _remotes = new_id(), O.remotes
+req = {"v": 1, "id": rid, "kind": "test", "dir": KIT, "time": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+O.remotes = lambda d: []
+try:
+    first = O.lane_of(req, "metis-k", rid)
+finally:
+    O.remotes = _remotes
+check("1086: git раз не назвал origin — дорожка quick не запоминается, потом full",
+      first == "quick" and O.lane_of(req, "metis-k", rid) == "full", (first, O.lane_of(req, "metis-k", rid)))
 
 print(f"\n{TOTAL[0] - len(FAILS)}/{TOTAL[0]}")
 sys.exit(1 if FAILS else 0)
