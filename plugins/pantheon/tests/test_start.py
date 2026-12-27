@@ -1395,6 +1395,14 @@ def main():
     check("wake, путь cwd: stdout «не поднимаю: athena-shop», без «нет окна» (окно цело) и без «поднимаю:» (metis-0189)",
           "не поднимаю: athena-shop" in r.stdout and "нет окна" not in r.stdout
           and "поднимаю: athena-shop" not in r.stdout.replace("не поднимаю: athena-shop", ""))
+    # metis-0193: причина та же — второе пробуждение снова отказывает (строка resume-skip), а тревога остаётся одна
+    skip = "resume-skip\tathena-shop\twake\tпапка сессии"
+    n0 = slog().count(skip)
+    r = run("wake", extra={"FAKE_RESPAWN_RC": "1"})
+    al2 = open(alerts_md).read()[len(al0):] if os.path.exists(alerts_md) else ""
+    check("wake второй раз подряд, тот же cwd: отказ повторён, тревога cwd одна (metis-0193)",
+          r.returncode == 1 and not calls() and slog().count(skip) == n0 + 1
+          and al1.count("сессия работала в") == 1 and al2.count("сессия работала в") == 1)
     _shutil.rmtree(sub)
     r, c = wake_case(90_000, 10)
     check("allow убран отовсюду — wake снова поднимает respawn", [x["argv"] for x in c] == [["respawn", "a1"]])
