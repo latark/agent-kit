@@ -233,6 +233,33 @@ def main():
           not {"Pantheon Uv Sync", "Pantheon Git Remote", "Pantheon Mailkeeper Read"} & set(rules(solo))
           and "[auto_rules]" in alerts and "no-such-rule" in alerts, (rules(solo), alerts[-600:]))
 
+    # --- аддоны направления: правила — по требованию (слово владельца 27.12) ---
+    check("без addons в реестре — ни claudeMdExcludes, ни PANTHEON_ADDONS",
+          "claudeMdExcludes" not in win and "PANTHEON_ADDONS" not in win["env"], win.get("claudeMdExcludes"))
+    reg = os.path.join(home, "directions.toml")
+    before = open(reg, encoding="utf-8").read()
+    put(reg, before.replace('"~/projects/side"]\n', '"~/projects/side"]\naddons = ["~/projects/side", "~/projects/ms", '
+                                                    '"~/projects/solo"]\n', 1))
+    run("domains", "build")
+    w = json.load(open(os.path.join(state, "settings", "proteus-ms.json")))
+    ex = w.get("claudeMdExcludes") or []
+    check("addons: CLAUDE.md и .claude/rules аддона исключены, app/ и worktree аддона — нет",
+          {real("projects/side/CLAUDE.md"), real("projects/side") + "/.claude/rules/**"} <= set(ex)
+          and all(x.startswith(real("projects/side") + "/") and "worktrees" not in x and not x.endswith("side/**")
+                  for x in ex), ex)
+    check("addons: папка осталась рабочей, PANTHEON_ADDONS — только она",
+          real("projects/side") in w["permissions"]["additionalDirectories"]
+          and w["env"].get("PANTHEON_ADDONS") == real("projects/side"), w["env"].get("PANTHEON_ADDONS"))
+    al = open(os.path.join(home, "alerts.md"), encoding="utf-8").read()
+    check("addons: папка запуска и чужая папка — не взяты, тревога", "addons направления proteus-ms не взяты" in al, al[-500:])
+    r = run("start", "proteus-ms", "x", "--from", "zeus", "--dry-run")
+    text = open(os.path.join(state, "settings", "run", "proteus-ms.agents.md"), encoding="utf-8").read()
+    check("addons: AGENTS.md аддона нет, есть указатель на него; app/ — как был; --add-dir аддона на месте",
+          "SIDE-RULES" not in text and "APP-RULES" in text and "# Аддоны направления" in text and "projects/side" in text
+          and "--add-dir " + real("projects/side") in r.stdout, (text, r.stdout))
+    put(reg, before)
+    run("domains", "build")
+
     # --- правка пакета в данных пользователя → пересборка окна по --if-changed (плановый проход) ---
     run("domains", "build", "--if-changed")  # прочее новое (запуски выше) — в эту сборку, следующую будит только пакет
     w = json.load(open(os.path.join(pack, "window.json")))
