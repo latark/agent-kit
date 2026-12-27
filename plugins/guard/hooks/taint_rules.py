@@ -359,29 +359,46 @@ def _resp_files(resp):
 
 GREP_CMDS = {"grep", "egrep", "fgrep", "rg", "ag"}
 # Пределы разбора сверх main: срок хука 8 с, и без них длинная команда или вывод съедают его целиком
+MAX_WORDS = 200        # слов поиска, среди которых ищется предок папки заявок
 MAX_DIRS = 16          # папок от cd в команде
 MAX_PAIRS = 4000       # пар «слово × папка» на событие
 MAX_HIT_PAIRS = 20000  # пар «путь из строки вывода × папка»: такая пара дешевле
+MIN_LINE = 8           # строка вывода без имени файла короче — не признак
+MAX_LINES = 500        # таких строк на событие
+MAX_READ_BYTES = 4_000_000  # сколько текста заявок сверять с ними
 TRACE_RX = r"tg_read|<<<TG-|pantheon/read(?![A-Za-z0-9_])"  # сверх предела метка — только при следе Telegram
+
+
+def _hit_prefixes(line):
+    """Начала строки вывода поиска, которые могут быть путём: (новые папки, та же папка с другим именем). Второе — для
+    ссылки с «-цифры-» в имени («chat-5-a.md:3:текст»): пока до него не было «:», иначе это уже текст строки."""
+    folders, names, end, colon = [], [], 0, False
+    for n, m in enumerate(re.finditer(r":|-\d+-", line)):
+        first = m.group() == ":" and not colon
+        if n > 3 and not first:  # «-цифры-» бывает и в самом пути; первое «:» — конец пути у строки совпадения
+            continue
+        if not n or "/" in line[end:m.start()]:
+            folders.append(line[:m.start()])
+        elif not colon:
+            names.append(line[:m.start()])
+        end, colon = m.end(), colon or first
+        if n >= 3 and colon:
+            break
+    return folders, names
 
 
 def _grep_hits_read(text, cwds, roots=None):
     """Строка вывода поиска «путь:текст» или «путь-5-текст» называет файл заявки pantheon read: поиск над родительской
-    папкой, и без filenames в ответе (metis-0623). Настоящее место — по папке, один раз на папку. Следующее
-    разделителя начало строки берётся, только когда в добавке есть «/»: иначе папка та же. Пар больше предела —
-    ответ по следу Telegram в выводе."""
-    prefixes, folders = {}, {}
+    папкой, и без filenames в ответе (metis-0623). Настоящее место — по папке, один раз на папку; у имени в той же
+    папке проверяется только, не ссылка ли оно. Разбирается не больше MAX_HIT_PAIRS пар, остаток — по следу Telegram в
+    выводе."""
+    prefixes, names, folders = {}, {}, {}
     for line in text.split("\n"):
-        end = 0
-        for n, m in enumerate(re.finditer(r":|-\d+-", line[:1000])):
-            if not n or "/" in line[end:m.start()]:
-                prefixes[line[:m.start()]] = None
-            end = m.end()
-            if n == 3:  # «-цифры-» бывает и в самом пути
-                break
-    if len(prefixes) * len(cwds) > MAX_HIT_PAIRS:
-        return bool(re.search(TRACE_RX, text))
-    for prefix in prefixes:
+        new, same = _hit_prefixes(line[:1000])
+        prefixes.update(dict.fromkeys(new))
+        names.update(dict.fromkeys(same))
+    room = MAX_HIT_PAIRS // max(1, len(cwds))
+    for prefix in list(prefixes)[:room]:
         for cwd in cwds:
             path = _abs(prefix, cwd) if prefix else None
             if not path:
@@ -391,6 +408,44 @@ def _grep_hits_read(text, cwds, roots=None):
                 folders[folder] = _in_read(folder, roots)
             if folders[folder] or (os.path.islink(path) and _in_read(path, roots)):
                 return True
+    for name in list(names)[:room]:
+        for cwd in cwds:
+            path = _abs(name, cwd)
+            if path and os.path.islink(path) and _in_read(path, roots):
+                return True
+    return max(len(prefixes), len(names)) > room and bool(re.search(TRACE_RX, text))
+
+
+def _no_names(name, args):
+    """Поиск просит вывод без имён файлов: grep -h, rg -I, --no-filename."""
+    short = "I" if name == "rg" else "h"
+    return any(w in ("--no-filename", "--nofilename") or (re.match(r"-[A-Za-z0-9]", w) and short in w) for w in args)
+
+
+def _lines_of_read(text, roots):
+    """В выводе без имён файлов есть строка файла заявки pantheon read (или её кусок: grep -o). Строки короче
+    MIN_LINE не в счёт: «---» и «}» есть везде. Папка заявок больше предела — остаток по следу Telegram в выводе."""
+    lines = {re.sub(r"^\d+[:-]", "", x).strip() for x in text.split("\n")}
+    lines = [x for x in lines if len(x) >= MIN_LINE][:MAX_LINES]
+    if not lines:
+        return False
+    left = MAX_READ_BYTES
+    for root in dict.fromkeys(map(os.path.realpath, roots)):
+        for d, _, files in os.walk(root):
+            for f in files:
+                p = os.path.join(d, f)
+                try:
+                    if not os.path.isfile(p) or os.path.islink(p):
+                        continue
+                    with open(p, encoding="utf-8", errors="replace") as fh:
+                        body = fh.read(left)
+                except OSError:
+                    continue
+                if any(x in body for x in lines):
+                    return True
+                left -= len(body)
+                if left <= 0:
+                    return bool(re.search(TRACE_RX, text))
     return False
 
 
@@ -434,8 +489,9 @@ def _bash_main(event, sid, cmd):
 def _bash_more(event, sid, cmd):
     """Что сверх _bash_main (metis-0623): только добавляет метки. Относительный путь от каждой папки, где команда
     может оказаться (cwd и все cd: подоболочка, `cd -`, popd и неудачный cd прежнюю не отменяют), xargs, grep из
-    самой папки выгрузки и строки вывода поиска, называющие файл заявки. Команда длиннее пределов — метка только при
-    следе Telegram в ней или в выводе."""
+    самой папки выгрузки, строки вывода поиска, называющие файл заявки, и поиск без имён файлов над предком папки
+    заявок, если в выводе её строка. Команда длиннее пределов — разбор до предела, остаток — метка только при следе
+    Telegram в ней или в выводе."""
     cwds = [event.get("cwd") or ""]
     text = _resp_text(event.get("tool_response"))
     tg_vars = _tg_vars(cmd)
@@ -455,17 +511,23 @@ def _bash_more(event, sid, cmd):
         return seen[key]
 
     def read_from(words):
-        nonlocal over
         words = dict.fromkeys(words)
         if any(re.search(TEMP_TG_RX, w) or re.search(READ_DUMPS_RX, w) for w in words):
             return True
         # ключи и тексты в несколько строк путём не бывают
         words = [w for w in words if len(w) <= 1024 and not w.startswith("-") and "\n" not in w]
-        if len(words) * len(cwds) > MAX_PAIRS:
-            over = True
-            return False
-        return any(dump(w, d) for w in words for d in cwds)
+        return any(dump(w, d) for w in words for d in cwds)  # сверх MAX_PAIRS dump отвечает «нет» и ставит over
 
+    def over_read(words):
+        """Среди слов — предок папки заявок. Папка команды — тоже, если место поиска не названо: слово одно (шаблон) или
+        последнее на диске не найдено."""
+        words = [w for w in words if len(w) <= 1024 and not w.startswith("-")][:MAX_WORDS]
+        named_place = len(words) > 1 and any(os.path.exists(_abs(_home(words[-1]), d) or "") for d in cwds)
+        paths = {_abs(_home(w), d) for w in (words if named_place else [".", *words]) for d in cwds}
+        return any(p and _under(r, p) for p in paths for r in places[2])
+
+    named, named_at = False, 0  # ответ _grep_hits_read: вывод один на команду, заново — когда прибавились папки
+    bare = None                 # ответ _lines_of_read, один на событие
     every, every_at = False, 0  # ответ xargs по всем словам команды — заново, только когда прибавились папки
     for seg in segs:
         if any(_is_tg_word(w, tg_vars) for w in seg):
@@ -491,8 +553,14 @@ def _bash_more(event, sid, cmd):
             if xargs and every_at != len(cwds):
                 every, every_at = read_from([w for s in segs for w in s]), len(cwds)
             hit = (every if xargs else read_from(args)) \
-                or ((xargs or search) and any(dump(".", d) for d in cwds)) \
-                or (search and _grep_hits_read(text, cwds, places[2]))
+                or ((xargs or search) and any(dump(".", d) for d in cwds))
+            if search and not hit:
+                if named_at != len(cwds):
+                    named, named_at = _grep_hits_read(text, cwds, places[2]), len(cwds)
+                hit = named
+                if not hit and _no_names(name, args) and over_read([w for s in segs for w in s] if xargs else args):
+                    bare = _lines_of_read(text, places[2]) if bare is None else bare
+                    hit = bare
         if hit or (over and (re.search(TRACE_RX, cmd) or re.search(TRACE_RX, text))):
             return f"Bash: {name} по выгрузке tg_read"
     return None

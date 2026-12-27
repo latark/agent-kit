@@ -300,7 +300,7 @@ try:
             continue
         root = os.path.join(tmp, "broken-" + plugin)
         os.makedirs(os.path.join(root, "hooks"))
-        for sh in ("python.sh", "hookd.sh"):
+        for sh in ("python.sh", "hookd.sh", "taint.sh"):
             if os.path.exists(os.path.join(ROOT, plugin, "hooks", sh)):
                 shutil.copy2(os.path.join(ROOT, plugin, "hooks", sh), os.path.join(root, "hooks", sh))
         with open(hj, encoding="utf-8") as fh:

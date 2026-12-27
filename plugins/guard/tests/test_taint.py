@@ -7,8 +7,9 @@
 не user), deny guard
 важнее ask, флаг одной сессии не трогает другую, bypassPermissions — deny, сбой — по правилу события; в исходниках
 guard нет готовой шапки выгрузки (чтение исходника не заражает сессию, metis-0864); исходник, тесты и лог tg-read с
-учебным кодом в шапке флаг не ставят, выгрузка со случайным — ставит (metis-1602).
+учебным кодом в шапке флаг не ставят, выгрузка со случайным — ставит (metis-1602); быстрый вход taint.sh (metis-1442).
 """
+import importlib.util
 import json
 import os
 import shutil
@@ -32,6 +33,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TAINT = os.path.join(os.path.dirname(HERE), "hooks", "taint.py")
 RULES = os.path.join(os.path.dirname(HERE), "hooks", "taint_rules.py")
 GUARD = os.path.join(os.path.dirname(HERE), "hooks", "guard.py")
+SH = os.path.join(os.path.dirname(HERE), "hooks", "taint.sh")
 SHIM = os.path.join(HERE, "_guard_shim.py")
 PY = sys.executable
 
@@ -500,6 +502,8 @@ def test_hooks_json():
         hooks = json.load(fh)["hooks"]
     taint = lambda ev: [g for g in hooks.get(ev, []) if any("taint.py" in x["command"] for x in g["hooks"])]
     pre_ = taint("PreToolUse")
+    check("hooks.json: быстрый вход taint.sh — только у PreToolUse",
+          [ev for ev in hooks for g in hooks[ev] for x in g["hooks"] if "taint.sh" in x["command"]] == ["PreToolUse"])
     check("hooks.json: PreToolUse taint с onFailure block",
           len(pre_) == 1 and all(x.get("onFailure") == "block" for x in pre_[0]["hooks"]))
     m = pre_[0]["matcher"].split("|") if pre_ else []
@@ -672,6 +676,112 @@ def test_read_paths():
     os.symlink(at(h), os.path.join(h, "заявка"))
     post(h, "Read", {"file_path": os.path.join(h, "заявка", "list.md")}, plain)
     check("пути read: Read через ссылку в папку заявки", flag(h), "")
+
+
+def test_grep_debts():
+    """Долги ревью metis-0623: поиск без имён файлов над предком папки заявок, «-цифры-» в имени ссылки, разбор до
+    предела. У каждого — случай с меткой и такой же без неё."""
+    rel = ".local/state/pantheon/read/r1"
+    line = "-100 «Вера» просит перезвонить"
+
+    def home():
+        h = new_home()
+        os.makedirs(os.path.join(h, rel))
+        for p, text in ((rel + "/list.md", f"шапка\n{line}\n---\n"), ("notes.md", "Вера в заметках дома\n")):
+            with open(os.path.join(h, p), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        for name, to in (("chat-5-a.md", rel + "/list.md"), ("plan-5-a.md", "notes.md"), ("link", rel)):
+            os.symlink(os.path.join(h, to), os.path.join(h, name))
+        return h
+
+    many = "".join(f"f{n}:1:x\n" for n in range(21000))
+    words = " ".join(f"w{n}" for n in range(5000))
+    for name, cmd, out, want in (
+            ("grep -rh над предком, строка заявки", "grep -rh Вера ~/.local", line, True),
+            ("grep -rhn, номер строки в выводе", "grep -rhn Вера .", f"2:{line}", True),
+            ("rg -I --hidden без пути", "rg -I --hidden Вера", line, True),
+            ("grep --no-filename -r из родителя", "cd ~/.local/state && grep -r --no-filename Вера .", line, True),
+            ("grep -rh над предком, строка не из заявки", "grep -rh Вера ~", "Вера в заметках дома", False),
+            ("grep -rh над предком, короткая строка", "grep -rh -e --- ~", "---", False),
+            ("grep -rh без пути, шаблон — имя папки", "grep -rh projects", line, True),
+            ("grep -rh по соседней папке", "grep -rh Вера ~/projects", line, False),
+            ("ссылка с «-цифры-» на заявку", "grep -n Вера *.md", "chat-5-a.md:2:Вера", True),
+            ("ссылка с «-цифры-» на заметку", "grep -n Вера *.md", "plan-5-a.md:1:Вера", False),
+            ("имя ссылки в тексте строки", "grep -n Вера *.md", "notes.md:3:chat-5-a.md: Вера", False),
+            ("строк больше предела, заявка в первой", "grep -rn x .", "link/list.md:3:x\n" + many, True),
+            ("строк больше предела, заметка в первой", "grep -rn x .", "plan-5-a.md:3:x\n" + many, False),
+            ("слов больше предела, заявка первым", f"cat link/list.md {words}", "", True),
+            ("слов больше предела, заметка первым", f"cat notes.md {words}", "", False)):
+        h = home()
+        rc, _, err = bash(h, cmd, stdout=out, cwd=h)
+        check(f"долги grep: флаг {'есть' if want else 'не ставится'} — {name}", rc == 0 and flag(h) == want, err[-200:])
+
+
+def test_hits_once():
+    """Вывод команды разбирается один раз на набор папок, а не на каждый grep; прибавилась папка — заново."""
+    h = new_home()
+    os.makedirs(os.path.join(h, ".local/state/pantheon/read/r1"))
+    old = os.environ.get("HOME")
+    os.environ["HOME"] = h
+    try:
+        spec = importlib.util.spec_from_file_location("taint_rules_once", RULES)
+        rules = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rules)
+        calls, real = [], rules._grep_hits_read
+        rules._grep_hits_read = lambda *a: calls.append(1) or real(*a)
+
+        def run(cmd, out):
+            calls.clear()
+            return rules._bash_more({"cwd": h, "tool_response": {"stdout": out}}, "s1", cmd), len(calls)
+
+        got = run("; ".join(["grep -rn foo src"] * 100), "a.md:1:foo\n" * 1000)
+        check("100 grep — один разбор вывода, метки нет", got == (None, 1), str(got))
+        got = run("grep -rn foo src; cd ~/.local/state/pantheon; grep -rn foo .", "read/r1/list.md:1:foo")
+        check("после cd вывод разобран заново, метка есть", bool(got[0]) and got[1] == 2, str(got))
+    finally:
+        os.environ.pop("HOME") if old is None else os.environ.__setitem__("HOME", old)
+
+
+def test_fast_entry():
+    """taint.sh (metis-1442): нет флага этой сессии — ответ без Python; флаг или сомнение — taint.py со всеми отказами."""
+    ran = os.path.join(tempfile.mkdtemp(dir=_ROOT), "ran")
+    launcher = ran + ".sh"
+    with open(launcher, "w", encoding="utf-8") as fh:
+        fh.write(f'echo run >> "{ran}"\nexec "{PY}" -I "$@"\n')
+
+    def go(h, event, script=TAINT, **env):
+        if os.path.exists(ran):
+            os.unlink(ran)
+        e = {"HOME": h, "PATH": "/usr/bin:/bin", "TMPDIR": _ROOT, **env}
+        r = subprocess.run(["/bin/sh", SH, launcher, script], capture_output=True, text=True, timeout=SUB_TIMEOUT,
+                           input=event if isinstance(event, str) else json.dumps(event, ensure_ascii=False),
+                           env={k: v for k, v in e.items() if v is not None})
+        return r.returncode, decision(r.stdout), os.path.exists(ran)
+
+    def ev(h, sid="s1", **kw):
+        return base(h, "PreToolUse", sid, tool_name="WebSearch", tool_input={"query": "погода"}, **kw)
+
+    clean, hot = new_home(), tainted_home()
+    for name, got, want in (
+            ("папки флагов нет", go(clean, ev(clean)), (0, None, False)),
+            ("флаг только у чужой сессии", go(hot, ev(hot, "other")), (0, None, False)),
+            ("событие 400 КБ без флага", go(hot, ev(hot, "other", note="я" * 200000)), (0, None, False)),
+            ("флаг своей сессии", go(hot, ev(hot)), (0, "ask", True)),
+            ("флаг своей сессии, bypassPermissions", go(hot, ev(hot, permission_mode="bypassPermissions")),
+             (0, "deny", True)),
+            ("событие 400 КБ с флагом", go(hot, ev(hot, note="я" * 200000)), (0, "ask", True)),
+            ("session_id через \\u00", go(hot, json.dumps(ev(hot)).replace('"s1"', '"\\u00731"')), (0, "ask", True)),
+            ("событие не JSON", go(clean, "не json"), (2, None, True)),
+            ("пустое событие", go(clean, ""), (2, None, True)),
+            ("нет session_id", go(clean, {"hook_event_name": "PreToolUse"}), (0, None, True)),
+            ("нет HOME", go(clean, ev(clean), HOME=None)[2:], (True,))):
+        check(f"taint.sh: {name}", got == want, f"{got}, ждали {want}")
+    gone = go(clean, ev(clean), script=os.path.join(clean, "taint.py"))
+    check("taint.sh: нет taint.py — решает запускатель, не тихий пропуск", gone[0] != 0 and gone[2], str(gone))
+    odd = new_home()
+    bash(odd, f"{T} history Чат -o -", sid="сессия с пробелом")
+    got = go(odd, ev(odd, "сессия с пробелом"))
+    check("taint.sh: флаг с именем-хешем", got == (0, "ask", True), str(got))
 
 
 def test_home_searches():
@@ -880,7 +990,8 @@ if __name__ == "__main__":
     for t in (test_sets, test_not_sets, test_read_requests, test_asks, test_reads_pass, test_bypass_and_deny_wins,
               test_clear_and_sessions, test_failures, test_hooks_json, test_no_signature_in_sources,
               test_code_vs_dump, test_code_vs_dump_mutants, test_reason_names_clearing,
-              test_rules_not_loaded, test_main_marks, test_read_paths, test_home_searches, test_long_commands):
+              test_rules_not_loaded, test_main_marks, test_read_paths, test_home_searches, test_long_commands,
+              test_grep_debts, test_hits_once, test_fast_entry):
         t()
     print(f"\n{total - failed} из {total} прошли")
     sys.exit(1 if failed else 0)
