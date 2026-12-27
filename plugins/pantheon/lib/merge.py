@@ -706,7 +706,7 @@ def pr_files(repo, pr, view, raw=None):
 # импортируемый файл не test_*.py (помощники _*.py, json.py и прочие тени модулей, conftest, .pyc, .so, .pth,
 # metis-1164, 1165) и тесты, которые импортируют другие тесты, metis-1073) — не лёгкий при любом пути, как и удаление,
 # переименование, копирование, пустой или неполный список. Не лёгкий и тест с добавленной строкой, выключающей проверки
-# (LIGHT_WEAK_RE: выход из процесса, skip, xfail, голый return, широкий except). Файлы сверяются дважды: pulls/N/files
+# (light_weak: выход из процесса, пропуск теста, return, assert True, широкий except, одиночный CR). Файлы сверяются дважды: pulls/N/files
 # и compare base...head — второй привязан к коммиту (push A→B→A между запросами, metis-1073). Текст LIGHT_*, light_pr,
 # light_accept и light_same_head в merge.py и merge_gate.py совпадает дословно — сверяет test_merge_light (AST)
 LIGHT_EFFORT = "high"
@@ -719,9 +719,71 @@ LIGHT_NOT_RE = re.compile(r"(?:^|/)(?:\.|(?:roles|skills|agents|commands|hooks|t
                           r"|plugins/[a-z0-9_-]+/tests/(?:[^/]+/)*(?!test_[^/]*\.py$)[^/]*\.(?:py[cdowx]?|so|pth)$"
                           r"|plugins/[a-z0-9_-]+/tests/(?:[^/]+/)*test_(?:context|criteria_tick|hookd|merge|night"
                           r"|owner_cap|push_accepted|read|read_pick|watch|watch_infra|wt_cleanup)\.py$", re.I)
-LIGHT_WEAK_RE = re.compile(r"^\+(?:.*(?:\b_exit\b|\bsys\.exit\b|\bSystemExit\b|\b(?:exit|quit)\s*\(|skip|xfail"
-                           r"|expectedFailure|\bexcept\s*:|\bexcept\b[^:#]*\b(?:Base)?Exception\b)"
-                           r"|\s+return(?:\s+(?:None|True|False|0))?\s*(?:#.*)?$)", re.I | re.M)
+LIGHT_WEAK_RE = re.compile(
+    r"^\+(?:.*(?:\b_exit\b|\bsys\.exit\b|\bSystemExit\b|\b(?:exit|quit)\s*\("
+    r"|\b_?skip(?:_?(?:test|if|unless|case|check))?\s*\(|\.skip(?:if)?\s*\(|\bmark\.skip|importorskip|SkipTest"
+    r"|__unittest_skip|@[\w.]*skip|\bskip\s*[:=]\s*True\b|\bskip\w*\.(?:append|add)\s*\("
+    r"|\bprint\s*\(.*(?:[\"']\s*skip\b|пропуск|пропущен)|xfail|expectedFailure"
+    r"|\bassert(?:True)?\s*\(?\s*(?:True|1)\s*(?:[),#;]|$)"
+    r"|\bexcept\s*:|\bexcept\b[^:#]*\b(?:Base)?Exception\b"
+    r"|[:;]\s*return(?:\s+(?:None|True|False|0))?\s*(?:[#;].*)?$)"
+    r"|\s+return(?:\s+(?:None|True|False|0))?\s*(?:[#;].*)?$)", re.I | re.M)
+# Две безобидные формы из LIGHT_WEAK_RE — только в новом файле, видном целиком (light_weak).
+LIGHT_EXIT_RE = re.compile(r"(?:    )?(?:sys\.exit|os\._exit|raise SystemExit)\((?:main\((?:CASES)?\)|0 if ok else 1"
+                           r"|1 if [\w.]*(?:FAIL|fail|bad)\w*(?: or not \w+)? else 0"
+                           r"|0 if (?:\w+ and )?all\(\w+\) else 1)\)")
+LIGHT_RETURN_RE = re.compile(r"\s+return(?:\s+(?:None|True|False|0))?\s*(?:#.*)?")
+LIGHT_DEF_RE = re.compile(r"\s*(?:async\s+)?def\s+(\w+)")
+LIGHT_NOT_HELPER_RE = re.compile(r"t_|test|case|scenario|main$|run|check|expect|assert|verify|ok|eq", re.I)
+LIGHT_CHECK_RE = re.compile(r"\bassert|\b(?:check|expect|verify|ok|eq)\w*\s*\(|\bself\.fail|\bt_\w+|\btest_?\w*\s*\("
+                            r"|\b(?:FAILS?|fails|failed|RESULTS|results|TOTAL|TESTS|CASES)\b")
+
+
+def light_end(body, n):
+    """Строка n — выход с итогом проверок последней строкой файла (`sys.exit(main())`): с нулевым отступом или прямо
+    под `if __name__ == "__main__":`."""
+    line = body[n].rstrip()
+    if any(x.strip() for x in body[n + 1:]) or not LIGHT_EXIT_RE.fullmatch(line):
+        return False
+    head = next((x for x in reversed(body[:n]) if x.strip() and not x.startswith("    ")), "")
+    return not line.startswith(" ") or head.rstrip() == 'if __name__ == "__main__":'
+
+
+def light_helper(body, n):
+    """Строка n — одиночный return во вспомогательной функции: не тест и не раннер по имени, проверок в теле нет.
+    Функцию или её конец не разобрать — нет."""
+    def depth(x):
+        return len(x) - len(x.lstrip())
+    if not LIGHT_RETURN_RE.fullmatch(body[n].rstrip()):
+        return False
+    low = depth(body[n])
+    for k in range(n - 1, -1, -1):
+        if not body[k].strip() or depth(body[k]) >= low:
+            continue
+        low = depth(body[k])
+        head = LIGHT_DEF_RE.match(body[k])
+        if not head:
+            continue
+        end = next((j for j in range(n + 1, len(body))
+                    if body[j].strip() and depth(body[j]) <= low and body[j].lstrip()[0] not in ")]}"), len(body))
+        inner = "\n".join(body[k + 1:end])
+        return (not LIGHT_NOT_HELPER_RE.match(head.group(1)) and not LIGHT_CHECK_RE.search(inner)
+                and inner.count('"' * 3) % 2 == 0 and inner.count("\x27" * 3) % 2 == 0)
+    return False
+
+
+def light_weak(patch, status, additions):
+    """Может ли патч теста выключать проверки: добавленная строка из LIGHT_WEAK_RE или одиночный CR (для Python это
+    конец строки, а строки здесь делятся по LF). Выход с итогом в конце файла и return вспомогательной функции
+    прощаются только новому файлу, чей patch — весь файл: у правки окружения строки не видно."""
+    if re.search(r"\r(?!\n|$)", patch):
+        return True
+    lines = patch.split("\n")
+    body = [x[1:] for x in lines if x.startswith("+")]
+    whole = (status == "added" and lines[0].startswith("@@ -0,0 ") and len(body) == additions
+             and sum(x.startswith("@@") for x in lines) == 1)
+    return any(LIGHT_WEAK_RE.search("+" + x) and not (whole and (light_end(body, n) or light_helper(body, n)))
+               for n, x in enumerate(body))
 
 
 def light_pr(files, count):
@@ -746,7 +808,7 @@ def light_pr(files, count):
             if not isinstance(patch, str) or not patch:
                 if status != "added" or f.get("additions") != 0:
                     return False, f"{name} — тест без patch (двоичный файл или большой дифф): строки не видны"
-            elif LIGHT_WEAK_RE.search(patch):
+            elif light_weak(patch, status, f.get("additions")):
                 return False, f"{name} — добавлена строка, которая может выключать проверки (выход, skip, return, except)"
             tests += 1
         elif LIGHT_DOC_RE.fullmatch(name):

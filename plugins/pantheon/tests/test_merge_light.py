@@ -19,7 +19,9 @@ import test_merge as tm  # noqa: E402  (Box, check, поддельные gh и �
 
 OPUS_HIGH = {"models": ["claude-opus-5-5"], "efforts": ["high"]}
 NAMES = ("light_pr", "light_accept", "light_same_head", "LIGHT_EFFORT", "LIGHT_TEST_RE", "LIGHT_DOC_RE", "LIGHT_NOT_RE",
-         "LIGHT_WEAK_RE")
+         "LIGHT_WEAK_RE",
+         "LIGHT_EXIT_RE", "LIGHT_RETURN_RE", "LIGHT_DEF_RE", "LIGHT_NOT_HELPER_RE", "LIGHT_CHECK_RE", "light_end",
+         "light_helper", "light_weak")
 
 
 def added(path, n=5):

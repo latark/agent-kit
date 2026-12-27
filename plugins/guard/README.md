@@ -1117,7 +1117,10 @@ SDK (`sdk`) флаг не снимают — так же журнал owner-log 
 с effort high. Лёгкость судит `light_pr` механически, по записям REST `pulls/N/files`, а не по тексту PR. Каждый файл
 — либо тест: `plugins/<плагин>/tests/…`, status `added` или `modified`, ноль удалённых строк, без
 `previous_filename`, с непустым `patch` (кроме пустого добавленного файла) и без добавленных строк, которые могут
-выключать проверки (`LIGHT_WEAK_RE`: выход из процесса, `skip`, `xfail`, голый `return`, широкий `except`); либо документ из белого списка: `README*.md` в любом регистре или `drafts/<имя>.md`.
+выключать проверки (`light_weak`: выход из процесса, вызов, декоратор или сообщение пропуска теста, `xfail`, `return`
+без значения или с `None`/`True`/`False`/`0` где угодно в строке, `assert True`, широкий `except`, одиночный CR;
+только в новом файле, видном целиком, не в счёт выход с итогом проверок последней строкой (`sys.exit(main())`)
+и `return` во вспомогательной функции без проверок); либо документ из белого списка: `README*.md` в любом регистре или `drafts/<имя>.md`.
 Инструкции агентам и пропуски раннера — всегда не лёгкий: папки `roles`, `skills`, `agents`, `commands`, `hooks`,
 `template`, `packs`, `*prompts`, `output-styles`, `monitors`, `themes`, `workflows`, `bin` и любая с точкой в начале,
 а также `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `SKILL.md` и их варианты (`CLAUDE.local.md`, `AGENTS.override.md`),
