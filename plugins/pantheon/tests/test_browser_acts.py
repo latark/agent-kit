@@ -1014,6 +1014,10 @@ for sel, what in (("#bsend", "кнопка «Отправить сообщени
     res = act("click", sel, SITE + "/msg")
     check(f"[S6][metis-1447] {what} — по поручению, без нажатия",
           res["state"] == "refused" and "поручения" in res["why"] and not D.clicked(), (sel, res))
+# metis-1154: надписи действия — без поручения не нажимаются
+for word in ("Опубликовать", "Сохранить", "Принять"):
+    check(f"[metis-1154] «{word}» — слово действия LINK_ACT_WORDS", B.LINK_ACT_WORDS.search(word))
+
 # argus-438-3: белый список ссылок (nav_link) — без поручения только переход на другую страницу того же сайта
 SPA = SITE + "/spa"
 D.page(SPA, {"#lpub": dict(facts(node("a", href=SPA + "#", label="Опубликовать"),
@@ -1030,7 +1034,14 @@ D.page(SPA, {"#lpub": dict(facts(node("a", href=SPA + "#", label="Опублик
              "#lext": dict(facts(node("a", href="https://example.com/page7", label="Каталог")), x=62.5),
              "#lother": dict(facts(node("a", href=SITE + "/spa2#", label="Дальше")), x=57.5),
              "#lpage2": dict(facts(node("a", href=SITE + "/page2", label="Каталог")), x=58.5),
-             "#lq": dict(facts(node("a", href=SPA + "?p=2#list", label="2")), x=59.5)})
+             "#lq": dict(facts(node("a", href=SPA + "?p=2#list", label="2")), x=59.5),
+             "#wpub": dict(facts(node("a", href=SITE + "/page2", label="Опубликовать")), x=64.5),
+             "#wsave": dict(facts(node("a", href=SITE + "/page2", label="Сохранить")), x=65.5),
+             "#wacc": dict(facts(node("a", href=SITE + "/page2", label="Принять")), x=66.5)})
+for sel in ("#wpub", "#wsave", "#wacc"):
+    res = act("click", sel, SPA)
+    check(f"[metis-1154] ссылка {sel} на другую страницу с надписью действия — только по поручению",
+          res["state"] == "refused" and "поручения" in res["why"] and not D.clicked(), (sel, res))
 for sel, what in (("#lpub", "ссылка-якорь «Опубликовать» рядом с textarea без формы"),
                   ("#lsave", "ссылка-якорь «Сохранить» без формы"), ("#lself", "ссылка на ту же страницу"),
                   ("#lfrag", "ссылка на якорь той же страницы"),

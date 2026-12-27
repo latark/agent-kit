@@ -8,7 +8,7 @@
 возраст. Вне окна список берётся сразу, а не вышло (песочница без PANTHEON_TMP) — тоже из снимка.
 Аргументов и окружения процессов здесь нет вовсе: у ps просим только имя исполняемого файла (ucomm, от него basename);
 cwd (lsof) нужен, чтобы назвать направление и worktree, сам путь не выводится и не сохраняется.
-Заявок outside с одной папки — не больше MAX_REQ, остальные только числом: иначе снимок вырос бы за 1 МБ чтения.
+Заявок outside с одной папки — не больше MAX_REQ самых новых, остальные только числом: иначе снимок вырос бы за 1 МБ чтения.
 Каждый вызов, и упавший тоже, — строка JSON в журнале (время, режим, код; без аргументов процессов): в окне —
 <кэш окна>/ps/calls.jsonl (кэш — по PANTHEON_TMP, а в окнах hq и hestia без него — по XDG_CACHE_HOME),
 вне окна — <state>/logs/ps.jsonl; выше 400 тыс. байт остаётся хвост (trim_log).
@@ -64,6 +64,11 @@ def _read_json(path):
     finally:
         os.close(fd)
     return data if isinstance(data, dict) else None
+
+
+def _text(v, default=""):
+    """Поле заявки — только строка: str() от глубоко вложенного списка падает RecursionError."""
+    return v if isinstance(v, str) and v else default
 
 
 def _names(d):
@@ -171,9 +176,9 @@ def queues(state, home):
         rid = n[:-len(".json")]
         r = _read_json(os.path.join(rdir, n)) if n.endswith(".json") and RID_RE.fullmatch(rid) else None
         if r and r.get("state") in ACTIVE:
-            window = os.path.basename(os.path.dirname(str(r.get("qdir") or "")))
+            window = os.path.basename(os.path.dirname(_text(r.get("qdir"))))
             seen.add(rid)
-            runs.append({"id": rid, "state": r["state"], "kind": _clean(r.get("kind") or "?"),
+            runs.append({"id": rid, "state": r["state"], "kind": _clean(_text(r.get("kind"), "?")),
                          "window": _clean(window) if window != "outside" else ""})
     more = _requests(state, home, runs, seen)
     return {"busy": busy, "waiting": waiting, "outside": runs, "more": more}
@@ -184,23 +189,20 @@ def _sandbox_caches(home):
 
 
 def _requests(state, home, runs, seen):
-    """Дописывает в runs заявки из очередей, не больше MAX_REQ с папки. → {окно: сколько не вошло}."""
+    """Дописывает в runs заявки из очередей, не больше MAX_REQ самых новых с папки (id начинается со времени).
+    → {окно: сколько не вошло}."""
     cache, more = _sandbox_caches(home), {}
     qdirs = [(os.path.join(state, "outside", "queue"), "")]
     qdirs += [(os.path.join(cache, w, "outside"), w) for w in _names(cache)]
     for d, window in qdirs:
-        taken = 0
-        for n in _names(d):
-            rid = n[:-len(".req.json")]
-            if not (n.endswith(".req.json") and RID_RE.fullmatch(rid)) or rid in seen:
-                continue
-            if taken >= MAX_REQ:
-                more[_clean(window)] = more.get(_clean(window), 0) + 1
-                continue
-            taken += 1
-            r = _read_json(os.path.join(d, n)) or {}
+        rids = [n[:-len(".req.json")] for n in _names(d) if n.endswith(".req.json")]
+        rids = [rid for rid in rids if RID_RE.fullmatch(rid) and rid not in seen]
+        if len(rids) > MAX_REQ:
+            more[_clean(window)] = more.get(_clean(window), 0) + len(rids) - MAX_REQ
+        for rid in rids[-MAX_REQ:]:
+            r = _read_json(os.path.join(d, rid + ".req.json")) or {}
             seen.add(rid)
-            runs.append({"id": rid, "state": "заявка", "kind": _clean(r.get("kind") or "?"), "window": _clean(window)})
+            runs.append({"id": rid, "state": "заявка", "kind": _clean(_text(r.get("kind"), "?")), "window": _clean(window)})
     return more
 
 

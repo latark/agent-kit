@@ -104,10 +104,11 @@ hosts = "primary" идут только на главном Mac (primary_host).
                                         терминале владельца (lib/outside_secret.py, metis-1135); его получат
                                         outside serve и login вне окна роли, в выводе только имя; ask … --task ID —
                                         заявка из окна: владелец вводит ключ в окне Touch ID со скрытым полем
-  pantheon browser health|open|read|eval|allow|click|type|submit|delete|status|run   браузер владельца для роли
+  pantheon browser health|open|read|eval|download|allow|click|type|submit|delete|status|run   браузер владельца для роли
                                         charon без пароля и порта (lib/browser.py, metis-0760, 0765): заявка из окна →
                                         проход вне окна; чтение — сайты reads.toml; действия — по поручению (allow),
                                         отправка и удаление — Touch ID или «да» на каждую; оплата и важные формы — нет
+                                        download URL --task ID — файл в inbox направления задачи (докачка Range)
   pantheon handoff route|touch|status|cancel|run   отказ роли → кто умеет (lib/handoff.py, metis-0832, 0775): route —
                                         подсказка (Харон, Гестия, outside, read, «да» через Зевса); touch — действие из
                                         белого списка (worktree-remove, deploy, cdp-restart, service-restart) → окно
@@ -8090,7 +8091,11 @@ def metrics_ctx():
             repos = tomllib.load(fh).get("merge_repos")
     except (OSError, ValueError, tomllib.TOMLDecodeError):  # ValueError — в том числе UnicodeDecodeError
         repos = None
-    return metrics_mod().Ctx(PANTHEON, STATE, HOME, now(), BOARD, repos if isinstance(repos, dict) else None)
+    ctx = metrics_mod().Ctx(PANTHEON, STATE, HOME, now(), BOARD, repos if isinstance(repos, dict) else None)
+    ctx.acts = lambda: owner_acts()[0]  # metis-1055: тот же счёт ответов, что у уведомлений
+    ctx.to_owner = lambda text, who: notify_mod().alert_route(text, False, who)[0] == "owner" \
+        and not notify_mod().journal_line(text)
+    return ctx
 
 
 def metrics_on_close(T, tid):
@@ -8123,8 +8128,7 @@ def metrics_cmd(rest):
         print(f"учёт: строк дописано {len(rows)}; свод — {tilde(os.path.dirname(ctx.rows_path))}")
         return 0
     if sub == "summary":
-        print(M.week_md(M.summary(M.read_rows(ctx.rows_path), ctx.t, M.post_merge_index(tasks),
-                                M.merged_index(tasks)), ctx.t))
+        print(M.week_md(M.weekly(ctx, tasks), ctx.t))
         return 0
     if sub == "backfill":
         opts, dry, i = {}, False, 0
@@ -8365,7 +8369,12 @@ def check_moved(quiet=False, force=False):
         try:
             fix_moved_claude_json()
         except Exception as e:   # починка — попутно: её сбой не мешает проверке, но виден в logs/check.log
-            print(f"moved: сбой починки ~/.claude.json: {type(e).__name__}: {e}")
+            line = f"moved: сбой починки ~/.claude.json: {type(e).__name__}: {e}"
+            last = path("moved-claude-json.last")   # тот же дедуп, что в fix_moved_claude_json
+            if line != _read_text(last):
+                print(line)
+                with contextlib.suppress(OSError):
+                    write_atomic(last, line)
     if not any(M.done(n, HOME) for n in M.MOVES):
         if not force:
             clear_once("check-moved")

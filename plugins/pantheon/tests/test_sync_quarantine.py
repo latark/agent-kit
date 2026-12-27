@@ -319,8 +319,10 @@ check("владелец держания неизвестен (.sync-incoming б
 
 # --- слитый выпуск проходит карантин без карточки (metis-0209, вариант А) -------------------------------------------
 # config-check.py решает, что идёт в карантин: файл, побайтно равный файлу plugins/pantheon|guard в вершине
-# refs/remotes/origin/main клона agent-kit, флагов не получает, если вершину или её родителя слил владелец
-# (merge.jsonl / merge-approve.log). Клон — мелкий, как у маркетплейса: головы PR в нём нет.
+# refs/remotes/origin/main клона agent-kit, флагов не получает, если вершину слил владелец (release_tip). Слил коммит
+# (_merged) — SHA его самого или, у merge-коммита, любого родителя, кроме первого, есть в журнале владельца
+# (merge.jsonl / merge-approve.log). Доверен и коммит выпуска с одним таким родителем, меняющий только версии.
+# Клон — мелкий, как у маркетплейса: головы PR в нём нет.
 CHECK = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "config-check.py")
 HOOK = "#!/usr/bin/env python3\nprint('guard hook')\n"
 HOOK2 = "#!/usr/bin/env python3\nprint('guard hook v2')\n"

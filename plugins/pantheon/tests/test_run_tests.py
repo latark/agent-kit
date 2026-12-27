@@ -66,8 +66,12 @@ def alive(pid):
         return False
     except PermissionError:
         return True
-    # зомби — не живой: ps видит его со state Z
-    st = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], stdout=subprocess.PIPE, text=True).stdout.strip()
+    # зомби — не живой: ps видит его со state Z. Песочница окна не даёт запустить ps (metis-0555) — kill 0 прошёл,
+    # считаем живым: ложно-красное, а не ложно-зелёное
+    try:
+        st = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], stdout=subprocess.PIPE, text=True).stdout.strip()
+    except PermissionError:
+        return True
     return bool(st) and not st.startswith("Z")
 
 
@@ -90,6 +94,24 @@ def load_runner():
 
 R = load_runner()
 OK2 = "print('ok   один')\nprint('ok   два')\nprint('2 из 2 прошли')\n"
+
+
+def alive_without_ps():
+    """alive() своего pid, когда ps запустить нельзя (metis-0555) → ответ или текст исключения."""
+    def deny(*a, **kw):
+        raise PermissionError(1, "Operation not permitted: 'ps'")
+
+    saved, subprocess.run = subprocess.run, deny
+    try:
+        return alive(os.getpid())
+    except PermissionError as e:
+        return repr(e)
+    finally:
+        subprocess.run = saved
+
+
+check("alive: ps запрещён песочницей — живой pid живой, без PermissionError", alive_without_ps() is True,
+      alive_without_ps())
 
 # --- зелёный прогон: два плагина, сумма проверок из итогов ---
 a = mkplugin({"test_a.py": OK2, "test_b.py": "print('тестов: 5, все прошли')\n"}, "alpha")
@@ -162,6 +184,21 @@ for bad_args, word in ((["--bogus", p], "неизвестный ключ"), (["-
     r = run(bad_args)
     check(f"ключи {' '.join(bad_args[:2])} — отказ без прогона", r.returncode != 0 and word in r.stdout
           and "файлов" not in r.stdout, r.stdout)
+
+# --- metis-0559: --timeout nan / inf / не больше нуля — отказ с кодом 2 ---
+for v in ("nan", "inf", "-inf", "-1", "0", "abc"):
+    r = run(["--timeout", v, p], timeout=30)
+    check(f"--timeout {v} — отказ с кодом 2 без прогона", r.returncode == 2 and f"--timeout {v}" in r.stdout
+          and "файлов" not in r.stdout, (r.returncode, r.stdout))
+check("шапка называет предел: внук в своей группе (setpgid) переживает остановку раннера",
+      "setpgid, process_group=0" in R.__doc__ and "переживает остановку раннера" in R.__doc__)
+
+# --- metis-0559: «3/3» из вывода ребёнка и молчаливый обрыв os._exit(0) при одной строке ok — не зелёное ---
+p3 = mkplugin({"test_cut.py": "import os\nprint('ok y')\nprint('3/3', flush=True)\nos._exit(0)\n"})
+r = run([p3])
+check("«3/3» при одной строке ok — раннер не 0", r.returncode == 1 and "строк ok только 1" in r.stdout, r.stdout)
+check("«N/M» при N строках ok и больше — зелёный; без строк ok правило не трогает",
+      [R.checks(o)[2] for o in ("ok a\nok b\n2/2\n", "ok a\nok b\nok c\n2/2\n", "2/2\n")] == [None] * 3)
 
 # --- таймаут: файл висит, его внук тоже; оба погашены, раннер не 0 ---
 gp = os.path.join(_ROOT, "gpid-timeout")
@@ -400,7 +437,7 @@ for nm, body in (("«не прошло: 0»", "ok a\nне прошло: 0\n1/1\n
                  ("FAIL внутри имени", "ok test_FAIL_case\nok a FAIL b\n2/2\n"),
                  ("«0 не прошло»", "ok a\nтестов: 3 прошло, 0 не прошло\n"),
                  ("Traceback в середине строки", "ok a  # ожидаемый Traceback (most recent call last)\n1/1\n"),
-                 ("строка ok с «1 не прошло» в имени", "ok checks: «3 прошло, 1 не прошло» — 4\n4/4\n"),
+                 ("строка ok с «1 не прошло» в имени", "ok checks: «3 прошло, 1 не прошло» — 4\n1/1\n"),
                  ("«FAILED» без пробела", "ok a\nok FAILURE-mode\n1/1\n")):
     v = R.verdict(0, body, False)
     check(f"verdict: код 0 с {nm} — не ложное срабатывание", v[0] is True, v)
@@ -482,7 +519,8 @@ def qmain(quarantine, files, plugin="pantheon"):
 QL = "pantheon/test_flaky.py"
 BAD = "import sys\nprint('ok   a')\nsys.exit(1)\n"
 TODAY = datetime.date.today()
-LIVE = {QL: ("metis-1359", "2099-01-01")}
+LAST = (TODAY + datetime.timedelta(days=7)).isoformat()  # самый дальний допустимый срок (metis-1371)
+LIVE = {QL: ("metis-1359", LAST)}
 rc, out = qmain(LIVE, {"test_flaky.py": BAD, "test_fine.py": OK2})
 check("карантин: файл из списка упал — строка «карантин … задача», итог «карантин 1», код 0",
       rc == 0 and f"карантин {QL}" in out and "задача metis-1359" in out and "FAIL 0, карантин 1" in out, (rc, out))
@@ -501,10 +539,10 @@ rc, out = qmain({QL: ("metis-1359", "2020-01-01")}, {"test_flaky.py": OK2})
 check("карантин просрочен, а файл зелёный — код 0, строки FAIL нет", rc == 0 and "FAIL 0;" in out, (rc, out))
 check("Q.TTL_DAYS — 7, Q.MAX — 5 (решение 27.11)", (R.Q.TTL_DAYS, R.Q.MAX) == (7, 5))
 # metis-1359: лимит записей
-five = {f"pantheon/test_q{i}.py": ("metis-1359", "2099-01-01") for i in range(5)}
+five = {f"pantheon/test_q{i}.py": ("metis-1359", LAST) for i in range(5)}
 rc, out = qmain(five, {"test_fine.py": OK2})
 check("карантин: 5 записей — лимит не сработал, прогон идёт", rc == 0 and "файлов 1, ok 1" in out, (rc, out))
-rc, out = qmain({**five, "pantheon/test_q5.py": ("metis-1359", "2099-01-01")}, {"test_fine.py": OK2})
+rc, out = qmain({**five, "pantheon/test_q5.py": ("metis-1359", LAST)}, {"test_fine.py": OK2})
 check("карантин: 6 записей — отказ, код 2, причина последней строкой, ни один файл не гонялся",
       rc == 2 and out.strip().splitlines()[-1].startswith("run-tests: карантин: записей 6, больше 5")
       and "ok   " not in out and "итого" not in out, (rc, out))
@@ -514,6 +552,12 @@ check("карантин: запись не (задача, срок) — отка
 for bad in (("metis-1", "2099-01-01"), ("metis-1359", "завтра"), ("metis-1359", None)):
     rc, out = qmain({QL: bad}, {"test_fine.py": OK2})
     check(f"карантин: запись {bad} — отказ, код 2", rc == 2 and "карантин: запись" in out, (rc, out))
+# metis-1371: срок не дальше сегодня + TTL_DAYS
+for far in ((TODAY + datetime.timedelta(days=8)).isoformat(), "2099-01-01"):
+    rc, out = qmain({QL: ("metis-1359", far)}, {"test_fine.py": OK2})
+    check(f"карантин: срок {far} дальше сегодня + TTL_DAYS — отказ, код 2, ни один файл не гонялся",
+          rc == 2 and out.strip().splitlines()[-1].startswith(f"run-tests: карантин: запись {QL} — срок {far} дальше")
+          and "ok   " not in out, (rc, out))
 
 
 # --- --affected: карта affected-map.json и выбор по ней (metis-0451) ---
