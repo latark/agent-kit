@@ -3328,6 +3328,12 @@ def check_private(event, tool, tool_input):
             "(| xargs, | while read) или в $(…) — отказ.")
 
 
+def _private_dirs(priv):
+    """Личные папки из [private] строкой для причины отказа (metis-1274): журнал и ключи git-crypt не называются."""
+    dirs = [p for p in _private_content(priv) if "/owner-log/" not in p + "/"]
+    return ", ".join(p.replace(HOME, "~") + "/" for p in dirs) or "личные папки из [private]"
+
+
 def _private_hint(priv):
     """Отказ private называет все личные пути из [private] и как исключить каждую папку при поиске (metis-0894): после
     Self/, Areas/, People/ одно --exclude-dir=me уже не проходит."""
@@ -4202,8 +4208,9 @@ def check_push(event, tool, tool_input):
             continue
         if name == "?" or (parsed and parsed[1] == "push"):
             if not can_push and role == "domain-coordinator":
-                return ("Правило push: координатор с доступом к личному не отправляет сам (видит me/ и выписки из веба — "
-                        "третье свойство ему закрыто, SEC-13). Закоммить: хранилище отправит Obsidian Git.")
+                return ("Правило push: координатор с доступом к личному не отправляет сам (видит "
+                        f"{_private_dirs(_norm(private_conf(load_policy())['paths']))} и выписки из веба — третье "
+                        "свойство ему закрыто, SEC-13). Закоммить: хранилище отправит Obsidian Git.")
             if not can_push:
                 return (f"Правило push: роль «{role or 'субагент'}» не отправляет в удалённый репозиторий: отправляют "
                         "координатор и лиды. Закоммить в свою ветку и опиши результат в отчёте.")
@@ -4976,7 +4983,7 @@ def check_gh_out(event, tool, tool_input):
             if personal and t[q] == "pr" and i is not None and t[i] == "merge":
                 # merge тоже идёт мимо песочницы (GH_PR_WRITE) и несёт текст (--body, --subject): окну с личным — нет
                 return ("Правило gh-out: gh pr merge окну с личным закрыто (SEC-13, metis-0600): --body и --subject "
-                        "уходят на GitHub, а слиять с этого окна нечего. Слияние — лид или владелец.")
+                        "уходят на GitHub, а сливать с этого окна нечего. Сольёт владелец.")
             if t[q] == "pr" and i is not None and t[i] in GH_PR_VIA_PANTHEON:
                 hint = (f"Правило gh-out: голый gh pr {t[i]} в окне направления не идёт — в песочнице у gh нет входа "
                         f"(metis-1333); свой PR — `pantheon pr {t[i]} [<N|ветка>] [флаги]` одной строкой, репозиторий — "
@@ -4986,9 +4993,10 @@ def check_gh_out(event, tool, tool_input):
                     return (f"{hint} Кроме того, {why} (metis-0533): то же проверит и `pantheon pr`. Описание PR — в "
                             "файл во временной папке или в своей копии репозитория и --body-file.")
                 if personal:
-                    return (f"Правило gh-out: gh pr {t[i]} окну с личным закрыто (SEC-13, metis-0600): оно видит me/ и "
-                            "выписки из веба и может сама вынести их в текст — третье свойство (наружу) ему не даём. "
-                            "Закоммить в свою ветку, PR и комментарий откроет лид или владелец.")
+                    seen = _private_dirs(_norm(private_conf(load_policy())["paths"]))
+                    return (f"Правило gh-out: gh pr {t[i]} окну с личным закрыто (SEC-13, metis-0600): оно видит {seen} "
+                            "и выписки из веба и может само вынести их в текст — третье свойство (наружу) ему не даём. "
+                            "Закоммить в свою ветку, PR и комментарий откроет или сольёт владелец.")
                 return hint
     return None
 
