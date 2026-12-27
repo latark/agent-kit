@@ -56,6 +56,7 @@
 ## Где что лежит
 
 - `plugins/guard/hooks/guard_rules.py` — все правила guard; шапка файла перечисляет их и выключатель `GUARD_OFF`.
+  Разбор текста правила tg-secret — рядом, в `tg_secret.py`.
   Хуки зовут короткий вход `plugins/guard/hooks/guard.py`: он грузит правила из кэша .pyc (metis-0148).
   Данные: `~/.local/state/pantheon/domains.json` (собирает `pantheon domains build` из
   `~/ai/pantheon/directions.toml`) и `~/.claude/pantheon/policy.toml` — привилегии (образец —

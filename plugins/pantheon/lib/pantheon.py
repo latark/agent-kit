@@ -5557,7 +5557,7 @@ def sandbox_build(domains, policy_path, stores=None, leads=None, stop_live=False
     # папка: `git -C P log` идёт. Открыты .git, README.md и AGENTS.md в корне (allowRead сильнее denyRead) — только если
     # ни один прежний запрет чтения (closed_dirs, личное, ключ в .git/config) не лежит внутри них и не закрывает их или
     # папку выше: иначе allowRead открыл бы закрытое. Read/Grep/Glob — guard hq-projects (правило Read исключений не
-    # знает: deny сильнее allow). Модель угроз — drafts/0771-threat-model.md
+    # знает: deny сильнее allow). Модель угроз — README guard, «Модель угроз hq-projects»
     proj = hq_project_dirs(domains)
     deny_real = [os.path.realpath(os.path.expanduser(x)) for x in fsys["denyRead"]]
     fsys["denyRead"] += [p + tail for p in proj for tail in ("/*", "/*/**")]

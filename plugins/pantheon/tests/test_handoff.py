@@ -184,6 +184,7 @@ ROUTE_CASES = [
     ("заполнить форму входа и ввести код из СМС", "important-form", "владелец руками"),
     ("Edit ~/.claude/settings.json — protect-config", "guard", "шлюз"),
     ("Edit plugins/guard/lib/guard_rules.py", "guard", "шлюз"),
+    ("Edit tg_secret.py", "guard", "шлюз"),
     ("Bash rm -rf ~/projects/a ~/projects/b", "batch-delete", "«да»"),
     ("Bash rm ~/projects/old/*.log", "batch-delete", "«да»"),
     ("Bash find . -name '*.tmp' -delete", "batch-delete", "«да»"),

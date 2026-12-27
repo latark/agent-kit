@@ -611,7 +611,7 @@ def t_broken_merge_gate(h):
     """metis-0797: merge_gate.py есть, но не импортируется — gh pr merge получает код 2, ls проходит."""
     lone = h.j("lone-hooks")
     os.makedirs(lone)
-    for f in ("guard.py", "guard_rules.py", "protect_config.py"):
+    for f in ("guard.py", "guard_rules.py", "protect_config.py", "tg_secret.py"):
         shutil.copy(os.path.join(os.path.dirname(GUARD), f), lone)
     with open(os.path.join(lone, "merge_gate.py"), "w") as fh:
         fh.write("raise RuntimeError('проба')\n")

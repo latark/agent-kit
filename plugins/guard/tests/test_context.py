@@ -134,8 +134,9 @@ def test_ast():
     check("разбор AST ловит чтения окружения при загрузке и пропускает configure(), функции и __main__ (образцы)",
           not bad, bad)
     files = sorted(f for f in os.listdir(HOOKS) if f.endswith(".py"))
-    check("hooks/*.py — guard.py, guard_rules.py, merge_gate.py, protect_config.py, taint.py, taint_rules.py на месте",
-          {"guard.py", "guard_rules.py", "merge_gate.py", "protect_config.py", "taint.py", "taint_rules.py"} <= set(files), files)
+    check("hooks/*.py — guard.py, guard_rules.py, merge_gate.py, protect_config.py, taint.py, taint_rules.py, tg_secret.py на месте",
+          {"guard.py", "guard_rules.py", "merge_gate.py", "protect_config.py", "taint.py", "taint_rules.py", "tg_secret.py"}
+          <= set(files), files)
     for f in files:
         src = open(os.path.join(HOOKS, f), encoding="utf-8").read()
         got = import_time_reads(src)
