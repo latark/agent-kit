@@ -3112,6 +3112,12 @@ def run_serve(rid, d, req, window, qdir):
         except OSError as e:
             raise RuntimeError(f"сервер не запустился: {e}") from e
         sub_mod("serve").wait_port(proc, port, max(READY_SEC, req.get("wait", 0)), tick)
+        until = P.now() + minutes * 60
+        srv = servers()   # заново: сторож в ожидании порта мог погасить и убрать прежние
+        srv[rid] = {"pid": proc.pid, "started": started(proc.pid), "port": port, "until": until, "begun": until - minutes * 60, "qdir": qdir,
+                    "window": window, "src": d, "work": work, "common": common, "sha": sha, "tmp": tmp, "profile": profile,
+                    **sub_mod("serve").keys_mark(rid, keys), **({"app": app} if app else {})}
+        save_servers(srv)   # внутри try: без записи сторож сервера не видит — не записалось, гасим (metis-1671)
     except Cancelled:
         cancelled = True
     except RuntimeError as e:
@@ -3135,12 +3141,6 @@ def run_serve(rid, d, req, window, qdir):
             return save_result(qdir, rid, {"state": "stopped", **base, "why": "заявка «стоп» до запуска сервера",
                                            "log": log, "tail": st.tail(), **seen})
         return fail(why, log=log, tail=st.tail(), **seen, **mem, **({"busy": True} if busy else {}))
-    until = P.now() + minutes * 60
-    srv = servers()   # заново: сторож в ожидании порта мог погасить и убрать прежние
-    srv[rid] = {"pid": proc.pid, "started": started(proc.pid), "port": port, "until": until, "begun": until - minutes * 60, "qdir": qdir,
-                "window": window, "src": d, "work": work, "common": common, "sha": sha, "tmp": tmp, "profile": profile,
-                **({"app": app} if app else {})}
-    save_servers(srv)
     log_event(id=rid, kind="serve", window=window, dir=d, work=work, sha=sha, port=port, ok=True, minutes=minutes,
               keys=sorted(keys), **({"env": envp} if envp else {}))
     notes = []
@@ -3175,6 +3175,7 @@ def sweep(t=None, stops=None):
     t = P.now() if t is None else t
     stops = stop_requests() if stops is None else stops
     srv, n, table = sub_mod("serve").extended(servers(), t), 0, None   # metis-1667: «продлить» — до проверки срока
+    quiet = sub_mod("serve").quiet   # metis-1671: полный диск не мешает гасить; запись servers.json цела — повтор на круге
     for rid, s in list(srv.items()):
         pid, mem = int(s.get("pid") or 0), {}
         alien = foreign(pid, s.get("started"))
@@ -3191,7 +3192,7 @@ def sweep(t=None, stops=None):
             continue
         qdir, port = s.get("qdir"), int(s.get("port") or 0)
         stop_note(rid, why)
-        save_result(qdir, rid, {"state": "stopping", "kind": "serve", "port": port, "why": why, **mem})
+        quiet(save_result, qdir, rid, {"state": "stopping", "kind": "serve", "port": port, "why": why, **mem})
         if pid and not alien:
             kill_group(pid)
         orphans = reap(s.get("work"))   # свои по папке копии — и у чужого номера процесса тоже
@@ -3199,15 +3200,14 @@ def sweep(t=None, stops=None):
             shutil.rmtree(s["tmp"], ignore_errors=True)
         clear_stop(rid, where)
         del srv[rid]
-        save_servers(srv)
-        n += 1
-        busy = bool(port) and port_open(port)
+        quiet(save_servers, srv)
+        n, busy = n + 1, bool(port) and port_open(port)
         log_event(id=rid, kind="stop", why=why, by=[w for _, w in where], **({"orphans": orphans} if orphans else {}),
                   **({"port_busy": port} if busy else {}))
-        save_result(qdir, rid, {"state": "stopped", "kind": "serve", "port": port, "why": why, **mem,
+        quiet(save_result, qdir, rid, {"state": "stopped", "kind": "serve", "port": port, "why": why, **mem,
                                 **{k: s[k] for k in ("src", "sha", "app") if s.get(k)},
                                 **({"dir": s["work"]} if s.get("work") else {}),
-                                "log": root("runs", rid + ".log"), "tail": tail(root("runs", rid + ".log")),
+                                "log": root("runs", rid + ".log"), "tail": sub_mod("serve").stopped_tail(rid, s),
                                 **({"note": f"порт {port} после гашения ещё отвечает: его держит процесс вне дерева "
                                             "сервера и вне его копии"} if busy else {})})
         remove_work(s.get("common"), s.get("work"))   # после итога: снимать node_modules — секунды, стоп уже сделан
@@ -3327,7 +3327,7 @@ def _req_kind(req):
 def _parse(text):
     try:
         return json.loads(text) if text is not None else None
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
 
 
