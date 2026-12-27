@@ -253,7 +253,7 @@ with open(os.path.join(A, MIG), "a") as fh:
     fh.write("drop table t1;\n")
 refused("файл роли отличается от main", ask(MIG)[0], "отличается от origin/main")
 git(A, "checkout", "-q", "--", MIG)
-refused("SQL не проходит проверку (COMMIT)", ask(BADSQL)[0], "commit")
+refused("SQL не проходит проверку (COMMIT)", ask(BADSQL)[0], "свой COMMIT верхнего уровня")
 refused("репозиторий чужого направления", forged(dir=B), f"репозиторий направления {ALIEN}")
 refused("папка внутри репозитория", forged(dir=os.path.join(A, "supabase")), "вложенный репозиторий")
 pins(W, {B: PINS[B]})
