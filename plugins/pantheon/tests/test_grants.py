@@ -12,8 +12,10 @@
   (scripts/hookd-check.py windows).
 - metis-1221: в выданной папке закрыты config.worktree, bare <имя>.git и .husky, .git подпапок — литералом (не
   переименовать); write на свою папку окна и выше неё не применяется, отказ — в выводе сборки.
+- metis-1553: второе разрешение read тому же окну применяется, прежнее не теряется — и рядом с write.
 """
 import atexit
+import fnmatch
 import json
 import os
 import shutil
@@ -264,8 +266,46 @@ def hookd_closed():
               r.returncode == 0 and "ни одному не дана запись" in r.stdout)
 
 
+def second_read():
+    """Два разрешения read одному окну (metis-1553): обе папки открыты, третья закрыта; write рядом не мешает."""
+    tmp = os.path.join(ROOT, "rd")
+    home, state = os.path.join(tmp, "pantheon"), os.path.join(tmp, "state")
+    os.makedirs(home)
+    for d in ("projects/br", ".claude/pantheon", "Desktop", "Documents", "Downloads", "extra"):
+        os.makedirs(os.path.join(tmp, d), exist_ok=True)
+    with open(os.path.join(home, "directions.toml"), "w") as fh:
+        fh.write('[[direction]]\nname = "athena-shop"\nfolders = ["~/projects/br"]\n')
+    with open(os.path.join(tmp, ".claude", "pantheon", "policy.toml"), "w") as fh:
+        fh.write("")
+    env = {"PATH": os.environ["PATH"], "HOME": tmp, "PANTHEON_HOME": home, "PANTHEON_STATE": state,
+           "PANTHEON_NO_NOTIFY": "1"}
+    future = (date.today() + timedelta(days=7)).isoformat()
+
+    def closed(first):
+        head = f'[[grant]]\nwindow = "athena-shop"\nuntil = "{future}"\n'
+        with open(os.path.join(tmp, ".claude", "pantheon", "grants.toml"), "w") as fh:
+            fh.write((head + first + "\n" if first else "") + head + 'read = ["~/Documents"]\n')
+        r = subprocess.run([py311(), "-I", RUN_PY, "domains", "build"], env=env, capture_output=True, text=True,
+                           timeout=120)
+        a = json.load(open(os.path.join(state, "settings", "athena-shop.json")))
+        deny = [tmp + x[1:] if x.startswith("~") else x for x in a["sandbox"]["filesystem"]["denyRead"]]
+        out = [d for d in ("Desktop", "Documents", "Downloads")
+               if any(fnmatch.fnmatchcase(os.path.join(tmp, d), x) for x in deny)]
+        return r.returncode, out, a["sandbox"]["filesystem"]["allowWrite"]
+
+    rc, got, _ = closed("")
+    check("read: одно разрешение на Documents — Desktop и Downloads закрыты", rc == 0 and got == ["Desktop", "Downloads"],
+          (rc, got))
+    rc, got, _ = closed('read = ["~/Desktop"]\n')
+    check("read: Desktop, затем Documents — открыты обе, Downloads закрыта", rc == 0 and got == ["Downloads"], (rc, got))
+    rc, got, aw = closed('read = ["~/Desktop"]\nwrite = ["~/extra"]\n')
+    check("read рядом с write в прежнем разрешении: открыты обе, Downloads закрыта, запись дана",
+          rc == 0 and got == ["Downloads"] and os.path.join(tmp, "extra") in aw, (rc, got, aw))
+
+
 if __name__ == "__main__":
     main()
     hookd_closed()
+    second_read()
     print(f"\n{sum(results)}/{len(results)} прошли")
     sys.exit(0 if results and all(results) else 1)
