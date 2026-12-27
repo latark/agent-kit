@@ -448,28 +448,20 @@ def resolve_all(rid, req, st):
 
 
 def ask_consent(rid, req, st, chats):
-    """Чаты найдены: пределы, chats.json, list.md и вопрос «[read-<rid>]» карточкой. → событие."""
+    """Чаты найдены (сколько бы их ни было, metis-1284): chats.json, list.md и вопрос «[read-<rid>]» карточкой. → событие."""
     d = R.folder(rid)
-    known = sum(c["messages"] for c in chats if c["messages"] is not None)
-    if len(chats) > R.MAX_CHATS:
-        return R.refuse(rid, req, st, "too-many-chats", f"чатов {len(chats)} — больше предела {R.MAX_CHATS} на заявку: "
-                        f"разделите папку на несколько заявок", chats=len(chats))
-    if known > R.MAX_MESSAGES:
-        return R.refuse(rid, req, st, "too-big", f"сообщений за период {known} в {len(chats)} чатах — больше предела "
-                        f"{R.MAX_MESSAGES} на заявку: сузьте период или число чатов",
-                        chats=len(chats), messages=known)
+    known, _ = R.ASK.total(chats, "messages")
     p = os.path.join(d, R.CHATS_JSON)
     R.remove_file(p)
     R.write_new(p, json.dumps(chats, ensure_ascii=False, indent=1))
     R.write_names(d, R.LIST_MD, f"Заявка read-{rid}: чаты к выгрузке, {req['since']} — {req['until']}",
-                  [f"{c['id']} «{c['title']}» ({c['kind']}), сообщений за период: "
-                   f"{c['messages'] if c.get('messages') is not None else 'неизвестно'}" for c in chats])
-    q = R.question(req, chats, R.consent_hash(req, chats))
-    st.update(phase="requested", attempts=0, resolved_at=int(R.P.now()), chats=len(chats), messages_known=known,
-              question=q)
-    st["ask_card"] = R.ask_card(rid, req, chats, q)
+                  [R.ASK.list_row(c) for c in chats])
+    q = R.ASK.question(req, chats)
+    st.update(phase="requested", attempts=0, resolved_at=int(R.P.now()), chats=len(chats), question=q,
+              ask_hash=R.consent_hash(req, chats), **({} if known is None else {"messages_known": known}))
+    st["ask_card"] = R.ASK.ask_card(rid, req, chats, q)
     R.write_state(d, st)
-    R.log(rid, "resolved", chats=len(chats), messages=known)
+    R.log(rid, "resolved", chats=len(chats), **({} if known is None else {"messages": known}))
     with contextlib.suppress(Exception):
         R.P.notify("Заявка на чтение переписки ждёт вашего «да» — карточка во входящих Зевса", group=f"read-{rid}")
     return f"чатов найдено {len(chats)} — вопрос владельцу во входящих Зевса"
