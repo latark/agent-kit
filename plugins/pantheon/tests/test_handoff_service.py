@@ -146,8 +146,11 @@ def plant(H, win, target, text, **extra):
 
 
 def refused(H, name, need, win=WIN):
-    """Подача отклонена: код 2, причина need в выводе, заявки нет, launchctl не звали."""
-    rc, rid, out = touch(H, name, win)
+    """Подача отклонена: код 2, причина need в выводе, заявки нет, launchctl не звали. Падение — не отказ."""
+    try:
+        rc, rid, out = touch(H, name, win)
+    except Exception as e:  # noqa: BLE001 — любое падение подачи — красный сценарий с причиной, а не обрыв набора
+        return False, f"подача упала: {type(e).__name__}: {e}"
     tick(H)
     return rc == 2 and rid is None and need in out and not queued(win) and not ASKED and not calls(), (rc, out)
 
@@ -288,5 +291,7 @@ for i, (what, old, new, scenario) in enumerate(MUTANTS):
         print(f"     мутант «{what}» упал: {type(e).__name__}: {e}")
     check(f"мутант «{what}» убит: {scenario}", killed)
 
-print(f"\nитого: {TOTAL[0] - len(FAILS)} из {TOTAL[0]}" + (f"; упали: {', '.join(FAILS)}" if FAILS else ""))
+if FAILS:
+    print(f"\nупали: {', '.join(FAILS)}")
+print(f"\n{TOTAL[0] - len(FAILS)}/{TOTAL[0]} прошли")   # итог — последней строкой, с числа: так его читает run-tests.py
 sys.exit(1 if FAILS else 0)
