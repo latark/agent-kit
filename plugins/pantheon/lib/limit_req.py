@@ -10,7 +10,8 @@
 когда в schedule.toml нет действующей записи [limits.allow]. Согласие — только запись хука в owner-log/zeus.md на этот
 вопрос «[id] …» (P.consent_found, как у brew; текст вопроса не сверяется — п. 1.3 плана трения, 13.12); текст заявки
 согласием не считается. Заявка без «да»
-старше суток и разрешение после until не действуют.
+старше суток и разрешение после until не действуют; «да», данное позже суток после заявки, тоже не действует — нужна
+новая заявка (metis-1552). Данное вовремя «да» действует до until.
 """
 import contextlib
 import hashlib
@@ -126,15 +127,22 @@ def _read(d, n):
 
 
 def said(req):
-    """«yes» — «да» владельца у Зевса на вопрос «[id] …», не раньше заявки; «no» — другой ответ; None — ответа нет.
+    """«yes» — «да» владельца у Зевса на вопрос «[id] …», не раньше заявки и не позже REQ_TTL после неё; «late» — «да»
+    только на просроченную заявку (metis-1552), не действует; «no» — другой ответ (в любой срок); None — ответа нет.
     Текст вопроса не сверяется (п. 1.3 плана трения, решение владельца 13.12): заявка после подачи не меняется, [id]
     её и называет, а пересказ Зевса не должен стоить нового круга. Журнал не читается — ConsentLogError наружу."""
     days = min(30.0, max(0.1, (P.now() - req["created"]) / 86400 + 0.01))
     found = [(t, h, b) for t, h, b in P.consent_found(req["id"], days)[0]
              if h.endswith(" у Зевса") and t >= int(req["created"])]
-    if not found:
-        return None
-    return "yes" if P.consent_is_yes(found[-1][2]) else "no"
+    state = None
+    for t, _, body in found:  # позднее «да» не открывает ничего нового, но и вовремя данное не снимает
+        if not P.consent_is_yes(body):
+            state = "no"
+        elif t <= req["created"] + REQ_TTL:
+            state = "yes"
+        elif state != "yes":
+            state = "late"
+    return state
 
 
 def granted(t, night):
@@ -207,7 +215,8 @@ def cmd_status(night):
         except P.ConsentLogError as e:
             s = f"журнал не читается ({e})"
         state = {"yes": "действует" if P.now() < night._cap_moment(req["until"])[1] else "истекло",
-                 "no": "владелец не дал «да»", None: "ждёт «да»"}.get(s, s)
+                 "no": "владелец не дал «да»",
+                 "late": "«да» позже суток после заявки — не действует, нужна новая заявка", None: "ждёт «да»"}.get(s, s)
         if s is None and P.now() - req["created"] > REQ_TTL:
             state = "без ответа больше суток — не действует"
         rows.append(f"{req['id']}  {state}  до {num(req['pct'])} % до {req['until']}  {', '.join(req['targets'])}")
