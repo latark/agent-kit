@@ -15,6 +15,7 @@ guard_rules.check_spend; выключить — GUARD_OFF=spend.
 """
 import os
 import re
+import shlex
 
 ANY = None
 # глагол → объекты, которые идут без вопроса; ANY — любой объект (или команда из одного слова)
@@ -117,6 +118,40 @@ def unseen(name, texts):
     return "-s" in texts or all((x or "?").startswith("-") for x in texts)
 
 
+def package_at(name, texts, i):
+    """Слово i команды name — имя пакета, окружения или сеанса (VALUE_NAMES, INSTALL), а не команда vastai."""
+    return name in VALUE_NAMES and _named(texts[i]) and (
+        texts[i - 1] in VALUE_NAMES[name] or bool(INSTALL & set(texts[:i])))
+
+
+def own_entries(cmds, k, parse):
+    """Сколько записей с k-й дала одна команда: у известных обёрток (uv, env) bash_analysis отдаёт и каждый хвост её
+    слов отдельной командой. Команду разбираем ещё раз одну и берём записи, пока они совпадают и остаются её хвостом."""
+    name, texts = cmds[k]
+    whole = [name, *texts]
+    alone = parse(" ".join('"$NO_SUCH_WORD"' if x is None else shlex.quote(x) for x in whole))[1]
+    n = 1
+    while (n < len(alone) and k + n < len(cmds) and alone[n] == cmds[k + n]
+           and [alone[n][0], *alone[n][1]] == whole[len(whole) - len(alone[n][1]) - 1:]):
+        n += 1
+    return n
+
+
+def package_tails(cmds, parse):
+    """По записи — сколько слов стоит после имени пакета: «vastai» с таким хвостом — пакет, а не вызов. Только внутри
+    своей команды запускателя: такой же вызов рядом в строке — настоящий (metis-1598)."""
+    out = [set() for _ in cmds]
+    if not any(package_at(n, t, i) for n, t in cmds for i in range(1, len(t))):
+        return out
+    k = 0
+    while k < len(cmds):
+        n = own_entries(cmds, k, parse)
+        tails = {len(t) - i - 1 for name, t in cmds[k:k + n] for i in range(1, len(t)) if package_at(name, t, i)}
+        out[k:k + n] = [tails] * n
+        k += n
+    return out
+
+
 def search(line, parse, depth=0):
     """Что назвать владельцу в строке line; [] — спрашивать не о чем. parse — (цели записи, команды) bash_analysis;
     цель с нулевым байтом — UNRESOLVED: часть строки не разобрана."""
@@ -124,13 +159,11 @@ def search(line, parse, depth=0):
     blind = any(x.startswith("\0") for x in targets)
     if depth >= DEPTH or (blind and not cmds):
         return ["— строка не разобрана, напиши её проще"]
-    values = {tuple(t[i + 1:]) for n, t in cmds for i in range(1, len(t))
-              if _named(t[i]) and n in VALUE_NAMES and (t[i - 1] in VALUE_NAMES[n] or INSTALL & set(t[:i]))}
     out = []
-    for name, texts in cmds:
+    for (name, texts), tails in zip(cmds, package_tails(cmds, parse), strict=True):
         if blind and unseen(name, texts):
             out.append("— команды оболочке не видны (конвейер или подстановка)")
-        out += [w for w in (costly(a) for a in calls(name, texts, line) if tuple(a) not in values) if w]
+        out += [w for w in (costly(a) for a in calls(name, texts, line) if len(a) not in tails) if w]
         if name in QUIET or CODE.fullmatch(name) or _named(name):
             continue
         for x in texts:

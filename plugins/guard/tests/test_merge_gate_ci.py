@@ -22,7 +22,9 @@ def t_ci(h):
     log = open(h.j("gh.log")).read() if os.path.exists(h.j("gh.log")) else ""
     check("CI: gh pr view зовётся с -R, номером и statusCheckRollup",
           "pr view 3 -R latark/tg-read --json headRefOid,baseRefOid,baseRefName,changedFiles,statusCheckRollup" in log, log)
-    check("CI: зелёные — один вызов gh, workflows не спрашивает", log.count("\n") == 1, log)
+    # второй вызов — список файлов PR: удаляет ли миграция данные (metis-1438)
+    check("CI: зелёные — gh pr view и список файлов, workflows не спрашивает",
+          log.count("\n") == 2 and "api repos/latark/tg-read/pulls/3/files" in log, log)
     red = dict(RUN_OK, conclusion="FAILURE")
     h.ci([GREEN[1], red])
     merge_case("CI: красная CheckRun — отказ с именем проверки", h.pre(cmd), False, "check-traces красная: FAILURE")
