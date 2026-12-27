@@ -5961,8 +5961,8 @@ def check_spend(event, tool, tool_input):
     if "vast" not in cmd.lower():
         return None
     import spend_gate
-    cmds = bash_analysis(cmd, os.path.realpath(event.get("cwd") or os.getcwd()))[1]
-    return spend_gate.decide(cmd, cmds, event.get("permission_mode"))
+    cwd = os.path.realpath(event.get("cwd") or os.getcwd())
+    return spend_gate.decide(cmd, lambda line: bash_analysis(line, cwd), event.get("permission_mode"))
 
 
 def strict(check, event, tool, tool_input):
