@@ -227,7 +227,36 @@ git(pan, "config", "merge.gc.driver", f"GIT_CRYPT=/usr/bin/false sh '{script}' %
 put(pan, ".git/info/attributes", "handoff/*.md merge=gc\n")
 other_side(bare, BIG, body("r1"))
 put(pan, BIG, body("v2"))
-aborted("драйвер слияния с кодом 2", bare, pan, run(pan, "sys.exit(p.commit())", NOW), "v2")
+aborted("драйвер слияния с кодом 2, проход 1", bare, pan, run(pan, "sys.exit(p.commit())", NOW), "v2")
+# metis-1547: прежний порядок (pull, add, commit, pull) ломался на втором проходе с новой правкой — конфликт при
+# грязном файле оставлял MERGE_HEAD, а commit закрывал слияние своей версией и молча выбрасывал чужую
+put(pan, BIG, body("v3"))
+aborted("драйвер слияния с кодом 2, проход 2", bare, pan, run(pan, "sys.exit(p.commit())", NOW), "v3")
+OLD_PULL = """
+g = p.commit.__globals__
+def old(deferred):
+    once = lambda: p.git("pull", "--no-rebase", "--no-edit", "-q", check=False)
+    got = once()
+    if got.returncode == 0 or not deferred:
+        return got
+    incoming = set(p.git("diff", "--name-only", "--no-renames", "-z", "HEAD...@{u}", check=False).stdout.split(chr(0)))
+    if not incoming & set(deferred):
+        return got
+    g["_commit_local"]([rel for rel in deferred if rel not in incoming])
+    return once()
+assert "_pull" in g
+g["_pull"] = old
+sys.exit(p.commit())
+"""
+bare, pan = fresh()
+git(pan, "config", "merge.gc.driver", f"GIT_CRYPT=/usr/bin/false sh '{script}' %O %A %B")
+put(pan, ".git/info/attributes", "handoff/*.md merge=gc\n")
+other_side(bare, BIG, body("r1"))
+for ver in ("v2", "v3"):
+    put(pan, BIG, body(ver))
+    r = run(pan, OLD_PULL, NOW)
+check("мутант: прежний порядок слияния на втором проходе не даёт код 76 — случай «проход 2» его ловит",
+      r.returncode != 76, (r.returncode, r.stdout, r.stderr))
 
 # имя с пробелом и кириллицей
 ODD = "handoff/большой файл.md"
