@@ -5,11 +5,14 @@
 - настоящий вход guard (_guard_shim.py): аренда, удаление, деньги, незнакомая и невычислимая подкоманда — «ask», в
   bypassPermissions и dontAsk — «deny»; чтение, запуск и остановка оплаченного, справка — без вывода;
 - отказ другого правила в той же строке важнее вопроса; GUARD_OFF=spend выключает; сбой правила — код 2;
+- запускатели (metis-1582): env, nohup, bash -c, xargs, цикл, uv run и неузнанные — conda run, tmux, screen, ssh,
+  подстановка, конвейер в bash; имя пакета, окружения и сеанса — не команда;
 - мутанты внутри теста: каждая ветка решения и вызов из guard_rules нужны.
 """
 import importlib.util
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -29,6 +32,14 @@ def check(name, ok, info=None):
 
 
 KILL = "vastai destroy instance 5"
+
+
+def nest(cmd, times):
+    for _ in range(times):
+        cmd = "tmux new -d " + shlex.quote(cmd)
+    return cmd
+
+
 ASK = [
     "vastai create instance 123 --image x --disk 10", "vastai create instance 123 --image x --args python -h",
     KILL, "vastai destroy instances 5 6", "vastai launch instance --gpu-name x",
@@ -39,6 +50,21 @@ ASK = [
     "vastai start $WHAT", "python3 -m vastai destroy instance 5", "python3 -u ./vast.py destroy instance 5",
     "uvx vastai destroy instance 5", "/opt/bin/vastai destroy instance 5",
     "vastai show instances && " + KILL, "vastai destroy instance 'x",
+    # запускатели, которые разбирает bash_analysis
+    "env " + KILL, "env A=1 " + KILL, "nohup " + KILL + " &", f"bash -c '{KILL}'", f"nohup bash -c '{KILL}' &",
+    "echo 5 | xargs vastai destroy instance", "echo 5 | xargs -I{} vastai destroy instance {}",
+    "echo 5 | xargs -I{} sh -c 'vastai destroy instance {}'", "for i in 1 2; do vastai destroy instance $i; done",
+    "uv run " + KILL, "uvx --from vastai " + KILL, "uv run --with vastai " + KILL,
+    "uv run --with vastai python -m " + KILL,
+    # неузнанные запускатели
+    "conda run -n x " + KILL, "conda run -n vastai " + KILL, "tmux new -d " + KILL, f"tmux new -d '{KILL}'",
+    f"tmux new -d -s vastai '{KILL}'", "screen -dmS s " + KILL, f'screen -dmS s bash -c "{KILL}"',
+    f"ssh host '{KILL}'", nest("vastai show user", 4),
+    # имя команды или команды оболочке не вычислены
+    "$(which vastai) destroy instance 5", "`which vastai` destroy instance 5",
+    "V=$(which vastai); $V destroy instance 5", '"$NO_SUCH_VENV/bin/vastai" destroy instance 5',
+    f"echo '{KILL}' | bash", f"echo '{KILL}' | sh -s", f'bash -c "$(echo {KILL})"', f'eval "$(echo {KILL})"',
+    "vastai execute 5 'rm -r /x'", "vastai execute 5 rm /x", 'vastai execute 5 "$NO_SUCH_CMD"',
 ]
 PASS = [
     "vastai", "vastai --help", "vastai --version", "vastai create instance --help", "vastai show instances --raw",
@@ -46,6 +72,16 @@ PASS = [
     "vastai copy 5:/a ./b", "vastai execute 5 'ls'", "vastai start instance 5", "vastai stop instance 5",
     "vastai reboot instance 5", "vastai label instance 5 x", "python3 -m vastai show instances", "uvx vastai show user",
     "pip install vastai", "python3 -m pip install vastai", "echo " + KILL, "ls",
+    "uvx --from vastai vastai show instances", "uvx --from vastai==1.0 vastai show instances",
+    "uv run --with vastai vastai show instances", "uv run --with vastai --with rich vastai show instances",
+    "uv run --with vastai python -m vastai show instances", "conda run -n vastai vastai show instances",
+    "conda run -n x vastai show instances", "conda install vastai rich", "tmux new -d 'vastai show instances'",
+    "tmux new -d -s vastai 'ls'", "screen -dmS s vastai logs 5", nest("vastai show user", 3),
+    "$(which vastai) show instances", '"$NO_SUCH_PY" parse.py; vastai show instances',
+    "bash -c 'vastai show instances'", "for i in 1 2; do vastai logs $i; done", "echo 5 | xargs vastai logs",
+    "vastai show instances --raw | bash parse.sh", "vastai execute 5 'du -d1 /x'",
+    f"grep -n '{KILL}' notes.txt", f"echo notes.txt | xargs grep '{KILL}'", f"git log --grep '{KILL}'",
+    "ls  # " + KILL,
 ]
 root = os.path.realpath(tempfile.mkdtemp(prefix="guard-spend-"))
 home = os.path.join(root, "home")
@@ -123,17 +159,66 @@ try:
         except Exception:  # noqa: BLE001 — мутант упал: тоже убит
             alive = False
         check(f"мутант убит: {what}", not alive)
-    cmds, line = [("python3", ["-m", "vastai", "destroy", "instance"])], "python3 -m vastai destroy instance"
+
+    def parse(_line):
+        return [], [("python3", ["-m", "vastai", "destroy", "instance"])]
+
+    line = "python3 -m vastai destroy instance"
     m = load("        k += 1\n", "        pass\n")
-    check("мутант убит: python -m vastai", G.decide(line, cmds, "auto") and not m.decide(line, cmds, "auto"))
+    check("мутант убит: python -m vastai", G.decide(line, parse, "auto") and not m.decide(line, parse, "auto"))
     m = load('NO_ASK_MODES = ("bypassPermissions", "dontAsk")', "NO_ASK_MODES = ()")
     check("мутант убит: в bypassPermissions «ask» вместо «deny»",
-          [x.decide(line, cmds, "bypassPermissions")[0] for x in (m, G)] == ["ask", "deny"])
-    m = load("    if not cmds:\n", "    if False:\n")
-    check("мутант убит: неразобранная строка с vastai проходит",
-          G.decide("vastai destroy 'x", [], "auto") and not m.decide("vastai destroy 'x", [], "auto"))
+          [x.decide(line, parse, "bypassPermissions")[0] for x in (m, G)] == ["ask", "deny"])
+
+    # metis-1582: запись bash_analysis подана прямо, мутант обязан поменять ответ. Настоящий разбор — в ASK и PASS
+    dark, kill, show = ["\0цель"], ["destroy", "instance", "5"], ["show", "user"]
+    for what, a, b, asks, line, targets, cmds in (
+            ("неразобранная строка проходит", "(blind and not cmds)", "False", True, "vastai destroy 'x", dark, []),
+            ("комментарий с vastai спрашивает", "(blind and not cmds)", "not cmds", False, "# vastai", [], []),
+            ("неузнанный запускатель", "for i, x in enumerate(texts))", "for i, x in ())", True, "conda run " + KILL,
+             [], [("conda", ["run", "vastai", *kill])]),
+            ("слово-строка", 'if x and re.search(r"\\s", x) and MENTION.search(x):', "if False:", True,
+             f"tmux new '{KILL}'", [], [("tmux", ["new", KILL])]),
+            ("слова тихой команды", "if name in QUIET or CODE.fullmatch(name):", "if False:", False,
+             "grep vastai src", [], [("grep", ["vastai", "src"])]),
+            ("строка тихой команды", "if name in QUIET or CODE.fullmatch(name) or _named(name):", "if False:", False,
+             f"grep '{KILL}'", [], [("grep", [KILL])]),
+            ("свой код", "if name in QUIET or CODE.fullmatch(name):", "if name in QUIET:", False,
+             "python3 my.py vastai x", [], [("python3", ["my.py", "vastai", "x"])]),
+            ("подстановка вместо имени", 'if name == "?" and not out and HIDDEN.search(line):', "if False:", True,
+             "$(which vastai) destroy instance 5", [], [("?", kill)]),
+            ("чужая переменная вместо имени", " and not out and HIDDEN.search(line)", " and not out", False,
+             '"$PY" parse.py; vastai show user', [], [("?", ["parse.py"]), ("vastai", show)]),
+            ("конвейер в оболочку", "if blind and unseen(name, texts):", "if False:", True, f"echo {KILL} | bash",
+             dark, [("echo", ["vastai", *kill]), ("bash", [])]),
+            ("оболочка с видимыми командами", "if blind and unseen(name, texts):", "if unseen(name, texts):", False,
+             "bash <<< 'vastai show user'", [], [("bash", []), ("vastai", show)]),
+            ("оболочка со скриптом", 'all((x or "?").startswith("-") for x in texts)', "True", False,
+             "vastai show user | bash a.sh > $X", dark, [("vastai", show), ("bash", ["a.sh"])]),
+            ("bash -s", '"-s" in texts or ', "", True, f"echo {KILL} | bash -s x", dark, [("bash", ["-s", "x"])]),
+            ("bash -c с подстановкой", 'if any(re.fullmatch(r"-[a-z]*c[a-z]*", x or "") for x in texts):', "if False:",
+             True, f'bash -c "$(echo {KILL})"', dark, [("bash", ["-c", None])]),
+            ("eval с подстановкой", 'if name == "eval":', "if False:", True, f'eval "$(echo {KILL})"', dark,
+             [("eval", [None])]),
+            ("имя пакета — команда", "t[i - 1] in VALUE_NAMES[n]", "False", False,
+             "uv run --with vastai vastai show user", [], [("uv", ["run", "--with", "vastai", "vastai", *show])]),
+            ("установка пакета", "INSTALL & set(t[:i])", "False", False, "conda install vastai rich", [],
+             [("conda", ["install", "vastai", "rich"])]),
+            ("execute с rm", 'any(RM.search(x or "") for x in args[i + 1:])', "False", True,
+             "vastai execute 5 'rm /x'", [], [("vastai", ["execute", "5", "rm /x"])]),
+            ("execute с невычисленным", "None in args[i + 2:]", "False", True, 'vastai execute 5 "$X"', [],
+             [("vastai", ["execute", "5", None])])):
+        table = {line: (targets, cmds), KILL: ([], [("vastai", kill)])}
+        m = load(a, b)
+        good, bad = bool(G.decide(line, table.get, "auto")), bool(m.decide(line, table.get, "auto"))
+        check(f"мутант убит: {what}", good is asks and bad is not asks, (good, bad))
+    deep = {f"tmux '{i} vastai'": ([], [("tmux", [f"tmux '{i + 1} vastai'"])]) for i in range(9)}
+    deep["tmux '9 vastai'"] = ([], [("vastai", show)])
+    m = load("depth >= DEPTH or ", "")
+    check("мутант убит: предел вложенности строк",
+          G.decide("tmux '0 vastai'", deep.get, "auto") and not m.decide("tmux '0 vastai'", deep.get, "auto"))
 finally:
     shutil.rmtree(root, ignore_errors=True)
 
-print(f"\n{sum(results)}/{len(results)}")
+print(f"\n{sum(results)}/{len(results)} прошли")
 sys.exit(0 if all(results) else 1)

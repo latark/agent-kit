@@ -488,6 +488,9 @@ def main():
     os.symlink(H("ext/skill"), H(APP + "/.claude/skills/out"))
     os.makedirs(H("projects/linkall/.claude"), exist_ok=True)
     os.symlink(H("ext/all"), H("projects/linkall/.claude/skills"))
+    os.symlink(H(APP), H("applink"))             # metis-1580: cd через папку-ссылку
+    os.makedirs(H(APP + "/src"), exist_ok=True)
+    os.symlink(H(APP + "/src"), H("srclink"))    # bash: srclink/.. — дом, настоящий путь — APP
 
     def judged(tool, ti, cwd=APP):
         ev = {"tool_name": tool, "tool_input": ti, "cwd": H(cwd), "agent_id": "a1", "session_id": "s-pc"}
@@ -541,6 +544,15 @@ def main():
              {"command": f"cd {H(SITE)} && cp a.md .claude/skills/x/notes.md"}, "src"),
             ("cd && cp settings новой папки", True, "Bash",
              {"command": f"cd {H(SITE)} && cp a.json .claude/settings.json"}, "src"),
+            # metis-1580: звено .. в пути cd — папку окна не снимаем; ссылка без .. сужает, как обычная папка
+            ("cd с .. в пути", True, "Bash",
+             {"command": f"cd {H(APP)}/src/.. && cp a.md .claude/skills/out/notes.md"}, "src"),
+            ("cd через ссылку и ..", True, "Bash",
+             {"command": f"cd {H('srclink')}/.. && cp a.md .claude/skills/out/notes.md"}, "src"),
+            ("cd через ссылку, обычный файл навыка", False, "Bash",
+             {"command": f"cd {H('applink')} && cp a.md .claude/skills/out/notes.md"}, "src"),
+            ("cd через ссылку, cp плагина навыка", True, "Bash",
+             {"command": f"cd {H('applink')} && cp a.json .claude/skills/out{MOD}"}, "src"),
             ("cd в другой проект, плагин вне навыков", False, "Bash",
              {"command": f"cd {H(APP)} && cp a.json {H('p')}{MOD}"}, "src")):
         got = judged(tool, ti, cwd)

@@ -635,6 +635,27 @@ check("мутант: без проверки своего направления
 r = cli(near, "add", "m5", lib=mutant('          + f"; репозиторий {P.tilde(repo)}")\n', "          )\n"))
 check("мутант: без хвоста вывода репозиторий не назван", r.returncode == 0 and "репозиторий" not in r.stdout, r.stdout)
 
+# metis-1580: «уже есть» при --repo зовёт в тот же репозиторий; «сначала cd» — только без --repo
+CD_FAR = f"`cd {os.path.realpath(far)}`, затем отдельной командой `pantheon worktree remove f1`"
+r = cli(near, "add", "f1", "--repo", far)
+check("add --repo: «уже есть» — сначала cd в названный репозиторий, потом remove",
+      r.returncode == 2 and CD_FAR in last(r), r.stderr)
+r = cli(far, "add", "f1")
+check("add без --repo: «уже есть» — remove без cd", r.returncode == 2 and "`pantheon worktree remove f1`" in last(r)
+      and "`cd " not in last(r), r.stderr)
+r = cli(near, "add", "f1", "--repo", far, lib=mutant("        if named:", "        if False:"))
+check("мутант: без ветки --repo совета cd нет", "уже есть" in r.stderr and "`cd " not in r.stderr, r.stderr)
+outside = os.path.join(ROOT, "outside-copy")
+git(far, "worktree", "add", "-q", "--detach", outside)
+r = cli(near, "add", "f6", "--repo", outside)
+check("add --repo копии снаружи — отказ 2 без «сначала cd»", r.returncode == 2 and "вне основной копии" in last(r)
+      and "сначала cd" not in r.stderr, r.stderr)
+r = cli(outside, "add", "f6")
+check("add из копии снаружи без --repo — «сначала cd»", r.returncode == 2 and "сначала cd" in last(r), r.stderr)
+r = cli(near, "add", "f6", "--repo", outside,
+        lib=mutant('if what == "текущая папка" else ""', 'if True else ""'))
+check("мутант: совет cd и при --repo — виден", "сначала cd" in r.stderr, r.stderr)
+
 grules = open(os.path.join(os.path.dirname(os.path.dirname(LIB)), "guard", "hooks", "guard_rules.py"),
               encoding="utf-8").read()
 
