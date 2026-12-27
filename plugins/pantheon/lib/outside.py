@@ -1986,10 +1986,14 @@ def new_raw(name):
 
 
 def _drop_raw_file(p):
+    """→ True — файл удалил этот вызов; его уже нет — False (журнал перенёс сам прогон, metis-1106)."""
+    done = False
     with contextlib.suppress(FileNotFoundError):
         os.unlink(p)
+        done = True
     with contextlib.suppress(OSError):
         os.rmdir(os.path.dirname(p))   # пустая папка не остаётся рядом с файлами ключей
+    return done
 
 
 def flush_raw(raw, fd, keys):
@@ -2023,7 +2027,8 @@ def drop_raw(rid=None, keep=None):
         own = base.removesuffix("-retry")
         if not ID_RE.fullmatch(own) or (rid and own != rid) or (keep and keep(own)):
             continue
-        _drop_raw_file(os.path.join(d, name))
+        if not _drop_raw_file(os.path.join(d, name)):
+            continue   # между listdir и unlink прогон кончился и перенёс журнал сам — не «прерван» (metis-1106)
         with contextlib.suppress(OSError):
             log, fd = new_log(base)
             try:

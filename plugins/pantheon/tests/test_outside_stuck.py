@@ -73,5 +73,34 @@ with open(os.path.join(qkit, w3.rid + ".result.json")) as fh:
 check("0925: срез процессов — в итоге папки заявки, в runs/ (её читают все окна) его нет",
       "procs" in mine and runs(w3.rid).get("state") == "running" and "procs" not in runs(w3.rid), runs(w3.rid))
 
+# --- metis-1106: сырой журнал исчез между listdir и unlink ---------------------------------------------------------
+RAW = O.raw_dir()
+r_gone, r_left = new_id(), new_id()
+os.makedirs(RAW, mode=0o700, exist_ok=True)
+for _r in (r_gone, r_left):
+    _touch(RAW, _r + ".log")
+_ld = os.listdir
+
+
+def _listdir(p="."):
+    """Прогон r_gone кончился сразу после того, как уборка прочитала папку: свой журнал он убрал сам."""
+    names = _ld(p)
+    if p == RAW and r_gone + ".log" in names:
+        os.unlink(os.path.join(RAW, r_gone + ".log"))
+    return names
+
+
+os.listdir = _listdir
+try:
+    O.recover_results()
+finally:
+    os.listdir = _ld
+check("1106: журнал убрал сам прогон — ни пометки «заход прерван», ни события recovered",
+      not os.path.exists(O.root("runs", r_gone + ".log")) and not events(r_gone, "recovered"), events(r_gone))
+with open(O.root("runs", r_left + ".log")) as fh:
+    text = fh.read()
+check("1106: журнал удалила уборка — пометка и событие есть",
+      "заход прерван" in text and len(events(r_left, "recovered")) == 1 and not os.path.exists(RAW), events(r_left))
+
 print(f"\n{TOTAL[0] - len(FAILS)}/{TOTAL[0]}")
 sys.exit(1 if FAILS else 0)
