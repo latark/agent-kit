@@ -167,16 +167,24 @@ def overlay(repo, sha, files, dst):
 
 @contextlib.contextmanager
 def workdir():
-    """Временная папка прогона; убирается при любом исходе, и по SIGTERM."""
-    def stop(*_):
-        raise SystemExit(143)
-    old = signal.signal(signal.SIGTERM, stop)
+    """Временная папка прогона; убирается при любом исходе, и по SIGTERM и SIGHUP (SIGINT — это KeyboardInterrupt)."""
+    caught = (signal.SIGTERM, signal.SIGHUP)
+
+    def stop(num, _frame):
+        for sig in caught:   # повторный сигнал не должен оборвать уборку
+            signal.signal(sig, signal.SIG_IGN)
+        raise SystemExit(128 + num)
+    old = {sig: signal.getsignal(sig) for sig in caught}
+    for sig in caught:
+        if old[sig] != signal.SIG_IGN:   # под nohup SIGHUP уже выключен — так и оставляем
+            signal.signal(sig, stop)
     d = os.path.realpath(tempfile.mkdtemp(prefix="bench-"))
     try:
         yield d
     finally:
         shutil.rmtree(d, ignore_errors=True)
-        signal.signal(signal.SIGTERM, old)
+        for sig in caught:
+            signal.signal(sig, old[sig])
         if os.path.exists(d):
             print(f"предупреждение · временная папка не убралась: {d}", file=sys.stderr)
 
@@ -188,23 +196,28 @@ def clean_env(**extra):
 
 
 def execute(cmd, cwd, env, timeout, stdin=""):
-    """Команда своей группой процессов → (код или None при таймауте, stdout, stderr, секунды). Группа гасится всегда."""
+    """Команда своей группой процессов → (код или None при таймауте, stdout, stderr, секунды). Группа гасится всегда.
+
+    Ввод и вывод — через временные файлы, а не каналы: ждём конца самой команды, и потомок, который держит stdout
+    (и из чужой сессии, куда killpg не достаёт), не превращает готовый прогон в таймаут."""
     t0 = time.monotonic()
-    p = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         text=True, encoding="utf-8", errors="replace", start_new_session=True)
-    try:
-        out, err = p.communicate(stdin, timeout=timeout)
-        code = p.returncode
-    except subprocess.TimeoutExpired:
-        code, out, err = None, "", ""
-    finally:
-        with contextlib.suppress(OSError):
-            os.killpg(p.pid, signal.SIGKILL)
-        if p.poll() is None:
-            p.wait()
-        for pipe in (p.stdin, p.stdout, p.stderr):
+    with tempfile.TemporaryFile() as fin, tempfile.TemporaryFile() as fout, tempfile.TemporaryFile() as ferr:
+        fin.write(stdin.encode())
+        fin.seek(0)
+        p = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=fin, stdout=fout, stderr=ferr, start_new_session=True)
+        try:
+            code = p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            code = None
+        finally:
             with contextlib.suppress(OSError):
-                pipe.close()
+                os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+        out, err = "", ""
+        if code is not None:
+            fout.seek(0)
+            ferr.seek(0)
+            out, err = (f.read().decode("utf-8", errors="replace") for f in (fout, ferr))
     return code, out, err, time.monotonic() - t0
 
 

@@ -10,6 +10,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -236,6 +237,94 @@ def test_run_no_verdict():
           and [r["outcome"] for r in rec] == ["error"] * 2 and "boom" in rec[0]["why"], (rc, err, rec))
 
 
+def wait_for(cond, seconds=15):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def read_pid(path):
+    try:
+        with open(path) as fh:
+            return int(fh.read())
+    except (OSError, ValueError):
+        return 0
+
+
+def test_signals():
+    """Отдельный процесс с прогоном: сигнал убирает рабочую папку и гасит claude вместе с его потомком."""
+    tasks_file()
+    runner, child = os.path.join(ROOT, "runner.py"), os.path.join(ROOT, "child")
+    write(runner, f'''import importlib.util, signal, sys
+spec = importlib.util.spec_from_file_location("b", {os.path.join(LIB, "bench.py")!r})
+B = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(B)
+B.TASKS = {B.TASKS!r}
+# SIGHUP и SIGINT могли быть выключены у того, кто запустил тесты
+signal.signal(signal.SIGHUP, signal.SIG_IGN if sys.argv[1:] == ["nohup"] else signal.SIG_DFL)
+signal.signal(signal.SIGINT, signal.default_int_handler)
+sys.exit(B.main({list(RUN)!r}, {STATE!r}, launch=lambda exe, model, budget: [exe]))
+''')
+    write(MODE, "hang")
+    for sig, want, args in ((signal.SIGHUP, 129, ()), (signal.SIGTERM, 143, ()), (signal.SIGINT, None, ()),
+                            (signal.SIGTERM, 143, ("nohup",))):
+        if os.path.exists(child):
+            os.unlink(child)
+        p = subprocess.Popen([PY311, "-I", runner, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            started = wait_for(lambda: read_pid(child))
+            pid = read_pid(child)
+            if args:
+                p.send_signal(signal.SIGHUP)
+                time.sleep(0.5)
+                check("выключенный SIGHUP (nohup) прогон не обрывает", started and p.poll() is None and alive(pid))
+            p.send_signal(sig)
+            wait_for(lambda p=p: p.poll() is not None)
+            gone = wait_for(lambda pid=pid: not alive(pid))
+            check(f"{sig.name}: прогон кончен, потомок claude погашен, папка убрана", started and gone
+                  and p.poll() is not None and (want is None or p.returncode == want) and not os.listdir(TMP),
+                  (started, gone, p.poll(), os.listdir(TMP)))
+        finally:
+            p.kill()
+            p.wait()
+            if read_pid(child) and alive(read_pid(child)):
+                os.kill(read_pid(child), signal.SIGKILL)
+            for d in os.listdir(TMP):
+                shutil.rmtree(os.path.join(TMP, d), ignore_errors=True)
+    caught = False
+    try:
+        with B.workdir():
+            try:
+                os.kill(os.getpid(), signal.SIGTERM)
+                time.sleep(1)
+            except SystemExit:
+                os.kill(os.getpid(), signal.SIGTERM)   # повторный сигнал во время уборки
+                time.sleep(0.1)
+                caught = True
+    except SystemExit:
+        pass
+    check("повторный сигнал уборку не обрывает", caught and not os.listdir(TMP), os.listdir(TMP))
+
+
+def test_held_stdout():
+    """Потомок держит stdout и переживает команду — готовый прогон не становится таймаутом."""
+    for detached in (False, True):
+        code = ("import subprocess, sys; "
+                f"c = subprocess.Popen(['sleep', '60'], start_new_session={detached}); "
+                "print(c.pid); print(sys.stdin.read())")
+        rc, out, _, sec = B.execute([PY311, "-I", "-c", code], ROOT, dict(os.environ), 20, "готово")
+        pid = int((out.split() or ["0"])[0])
+        check(f"потомок держит stdout (своя сессия: {detached}): код 0 и вывод на месте", rc == 0 and "готово" in out
+              and sec < 15, (rc, out, sec))
+        if not detached:
+            check("потомок из группы команды погашен", pid and wait_for(lambda pid=pid: not alive(pid)), pid)
+        elif pid and alive(pid):
+            os.kill(pid, signal.SIGKILL)
+
+
 def test_max_usd():
     tasks_file(ids=("one", "two", "three"))
     rc, _, err, rec, calls = bench(*RUN, "--max-usd", "0.7", mode="fix")
@@ -303,7 +392,8 @@ def test_cli():
 
 
 test_real_set()
-for fn in (test_check, test_run_passed_and_isolation, test_run_failed, test_run_no_verdict, test_max_usd, test_report,
+for fn in (test_check, test_run_passed_and_isolation, test_run_failed, test_run_no_verdict, test_signals,
+           test_held_stdout, test_max_usd, test_report,
            test_bad_args, test_cases, test_cli):
     fn()
 print(f"\n{sum(results)} из {len(results)} прошли")
