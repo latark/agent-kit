@@ -191,6 +191,21 @@ def test_unit():
                        ("пункты №1, №2 задачи metis-1050", {1, 2})):
         check(f"named_items (metis-1202): {body!r}", A._rules.named_items(body) == {"metis-1050": want},
               A._rules.named_items(body))
+    # тело PR до 65536 знаков: длинные пробельные серии не должны разбираться квадратично; порог — с запасом для CI
+    ws = (" \n \t\r\n    \n" * 8192)[:65536]
+    t0 = time.monotonic()
+    for head in ("часть", "часть задачи", "пункт", "пункты 1,", "Closes", "не", "часть metis-1051"):
+        for gap in (ws, " " * 65536, "\n" * 65536):
+            body = head + gap + "X"
+            A.closing_ids("x", body), A.is_part(body), A._rules.named_items(body)
+    took = time.monotonic() - t0
+    check("разбор тела из 65536 пробельных знаков быстрый", took < 20, took)
+    far = " " * 300 + "\n" + " " * 300
+    check("пробельная серия смысл не меняет: Closes, «часть», «пункт», отрицание и пустая строка",
+          A.closing_ids("x", "Closes" + " " * 300 + "metis-1050") == ["metis-1050"]
+          and A.is_part("часть" + far + "metis-1050") and A._rules.named_items("пункт" + far + "3" + far + "metis-1050")
+          == {"metis-1050": {3}} and A.closing_ids("x", "не" + far + "закрывает metis-1050") == []
+          and A.closing_ids("x", "не\n" + far + "закрывает metis-1050") == ["metis-1050"])
     one, two = {"metis-0482": None}, {"metis-0482": None, "demo-0482": None}
     check("named_ids (metis-1241): «часть №482» — задача с этим числом",
           A.named_ids("x", "часть №482", one) == ["metis-0482"])

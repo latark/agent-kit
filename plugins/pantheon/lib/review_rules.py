@@ -126,6 +126,12 @@ PART_RE = re.compile(r"(?<![^\W_])часть(?![^\W_])" + _PART_GAP + r"(?:" + _
                      + r")", re.I)
 
 
+def _squeeze(body):
+    """Тело PR перед разбором: пробельная серия — один пробел или перевод строки, с двумя и более переводами —
+    пустая строка. Смысл для регулярок тот же, а на теле из 65536 пробелов они не работают квадратично."""
+    return re.sub(r"\s+", lambda m: "\n" * min(m.group(0).count("\n"), 2) or " ", body or "")
+
+
 def find_ids(*texts):
     """Номера задач в порядке появления, без повторов."""
     out = []
@@ -185,7 +191,7 @@ def closing_ids(branch, body):
     Ветка пачки `batch/<story-id>` (metis-1232): id в ней — это story, а не задача PR. Её пунктов «Готово, когда» PR
     пачки выполнить не может, и закрывать её при слиянии нельзя (batch.py: статус story идёт по составу), поэтому из
     имени такой ветки номер не берётся; задачи пачки — только по Closes в теле (их кладёт `pantheon batch pr`)."""
-    body = body or ""
+    body = _squeeze(body)
     ids = []
     for m in CLOSE_RE.finditer(body):
         if not _negated(body, m):
@@ -202,7 +208,7 @@ _PART_THEN_CLOSE = re.compile(r"\n\s*(?:[-*]\s+)?(?=[A-ZА-ЯЁ])")
 
 def part_matches(body):
     """Совпадения PART_RE в теле PR, кроме «часть» перед строкой «Closes <id>»."""
-    for m in PART_RE.finditer(body or ""):
+    for m in PART_RE.finditer(_squeeze(body)):
         got = m.group(0)
         if not any(CLOSE_RE.match(got, n.end()) for n in _PART_THEN_CLOSE.finditer(got)):
             yield m
@@ -224,7 +230,7 @@ ITEM_RE = re.compile(r"(?<!\w)пункт(?:ы|ов|ах)?\s+(" + _ITEM_NUM + r"(
 def named_items(body):
     """Пункты чужих задач, названные в теле PR (metis-1193) → {id: {номера}}."""
     out = {}
-    for m in ITEM_RE.finditer(body or ""):
+    for m in ITEM_RE.finditer(_squeeze(body)):
         nums = out.setdefault(m.group(2), set())
         for lo, hi in re.findall(r"(\d+)(?:\s*[-–—]\s*(\d+))?", m.group(1)):
             nums.update(range(int(lo), max(int(lo), int(hi or lo)) + 1))
