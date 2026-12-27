@@ -1195,9 +1195,10 @@ def _task_set_locked(path, t, tid, changes, note, actor, precheck, new_body=None
     if "owner" in changes and not changes["owner"]:
         raise ValueError("owner не очищается: у задачи всегда есть «Кому» — поставьте другого исполнителя")
     old_q, was_closed = head.get("question"), head.get("status") in ("done", "dropped")
-    # dropped → done — тоже закрытие: правило критериев действует (metis-0543 Д1); done → done его не повторяет
+    # dropped → done — тоже закрытие: правило критериев действует (metis-0543 Д1); done → done его не повторяет;
+    # новый текст без своих пунктов прежних неотмеченных не снимает (metis-0543 Д3)
     if changes.get("status") == "done" and head.get("status") != "done" and actor not in CLOSE_EXEMPT_ACTORS:
-        left = unchecked_criteria(head, new_body if new_body is not None else body)
+        left = unchecked_criteria(head, new_body if any(not _is_stub(x) for _, x in done_criteria(new_body)) else body)
         rest = rest_ids(pantheon, tid) if left and pantheon else []
         if left and force is not None and not " ".join(str(force).split()):
             raise ValueError("--force: нужна причина текстом")

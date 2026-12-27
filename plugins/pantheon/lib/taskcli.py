@@ -144,6 +144,28 @@ def task_body_arg(sub, opt, T):
     return text, None
 
 
+def task_new_error(T, opt, body_text):
+    """Отказ `task new` по тексту и вопросу или None — до записи. Закрытой сразу (--status done) задача с неотмеченными
+    пунктами «Готово, когда» не создаётся: то же правило, что у `task set status=done` (metis-0543 Д2)."""
+    full = T.is_full_question({"question": opt("--question"), "why": opt("--why"), "options": opt("--option", True)})
+    if opt("--why") is not None and not opt("--why").strip():  # metis-0511: из пробелов — не причина
+        return "--why пустой или из одних пробелов — назовите причину вопроса; ничего не записано"
+    if body_text is None and opt("--question") and not full:
+        # metis-0402, argus a: без текста суть карточки вопроса — в её полях, поэтому они должны быть полными
+        return ("вопрос без текста задачи — нужны --why и не меньше двух --option (или текст --text/--body/--body-file); "
+                "ничего не записано")
+    if body_text is None and not opt("--question"):
+        return ("нужен текст задачи — --text, --body или --body-file <путь> (цель и «готово, когда»); "
+                "задача без описания не создаётся (вопрос владельцу — с --question, --why и вариантами)")
+    left = [x for done, x in T.done_criteria(T.escape_desc(body_text)) if not done] + opt("--done-when", True)
+    left = [x for x in left if x.strip() and not T._is_stub(x)]
+    if opt("--status") == "done" and left:
+        return (f"--status done, а пунктов «{T.DONE_WHEN}» неотмечено: {len(left)} — отметьте их в тексте (- [x]) или "
+                "заведите задачу открытой и закройте: pantheon task set <id> status=done --force \"причина\"; "
+                "ничего не записано")
+    return None
+
+
 def _read_or_empty(p):
     try:
         with open(p, encoding="utf-8") as fh:
@@ -541,24 +563,14 @@ def _task_cmd(rest):
             if err:
                 print(err, file=sys.stderr)
                 return 2
-            if opt("--why") is not None and not opt("--why").strip():  # metis-0511: из пробелов — не причина
-                print("pantheon task new: --why пустой или из одних пробелов — назовите причину вопроса; ничего не "
-                      "записано", file=sys.stderr)
-                return 2
-            if body_text is None and opt("--question") and not T.is_full_question(
-                    {"question": opt("--question"), "why": opt("--why"), "options": opt("--option", True)}):
-                # metis-0402, argus a: без текста суть карточки вопроса — в её полях, поэтому они должны быть полными
-                print("pantheon task new: вопрос без текста задачи — нужны --why и не меньше двух --option "
-                      "(или текст --text/--body/--body-file); ничего не записано", file=sys.stderr)
+            err = task_new_error(T, opt, body_text)
+            if err:
+                print(f"pantheon task new: {err}", file=sys.stderr)
                 return 2
             if body_text is not None and opt("--question") and not T.is_full_question(
                     {"question": opt("--question"), "why": opt("--why"), "options": opt("--option", True)}):
                 print("предупреждение · вопрос владельцу без --why или без двух непустых --option: карточка выйдет "
                       "неполной (writing.part — суть, причина и варианты всегда)", file=sys.stderr)
-            if body_text is None and not opt("--question"):
-                print("pantheon task new: нужен текст задачи — --text, --body или --body-file <путь> (цель и «готово, когда»); "
-                      "задача без описания не создаётся (вопрос владельцу — с --question, --why и вариантами)", file=sys.stderr)
-                return 2
             fields = {"status": opt("--status"), "priority": int(opt("--priority")) if opt("--priority") else None,
                       "due": opt("--due"), "next": opt("--next"), "owner": opt("--owner"),
                       "release": opt("--release") or opt("--wave"), "batch": opt("--batch"),
