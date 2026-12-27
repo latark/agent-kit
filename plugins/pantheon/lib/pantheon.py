@@ -2395,13 +2395,8 @@ def status():
     section("Защиты", lines)
 
     # синхронизация ~/.claude
-    lines, cfg = [], os.path.join(HOME, ".claude")
-    marks = {".sync-held": "карантин правок — ответ на доске", ".sync-incoming": "правка с другого компьютера — на доске",
-             ".sync-conflict": "конфликт с другим компьютером", ".sync-error": "ошибка синхронизации"}
-    for f, what in marks.items():
-        if os.path.exists(os.path.join(cfg, f)):
-            lines.append(what)
-            warn.append("sync")
+    lines = _plugin_map_mod("status_words").sync_lines(os.path.join(HOME, ".claude"))
+    warn += ["sync"] * len(lines)
     section("Синхронизация ~/.claude", lines or ["в порядке"])
 
     # недельный лимит и ночь (metis-0127, 0129)

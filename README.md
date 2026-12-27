@@ -881,6 +881,10 @@
   `pantheon archive` (плановая задача, по шаблону `name = "archive"`, `command = "pantheon archive"`, `every = 1440`,
   `class = "light"`, `hosts = "primary"`) переносит из длинных STATUS.md разделы `## ` с датой старше суток в
   `archive/STATUS-ГГГГ-ММ.md`; файл длиннее 9 000 знаков, где резать нечего (строки без даты), — тревога, не режет.
+- `plugins/pantheon/lib/status_words.py` — слова экрана `pantheon status` из меток. Раздел «Синхронизация ~/.claude»
+  различает карантин `.sync-held` теми же словами, что `~/.claude/statusline.sh`: ждёт на доске, похоже на ключ,
+  держится из-за прежнего sync.sh другого Mac, держится без вопроса, проверка не сработала (metis-1247). Тест —
+  `plugins/pantheon/tests/test_status_words.py`.
 - Документы из факта и что остаётся руками (metis-0828, 0829, 1005). Собирает код, руками внутри не править: `board-auto.md`
   (сводка прохода; первая строка `**Сейчас ДД.ММ ЧЧ:ММ**` — время сборки, три направления с самой свежей строкой
   журнала STATUS.md, имена живых окон по снимку сессий `STATE/agents.json` не старше 30 мин, номера заявок merge в
@@ -1695,6 +1699,7 @@
     python3 -I plugins/guard/tests/test_shell_diff.py # разбор Bash против настоящих zsh и bash
     python3 -I plugins/pantheon/tests/test_board.py   # задачи и доска владельца
     python3 -I plugins/pantheon/tests/test_board_text.py   # сводка доски board-auto.md, тревога свежести, archive STATUS
+    python3 -I plugins/pantheon/tests/test_status_words.py # слова экрана pantheon status: карантин sync, имя Mac
     python3 -I plugins/pantheon/tests/test_board_md.py     # «PR слит, задача открыта», проверка и archive board.md
     python3 -I plugins/pantheon/tests/test_board_status.py # статусы задач и пачек по worktree, PR и составу
     python3 -I plugins/pantheon/tests/test_config_check.py   # правила карантина правок ~/.claude (SEC-15)
