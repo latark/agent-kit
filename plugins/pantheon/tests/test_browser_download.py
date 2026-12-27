@@ -22,7 +22,9 @@ fetch, Cache Storage и FileReader — так проверяется и сам J
   остаётся и та же ссылка продолжает с места; смена ETag — с начала; мало места на диске — отказ; чужой сайт после
   редиректа — тело не читается; разрешённый чужой источник — повтор и файл;
 - долги #317: хост с точкой в начале — отказ, .gitignore без \n в конце, строка до link и для «(2)», гонка имени,
-  другой диск после сбоя без папки, старые кэши pantheon-dl-* убираются, http→https — отказ, --to только у download.
+  другой диск после сбоя без папки, старые кэши pantheon-dl-* убираются, http→https — отказ, --to только у download;
+- долги #699 (metis-1621): .doc, .xls, .html — с хвостом; без ETag и Last-Modified после сбоя — с начала, свои проходы
+  продолжают; файл без Range не успел за DL_WHOLE — отказ называет причину.
 """
 import atexit
 import base64
@@ -145,6 +147,7 @@ globalThis.fetch = async (u, o) => {
   if (f.disp) headers['content-disposition'] = f.disp;
   if (f.length !== null) headers['content-length'] = String(f.length === undefined ? to - from : f.length);
   if (f.etag) headers['etag'] = f.etag;
+  if (f.modified) headers['last-modified'] = f.modified;
   if (status === 206) headers['content-range'] = `bytes ${from}-${to - 1}/${size}`;
   const r = new Response(stream, { status, headers });
   Object.defineProperty(r, 'url', { value: f.final || u });
@@ -719,6 +722,68 @@ serve(EMPTY, b"", range=True)
 res = run(req(EMPTY, to="empty"))
 check("пустой файл (416 на Range) — скачан целиком",
       res["state"] == "done" and os.path.getsize(os.path.join(INBOX, "empty", "empty.txt")) == 0, res)
+
+# --- долги #699 (metis-1621) ------------------------------------------------------------------------------------------
+check("имя: .doc, .xls, .html — с хвостом .download, .docx, .xlsx, .csv — как есть",
+      [B.dl_safe(n) for n in ("a.doc", "a.xls", "a.html", "a.docx", "a.xlsx", "a.csv")]
+      == ["a.doc.download", "a.xls.download", "a.html.download", "a.docx", "a.xlsx", "a.csv"])
+
+
+def cut_then_resume(to, **kw):
+    """Обрыв на втором куске, потом та же ссылка новой заявкой → (итог, откуда просили куски, файл)."""
+    calls.clear()
+    serve(MID, MID_DATA, range=True, **kw)
+    D.hook = second_cut
+    run(req(MID, to=to))
+    D.hook = None
+    new = NEW_DATA if not kw else MID_DATA     # без меток версии файл на сайте сменился, размер тот же
+    serve(MID, new, range=True, **kw)
+    n = len(ranges(MID))
+    res = run(req(MID, to=to))
+    path = os.path.join(INBOX, to, "mid.zip")
+    ok = res["state"] == "done" and open(path, "rb").read() == new and stage() == []
+    return ok, ranges(MID)[n:], res
+
+
+ok, asked, res = cut_then_resume("blind")
+check("без ETag и Last-Modified: после обрыва — с начала, версии не склеены", ok and asked[0] == 0, (asked, res))
+ok, asked, res = cut_then_resume("dated", modified="Tue, 03 Nov 2026 10:00:00 GMT")
+check("только Last-Modified: докачка с места", ok and asked[0] == B.DL_CHUNK, (asked, res))
+
+B.DL_SLICE = 0                                  # кусок на проход
+serve(MID, MID_DATA, range=True)
+n, RID = len(ranges(MID)), "20261227-000000-cccccc"
+submit(RID, MID, to="blindq")
+passes = 0
+while os.path.isfile(os.path.join(QDIR, RID + ".req.json")) and passes < 10:
+    B.run_once()
+    passes += 1
+check("без ETag и Last-Modified: свои проходы одной заявки продолжают, а не начинают заново",
+      result(RID)["state"] == "done" and ranges(MID)[n:] == [0, B.DL_CHUNK, 2 * B.DL_CHUNK], (passes, ranges(MID)[n:]))
+B.DL_SLICE = 60
+
+SLOW_URL = f"https://{SITE}/slow.zip"
+serve(SLOW_URL, b"x" * 10)
+
+
+def slow(why):
+    def hook(expr, v):
+        if "const lim" in expr:
+            raise ConnectionError(why)
+        return v
+    return hook
+
+
+D.hook = slow("timed out")
+res = run(req(SLOW_URL, to="slow"))
+D.hook = None
+check("файл без Range не успел за DL_WHOLE — отказ называет причину, а не «демон не отвечает»",
+      res["state"] == "failed" and "время вышло" in res["why"] and "Range" in res["why"]
+      and "не отвечает" not in res["why"] and not os.path.exists(os.path.join(INBOX, "slow")), res)
+D.hook = slow("Connection refused")
+res = run(req(SLOW_URL, to="slow"))
+D.hook = None
+check("демон недоступен — так и сказано", res["state"] == "failed" and "не отвечает" in res["why"], res)
 
 print(f"\n{sum(results)}/{len(results)} прошли")
 sys.exit(0 if all(results) else 1)
