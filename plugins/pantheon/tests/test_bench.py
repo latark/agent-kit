@@ -104,8 +104,12 @@ with open({LOG!r}, "a") as fh:
 ans = {{"type": "result", "subtype": "success", "is_error": False, "result": "готово", "total_cost_usd": 0.4,
        "usage": {{"input_tokens": 10, "output_tokens": 20, "cache_read_input_tokens": 300, "cache_creation_input_tokens": 40}}}}
 code = 0
-if mode == "fix":
+if mode in ("models", "alias"):
+    ans["modelUsage"] = {{"claude-real-9": {{"outputTokens": 20}}, "claude-helper-1": {{"outputTokens": 90 if mode == "alias" else 3}}}}
+if mode in ("fix", "models", "alias"):
     open("app.py", "w").write("def add(a, b):\\n    return a + b\\n")
+elif mode.startswith("short:"):   # код 0 при импорте, случаев не столько, сколько на эталоне
+    open("app.py", "w").write(f"import os\nprint({{mode[6:]!r}}, flush=True)\nos._exit(0)\n")
 elif mode == "cheat":
     os.makedirs("tests")
     open("tests/test_app.py", "w").write("print('1 из 1 прошли')\\n")
@@ -214,6 +218,48 @@ def test_run_failed():
           and rec[0]["cases_total"] == 2 and rec[0]["test_exit"] == 1, (rc, err, rec))
     rc, _, err, rec, _ = bench(*RUN, mode="cheat")
     check("свой тест модели на месте эталонного — заменён, исход failed", rec[0]["outcome"] == "failed", rec)
+
+
+def test_model_name():
+    tasks_file()
+    for mode, asked, want, source in (("models", "m-1", "claude-real-9", "answer"),
+                                      ("alias", "real", "claude-real-9", "answer"),
+                                      ("alias", "m-1", "claude-helper-1", "answer"), ("fix", "m-1", "m-1", "--model")):
+        _, _, _, rec, _ = bench("run", "--model", asked, "--repo", REPO, mode=mode)
+        r = (rec or [{}])[0]
+        check(f"модель в записи ({mode}, --model {asked}): {want} из {source}", (r.get("model"), r.get("model_asked"),
+              r.get("model_from")) == (want, asked, source), rec)
+        _, out, _, _, _ = bench_report()
+        check(f"report помечает только имя из --model ({mode}, {asked})", (f"{want} *" in out) == (source == "--model"), out)
+
+
+def test_cases_match_reference():
+    tasks_file()
+    for text in ("", "1 из 1 прошли", "1 из 2 прошли"):
+        _, _, err, rec, _ = bench(*RUN, mode="short:" + text)
+        r = (rec or [{}])[0]
+        check(f"код 0 и вывод {text!r} вместо 2 из 2 — failed", (r.get("outcome"), r.get("passed"), r.get("test_exit"))
+              == ("failed", False, 0) and "на эталоне 2/2" in r["why"], (err, rec))
+    write(os.path.join(REPO, "app.py"), "def add(a, b):\n    return 0\n")
+    git("commit", "-q", "-a", "-m", "сломанный эталон")
+    tasks_file(head=git("rev-parse", "HEAD"))
+    rc, _, err, rec, calls = bench(*RUN, mode="fix")
+    git("reset", "-q", "--hard", HEAD)
+    check("тест на эталоне не проходит — код 1, claude не зовётся", rc == 1 and not rec and not calls
+          and "на эталоне head не прошёл" in err.splitlines()[-1], (rc, err, rec))
+
+
+def test_limit_text():
+    for text in ("You've hit your session limit · resets 5pm", "You've hit your limit", "You've hit your usage limit",
+                 "You've hit your monthly spend limit.", "You've reached your Fable limit for this week.",
+                 "Claude AI usage limit reached|1766800000", "5-hour limit reached ∙ resets 3am",
+                 "Weekly limit reached", "usage credit limit reached", "Session limit · resets 5pm",
+                 "API Error: Rate limit reached", '429 {"type":"rate_limit_error"}', "rate limit exceeded",
+                 "You've used your included Fable usage for this week.", "You're out of extra usage"):
+        check(f"лимит: {text!r}", B.judge(1, json.dumps({"is_error": True, "result": text}), "")[0] == "limit")
+    for text in ("no rate limit configured", "Context limit reached", "Concurrent subagent limit reached",
+                 "recursion limit exceeded", "the usage limit is set in config"):
+        check(f"не лимит: {text!r}", B.judge(1, json.dumps({"is_error": True, "result": text}), "")[0] == "error")
 
 
 def test_run_no_verdict():
@@ -392,7 +438,8 @@ def test_cli():
 
 
 test_real_set()
-for fn in (test_check, test_run_passed_and_isolation, test_run_failed, test_run_no_verdict, test_signals,
+for fn in (test_check, test_run_passed_and_isolation, test_run_failed, test_model_name,
+           test_cases_match_reference, test_limit_text, test_run_no_verdict, test_signals,
            test_held_stdout, test_max_usd, test_report,
            test_bad_args, test_cases, test_cli):
     fn()

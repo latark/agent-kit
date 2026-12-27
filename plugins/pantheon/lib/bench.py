@@ -45,7 +45,12 @@ FIELDS = {"id": str, "title": str, "pr": int, "base": str, "head": str, "prompt"
           "timeout": int}
 TEST_TIMEOUT = 180
 VERDICTS = ("passed", "failed")
-LIMIT_RE = re.compile(r"(usage|session|weekly|5-hour|rate|opus|sonnet) limit|hit your .{0,30}limit|limit reached", re.I)
+# Тексты лимита подписки и API из claude. Голое «rate limit» или «limit reached» не в счёт: «no rate limit configured»,
+# «Context limit reached» и лимит субагентов набор останавливать не должны.
+LIMIT_RE = re.compile(
+    r"(?:hit|reached) your [^.\n·]{0,40}?\blimit\b"
+    r"|\b(?:usage|session|weekly|5-hour|spend|rate|opus|sonnet|fable|haiku)(?: usage| credit)? limit (?:reached|exceeded)"
+    r"|\blimit\b ?[·∙|] ?resets|\brate_limit_error\b|used your included [^.\n]{0,20}usage|out of (?:extra )?usage", re.I)
 # Окружение модели и теста — белый список: переменные ролей, сессии Claude Code и git до них не доходят. Ключа API в
 # списке нет: замер идёт по входу подписки.
 ENV_KEEP = ("HOME", "PATH", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR",
@@ -312,9 +317,32 @@ def usage_of(ans):
             "cache_write": _num(u.get("cache_creation_input_tokens"), int), "usd": _num(ans.get("total_cost_usd"))}
 
 
-def run_one(task, repo, exe, model, budget, launch):
-    """Один прогон задачи моделью → запись results.jsonl."""
-    rec = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "model": model, "task": task["id"]}
+def model_of(ans, asked):
+    """Модель из ответа claude (ключи modelUsage) или "". Ключей несколько (служебные вызовы другой моделью) — из тех,
+    чьё имя содержит asked, а если таких нет, из всех берётся давший больше всего токенов вывода."""
+    used = ans.get("modelUsage") if isinstance(ans.get("modelUsage"), dict) else {}
+    names = [k for k in used if asked in k] or list(used)
+
+    def output(k):
+        return (_num(used[k].get("outputTokens")) if isinstance(used[k], dict) else None) or 0
+    return max(names, key=output, default="")
+
+
+def reference(task, repo):
+    """Тест задачи на эталоне head, без модели → результат run_test; не прошёл — BenchError."""
+    with workdir() as tmp:
+        tree = os.path.join(tmp, "repo")
+        snapshot(repo, task["head"], tree)
+        overlay(repo, task["head"], task["files"], tree)
+        ref = run_test(task, tree, tmp)
+    if ref["code"] != 0:
+        raise BenchError(f"{task['id']}: тест на эталоне head не прошёл — проверьте pantheon bench check")
+    return ref
+
+
+def run_one(task, repo, exe, model, budget, launch, ref):
+    """Один прогон задачи моделью → запись results.jsonl. ref — результат reference() для сверки числа случаев."""
+    rec = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "task": task["id"]}
     test = {"code": None, "ok": None, "total": None}
     with workdir() as tmp:
         tree = os.path.join(tmp, "repo")
@@ -329,6 +357,11 @@ def run_one(task, repo, exe, model, budget, launch):
             test = run_test(task, tree, tmp)
             outcome = {None: "test-timeout", 0: "passed"}.get(test["code"], "failed")
             why = "" if outcome == "passed" else test["tail"]
+            if outcome == "passed" and (test["ok"], test["total"]) != (ref["ok"], ref["total"]):
+                outcome = "failed"
+                why = f"код теста 0, но случаев {_frac(test['ok'], test['total'])}, а на эталоне {_frac(ref['ok'], ref['total'])}"
+    answered = model_of(ans, model)
+    rec |= {"model": answered or model, "model_asked": model, "model_from": "answer" if answered else "--model"}
     return rec | {"outcome": outcome, "passed": outcome == "passed", "cases_ok": test["ok"], "cases_total": test["total"],
                   "seconds": round(sec, 1), **usage_of(ans), "exit": code, "test_exit": test["code"], "why": why}
 
@@ -350,11 +383,13 @@ def run(tasks, repo, state, model, launch, runs=1, max_usd=None):
     if not os.access(exe, os.X_OK):
         raise BenchError("claude не найден на PATH")
     plan = [t for _ in range(runs) for t in tasks]
-    left, lost = max_usd, 0
+    left, lost, refs = max_usd, 0, {}
     for i, t in enumerate(plan):
         if left is not None and left < 0.0001:   # меньше — --max-budget-usd округлился бы до нуля
             return f"остановлено перед {t['id']}: расход дошёл до --max-usd {max_usd:g}; сделано {i} из {len(plan)}"
-        rec = run_one(t, repo, exe, model, left, launch)
+        if t["id"] not in refs:   # до вызова модели: сломанный эталон не тратит лимит
+            refs[t["id"]] = reference(t, repo)
+        rec = run_one(t, repo, exe, model, left, launch, refs[t["id"]])
         save(state, rec)
         print(f"{rec['outcome']:<8} {t['id']}: случаев {_frac(rec['cases_ok'], rec['cases_total'])}, {rec['seconds']} с, "
               f"токены вход {_n(rec['input'])} выход {_n(rec['output'])} кэш {_n(rec['cache_read'])}, {_usd(rec['usd'])}",
@@ -380,7 +415,8 @@ def read_results(state):
             for ln in filter(str.strip, fh):
                 try:
                     r = json.loads(ln)
-                    out.append({"model": str(r["model"]), "outcome": str(r["outcome"]), **{
+                    out.append({"model": str(r["model"]), "outcome": str(r["outcome"]),
+                                "unconfirmed": r.get("model_from") != "answer", **{
                         k: _num(r.get(k)) for k in ("seconds", "input", "output", "cache_read", "cache_write", "usd")}})
                 except (ValueError, KeyError, TypeError, AttributeError):
                     bad += 1
@@ -408,6 +444,7 @@ def summary(rows):
             if r["outcome"] not in VERDICTS:
                 other[r["outcome"]] = other.get(r["outcome"], 0) + 1
         out.append({"model": model, "passed": sum(r["outcome"] == "passed" for r in v), "total": len(v), "other": other,
+                    "unconfirmed": sum(r["unconfirmed"] for r in mine),
                     **{k: _median(v, k) for k in ("seconds", "input", "output", "cache_read", "cache_write", "usd")},
                     "usd_total": round(sum(costs), 4) if costs else None})
     return out
@@ -427,13 +464,16 @@ def _frac(a, b):
 
 def report(rows):
     head = ["модель", "прошло", "время, с", "вход", "выход", "кэш чт.", "кэш зап.", "$ за прогон", "$ всего", "без вердикта"]
-    table = [head] + [[s["model"], f"{s['passed']}/{s['total']}", _n(s["seconds"]), _n(s["input"]), _n(s["output"]),
+    rows_by_model = summary(rows)
+    table = [head] + [[s["model"] + (" *" if s["unconfirmed"] else ""), f"{s['passed']}/{s['total']}", _n(s["seconds"]), _n(s["input"]), _n(s["output"]),
                        _n(s["cache_read"]), _n(s["cache_write"]), _usd(s["usd"]), _usd(s["usd_total"]),
-                       ", ".join(f"{k} {n}" for k, n in sorted(s["other"].items())) or "—"] for s in summary(rows)]
+                       ", ".join(f"{k} {n}" for k, n in sorted(s["other"].items())) or "—"] for s in rows_by_model]
     wide = [max(len(r[i]) for r in table) for i in range(len(head))]
     for r in table:
         print("  ".join(c.ljust(w) for c, w in zip(r, wide)).rstrip())
     print("время, токены и $ за прогон — медианы по прогонам с вердиктом теста")
+    if any(s["unconfirmed"] for s in rows_by_model):
+        print("* — имя модели у части прогонов взято из --model: ответ claude модели не назвал")
 
 
 # --- команда ---
