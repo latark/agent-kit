@@ -390,6 +390,14 @@ def tests():
           r.returncode == 0 and m,
           r.stdout + r.stderr)
     log = m.group(1) if m else ""
+    # metis-1471: id сессии — в выводе и в журнале запусков, по нему хук codex-stop-verify.py принимает отчёт
+    runs_p = os.path.join(CH, "runs.jsonl")
+    noted = [json.loads(x) for x in open(runs_p)] if os.path.exists(runs_p) else []
+    check("1471: вывод называет сессию Codex", "сессия Codex: codex-session-1" in lines, r.stdout)
+    check("1471: запуск записан в STATE/codex-dev/runs.jsonl (0600): сессия, worktree, вид, лог",
+          noted and {k: noted[-1].get(k) for k in ("session", "worktree", "kind", "log")}
+          == {"session": "codex-session-1", "worktree": os.path.realpath(wt), "kind": "code", "log": log}
+          and stat.S_IMODE(os.stat(runs_p).st_mode) == 0o600, noted)
     check("лог JSONL — в $TMPDIR/tmp-codex-<ветка>/ и содержит события",
           log.startswith(os.path.join(TMPD, "tmp-codex-task-")) and '"turn.completed"' in open(log).read()
           if log else False, log)

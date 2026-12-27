@@ -434,6 +434,25 @@ def _pump(p, sel, log, idle_s, total_s, grace):
     return rc, lines["out"], lines["err"], killed
 
 
+def runs_path():
+    """Журнал запусков Codex: по нему hooks/codex-stop-verify.py сверяет id сессии из отчёта codex-dev (metis-1471).
+    Свой, а не папка сессий Codex: с --ephemeral он их не сохраняет."""
+    return os.path.join(codex_home(), "runs.jsonl")
+
+
+def note_run(parsed, wt, kind, log, err):
+    """Запуск — строкой в журнал; Codex не начал сессию (нет thread.started) — писать нечего."""
+    if not parsed["thread"]:
+        return
+    rec = {"session": parsed["thread"], "at": stamp(), "worktree": wt, "kind": kind, "log": log}
+    try:
+        fd = os.open(runs_path(), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError as e:
+        err(f"предупреждение: запуск не записан в {runs_path()}: {e} — хук не примет отчёт с этой сессией")
+
+
 def parse_events(out_lines):
     """JSONL Codex → dict: events, answer (последний agent_message), failure (текст turn.failed/error),
     terminal (было ли конечное событие), completed, thread."""
@@ -961,12 +980,14 @@ def _exec_locked(wt, brief, out, err, task_kind="code"):
         logs.append(log)
         rc, o, e, killed = run_codex(argv, wt, env, brief, log, idle, total)
         parsed = parse_events(o)
+        note_run(parsed, wt, task_kind, log, err)
         kind, text = classify(rc, parsed, e, killed)
         if kind != "crash" or attempt == 2:
             break
         err(f"Codex упал посреди хода ({text}) — один повтор")
     out(f"исполнитель: codex {ver}, вид: {task_kind}, модель: {model or 'умолчание Codex'}, "
         f"effort: {effort or 'умолчание Codex'}, лог: {logs[-1]}")
+    out(f"сессия Codex: {parsed['thread'] or 'нет — Codex её не начал'}")
     if len(logs) > 1:
         out(f"первая попытка: {logs[0]}")
     with open(report, "w", encoding="utf-8") as fh:

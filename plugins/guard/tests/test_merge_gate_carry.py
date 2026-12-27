@@ -139,8 +139,11 @@ def t_carry_gate(h):
     # metis-0497 (Д1 ревью PR #149 r2): «вернули» — слово лида. Повторный круг (поле есть) снимает «вернуть» другого
     # argus, только если взял его отчёт; поле, назвавшее рецензента без «вернуть» на PR, — «принять» не в счёт
     again = lambda sha, returned, reported=(): dict(opus(sha, "x"), returned=list(returned), reported=list(reported))
-    case("Д1: повторный круг x («вернули: y»), отчёт y не взят — «вернуть» y в силе", "NA", "M1",
-         [rej(s["R"]), again(s["NA"], ["y/s-y"]), tests(s["NA"])], False, "«вернуть» (reject)")
+    got = case("Д1: повторный круг x («вернули: y»), отчёт y не взят — «вернуть» y в силе", "NA", "M1",
+               [rej(s["R"]), again(s["NA"], ["y/s-y"]), tests(s["NA"])], False, "«вернуть» (reject)")
+    check("отказ называет «принять» без засчитанного отчёта, пару и что сделать (metis-1204)",
+          all(w in got[1] for w in ("(вернули: y/s-y)", s["NA"][:12], "pantheon review report", "отдельным вызовом Bash",
+                                    "metis-1204")), got[1])
     case("Д1: повторный круг x взял отчёт y — «вернуть» снято, проходит", "NA", "M1",
          [rej(s["R"]), again(s["NA"], ["y/s-y"], ["y/s-y"]), tests(s["NA"])], True)
     case("Д1: третий head (перенос с A на NA): отчёт y не взят — «вернуть» в силе", "NA", "M1",
