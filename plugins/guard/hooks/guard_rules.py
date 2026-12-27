@@ -5897,7 +5897,7 @@ def check_web_private(event, tool, tool_input):
             "инструментом нельзя.")
 
 
-BROWSER_IRREVERSIBLE = {"click", "type", "submit", "delete"}  # lib/browser.py ACTS
+BROWSER_IRREVERSIBLE = {"click", "type", "submit", "delete", "script"}  # lib/browser.py ACTS и script (metis-1211)
 _BROWSER_VALUE_FLAGS = {"--browser", "--wait", "--task", "--why", "--to", "--script"}  # lib/browser.py parse
 
 
@@ -5918,8 +5918,8 @@ def _browser_act(words):
 
 
 def check_pantheon_cmds(event, tool, tool_input):
-    """Команды пульта, которые ролям закрыты по второму слову: `browser click|type|submit|delete` — всем, кроме charon
-    (metis-0762), `owner-edit run` — всем ролям (metis-0913). Ваши сессии без роли и их субагенты — как были."""
+    """Команды пульта, которые ролям закрыты по второму слову: `browser click|type|submit|delete|script` — всем, кроме
+    charon (metis-0762, 1211), `owner-edit run` — всем ролям (metis-0913). Ваши сессии без роли и их субагенты — как были."""
     cmd = tool_input.get("command") or ""
     if tool != "Bash" or ("browser" not in cmd and "owner-edit" not in cmd):
         return None

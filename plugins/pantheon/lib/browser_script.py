@@ -17,6 +17,14 @@ click|submit`, и проходит те же проверки (execute, act): н
 
 Сбой или отказ шага останавливает сценарий: итог называет номер шага и сколько сделано; повтор идёт с начала и с новым
 согласием. Модуль грузит lib/browser.py (bind — его глобальные имена), как captcha.py.
+
+Скрипт — `pantheon browser script ПУТЬ.py --task ID` (решение владельца 28.12 «Нужны и скрипты»): программа Python, когда
+шаги зависят от страницы. Файл и согласие — как у сценария, в первых строках `# site: example.com`. Скрипт получает
+только объект page: open(адрес), read() → текст страницы, click(селектор), type(селектор, текст), submit(селектор);
+print идёт в итог. Каждый вызов — строка JSON проходу, и проход выполняет её как шаг сценария, с теми же проверками.
+Сам скрипт — отдельный процесс под sandbox-exec (PROFILE): ни сети, ни файлов владельца, ни записи, ни дочерних
+процессов, пустая среда; пароля и порта демона у него нет. Исполняются байты, хеш которых назван в вопросе: они идут
+процессу через stdin, файл второй раз не читается. Отказ или сбой шага останавливает скрипт — перехватить его нельзя.
 """
 import hashlib
 import json
@@ -24,6 +32,9 @@ import os
 import re
 import secrets
 import stat
+import subprocess
+import sys
+import threading
 import time
 
 FILE_MAX = 32 * 1024
@@ -32,7 +43,51 @@ RUN_MAX = 240                     # с на весь сценарий: прох�
 STEP_FIELDS = {"open": ("url",), "click": ("selector",), "type": ("selector", "text"), "submit": ("selector",)}
 STEP_WORDS = {"open": "открыть", "click": "нажатия", "type": "ввод", "submit": "отправка форм"}
 # точки в именах папок нельзя: «mail.ru/x.json» в вопросе сошло бы за сайт, и «да» открыло бы его чтение (question_hosts)
-PATH_RE = re.compile(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)+\.json")
+PATH_RE = re.compile(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)+\.(json|py)")
+PY_FIELDS = {**STEP_FIELDS, "read": ()}
+SITE_LINE = re.compile(r"^#\s*site:\s*(\S+)\s*$", re.M)
+LINE_MAX = 64 * 1024              # одна строка от скрипта
+LAST_WAIT = 5                     # с скрипту на конец после последнего шага, даже если RUN_MAX вышел
+SANDBOX = "/usr/bin/sandbox-exec"
+# читать — только сам Python и системные библиотеки; сеть, запись, fork, mach и остальное закрывает deny default
+PROFILE = """(version 1)
+(deny default)
+(allow process-exec (subpath (param "PY")))
+(allow file-read* (subpath (param "PY")) (subpath "/usr/lib") (subpath "/System/Library")
+  (subpath "/System/Volumes/Preboot/Cryptexes") (literal "/") (literal "/dev/null") (literal "/dev/urandom"))
+(allow sysctl-read)
+"""
+PRELUDE = r"""
+import io, json, sys
+def _start():
+    src, send, recv = json.loads(sys.stdin.buffer.readline()), sys.stdout.buffer, sys.stdin.buffer
+    said = sys.stdout = io.StringIO()
+    def call(*step):
+        send.write(json.dumps(step).encode() + b"\n")
+        send.flush()
+        return json.loads(recv.readline())
+    class Page:
+        def open(self, url): call("open", url)
+        def read(self): return call("read")
+        def click(self, selector): call("click", selector)
+        def type(self, selector, text): call("type", selector, text)
+        def submit(self, selector): call("submit", selector)
+    end = "done"
+    try:
+        exec(compile(src, "script", "exec"), {"__name__": "__main__", "page": Page()})
+    except SystemExit as e:
+        if e.code:
+            end = "fail"
+            print(e.code)
+    except BaseException as e:
+        end, tb, line = "fail", e.__traceback__, getattr(e, "lineno", 0)
+        while tb:
+            line, tb = tb.tb_lineno if tb.tb_frame.f_code.co_filename == "script" else line, tb.tb_next
+        print(f"строка {line}: {type(e).__name__}: {e}"[:500])
+    send.write(json.dumps([end, said.getvalue()[-5000:]]).encode() + b"\n")
+    send.flush()
+_start()
+"""
 B = {}
 
 
@@ -41,13 +96,14 @@ def bind(browser_globals):
     B = browser_globals
 
 
-def read(path):
+def read(path, ext="json"):
     """Путь из заявки → (путь от мастерской, байты). Ссылка, чужая папка, не файл, больше предела — Refuse."""
     root = os.path.realpath(B["P"].workshop_root())
     full = os.path.normpath(os.path.join(root, os.path.expanduser(path)))
     rel = os.path.relpath(full, root)
-    if not PATH_RE.fullmatch(rel):
-        raise B["Refuse"](f"сценарий — {root}/<задача>/<имя>.json, имена из латиницы, цифр, «_» и «-»; {path[:200]} — нет")
+    m = PATH_RE.fullmatch(rel)
+    if not m or m[1] != ext:
+        raise B["Refuse"](f"сценарий — {root}/<задача>/<имя>.{ext}, имена из латиницы, цифр, «_» и «-»; {path[:200]} — нет")
     if os.path.realpath(full) != full:
         raise B["Refuse"](f"сценарий {rel}: в пути ссылка — не запускаю")
     try:
@@ -71,39 +127,50 @@ def parse(data, req):
         raise refuse("сценарий: не JSON в UTF-8")
     if not isinstance(doc, dict) or set(doc) != {"site", "steps"} or not isinstance(doc["site"], str):
         raise refuse('сценарий: нужны ровно "site" и "steps"')
-    host = B["url_host"](f"https://{doc['site'].strip().lower()}/")
-    site = B["site_word"](host)
-    if (B["closed"](host) or B["_host_hit"](f"https://{host}/", B["PAY_HOSTS"], B["PAY_HOST_PREFIX"])
-            or B["_host_hit"](f"https://{host}/", B["IMPORTANT_HOSTS"], B["IMPORTANT_HOST_PREFIX"])):
-        raise refuse(f"сценарий на {site}: сайт закрыт (почта, банк, оплата, вход, госкабинет или closed в reads.toml) — "
-                     "только владелец сам")
+    site = open_site(doc["site"])
     steps = doc["steps"]
     if not isinstance(steps, list) or not 0 < len(steps) <= STEPS_MAX:
         raise refuse(f"сценарий: шагов — от 1 до {STEPS_MAX}")
-    out = []
-    for n, step in enumerate(steps, 1):
-        op = step[0] if isinstance(step, list) and step and isinstance(step[0], str) else None
-        fields = STEP_FIELDS.get(op)
-        if fields is None or len(step) != len(fields) + 1 or not all(isinstance(x, str) for x in step):
-            raise refuse(f"сценарий, шаг {n}: ждём [\"open\", адрес], [\"type\", селектор, текст], [\"click\", селектор] "
-                         "или [\"submit\", селектор]")
-        one = {"v": 1, "op": op, "browser": req["browser"], "task": req["task"], "only_site": site,
-               **dict(zip(fields, step[1:]))}
-        B["check_req"](one)
-        if op == "open" and not B["listed"](B["url_host"](one["url"]), (site,)):
-            raise refuse(f"сценарий, шаг {n}: адрес не на {site}")
-        out.append(one)
+    out = [step_req(step, n, req, site) for n, step in enumerate(steps, 1)]
     if out[0]["op"] != "open":
         raise refuse("сценарий: первый шаг — open, иначе неизвестно, на какой странице он идёт")
     return site, out
 
 
+def open_site(name):
+    """Сайт сценария или скрипта → site_word; закрытый, платёжный и важный — Refuse."""
+    host = B["url_host"](f"https://{name.strip().lower()}/")
+    site = B["site_word"](host)
+    if (B["closed"](host) or B["_host_hit"](f"https://{host}/", B["PAY_HOSTS"], B["PAY_HOST_PREFIX"])
+            or B["_host_hit"](f"https://{host}/", B["IMPORTANT_HOSTS"], B["IMPORTANT_HOST_PREFIX"])):
+        raise B["Refuse"](f"сценарий на {site}: сайт закрыт (почта, банк, оплата, вход, госкабинет или closed в reads.toml) — "
+                          "только владелец сам")
+    return site
+
+
+def step_req(step, n, req, site, known=STEP_FIELDS):
+    """Шаг [действие, поля…] → заявка на сайт site; известны только действия known."""
+    op = step[0] if isinstance(step, list) and step and isinstance(step[0], str) else None
+    fields = known.get(op)
+    if fields is None or len(step) != len(fields) + 1 or not all(isinstance(x, str) for x in step):
+        raise B["Refuse"](f"сценарий, шаг {n}: ждём [\"open\", адрес], [\"type\", селектор, текст], [\"click\", селектор] "
+                          "или [\"submit\", селектор]")
+    one = {"v": 1, "op": op, "browser": req["browser"], "task": req["task"], "only_site": site,
+           **dict(zip(fields, step[1:]))}
+    if op == "read":
+        one["here"] = True
+    B["check_req"](one)
+    if op == "open" and not B["listed"](B["url_host"](one["url"]), (site,)):
+        raise B["Refuse"](f"сценарий, шаг {n}: адрес не на {site}")
+    return one
+
+
 def question(rec):
-    return (f"[{rec['task']}] Запустить сценарий {rec['path']} на {rec['site']}? Шаги: {rec['summary']}. "
+    return (f"[{rec['task']}] Запустить {rec.get('word', 'сценарий')} {rec['path']} на {rec['site']}? Шаги: {rec['summary']}. "
             f"SHA-256 {rec['digest'][:16]}. Код {rec['code']}. Отправка каждой формы — отдельное согласие")
 
 
-def consent(req, win, rel, digest, site, steps):
+def consent(req, win, rel, digest, site, summary, word="сценарий"):
     """Согласие на этот запуск → как получено. Иначе Refuse или Blocked с вопросом."""
     P, task, now = B["P"], req["task"], B["P"].now()
     B["_prune"]("asks", 2 * B["ASK_TTL"])
@@ -120,42 +187,142 @@ def consent(req, win, rel, digest, site, steps):
         rec["used"] = now             # одно «да» — один запуск; до первого шага
         B["_save"]("asks", name, rec)
         return f"«да» владельца {P.stamp(t)}"
-    summary = ", ".join(f"{word} {k}" for op, word in STEP_WORDS.items() if (k := sum(s["op"] == op for s in steps)))
-    rc, why = B["touch"](f"Харон ({win or 'ваша сессия'}), задача {task}: запустить сценарий {rel[:120]} на {site}. "
+    rc, why = B["touch"](f"Харон ({win or 'ваша сессия'}), задача {task}: запустить {word} {rel[:120]} на {site}. "
                          f"Шаги: {summary}. SHA-256 {digest[:16]}")
     if rc == 0:
         return "Touch ID"
     if rc == 1:
-        raise B["Refuse"](f"{why} — сценарий не запущен; не повторяй без нового слова владельца")
+        raise B["Refuse"](f"{why} — {word} не запущен; не повторяй без нового слова владельца")
     rec = next((r for _, r in mine if (r["digest"], r["site"], r["browser"]) == (digest, site, req["browser"])), None)
     if rec is None:
         rec = {"kind": "script", "code": secrets.token_hex(3), "task": task, "path": rel, "digest": digest, "site": site,
-               "browser": req["browser"], "window": win, "summary": summary, "issued": now, "used": None}
+               "browser": req["browser"], "window": win, "summary": summary, "word": word, "issued": now, "used": None}
         B["_save"]("asks", f"script-{rec['code']}.json", rec)
     yes, no = "Да — запустить", "Нет"
-    raise B["Blocked"](("сценарий изменился после вопроса — прежнее «да» не действует. " if stale else "")
+    raise B["Blocked"]((f"{word} изменился после вопроса — прежнее «да» не действует. " if stale else "")
                        + f"согласия нет ({why}). Попроси Зевса спросить окном вопросов: «{question(rec)}» с вариантами "
                          f"«{yes}» / «{no}»; после «да» повтори ту же команду, файл не меняй",
-                       {"task": task, "question": question(rec), "why": f"сценарий {rel} на {site}", "yes": yes, "no": no})
+                       {"task": task, "question": question(rec), "why": f"{word} {rel} на {site}", "yes": yes, "no": no})
 
 
 def run(req, win, domains):
-    """Заявка submit с полем script → (state, text, why)."""
+    """Заявка submit или script с полем script → (state, text, why)."""
+    if req["op"] == "script":
+        return run_py(req, win, domains)
     rel, data = read(req["script"])
     site, steps = parse(data, req)
-    how = consent(req, win, rel, hashlib.sha256(data).hexdigest(), site, steps)
+    summary = ", ".join(f"{word} {k}" for op, word in STEP_WORDS.items() if (k := sum(s["op"] == op for s in steps)))
+    how = consent(req, win, rel, hashlib.sha256(data).hexdigest(), site, summary)
     end, lines = time.monotonic() + RUN_MAX, []
     for n, step in enumerate(steps, 1):
         at = f"сценарий {rel}, шаг {n} из {len(steps)} ({step['op']}; сделано {n - 1})"
-        try:
-            if time.monotonic() > end:
-                raise B["Fail"](f"дольше {RUN_MAX} с")
-            _, text, _ = B["execute"](step, win, domains)
-            if isinstance(text, B["Unsent"]):   # дальше нельзя: следующие шаги ушли бы с неотправленной формы
-                raise B["Fail"](text)
-        except B["Blocked"] as e:
-            raise B["Blocked"](f"{at}: {e}", e.card)
-        except (B["Refuse"], B["Fail"]) as e:
-            raise type(e)(f"{at}: {e}")
-        lines.append(f"{n}. {text}")
+        lines.append(f"{n}. {do_step(step, at, end, win, domains)}")
     return "done", f"сценарий {rel} на {site} выполнен по {how}:\n" + "\n".join(lines), ""
+
+
+def do_step(step, at, end, win, domains):
+    """Один шаг → его текст; отказ и сбой — с приставкой at."""
+    try:
+        if time.monotonic() > end:
+            raise B["Fail"](f"дольше {RUN_MAX} с")
+        _, text, _ = B["execute"](step, win, domains)
+        if isinstance(text, B["Unsent"]):   # дальше нельзя: следующие шаги ушли бы с неотправленной формы
+            raise B["Fail"](text)
+        return text
+    except B["Blocked"] as e:
+        raise B["Blocked"](f"{at}: {e}", e.card)
+    except (B["Refuse"], B["Fail"]) as e:
+        raise type(e)(f"{at}: {e}")
+
+
+# --- скрипт Python ------------------------------------------------------------------------------------------------
+
+def command():
+    """argv процесса скрипта. Песочницы нет или Python стоит слишком широко — Refuse: без неё скрипт не запускается."""
+    py, base = os.path.realpath(sys.executable), os.path.realpath(sys.base_prefix)
+    home = os.path.realpath(B["P"].HOME)
+    if sys.platform != "darwin" or not os.access(SANDBOX, os.X_OK):
+        raise B["Refuse"](f"скрипт: нет {SANDBOX} — без песочницы не запускаю")
+    if (home + "/").startswith(base.rstrip("/") + "/") or not py.startswith(base + "/"):
+        raise B["Refuse"](f"скрипт: Python {py} не в своей папке {base} — песочницу не собрать")
+    return [SANDBOX, "-D", f"PY={base}", "-p", PROFILE, py, "-I", "-S", "-B", "-X", "utf8", "-c", PRELUDE]
+
+
+class Child:
+    """Процесс скрипта: строка туда, строка обратно; не ответил до срока — убит."""
+
+    def __init__(self, argv, end):
+        self.end, self.late = end, False
+        self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     env={}, cwd="/")
+
+    def _kill(self):
+        self.late = True
+        self.proc.kill()
+
+    def ask(self, value):
+        """Ответ скрипту → его следующая строка (list) или None: процесс кончился или прислал не то."""
+        timer = threading.Timer(max(LAST_WAIT, self.end - time.monotonic()), self._kill)
+        timer.start()
+        try:
+            self.proc.stdin.write(json.dumps(value).encode() + b"\n")
+            self.proc.stdin.flush()
+            line = self.proc.stdout.readline(LINE_MAX + 1)
+            step = json.loads(line) if line.endswith(b"\n") else None
+            return step if isinstance(step, list) and step else None
+        except (OSError, ValueError, RecursionError):
+            return None
+        finally:
+            timer.cancel()
+
+    def close(self):
+        self.proc.kill()
+        for fh in (self.proc.stdin, self.proc.stdout):
+            try:
+                fh.close()
+            except OSError:
+                pass
+        self.proc.wait()
+
+
+def run_py(req, win, domains):
+    """Заявка script → (state, text, why)."""
+    rel, data = read(req["script"], "py")
+    try:
+        src = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise B["Refuse"](f"скрипт {rel}: не UTF-8")
+    names = SITE_LINE.findall(src)
+    if len(names) != 1:
+        raise B["Refuse"](f"скрипт {rel}: нужна ровно одна строка «# site: example.com» — сайт, на котором он работает")
+    site, argv = open_site(names[0]), command()
+    summary = f"программа Python, строк {len(src.splitlines())}, шаги на этом сайте выбирает сама"
+    how = consent(req, win, rel, hashlib.sha256(data).hexdigest(), site, summary, "скрипт")
+    end, lines, reply = time.monotonic() + RUN_MAX, [], src
+    child = Child(argv, end)
+    try:
+        while True:
+            step, n = child.ask(reply), len(lines) + 1
+            at = f"скрипт {rel}, шаг {n} (сделано {n - 1})"
+            if step is None:
+                raise B["Fail"](f"{at}: " + (f"не ответил за {RUN_MAX} с — остановлен" if child.late
+                                             else "процесс оборвался или прислал не шаг"))
+            if step[0] in ("done", "fail") and len(step) == 2:
+                said = str(step[1])
+                if step[0] == "fail":
+                    raise B["Fail"](f"{at}: скрипт упал — {said[-600:].strip()}")
+                return "done", (f"скрипт {rel} на {site} выполнен по {how}, шагов {n - 1}:\n" + "\n".join(lines)
+                                + (f"\n\nВывод скрипта:\n{said}" if said else "")), ""
+            if n > STEPS_MAX:
+                raise B["Refuse"](f"{at}: больше {STEPS_MAX} шагов")
+            try:
+                one = step_req(step, n, req, site, PY_FIELDS)
+            except B["Refuse"] as e:
+                raise B["Refuse"](f"{at}: {e}")
+            if n == 1 and one["op"] != "open":
+                raise B["Refuse"](f"{at}: первый шаг — page.open")
+            text = do_step(one, f"{at}, {one['op']}", end, win, domains)
+            reply = text if one["op"] == "read" else ""
+            lines.append(f"{n}. " + ("прочитана страница" if reply else text))
+    finally:
+        child.close()

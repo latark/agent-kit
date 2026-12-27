@@ -1824,6 +1824,7 @@
 | `pantheon handoff touch cdp-restart` | нет |
 | `pantheon handoff touch service-restart` | нет |
 | `pantheon browser allow` | «да» |
+| `pantheon browser submit --script`, `browser script` (сценарий и скрипт мастерской, metis-1211) | «да» на каждый запуск; отправка из них — своё |
 | `pantheon browser submit`, `delete` (один элемент) | «да» на вопрос с кодом этой отправки |
 | `pantheon outside run --env … --approve` или `--pr N` | нет: повторить, когда владелец у Mac |
 | `pantheon secret ask` | `pantheon secret put <направление> <ИМЯ>` в терминале владельца |

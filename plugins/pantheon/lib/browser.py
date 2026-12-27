@@ -20,6 +20,7 @@ allowLocalBinding не открываем (отказ 15.10). Поэтому о�
   pantheon browser submit СЕЛЕКТОР --task ID             отправка формы: Touch ID или «да» владельца на каждую
   pantheon browser submit --script ПУТЬ --task ID        сценарий формы из папки мастерской целиком (metis-1211,
                                                          lib/browser_script.py): согласие на каждый запуск
+  pantheon browser script ПУТЬ.py --task ID              скрипт Python из той же папки, так же (там же)
   pantheon browser delete СЕЛЕКТОР --task ID             удаление: один элемент — Touch ID или «да», пачка — «да»
   pantheon browser download URL --task ID [--to ПАПКА]   скачать файл в <направление задачи>/inbox/<сайт>/ (metis-0830)
   pantheon browser status [ID]                           итог заявки или последние итоги
@@ -199,7 +200,7 @@ CLOSED_DOMAINS = (
 # поддомены почты, кабинетов и входа на любом сайте: mail.example.ru, lk.example.ru, esia.gosuslugi.ru
 CLOSED_HOST_PREFIX = re.compile(r"(?:mail|webmail|email|lk|lkfl\d*|lkul\d*|cabinet|kabinet|esia|bank)\.")
 ACTS = ("click", "type", "submit", "delete")   # действия на странице — по поручению; поиск — без него (metis-1120)
-OPS = ("health", "open", "read", "eval", "net", "download", "allow") + ACTS
+OPS = ("health", "open", "read", "eval", "net", "download", "allow", "script") + ACTS
 ID_RE = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")
 WINDOW_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 TASK_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
@@ -2056,7 +2057,9 @@ def check_req(req):
         raise Refuse("allow: нужны САЙТ, ДЕЙСТВИЯ (click,type,submit,delete) и --why «цель поручения»")
     if op == "allow":
         parse_actions(req["actions"])
-    if req.get("script") is not None and (op != "submit" or req.get("selector") or not req["script"]):
+    if op == "script" and not (req.get("script") and task):
+        raise Refuse("script: нужны путь к скрипту .py и --task ID")
+    if req.get("script") is not None and (op not in ("submit", "script") or req.get("selector") or not req["script"]):
         raise Refuse("--script ПУТЬ — только у submit и без селектора")
     if op in ACTS and not req.get("selector") and not req.get("script"):
         raise Refuse(f"{op}: нужен селектор")
@@ -2130,6 +2133,8 @@ def execute(req, win, domains, eval_on=True):
         if not isinstance(out, dict):
             raise Fail("страница не отдала текст")
         host = page_check(b, out.get("url"), domains, task, "при чтении страница на", win)   # A5: адрес — тот, с которого текст
+        if req.get("only_site") and not listed(host, (req["only_site"],)):   # скрипт (metis-1211) читает только свой сайт
+            raise Refuse(f"read: вкладка на {site_word(host)}, а скрипт — на {req['only_site']}; текста нет")
         links = "\n".join(f"- {t or '(без текста)'} — {h}" for t, h in (out.get("links") or [])
                           if isinstance(h, str))
         return ("done", f"{out.get('title') or ''} — {out.get('url') or ''}\n\n{out.get('text') or ''}\n\nСсылки:\n{links}",
@@ -2830,7 +2835,7 @@ def pending():
 
 def req_ttl(req):
     """Срок заявки: действия на странице — REQ_TTL, чтение — REQ_TTL_READ (опоздавшее нажатие роль уже не ждёт)."""
-    return REQ_TTL if req.get("op") in ACTS + ("allow",) else REQ_TTL_READ
+    return REQ_TTL if req.get("op") in ACTS + ("allow", "script") else REQ_TTL_READ
 
 
 def run_once():
@@ -2942,6 +2947,7 @@ USAGE = """pantheon browser health|open|read|eval|net|status [--browser chrome|c
                                  — без поручения и согласия
   submit --script ПУТЬ --task ID   сценарий (JSON с шагами open, type, click, submit на одном сайте) из папки задачи
                                  мастерской: Touch ID или «да» на каждый запуск; у шагов правила те же
+  script ПУТЬ.py --task ID       скрипт Python оттуда же: page.open, read, click, type, submit на одном сайте
   --focus                        эмуляция фокуса вкладки (open, read/eval/net по адресу; у действий — по умолчанию)
   --no-focus                     действие без эмуляции фокуса
   Селектор — ровно один элемент; не прошедшая обычная отправка (страница не изменилась) — один повтор без нового
@@ -2978,7 +2984,7 @@ def parse(args):
         raise ValueError("нет действия")
     op, rest = pos[0], pos[1:]
     if opts["wait"] is None:                  # файл в десятки МБ — дольше чтения страницы
-        opts["wait"] = (WAIT_MAX if op == "download" or "script" in opts else WAIT_ACT if op in ("allow", "submit", "delete")
+        opts["wait"] = (WAIT_MAX if op in ("download", "script") or "script" in opts else WAIT_ACT if op in ("allow", "submit", "delete")
                         else WAIT_DEFAULT)
     try:
         wait = int(opts["wait"])
@@ -2993,7 +2999,7 @@ def parse(args):
         req["focus"] = True
     need = {"health": [], "open": ["url"], "read": [] if opts["here"] else ["url"],
             "eval": ["expr"] if opts["here"] else ["url", "expr"], "net": [] if opts["here"] else ["url"],
-            "download": ["url"], "allow": ["site", "actions"],
+            "download": ["url"], "script": ["script"], "allow": ["site", "actions"],
             "click": ["selector"], "type": ["selector", "text"], "submit": ["selector"], "delete": ["selector"]}[op]
     if "to" in opts:
         req["to"] = opts["to"]

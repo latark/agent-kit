@@ -78,6 +78,7 @@ try:
                 "pantheon browser --task metis-1 delete a", "sh ~/.local/bin/pantheon browser --here click a",
                 "pantheon browser --script form/a.json submit --task metis-1",
                 "pantheon browser --task metis-1 --script form/a.json submit",
+                "pantheon browser script form/a.py --task metis-1", "pantheon browser --task metis-1 script form/a.py",
                 "pantheon browser $A a"):
         expect(f"0762: субагент окна штаба — {cmd} — отказ", "deny",
                bash(cmd, role="general-purpose", pdir="ai/pantheon", penv=hq), "metis-0762")
@@ -85,7 +86,8 @@ try:
            "metis-0762")
     expect("0762: главная сессия штаба — browser click — отказ", "deny",
            bash("pantheon browser click a", role="hq", sub=False, pdir="ai/pantheon", penv=hq), "metis-0762")
-    for cmd in ("pantheon browser click a", "pantheon browser submit f --task metis-1"):
+    for cmd in ("pantheon browser click a", "pantheon browser submit f --task metis-1",
+                "pantheon browser script form/a.py --task metis-1"):
         got = bash(cmd, role="charon", pdir="ai/pantheon", penv=hq)
         check(f"0762: charon — {cmd} — не отклоняется этим правилом", "metis-0762" not in got[1], got[:2])
     kit = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
