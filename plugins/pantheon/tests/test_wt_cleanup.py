@@ -1229,6 +1229,17 @@ def test_long_walk_says_where_0912():
             verdict, text = watch.wt_one(root, logs, dict(watch._copies(root))[logs], watch.WtCtx([], [], T0))
             check(verdict == "keep" and "«logs»" in text and os.path.isdir(logs), f"0912: тревога без места: {verdict} {text}")
             check(watch.WS.why_long(link, 10, 20, watch.IGNORED_SKIP, lambda: None) == "", "0912: место при целых пределах")
+            # metis-1665: путь до самой крупной папки, не глубже трёх уровней; поровну в подпапках — сама папка
+            for name, parts, want in (
+                    ("w-deep", {"ui/app/shots": 30, "ui/other": 3, "ec": 5}, "в «ui/app/shots»"),
+                    ("w-four", {"a/b/c/d": 30}, "в «a/b/c»"),
+                    ("w-even", {"ui/a": 15, "ui/b": 15}, "в «ui»"),
+                    ("w-root", {"": 30, "s": 2}, "в корне копии")):
+                wt = copy(folder, g, name)
+                for sub, n in parts.items():
+                    fill(wt, sub, n)
+                why = watch.WS.why_long(wt, 30, 100, watch.IGNORED_SKIP, lambda: None)
+                check(why.endswith(want), f"1665: {name}: {why}")
         finally:
             watch.WALK_LIMIT, watch.QUIET_LIMIT, watch.DEPS_LIMIT = limits
 
