@@ -994,6 +994,9 @@ def t_ruff_scope():
     check("ruff: имя загрузчика в guard — F821", codes("plugins/guard/hooks/x.py", "archive()\n") == {"F821"}, "guard")
     check("ruff: новое замыкание в цикле в release.py — B023",
           codes(".github/scripts/release.py", "for n in (1, 2):\n    def f():\n        return n\n") == {"B023"}, "release")
+    check("ruff: новое замыкание в цикле в test_owner_cap.py — B023 (исключения только на строке, metis-0636)",
+          codes("plugins/pantheon/tests/test_owner_cap.py", "for n in (1, 2):\n    def f():\n        return n\n")
+          == {"B023"}, "owner_cap")
 
 
 for t in (t_first_and_bump, t_dry_run, t_rules, t_refuse, t_push_race, t_push_detach, t_push_from_main, t_self_from_main, t_reconcile, t_first_parent, t_tree_hash_matches_pantheon,

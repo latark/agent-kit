@@ -2229,6 +2229,8 @@ config роли на выкладку не влияют. В коммите `.git
     python3 -I tests/test_hookd_stats.py  # доля откатов за сутки и тревога canary-diff (F9)
     python3 -I scripts/bench.py -n 20     # замер холодного вызова хуков: медиана и p95 в мс (не тест; --out, --hooks)
     python3 -I scripts/bench.py --hookd   # холодный guard против пути через демон, вперемешку (не тест)
+    python3 -I scripts/bench.py --vs <другая папка hooks>  # две папки hooks вперемешку: «до» и «после» (metis-0797)
+    python3 -I tests/test_bench_vs.py     # режим --vs: замер обеих папок, расхождение кодов — код 1
     python3 -I tests/test_pool_orphans.py # пул test_shell_diff (_orphan_pool.py): родитель умер — воркеров не осталось; владелец пула PID 1 — не выход
     python3 -I tests/test_par.py          # случаи параллельно (_par.py): по n сразу, вывод и итоги по порядку, сбой случая — провал
 

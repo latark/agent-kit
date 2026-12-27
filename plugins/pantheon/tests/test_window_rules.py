@@ -541,6 +541,8 @@ def main():
     if os.path.exists(GATE):
         check("window_rules.py: CORE_FILES и CORE_DIR совпадают с merge_gate.py шлюза guard",
               {"CORE_FILES": tuple(w.CORE_FILES), "CORE_DIR": tuple(w.CORE_DIR)} == consts(GATE))
+    else:   # metis-0202: пропуск виден в выводе
+        print("SKIP window_rules.py: CORE_FILES и CORE_DIR против merge_gate.py — нет соседнего плагина guard")
     rule = w.GATED_MERGE_RULE.format(repos="a/b")
     miss = [x for x in (*w.CORE_FILES, *(d + "/" for d in w.CORE_DIR)) if f"`{x}`" not in rule]
     check("GATED_MERGE_RULE называет каждый файл и папку ядра (пять путей metis-0598 и .github/ — тоже)",
@@ -554,6 +556,8 @@ def main():
                 and any(isinstance(t, ast.Name) and t.id == "CORE_FILES" for t in n.targets)]
         check("шлюз guard: window_rules.py — в CORE_FILES (ядро защит, metis-0174)",
               len(core) == 1 and "plugins/pantheon/lib/window_rules.py" in core[0], core)
+    else:
+        print("SKIP шлюз guard: window_rules.py в CORE_FILES — нет соседнего плагина guard")
     pack_hook_shell(w)
     print(f"{sum(results)} из {len(results)} прошли")
     return 0 if results and all(results) else 1

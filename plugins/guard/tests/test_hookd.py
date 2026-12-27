@@ -1528,8 +1528,7 @@ def test_canary(root, client, sock):
                                  ("git push", "git -C . push origin main && npm run dev", b_allow),
                                  ("pantheon review", "pantheon review accept x 1 y; npm run dev", b_allow),
                                  ("демон ответил через 2,5 с", "npm run dev", b_allow_late)):
-        home = os.path.join(root, "cn" + str(abs(hash(name)) % 10000))
-        os.makedirs(home)
+        home = tempfile.mkdtemp(prefix="cn", dir=root)
         d = install(home, client)
         fake = Fake(os.path.join(d, "hookd.sock"), behaviour)
         e = dict(ev, tool_input={"command": cmd})

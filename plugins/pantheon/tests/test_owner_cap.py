@@ -137,7 +137,7 @@ def test_below_cap_yellow_as_without():
         got = {k: N.gate(k, t, heavy=0) for k in ("autostart", "wake", "respawn")}
         check(got == base, f"39 в жёлтой с потолком 50 ≠ без потолка: {got} vs {base}")
         check(not e.cards() and cap_alerts(e) == 0, "ниже потолка — карточка или тревога")
-        check(with_role("domain-coordinator", lambda: N.agent_gate(t)) is None, "ниже потолка agent_gate отказал")
+        check(with_role("domain-coordinator", lambda: N.agent_gate(t)) is None, "ниже потолка agent_gate отказал")  # noqa: B023 — зовётся сразу
     e = env(39.0, 36.0, sec="")
     check(N.gate("wake", T, heavy=0) == (True, ""), f"жёлтая днём держит: {N.gate('wake', T, heavy=0)}")
     e = env(45.0, 36.0, sec="")
