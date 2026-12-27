@@ -182,7 +182,7 @@ hosts = "primary" идут только на главном Mac (primary_host).
                     (decisions.md, окно вопросов, ответ в чате) дольше 30 мин без задачи — тревога один раз на id: связь — [id] в
                     тексте задачи до «## Журнал» (любой статус) или строка «не задача: [id] — причина» в decisions.md;
                     тревога называет до 12 новых id, остальные — следующим проходом; источник не прочитался — проход
-                    пропущен; id в пометке — как в окне вопросов (бывает без дефиса). Пустые --option не варианты;
+                    пропущен; задача без карточки или карточка без задачи — тревога один раз (lib/cardcheck.py); id в пометке — как в окне вопросов (бывает без дефиса). Пустые --option не варианты;
                     пустой --body/--body-file в task set — отказ, код 2; вопрос с текстом без --why/вариантов — предупреждение
   pantheon task show ID
   pantheon task cost ID                 стоимость задачи по транскриптам (lib/taskcost.py): токены по видам и моделям и $ —
@@ -10013,6 +10013,7 @@ def check(paths=None, quiet=False):
     if not paths:
         manual_pages_check(quiet)  # backlog.md и decision-map.md без правки дольше 3 дней (metis-0920)
         board_md_check(quiet)  # board.md: размер «Сейчас», дата «Обновлено», сроки «По датам» (metis-0769)
+        cards_check(T, quiet)  # задача без карточки и карточка без задачи (metis-0579)
     if not paths and not quiet:
         off = autoclose_off_reason(now())
         if off:
@@ -10567,6 +10568,7 @@ _attach("gitout")         # git push|fetch окна мимо песочницы 
 _attach("perm")           # запрос разрешения окна роли — Зевсу, ответ владельца — окну (metis-1250)
 _attach("layout")         # карта «что где» и папки вне раскладки (metis-0899)
 _attach("core_review")    # pantheon gate core-review off|on|status — заявкой owner-edit (metis-1445)
+_attach("cardcheck")      # check: задача без карточки и карточка без задачи (metis-0579)
 
 
 def main(argv):
