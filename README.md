@@ -290,8 +290,13 @@
 - Сокеты окон ([sb-simplify], 27.10): окна направлений и мастерская получают `allowUnixSockets` — ровно свой кэш
   `~/Library/Caches/pantheon-sandbox/<окно>` (tsx IPC, профиль Chromium), и `PANTHEON_TMP` — папку `tmp` в нём.
   `TMPDIR` песочница ставит сама (`/tmp/claude-<uid>`, env окна его не перебивает, сокет там запрещён), поэтому тесты с
-  сокетами запускают `TMPDIR=$PANTHEON_TMP …`. Местных портов (`allowLocalBinding`) нет ни у одного окна: в Claude Code
-  2.1.311 он открывает весь localhost — и местный прокси (выход наружу мимо `allowedDomains`), и 9222 браузера. Пароль
+  сокетами запускают `TMPDIR=$PANTHEON_TMP …`. Местных портов (`allowLocalBinding`) по умолчанию нет ни у одного окна: он
+  открывает весь localhost — и местный прокси (выход наружу мимо `allowedDomains`), и 9222 браузера, а сервер на
+  `0.0.0.0` виден и другим машинам сети; ключа уже (только слушать, только свои порты) у Claude Code нет. Окну
+  направления их даёт владелец (metis-1212, решение 28.12) — `[local_ports] windows = ["<направление>"]` в
+  `policy.toml`: `pantheon policy set local_ports windows <направление> --list --task ID`. Песочница одна на окно, поэтому
+  порты получают и координатор, и все его субагенты, не только dev-*; мастерской, Гестии, Пританею и окнам расписания
+  раздел портов не даёт. В таком окне стоит `PANTHEON_PORTS=1`, тесты с портом идут в нём: `TMPDIR=$PANTHEON_TMP …`. Пароль
   демона CDP (`~/.config/cdp-daemon`) окнам закрыт на чтение — песочницей и правилом Read. Окна задач расписания,
   Гестии и Пританея сокетов не получают.
 - Ручные разрешения окнам ([sb-simplify] п. 6): `~/.claude/pantheon/grants.toml` — правит владелец или Метида
@@ -1343,7 +1348,7 @@
   его вывод — рядом с паролем, окнам закрыт. Роль `charon` (roles/charon.tmpl) — только этот инструмент. Классы угроз
   и защиты — в шапке модуля.
 - `plugins/pantheon/lib/outside.py` — проверки вне окна роли ([sb-simplify] п. 7): окну роли песочница не даёт
-  местных портов, поэтому тесты с портом и dev-сервер роль заказывает одной командой — `pantheon outside test`
+  местных портов (кроме окон из `[local_ports]`), поэтому тесты с портом и dev-сервер роль заказывает одной командой — `pantheon outside test`
   (проверка проекта на чистом HEAD: `.pantheon-verify` из ветки по умолчанию, иначе test/check package.json, иначе
   pytest; `--sha <head>` — на этом коммите в своей копии прохода `work/test-<ID>`, когда ветку PR не переключить в
   worktree окна из-за `.claude/` проекта, metis-0779; застрявшие после `git checkout`/`git merge` файлы `.claude/skills`,
@@ -1819,6 +1824,7 @@
 | `pantheon handoff touch cdp-restart` | нет |
 | `pantheon handoff touch service-restart` | нет |
 | `pantheon browser allow` | «да» |
+| `pantheon browser submit --script`, `browser script` (сценарий и скрипт мастерской, metis-1211) | «да» на каждый запуск; отправка из них — своё |
 | `pantheon browser submit`, `delete` (один элемент) | «да» на вопрос с кодом этой отправки |
 | `pantheon outside run --env … --approve` или `--pr N` | нет: повторить, когда владелец у Mac |
 | `pantheon secret ask` | `pantheon secret put <направление> <ИМЯ>` в терминале владельца |
