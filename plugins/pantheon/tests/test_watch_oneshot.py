@@ -263,6 +263,7 @@ def test_status_long_and_swap_keep():
     check("STATUS.md long-dir — 201 строк" in e.alerts(), "тревога о длинном STATUS.md")
     rows = [json.loads(ln) for ln in open(e.st("swap.jsonl"))]
     check(len(rows) == 2 and rows[-1].get("working") == 1, f"замеры swap 15 дней: {rows}")
+    check(rows[-1].get("pressure") == 1, f"metis-1611: дежурный пишет уровень давления памяти: {rows[-1]}")
     check("работают сессий: 1" in e.alerts() and "claude attach" in e.alerts(), "тревога swap")
 
 
