@@ -42,6 +42,48 @@ def test_restart_go_owner_only_unused_1143():
         check("mm-dir («да» на [two-1143] уже использовано)" in r.stdout, f"legacy={legacy}: причина: {r.stdout!r}")
 
 
+def _watch_mod():
+    """lib/watch.py в этом процессе; ядро — заглушка, нужная часть подменяется в самом тесте."""
+    spec = importlib.util.spec_from_file_location("pantheon_watch_t", os.path.join(ROOT, "lib", "watch.py"))
+    w = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(w)
+    return w
+
+
+def test_saved_without_session_has_no_id_0491():
+    """metis-0491: `pantheon saved` вне окна роли (PANTHEON_SESSION нет) не пишет sessionId чужого терминала — ни в метку
+    техперезапуска, ни в «можно» после плагинов; из своего окна — пишет."""
+    for plugins in (False, True):
+        for own in (False, True):
+            e = Env()
+            e.direction("sv-dir")
+            e.agents([bg("sv-dir", "working", SID_B, pid=22)])
+            if plugins:
+                os.makedirs(e.st("plugins"), exist_ok=True)
+                with open(e.st("plugins", "respawn.json"), "w", encoding="utf-8") as fh:
+                    json.dump({"since": T0 - 60, "plugins": ["pantheon"], "done": []}, fh)
+                mark = e.st("plugins", "respawn-ok", "sv-dir.json")
+            else:
+                e.run("restart", "--prepare", "обновление", t=T0)
+                mark = e.st("maintenance", "sv-dir.json")
+            r = e.run("saved", "--by", "sv-dir", "--state", "STATUS.md", t=T0 + 10,
+                      extra={"CLAUDE_CODE_SESSION_ID": SID_A} | ({"PANTHEON_SESSION": "sv-dir"} if own else {}))
+            rec = json.load(open(mark, encoding="utf-8")) if os.path.exists(mark) else None
+            check(rec is not None and rec.get("sessionId") == (SID_A if own else None),
+                  f"plugins={plugins} own={own}: метка {rec} {r.stderr[-200:]!r}")
+
+
+def test_saved_agent_takes_newest_0491():
+    """metis-0491: две записи claude agents с одним sessionId — берётся самая свежая, порядок списка не важен; запись с
+    другим sessionId, хоть и новее, не берётся."""
+    w = _watch_mod()
+    old, new = {"id": "o", "sessionId": SID_A, "startedAt": 1}, {"id": "n", "sessionId": SID_A, "startedAt": 5}
+    other = {"id": "x", "sessionId": SID_B, "startedAt": 9}
+    for mine in ([old, new, other], [other, new, old]):
+        got = w.saved_agent("sv-dir", mine, SID_A)
+        check(got["id"] == "n", f"взята запись {got['id']} из {[a['id'] for a in mine]}")
+
+
 if __name__ == "__main__":
     sys.path.append(os.path.join(os.path.dirname(ROOT), "guard", "tests"))
     from _par import run_cases  # случаи параллельно, каждый в своём fork (metis-0544)

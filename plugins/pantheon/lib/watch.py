@@ -4568,14 +4568,15 @@ def plugins_respawn(agents, doms, t):
 
 
 def saved_agent(name, mine, sid, warn=True):
-    """metis-0421: сессия для restart --go — та, что записала `pantheon saved` (по id), а не самая свежая по startedAt: ожившая
+    """metis-0421: сессия для restart --go — та, что записала `pantheon saved` (по id; записей с этим id несколько — свежая
+    из них), а не самая свежая по startedAt: ожившая
     остановленная копия с тем же именем иначе перехватила бы перезапуск. Записи или id нет в списке — прежний выбор
     (самая свежая) и предупреждение в stderr (warn; продолжение остановленной сессии, metis-0499, молчит: метки saved
     у неё обычно нет)."""
     if sid:
-        for a in mine:
-            if a.get("sessionId") == sid:
-                return a
+        same = [a for a in mine if a.get("sessionId") == sid]
+        if same:  # metis-0491: у одного sessionId бывает две записи (старая остановленная и поднятая заново)
+            return max(same, key=lambda a: a.get("startedAt") or 0)
         why = f"сохранённой сессии {sid[:8]} нет среди сессий с этим именем"
     else:
         why = "в записи saved нет id сессии"
