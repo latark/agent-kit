@@ -12,7 +12,16 @@ files (что взять из head перед прогоном теста), time
 
 Прогон задачи: файлы base во временной папке со свежим `git init` (ни истории, ни remote) → `claude -p` с
 инструментами Read, Edit, Write, Grep, Glob, без Bash, веба, MCP, плагинов и настроек пользователя → поверх кладутся
-files из head → тест. Теста PR и его решения модель не видит. Папка убирается при любом исходе.
+files из head → тест. Теста PR и его решения модель не видит. Папка убирается при любом исходе, и по Ctrl+C, SIGTERM,
+SIGHUP (кроме SIGKILL).
+
+Граница изоляции теста: это не песочница. Подменены только HOME и TMPDIR и убраны переменные входа; код, написанный
+моделью, идёт в тесте с правами пользователя — читает и пишет всё то же, что и он (настоящий дом виден через
+pwd.getpwuid), ходит в сеть, может оставить процесс в своей сессии и напечатать поддельные строки со счётом случаев.
+
+Перед первым прогоном задачи её тест идёт на эталоне head без модели: passed — код 0 и столько же случаев (прошло и
+всего), сколько там. В записи model — из ответа claude (model_from: answer), а когда ответ модели не назвал (таймаут,
+сбой) — строка --model (model_from: --model, в report со звёздочкой); model_asked — всегда строка --model.
 
 Исход (outcome): passed и failed — вердикт теста; остальное вердиктом не считается: timeout — модель не уложилась,
 limit — лимит подписки, budget — кончился --max-usd, error — claude не запустился или вернул ошибку, test-timeout —
@@ -247,7 +256,7 @@ def run_test(task, tree, tmp):
     os.makedirs(td, exist_ok=True)
     env = clean_env(HOME=home, TMPDIR=td)
     for k in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"):
-        env.pop(k, None)   # код модели в тесте вход подписки не видит
+        env.pop(k, None)   # в окружении теста токена нет; это не песочница (граница — в шапке файла)
     code, out, err, sec = execute([sys.executable, "-I", os.path.join(tree, task["test"])], tree, env, TEST_TIMEOUT)
     ok, total = cases(out)
     return {"code": code, "ok": ok, "total": total, "seconds": sec, "tail": (out + err).strip()[-400:]}
