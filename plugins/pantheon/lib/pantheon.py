@@ -1683,7 +1683,8 @@ def release_ticks(t):
                            ("map-tick-crash", "карта тестов", map_tick_mod),
                            ("nightly-tick-crash", "ночной полный набор", nightly_tick_mod),
                            ("mcp-report-crash", "итог проверки MCP координаторам", mcp_report_mod),
-                           ("denials-tick-crash", "отчёт отказов", denials_mod)):
+                           ("denials-tick-crash", "отчёт отказов", denials_mod),
+                           ("private-extract-crash", "копия личной выжимки", private_extract_mod)):
         try:
             mod().tick(t)
         except Exception as e:
@@ -8520,6 +8521,16 @@ def nightly_tick_mod():
     return _NIGHTLY_TICK
 
 
+def private_extract_mod():
+    """lib/private_extract.py — копия личной выжимки по policy.toml и покрытие личных папок (metis-0889, metis-0894)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("pantheon_private_extract", os.path.join(LIB, "private_extract.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.configure(HOME, AI_HOME, STATE, alert_once, clear_once, stamp)
+    return mod
+
+
 def mcp_report_mod():
     """lib/mcp_report.py — итог проверки серверов MCP во входящие координатора (metis-1047, часть 4)."""
     import importlib.util
@@ -9616,39 +9627,12 @@ def check_coordinators(quiet):
 
 
 def check_private_cover(quiet):
-    """metis-0894: личная папка ~/ai/knowledge/<x> из PERSONAL (lib/moved.py) есть на диске, а [private] paths
-    policy.toml её не покрывает — сведения владельца открыты окнам ролей. Предупреждение (тик — тревога один раз на
-    набор), код выхода check не меняет. Имя папки берём из списка ~/ai/knowledge: в окне роли сама папка под denyRead.
-    → список непокрытых папок."""
-    try:
-        with open(os.path.join(HOME, ".claude", "pantheon", "policy.toml"), "rb") as fh:
-            policy = tomllib.load(fh)
-    except (OSError, ValueError):
-        policy = {}
-    covered = [os.path.realpath(os.path.join(HOME, p[2:]) if p.startswith("~/") else p)
-               for p in private_conf(policy)["paths"]]
-    kn = os.path.join(AI_HOME, "knowledge")
-    try:
-        names = set(os.listdir(kn))
-    except OSError:
-        return []
-    bare = []
-    for x in moved_mod().PERSONAL:
-        if x not in names:
-            continue
-        d = os.path.realpath(os.path.join(kn, x))
-        if not any(d == c or d.startswith(c + os.sep) for c in covered):
-            bare.append(x)
-    text = (f"личное ~/ai/knowledge/{{{','.join(bare)}}} не покрыто [private] paths policy.toml — окна ролей его "
-            "читают; добавить пути в [private] paths (или убрать строку paths: умолчание закрывает все)")
+    """Личное: расхождение копий [private_extract] (metis-0889) и непокрытые личные папки (metis-0894),
+    lib/private_extract.py. Тревоги о копиях ставит тик, здесь — только печать. → список непокрытых папок."""
+    m = private_extract_mod()
     if not quiet:
-        if bare:
-            print(f"предупреждение · {text}")
-    elif bare:
-        alert_once("check-private-cover", ",".join(bare), text, "check")
-    else:
-        clear_once("check-private-cover")
-    return bare
+        m.check()
+    return m.cover(private_conf(m.load_policy()[0])["paths"], moved_mod().PERSONAL, quiet)
 
 
 SKILL_DIRS = [d for d in (os.environ.get("PANTHEON_SKILL_DIRS") or "").split(os.pathsep) if d] or [
