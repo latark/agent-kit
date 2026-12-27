@@ -507,7 +507,7 @@ try:
                 got = dict(P.take_start_requests(doms, P.now()))
                 check(f"1409 проход: заявка Гестии из кэша окна, {why} → отклонена с тревогой, файл снят",
                       not calls and "отклонена" in alerts_text()[a0:] and not os.path.exists(wreq_h), (calls, got))
-            # metis-1422: окно направления даёт Гестии только задачи metis-pantheon или hq — по полю и по папке
+            # metis-1422: окно направления даёт Гестии только задачи metis-pantheon — по полю и по папке
             adir = os.path.join(P.PANTHEON, "directions", "athena-x", "tasks")
             os.makedirs(adir, exist_ok=True)
             for tid, dname in (("athe-0001", "athena-x"), ("metis-0002", "metis-pantheon")):
@@ -525,7 +525,7 @@ try:
                 a0 = len(alerts_text())
                 got = dict(P.take_start_requests(doms, P.now()))
                 check(f"1422 проход: заявка Гестии из кэша окна, {why} → отклонена с тревогой, Гестия не зовётся",
-                      not calls and "не из metis-pantheon или hq" in alerts_text()[a0:] and not os.path.exists(wreq_h),
+                      not calls and "не из metis-pantheon (" in alerts_text()[a0:] and not os.path.exists(wreq_h),
                       (calls, got, alerts_text()[a0:]))
             word(60)
             with open(wreq_h, "w") as fh:
@@ -535,6 +535,10 @@ try:
             got = dict(P.take_start_requests(doms, P.now()))
             check("1422 проход: заявка Гестии из кэша окна на задачу metis-pantheon — поднимается, как прежде",
                   calls == ["metis-0001"], (calls, got))
+            # metis-1427: имя, с которым не бывает задач (окно Зевса hq), в списке мертво
+            check("1427 HESTIA_WINDOW_DIRECTIONS: у каждого имени бывают задачи — ни одно не служебное (hq, workshop, hestia)",
+                  G["HESTIA_WINDOW_DIRECTIONS"] and not set(G["HESTIA_WINDOW_DIRECTIONS"]) & set(P.RESERVED_DIRECTIONS),
+                  G["HESTIA_WINDOW_DIRECTIONS"])
         finally:
             G["_hestia_by_request"] = real
 
@@ -627,6 +631,30 @@ try:
               len(got) == 1 and got[0][0] is None and "не настоящая копия" in got[0][1] and not called, got)
         check("1426 git worktree list не ответил → причина, а не приём",
               P.wt_copy_problem(other, os.path.join(other, "x")) is not None)
+        # metis-1427: мастерская — папка <мастерская>/<задача>, и только её окну; вложенный проект без git — отказ
+        shop = os.path.join(_ROOT, "shop")
+        task, inner = os.path.join(shop, "task-a"), os.path.join(shop, "task-a", "deep")
+        os.makedirs(inner)
+        P.write_json(P.path("domains.json"), {"domains": {**doms, "metis-pantheon": [proj]}, "workshop": shop})
+        got, called = asked("workshop", task)
+        check("1427 окно мастерской: папка задачи <мастерская>/<задача> → ставится", got == [(task, 0)] and called, got)
+        for label, d in (("сама мастерская", shop), ("подпапка задачи", inner), ("папка направления", proj)):
+            got, called = asked("workshop", d)
+            check(f"1427 окно мастерской: {label} → отклонена",
+                  len(got) == 1 and got[0][0] is None and "не папка задачи мастерской" in got[0][1] and not called, got)
+        got, called = asked("metis-pantheon", task)
+        check("1427 окно направления: папка мастерской → отклонена",
+              len(got) == 1 and got[0][0] is None and "не папка направления" in got[0][1] and not called, got)
+        nested = os.path.join(proj, "app")
+        os.makedirs(nested)
+        with open(os.path.join(nested, ".mcp.json"), "w") as fh:
+            fh.write("{}")
+        got, called = asked("metis-pantheon", nested)
+        check("1427 вложенный проект направления без своего git и без строки в directions.toml → отклонён",
+              len(got) == 1 and got[0][0] is None and "не папка направления" in got[0][1] and not called, got)
+        P.write_json(P.path("domains.json"), {"domains": {**doms, "metis-pantheon": [proj]}})
+        got, called = asked("workshop", task)
+        check("1427 мастерской в domains.json нет → отклонена", len(got) == 1 and got[0][0] is None and not called, got)
     finally:
         P.project_tools_cmd = real_ptc
         P.write_json(P.path("domains.json"), {"domains": doms})
