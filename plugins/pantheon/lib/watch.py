@@ -425,6 +425,7 @@ def _watch(dry=False):
               ("цели направлений", lambda: goal_dates(t)),
               ("swap", lambda: swap(agents, t)),
               ("виновники памяти", lambda: P.culprits_mod().watch_check(agents, t)),
+              ("askpass висит", lambda: P.culprits_mod().askpass_check()),  # metis-0341
               ("worktree", lambda: worktrees(agents, reg, doms, t)),
               ("основная копия agent-kit", lambda: main_copy(t)),
               ("кэши песочниц", lambda: sandbox_sweep(t)),
@@ -3241,10 +3242,13 @@ def owner_elsewhere(h, d):
 
 def push_key(h, pos):
     """Порядок задач в толчке самозапуска (metis-0292): основные раньше запаса, затем priority (меньше — важнее),
-    порядок пачки (поле order), затем отметка владельца. Запас — order от 10**6 (migrate_batches) или место «запас»."""
+    порядок пачки (поле order), затем отметка владельца. Запас — order от 10**6 (migrate_batches) или «запас» последним
+    словом места («Имя · место», BATCH_RE)."""
     T = P.tasks_mod()
     o = T._ord(h)
-    spare = (10 ** 6 <= o < 10 ** 9) or "запас" in str(h.get("batch") or "").lower()
+    place = str(h.get("batch") or "")
+    m = T.BATCH_RE.match(place)
+    spare = (10 ** 6 <= o < 10 ** 9) or (m.group(2) if m else place).lower().split()[-1:] == ["запас"]
     return (spare, T._prio(h), o, pos)
 
 
@@ -5467,7 +5471,7 @@ def infra_check():
         P.clear_once("hooks-python-no-tomllib")
     else:
         P.alert_once("hooks-python-no-tomllib", "1", HOOKS_NO_TOMLLIB, "watch")
-    add(*_setup_python_line())
+    res.extend([_setup_python_line(), *P.culprits_mod().daemon_role_lines()])  # daemon_role_lines — metis-0336
     lines = [("готово  " if ok else "НЕТ     ") + text for ok, text in res]
     return all(ok for ok, _ in res), lines
 
