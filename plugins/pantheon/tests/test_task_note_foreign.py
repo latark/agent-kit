@@ -368,7 +368,7 @@ def to_taking():
 
 def alerts():
     p = os.path.join(PH, "alerts.md")
-    return read(p).split("\n") if os.path.exists(p) else []
+    return read(p).splitlines() if os.path.exists(p) else []  # не split("\n"): пустой хвост сдвигал срез alerts()[before:]
 
 
 def alert_tail(res, sys_tid):
@@ -453,7 +453,7 @@ MUTANTS = [
      "тик: заявок нет — task-note-run не зовёт"),
     ('for fn, suffix in ((_recover, ".taking"), (_process, ".req.json")):',
      'for fn, suffix in ((_process, ".req.json"),):', "проход: .taking прошлого прохода — подобран и записан один раз"),
-    ("if card and _line(T, win, req) in card[2]:", "if False:",
+    ("if _line(T, win, req) in card[2]:", "if False:",
      "проход: .taking, чья строка уже в карточке, — снят без повтора"),
     ("_recover(T, win, dfd, take)        # его", "None        # его",
      "проход: не ValueError из task_set — .taking не висит, заявка снова в очереди, код 1"),
