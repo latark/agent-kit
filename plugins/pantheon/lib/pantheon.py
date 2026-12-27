@@ -133,6 +133,8 @@ hosts = "primary" идут только на главном Mac (primary_host).
   pantheon traces [--markers ФАЙЛ] | install-hook   личные следы до push (lib/traces.py, metis-0414): та же проверка, что CI
                                         check-traces; маркеры — файл вне репозитория; нет файла — отказ, код 2; install-hook ставит pre-push
   pantheon mmv [--days N]               минуты владельца на систему по дням (по меткам owner-log) → STATE/mmv.jsonl
+  pantheon logs-backup status | run [--fresh] | restore [снимок] [журнал…] [--apply]   местные копии owner-log и записей
+                                        шлюза (lib/logs_backup.py, metis-1028): restore — проба; --apply — только в вашем терминале
   pantheon bench list | check | run --model <id> [--task ID] [--runs N] [--max-usd X] | report [--json]   замер модели
                                         на задачах из слитых PR agent-kit (lib/bench.py): тест, время, токены, $
   pantheon sync-answers                 ваш ответ на доске по карантину ~/.claude — применить сразу (sync.sh), без новой сессии
@@ -1656,6 +1658,7 @@ def tick():
         handoff_kick()
         owner_edit_kick()
         probes_tick(t)
+        _plugin_map_mod("logs_backup").tick(t, STATE, alert_once, clear_once)  # копии журналов, на каждом Mac (metis-1028)
         try:
             roles_tick()  # личные роли по вашей галочке на доске (metis-0262 PR 4)
         except Exception as e:  # сбой ролей не должен останавливать тик
@@ -1673,7 +1676,6 @@ def tick():
                 alert_once("autoclose-tick", type(e).__name__, f"автозакрытие задач: проход упал ({type(e).__name__}: {e})",
                            "pantheon-tick")
             release_ticks(t)
-
 
 
 def release_ticks(t):
@@ -8722,11 +8724,7 @@ def mcp_report_mod():
 
 def denials_mod():
     """lib/denials.py — журнал и отчёт отказов окон (metis-1135 Д); самостоятельный модуль."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("pantheon_denials", os.path.join(LIB, "denials.py"))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    return _plugin_map_mod("denials")
 
 
 _BROWSER = None
@@ -10916,6 +10914,8 @@ def main(argv):
         return traces_mod().main(rest)
     if cmd == "mmv":
         return mmv_mod().main(rest, STATE, now())
+    if cmd == "logs-backup":
+        return _plugin_map_mod("logs_backup").main(rest, STATE, now())
     if cmd == "bench":
         return _plugin_map_mod("bench").main(rest, STATE, AGENT_KIT_DIR, bench_launch)
     if cmd == "qmd":
