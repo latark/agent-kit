@@ -10,6 +10,7 @@
 Запуск: python3.14 -I plugins/pantheon/tests/test_wait_owner.py  (код выхода 0 — все прошли)
 """
 import atexit
+import importlib.util
 import json
 import os
 import re
@@ -17,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -290,6 +292,55 @@ run_stub(state, out, rc=1, t=T0 + 500)
 check("alert упал (код 1) → отметка снята", not os.path.exists(os.path.join(state, "ctx", "wait-owner", "w1")))
 run_stub(state, out, rc=0, t=T0 + 501)
 check("после сбоя следующий вызов снова шлёт alert", open(out).read().split() == ["present", "present"], open(out).read())
+
+# 10в. metis-1259: сбой запуска alert (OSError) отметку снимает; отметку не записать — alert всё равно идёт;
+# из двух одновременных запросов занимает отметку один
+home, state = place()
+out = os.path.join(ROOT, "stub-out-3")
+os.chmod(os.path.join(STUB, "bin", "pantheon"), 0o644)
+r = run_stub(state, out)
+os.chmod(os.path.join(STUB, "bin", "pantheon"), 0o755)
+logp = os.path.join(state, "logs", "ctx-hooks.log")
+log = open(logp, encoding="utf-8").read() if os.path.exists(logp) else ""
+check("bin/pantheon без права запуска → код 0, строка в журнале, отметки нет",
+      r.returncode == 0 and "pantheon alert: PermissionError" in log
+      and not os.path.exists(os.path.join(state, "ctx", "wait-owner", "w1")), (r.returncode, r.stderr, log))
+
+home, state = place()
+out = os.path.join(ROOT, "stub-out-4")
+marks = os.path.join(state, "ctx", "wait-owner")
+os.makedirs(marks)
+os.chmod(marks, 0o500)
+r = run_stub(state, out)
+os.chmod(marks, 0o700)
+rec = open(out).read().split() if os.path.exists(out) else []
+check("папка отметки только на чтение → alert вызван", r.returncode == 0 and rec == ["absent"], (r.stderr, rec))
+
+home, state = place()
+spec = importlib.util.spec_from_file_location("wait_owner_claim", HOOK)
+os.environ["PANTHEON_STATE"] = state
+W = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(W)
+os.environ.pop("PANTHEON_STATE")
+got = (W.claim("w2", T0), W.claim("w2", T0 + 1), W.claim("w2", T0 + 121))
+check("вторая попытка при живой отметке — нет; протухшую занимает", got == (True, False, True), got)
+real_recent = W.recent
+
+
+def slow_recent(name, t):
+    v = real_recent(name, t)
+    time.sleep(0.3)  # окно гонки: без блокировки оба вызова видят «отметки нет»
+    return v
+
+
+W.recent = slow_recent
+got = []
+both = [threading.Thread(target=lambda: got.append(W.claim("w3", T0))) for _ in range(2)]
+for th in both:
+    th.start()
+for th in both:
+    th.join()
+check("два одновременных запроса одного окна — тревогу шлёт один", sorted(got) == [False, True], got)
 
 # 10. сбой уведомления (PANTHEON_NOTIFY_LOG — папка): код 0, строка alert есть, запись в журнал хука
 home, state = place()
