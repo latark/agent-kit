@@ -74,6 +74,62 @@ def _readonly_tools(value):
     return bool(m) and all(t.strip() in READONLY_TOOLS for t in m.group(2).split(","))
 
 
+# Одобренные агенты проектов (решение владельца 27.12): роль с другим `tools`, permissionMode… guard
+# пропускает, если владелец одобрил ровно эти байты: запись [[agent]] с направлением, путём от HOME (часть
+# .claude/worktrees/<имя> снята — файл один во всех worktree) и sha256 всего файла. Файл пишет только плановый проход
+# по «да» владельца (pantheon packs approve-agent, lib/agent_ok.py); ролям ~/.claude/pantheon закрыт (CLAUDE_ITEMS).
+# Одобрение снимает только отказ «ключ не из разрешённых»: форма YAML мимо простой, динамическая команда и имя роли
+# Пантеона остаются отказом. Файл изменился — sha256 другой, одобрения нет. hooks и mcpServers одобрением не выдаются:
+# их команды ссылаются на скрипты, которые sha256 файла не закрывает
+NOT_GRANTED = {"hooks", "mcpservers"}
+NOT_GRANTED_TEXT = ("hooks и mcpServers одобрением файла не выдаются: пусть агент обойдётся без них или файл правит сам "
+                    "владелец")
+AGENTS_OK = os.path.join(".claude", "pantheon", "agents.toml")  # от HOME
+AGENTS_OK_LIMIT = 256 * 1024
+WORKTREE_PART = re.compile(r"/\.claude/worktrees/[^/]+(?=/)")
+
+
+def agent_key(p):
+    """Путь файла роли проекта для записи одобрения: «~/…» без .claude/worktrees/<имя>; не в HOME — None."""
+    home = os.path.realpath(G.HOME)
+    return "~" + WORKTREE_PART.sub("", p[len(home):]) if p.startswith(home + "/") else None
+
+
+def _tilde(p):
+    """Путь для показа и команды: домашняя папка — «~»."""
+    return next(("~" + p[len(h):] for h in (G.HOME, os.path.realpath(G.HOME)) if p.startswith(h + "/")), p)
+
+
+def _not_granted(text):
+    """Во frontmatter есть ключ, который одобрением не выдаётся."""
+    keys = (FM_LINE.fullmatch(ln) for lines in _frontmatters(text) for ln in lines)
+    return any(m and re.sub(r"[-_]", "", m.group(1).lower()) in NOT_GRANTED for m in keys)
+
+
+def _sha(data):
+    import hashlib
+    return hashlib.sha256(data).hexdigest()
+
+
+def agent_approved(p, data, direction):
+    """Владелец одобрил байты data файла p направления direction. Файл одобрений — обычный, не ссылка; не прочесть
+    или не разобрать — одобрений нет."""
+    import stat
+    import tomllib
+    try:
+        fd = os.open(os.path.join(G.HOME, AGENTS_OK), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                return False
+            raw = fh.read(AGENTS_OK_LIMIT + 1)
+        rows = tomllib.loads(raw.decode("utf-8")).get("agent") if len(raw) <= AGENTS_OK_LIMIT else None
+    except (OSError, ValueError):
+        return False
+    want = {"direction": direction, "path": agent_key(p), "sha256": _sha(data)}
+    return bool(direction and want["path"]) and isinstance(rows, list) and any(
+        isinstance(r, dict) and all(r.get(k) == v for k, v in want.items()) for r in rows)
+
+
 FM_LINE = re.compile(r"([A-Za-z][A-Za-z0-9_-]*):(?:[ \t]+(.*))?", re.ASCII)
 VALUE_BAD_START = set("&*!?%@`")
 # строка с отступом, похожая на ключ: под простым значением («name: x\n  allowed-tools: Bash») YAML её не примет,
@@ -149,13 +205,19 @@ def _own_kinds(p, own):
 
 def _read_text(p):
     """Текст обычного файла (не больше TEXT_LIMIT); нет файла — ""; иначе None (не разобрать)."""
+    data = _read_bytes(p)
+    return None if data is None else data.decode("utf-8", "replace")
+
+
+def _read_bytes(p):
+    """Байты того же файла, что судит _read_text: одобрение (agent_approved) сверяется с ними, а не с повторным чтением."""
     if not os.path.lexists(p):
-        return ""
+        return b""
     try:
         if not os.path.isfile(p) or os.path.getsize(p) > TEXT_LIMIT:
             return None
         with open(p, "rb") as fh:
-            return fh.read().decode("utf-8", "replace")
+            return fh.read()
     except OSError:
         return None
 
@@ -309,10 +371,149 @@ def _frontmatters(text):
     return out
 
 
-def _text_risk(text, kinds, path=""):
+QUOTED = {'"': re.compile(r'"(?:[^"\\]|\\.)*"', re.DOTALL), "'": re.compile(r"'(?:[^']|'')*'")}
+FLOW_PAIR = {"[": "]", "{": "}"}
+NODE_TAG = re.compile(r"[&!][^\s,\[\]{}]*[ \t]+")   # якорь или тег перед значением
+VALUE_TAIL = re.compile(r"[ \t]*(?:\n|\Z)|[ \t]+#[^\n]*(?:\n|\Z)")   # после значения — пробелы и комментарий
+NESTED_PREFIX = re.compile(r"[ \t]*(?:[-?][ \t]+)*")
+PLAIN_KEY = re.compile(r"""[^\s"'\[{#|>&!][^\n]*?:(?:[ \t]+|(?=\n|\Z))""")
+
+
+def quoted_end(s, i):
+    """Позиция за закрывающей кавычкой строки YAML, открытой в s[i]; не закрыта — None."""
+    m = QUOTED[s[i]].match(s, i)
+    return m and m.end()
+
+
+def _flow_end(s, i):
+    """Позиция за скобкой, закрывающей вложение YAML из s[i] («[» или «{»); не закрыто, скобки не парные или после строки
+    в кавычках лишнее — None."""
+    stack, start = [], True   # start — здесь начинается узел: кавычка в середине слова («don't») строку не открывает
+    while i < len(s):
+        c, nxt = s[i], s[i + 1:i + 2]
+        if c == "#" and s[i - 1:i].isspace():
+            i = s.find("\n", i)
+            if i < 0:
+                return None
+        elif c in FLOW_PAIR and start:
+            stack.append(FLOW_PAIR[c])
+        elif c in "[{":
+            return None
+        elif c in "]}":
+            if c != stack.pop():
+                return None
+            if not stack:
+                return i + 1
+            start = False
+        elif c == ",":
+            start = True
+        elif c == ":" and (not nxt or nxt.isspace() or nxt in ",[]{}"):
+            start = True
+        elif start and c in QUOTED:
+            i = quoted_end(s, i)
+            m = i and re.compile(r"\s*([,\]}:]|#)").match(s, i)
+            if not m:
+                return None
+            start = s[i:i + 1] == ":"   # ключ в кавычках: значение — и без пробела после «:»
+            i += start
+            continue
+        elif start and (m := NODE_TAG.match(s, i)):
+            i = m.end()
+            continue
+        elif not c.isspace():
+            start = start and c in "-?" and (not nxt or nxt.isspace())
+        i += 1
+    return None
+
+
+def _value_end(s, i):
+    """Значение с кавычки или скобки в s[i] → начало строки за ним; не закрыто или после него не комментарий — None."""
+    end = quoted_end(s, i) if s[i] in QUOTED else _flow_end(s, i)
+    m = VALUE_TAIL.match(s, end) if end else None
+    return m and m.end()
+
+
+def _next_line(s, i):
+    return (s.find("\n", i) + 1) or len(s)
+
+
+def _nested_closed(s):
+    """Все вложенные значения строк под ключом с пустым значением закрыты, и каждое — в своей строке: продолжение простого
+    текста, похожее на кавычку, иначе скрыло бы настоящую кавычку ниже."""
+    i = 0
+    while i < len(s):
+        at = NESTED_PREFIX.match(s, i).end()   # отступ, «- » и «? »
+        parent = at - i
+        dash = s[i:at].rstrip()
+        while m := NODE_TAG.match(s, at):
+            at = m.end()
+        if "?" in dash or re.compile(r"[?:](?:\s|\Z)").match(s, at):
+            return False   # ключ и значение отдельными «? » и «: » — не простая форма, узел за ними не разбираем
+        if s[at:at + 1] in QUOTED:
+            end = quoted_end(s, at)
+            if not end or end > _next_line(s, i):
+                return False
+            key = re.compile(r"[ \t]*:(?:[ \t]+|(?=\n|\Z))").match(s, end)
+        else:
+            key = PLAIN_KEY.match(s, at)
+        if key:
+            at = key.end()
+        elif dash:
+            parent = len(dash) - 1   # «- |»: текст блока глубже дефиса
+        while m := NODE_TAG.match(s, at):
+            at = m.end()
+        c = s[at:at + 1]
+        if c and (c in QUOTED or c in FLOW_PAIR):
+            end = _value_end(s, at)
+            if end is None or end > _next_line(s, i):
+                return False
+            i = end
+            continue
+        i = _next_line(s, i)
+        while c and c in "|>" and i < len(s):   # блок: его строки — текст
+            line = s[i:_next_line(s, i)]
+            if line.strip() and len(line) - len(line.lstrip(" ")) <= parent:
+                break
+            i += len(line)
+    return True
+
+
+def unclosed_key(lines):
+    """Первый ключ frontmatter, у которого значение (или вложенное в него) начинается с кавычки или скобки и не закрыто в
+    строках этого ключа, либо после него не только комментарий; иначе None. Сюда же — «#» у левого края посреди значения:
+    внутри кавычек это текст, а не комментарий, — и «? », «: » отдельной строкой. Незакрытая кавычка прячет от YAML следующие
+    строки: «tools: Read» внутри неё — текст, и роль берёт все инструменты."""
+    rows, cut = [], False   # cut — под этим ключом уже была строка «#» у левого края
+    for line in lines:
+        m = FM_LINE.fullmatch(line)
+        if m:
+            rows.append((m.group(1), [(m.group(2) or "").strip()]))
+            cut = False
+        elif rows and line.startswith(" "):
+            if cut and line.strip():
+                return rows[-1][0]
+            rows[-1][1].append(line)
+        elif rows:
+            # строка у левого края — комментарий (остальное отказало выше): закрыть значение она не может
+            rows[-1][1].append("")
+            cut = cut or bool(line.strip())
+    for key, value in rows:
+        first = value[0]
+        if first[:1] in ('"', "'", "[", "{"):
+            s = "\n".join(value)
+            end = _value_end(s, 0)
+            if end is None or any(x.strip() and not x.lstrip().startswith("#") for x in s[end:].split("\n")):
+                return key
+        elif (not first or first.startswith("#")) and not _nested_closed("\n".join(value[1:])):
+            return key
+    return None
+
+
+def _text_risk(text, kinds, path="", approved=False):
     """Что в тексте даёт права, запускает код или подменяет роль Пантеона; иначе None.
     Динамическая команда (DYN_COMMAND) — в любом месте текста. Frontmatter — см. _frontmatters; каждая его строка —
-    по классу SAFE_KEYS (см. выше). У роли (agents) имя файла и name — не роль Пантеона."""
+    по классу SAFE_KEYS (см. выше). У роли (agents) имя файла и name — не роль Пантеона. approved — что останется
+    отказом и после одобрения владельцем (agent_approved): всё, кроме ключей вне списка."""
     if DYN_COMMAND.search(text):
         return "динамическая команда !`…` или блок ```! (их выполняют при загрузке навыка)"
     agent = "agents" in kinds
@@ -322,14 +523,15 @@ def _text_risk(text, kinds, path=""):
         return f"имя файла роли «{stem}» — роль Пантеона: роль проекта подменила бы её"
     safe = set.intersection(*(SAFE_KEYS[k] for k in kinds))
     for lines in _frontmatters(text):
-        why = _lines_risk(lines, safe, agent)
+        why = _lines_risk(lines, safe, agent, approved)
         if why:
             return why
     return None
 
 
-def _lines_risk(lines, safe, agent):
-    """Строки одного frontmatter: что в них опасно или не из простых форм YAML; иначе None."""
+def _lines_risk(lines, safe, agent, approved=False):
+    """Строки одного frontmatter: что в них опасно или не из простых форм YAML; иначе None. approved — ключи вне
+    списка одобрил владелец, форму YAML и имя роли судим как всегда."""
     top = None  # значение последнего ключа у левого края; None — ключа ещё не было
     tools = False  # последний ключ у левого края — tools роли (READONLY_TOOLS)
     for line in lines:
@@ -339,7 +541,7 @@ def _lines_risk(lines, safe, agent):
         if line.startswith(" "):
             if top is None or line.strip() in ("---", "..."):
                 return f"строка frontmatter «{shown}» с отступом не под ключом (форма YAML не из простых)"
-            if tools:
+            if tools and not approved:
                 return f"строка frontmatter «{shown}» с отступом продолжает tools (список инструментов не из простых)"
             if INDENT_KEY.match(line) and top != "" and top[:1] not in "|>":
                 return f"строка frontmatter «{shown}» с отступом похожа на ключ под простым значением"
@@ -350,7 +552,7 @@ def _lines_risk(lines, safe, agent):
         key, value = m.group(1), (m.group(2) or "").strip()
         norm = re.sub(r"[-_]", "", key.lower())
         tools = agent and norm == "tools" and _readonly_tools(value)
-        if norm not in safe and not tools:
+        if norm not in safe and not tools and not approved:
             return f"во frontmatter ключ «{key}» не из разрешённых (права или запуск кода без вопроса)"
         if value[:1] in VALUE_BAD_START:
             return f"во frontmatter значение «{shown}» начинается с {value[:1]} (тег, якорь, алиас или вложение YAML)"
@@ -361,6 +563,10 @@ def _lines_risk(lines, safe, agent):
             if _pantheon_role(m.group(2)):
                 return f"name роли «{m.group(2)}» — роль Пантеона: роль проекта подменила бы её"
         top = value
+    key = unclosed_key(lines) if agent else None   # у навыков и команд «[файл] [текст]» — обычная подсказка
+    if key:
+        return (f"во frontmatter у ключа «{key}» кавычка или скобка не закрыта в его строках, после неё лишний текст, "
+                "посреди значения «#» у левого края или «? » и «: » отдельной строкой: YAML прочтёт ключи иначе")
     return None
 
 
@@ -377,8 +583,18 @@ def own_text_problem(event, tool, tool_input, paths, own):
         bad = next((p for p in paths if texts[p] is None), None)
         if bad:
             return bad, "новый текст файла не вычислить (NotebookEdit или old_string не найден)"
+    direction = G.direction_of(G.load_domains(), G.who(event)[2])[0]
     for p, text in texts.items():
-        why = text is not None and _text_risk(text, _own_kinds(p, own) or OWN_ITEMS, p)
+        kinds = _own_kinds(p, own) or OWN_ITEMS
+        why = text is not None and _text_risk(text, kinds, p)
+        if why and kinds == {"agents"} and not _text_risk(text, kinds, p, approved=True):
+            granted = not _not_granted(text)
+            if granted and agent_approved(p, text.encode("utf-8", "replace"), direction):
+                continue
+            why += ". " + NOT_GRANTED_TEXT if not granted else (
+                    ". Такого агента одобряет владелец, один раз на текст: положи текст черновиком и запусти "
+                    f"`pantheon packs approve-agent {_tilde(p)} --from <черновик>`, после «да» запись "
+                    "того же текста пройдёт")
         if why:
             return p, why
     return None
@@ -835,7 +1051,11 @@ def check_protect_config(event, tool, tool_input):
 # STATE/guard-agents/<session_id>: ctime ставит ядро, ни touch, ни cp -p, ни git его назад не вернут. Метки нет —
 # первая проверка сессии, окно AFTER_FIRST с. Пути защит (protected: ~/.claude/agents — собранные роли) не судятся:
 # их держит проверка до хода. Находка — решение block с причиной агенту (команда уже выполнена) и строка в
-# logs/guard-agents.log. Файл, байт в байт равный тому же пути в слитой ветке origin (_as_merged, metis-1444), —
+# logs/guard-agents.log. Одобренный владельцем файл (agent_approved) — не находка. Повторы (27.12: 1 651 отказ на два
+# файла — отметка стояла, и каждая команда Bash каждого субагента сессии получала тот же отказ): неодобренный, но
+# годный к одобрению текст называется агенту один раз за сессию (все новые находки команды — сразу), в журнал и
+# alerts.md — один раз на (путь, sha256), STATE/guard-agents/seen. Что одобрить нельзя (имя роли Пантеона, форма YAML), — отказ после каждой команды, пока
+# не исправлено, но запись и тревога — тоже одна. Файл, байт в байт равный тому же пути в слитой ветке origin (_as_merged, metis-1444), —
 # не правка: так приходят роли из git в новую worktree. Это защита от ошибки, а не от намеренного обхода (README guard).
 AFTER_FIRST = 600  # с: окно первой проверки сессии, когда метки ещё нет
 AFTER_LIMIT = 2000  # файлов за одну проверку; дальше не судятся
@@ -920,9 +1140,113 @@ def _as_merged(p):
     return False
 
 
+def _seen_path(key, digest):
+    return os.path.join(G.STATE_DIR, "guard-agents", "seen", _sha(f"{key}\0{digest}".encode("utf-8", "replace")))
+
+
+def _agent_seen(key, digest):
+    """Что уже сделано по находке (путь, sha256): «log» — строка журнала, «alert» — тревога, session_id — названа ей."""
+    try:
+        with open(_seen_path(key, digest), encoding="utf-8") as fh:
+            return set(fh.read().split())
+    except (OSError, ValueError):
+        return set()
+
+
+def _agent_mark(key, digest, marks):
+    """Дописать отметки — после самих записей: сбой записи не должен заглушить находку."""
+    p = _seen_path(key, digest)
+    try:
+        os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
+        fd = os.open(p, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "ab") as fh:
+            fh.write("".join(f"{m}\n" for m in sorted(marks)).encode())
+    except OSError as e:
+        G.log_failure("agent_mark", e)
+
+
+def _agent_log(sid, role, p, why):
+    """Строка в logs/guard-agents.log → записана ли."""
+    log = os.path.join(G.STATE_DIR, "logs", "guard-agents.log")
+    try:
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')}\t{sid}\t{role or '-'}\t{p}\t{why}\n")
+        return True
+    except OSError as e:
+        G.log_failure("agent_log", e)
+        return False
+
+
+def _agent_alert(p, direction, state):
+    """Одна строка в alerts.md о неодобренном агенте проекта → записана ли. Подпись — путь без worktree, в команде —
+    настоящий путь файла: в main его может не быть или текст там другой. Текста файла в строке нет (данные проекта,
+    Markdown), знаки пути вне простых — «?», и тогда команды нет. Сбой — в журнал сбоев: команда уже выполнена."""
+    path, key = _tilde(p), re.sub(r"[^\w.~/ -]", "?", agent_key(p) or p)
+    text = ("одобрить такой нельзя, причина — в logs/guard-agents.log" if state == "hard" else
+            NOT_GRANTED_TEXT if state == "refused" else
+            f"владелец одобряет один раз: pantheon packs approve-agent {path}" if re.fullmatch(r"[\w.~/-]+", path) else
+            "владелец одобряет один раз: pantheon packs approve-agent <файл>, путь — в logs/guard-agents.log")
+    try:
+        fd = os.open(os.path.join(G.PANTHEON, "alerts.md"), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW,
+                     0o644)
+        with os.fdopen(fd, "ab") as fh:
+            fh.write(f"{time.strftime('%Y-%m-%d %H:%M')} · guard · {direction}: агент проекта {key} не одобрен — "
+                     f"{text}\n".encode("utf-8"))
+        return True
+    except OSError as e:
+        G.log_failure("agent_alert", e)
+        return False
+
+
+def _agent_problems(own, since, direction):
+    """[(путь, причина, вид, sha256)] изменённых файлов ролей проекта, которые _text_risk не пропускает, а владелец не
+    одобрял. Вид: hard — одобрить нельзя, исправить сейчас; refused — hooks или mcpServers; ask — можно одобрить."""
+    bad = []
+    for p in _changed_agents(own, since):
+        data = _read_bytes(p)
+        text = None if data is None else data.decode("utf-8", "replace")
+        why = "текст не прочесть" if text is None else _text_risk(text, {"agents"}, p)
+        if not why:
+            continue
+        # ссылку вместо файла не одобряют: её цель сменится мимо проверки
+        if text is None or os.path.islink(p) or _text_risk(text, {"agents"}, p, approved=True):
+            state = "hard"
+        else:
+            state = "refused" if _not_granted(text) else "ask"
+        if (state == "ask" and agent_approved(p, data, direction)) or _as_merged(p):
+            continue
+        bad.append((p, why, state, _sha(data) if data is not None else "-"))
+    return bad
+
+
+def _agent_named(bad, direction, sid, role):
+    """Записать находки в журнал и тревоги и отобрать те, что называем агенту: [(путь, причина, вид, есть ли тревога)].
+    Копии одного текста в разных worktree — одна находка; hard называется каждый раз и каждым файлом."""
+    named, done = [], set()
+    for p, why, state, digest in bad:
+        key = agent_key(p) or p
+        copy = (key, digest) in done
+        if copy and state != "hard":
+            continue
+        done.add((key, digest))
+        seen = _agent_seen(key, digest)
+        have = set(seen)
+        if "log" in seen or _agent_log(sid, role, p, why):
+            have.add("log")
+        if "alert" in seen or (not copy and _agent_alert(p, direction, state)):
+            have.add("alert")
+        if state == "hard" or sid not in seen:
+            named.append((p, why, state, "alert" in have))
+            have.add(sid)
+        if have - seen:
+            _agent_mark(key, digest, have - seen)
+    return named
+
+
 def agents_after(event):
-    """PostToolUse Bash: (путь, причина) первого изменённого файла роли проекта, текст которого _text_risk не
-    пропускает; иначе None. Без находки метка сессии сдвигается на начало этой проверки, с находкой — нет."""
+    """PostToolUse Bash: находки [(путь, причина, вид, есть ли тревога)] среди изменённых файлов ролей проекта — все новые
+    сразу — или None. Метка сессии сдвигается на начало этой проверки, если не осталось того, что одобрить нельзя."""
     role, sub, pdir = G.who(event)
     sid = event.get("session_id")
     if not (G.is_pantheon_role(role) or sub) or not (isinstance(sid, str) and AFTER_SID.fullmatch(sid)):
@@ -938,30 +1262,40 @@ def agents_after(event):
         since = os.lstat(mark).st_mtime
     except OSError:
         since = now - AFTER_FIRST
-    found = None
-    for p in _changed_agents(own, since):
-        text = _read_text(p)
-        why = "текст не прочесть" if text is None else _text_risk(text, {"agents"}, p)
-        if why and not _as_merged(p):
-            found = (p, why)
-            break
-    # находка метку не двигает: пока файл не исправлен, каждая следующая команда Bash снова получает отказ
-    t = since if found else now
-    os.makedirs(os.path.dirname(mark), mode=0o700, exist_ok=True)
-    os.close(os.open(mark, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600))
-    os.utime(mark, (t, t), follow_symlinks=False)
-    if found:
-        log = os.path.join(G.STATE_DIR, "logs", "guard-agents.log")
-        os.makedirs(os.path.dirname(log), exist_ok=True)
-        with open(log, "a", encoding="utf-8") as fh:
-            fh.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')}\t{sid}\t{role or '-'}\t{found[0]}\t{found[1]}\n")
-    return found
+    direction = G.direction_of(G.load_domains(), pdir)[0]
+    bad = _agent_problems(own, since, direction)
+    named = _agent_named(bad, direction, sid, role)
+    # то, что одобрить нельзя, метку не двигает: пока файл не исправлен, каждая следующая команда Bash получает отказ
+    t = since if any(b[2] == "hard" for b in bad) else now
+    try:
+        os.makedirs(os.path.dirname(mark), mode=0o700, exist_ok=True)
+        os.close(os.open(mark, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600))
+        os.utime(mark, (t, t), follow_symlinks=False)
+    except OSError as e:   # находки всё равно называем
+        G.log_failure("agents_after_mark", e)
+    return named or None
 
 
 def agents_after_reason(found):
-    """Причина для агента по находке agents_after."""
-    p, why = found
-    return (f"Правило protect-config (после хода, metis-0883): команда изменила роль проекта "
-            f"{p.replace(G.HOME, '~')} — {why}. Такую роль правит только metis-pantheon после «да» владельца. Убери "
-            "файл или верни прежний текст через Write/Edit (их проверяют до записи) и не пиши в .claude/agents "
-            "скриптом или git; нужна правка — опиши её файлом в ~/ai/pantheon/directions/metis-pantheon/inbox/.")
+    """Причина для агента по находкам agents_after."""
+    out = ["Правило protect-config (после хода, metis-0883)."]
+    hard = [f for f in found if f[2] == "hard"]
+    soft = [f for f in found if f[2] != "hard"]
+    if hard:
+        out.append("Команда изменила роль проекта: " + "; ".join(f"{_tilde(p)} — {why}" for p, why, *_ in hard)
+                   + ". Такую роль правит только metis-pantheon после «да» владельца. Убери файл или верни прежний текст "
+                   "через Write/Edit (их проверяют до записи) и не пиши в .claude/agents скриптом или git; нужна правка — "
+                   "опиши её файлом в ~/ai/pantheon/directions/metis-pantheon/inbox/.")
+    if soft:
+        out.append("Агент проекта не одобрен владельцем: " + "; ".join(
+            f"{_tilde(p)} — {why}, " + (NOT_GRANTED_TEXT if state == "refused" else
+                                        f"команда одобрения — `pantheon packs approve-agent {_tilde(p)}`")
+            for p, why, state, _ in soft) + ".")
+        out.append("Команда выполнена, результат верный; об этом тексте в этой сессии больше не напомню. Файл пришёл из "
+                   "git (новая worktree, checkout) — ничего с ним не делай, работай дальше. Его изменила твоя команда — "
+                   "верни прежний текст или, если правка нужна, передай это координатору или Зевсу.")
+        if all(alerted for *_, alerted in soft):
+            out.append("Строка для Зевса в alerts.md записана.")
+        else:
+            out.append("Строку в alerts.md записать не удалось — скажи об агенте координатору или Зевсу в отчёте.")
+    return " ".join(out)

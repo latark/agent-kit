@@ -53,6 +53,10 @@ hosts = "primary" идут только на главном Mac (primary_host).
                                         или не прошёл белый список (UTF-8 без BOM и объявления кодировки,
                                         только печатные ASCII и перевод строки, без пробела в конце строки) —
                                         «внимание — …» с причиной и строкой, код 1
+  pantheon packs approve-agent <файл> [--from <черновик>] [--task ID] [--why "зачем"]
+                                        заявка владельцу одобрить агента проекта (.claude/agents/<имя>.md) с его tools
+                                        и правами, кроме hooks и mcpServers (lib/agent_ok.py): «да» — запись направление+путь+sha256 в
+                                        ~/.claude/pantheon/agents.toml, guard к этому тексту не придирается
   pantheon packs diff <направление>     полный дифф неодобренных скриптов от одобренной копии, строки как есть;
                                         тревога «хук изменён» в alerts.md называет только счёт строк (круг G11)
   pantheon packs migrate [--from ПАПКА] пакеты направлений из прежней версии плагина (или из ПАПКИ: плагин с
@@ -10478,6 +10482,8 @@ def main(argv):
         return domains_build(if_changed="--if-changed" in rest)
     if cmd == "packs" and rest[:1] == ["migrate"]:
         return packs_migrate_cmd(rest)
+    if cmd == "packs" and rest[:1] == ["approve-agent"]:
+        return owner_edit_mod().agent_mod().cmd_approve(rest[1:])
     if cmd == "packs":
         return pack_hashes_cmd(rest)
     if cmd == "view":

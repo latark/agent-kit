@@ -5,12 +5,15 @@
 Подменённый HOME во временной папке (mkroot: в окне роли песочница режет .claude/agents под кэшем окна), события
 PostToolUse Bash на stdin guard.py через _guard_shim.py, как test_protect_config.py. Файл роли проекта в
 <папка направления>/.claude/agents, изменённый мимо Write/Edit (скрипт, git), после команды Bash судит тот же
-_text_risk: находка — {"decision": "block"} с причиной и строка в logs/guard-agents.log; метка сессии
-STATE/guard-agents/<sid> не сдвигается, пока файл не исправлен. Без находки, у чужого направления, у координатора
+_text_risk: находка — {"decision": "block"} с причиной, строка в logs/guard-agents.log и в alerts.md. Текст, который
+владелец может одобрить (tools, hooks…), называется один раз за сессию, в журнал и тревоги — один раз вообще; одобренный
+(~/.claude/pantheon/agents.toml: направление, путь, sha256) — тишина (решение владельца 27.12). Что одобрить нельзя —
+отказ после каждой команды, метка сессии STATE/guard-agents/<sid> не сдвигается, пока файл не исправлен. Без находки, у чужого направления, у координатора
 с привилегией, с негодным session_id и для путей защит (~/.claude/agents) — ничего. Роль, байт в байт равная тому
 же пути в origin/main (выписанная git в новую worktree), — тоже ничего; её правка и коммит в ветку — отказ (metis-1444).
 GUARD_BRANCH=1: хук плагина при управляемых настройках не выходит раньше правил (проба guard ветки, metis-1227).
 """
+import hashlib
 import json
 import os
 import shutil
@@ -53,7 +56,8 @@ def fresh(privileged=True):
     global _n
     _n += 1
     home = os.path.join(ROOT, f"h{_n}")
-    for d in (APP + "/.git", ROOT_BA + "/nogit", SITE, AK, ".claude/pantheon", ".local/state/pantheon"):
+    for d in (APP + "/.git", ROOT_BA + "/nogit", SITE, AK, ".claude/pantheon", ".local/state/pantheon",
+              "ai/pantheon"):
         os.makedirs(os.path.join(home, d), exist_ok=True)
     json.dump({"domains": {
         "athena-proja": ["~/" + APP, "~/" + ROOT_BA],
@@ -100,6 +104,19 @@ def mark_of(home, sid="s-after-0001"):
     return os.path.join(home, ".local/state/pantheon/guard-agents", sid)
 
 
+def lines_of(home, rel):
+    p = os.path.join(home, rel)
+    return open(p, encoding="utf-8").read().splitlines() if os.path.isfile(p) else []
+
+
+LOG, ALERTS, OKFILE = ".local/state/pantheon/logs/guard-agents.log", "ai/pantheon/alerts.md", ".claude/pantheon/agents.toml"
+
+
+def approve(home, rel, text, direction="athena-proja"):
+    put(home, OKFILE, f'[[agent]]\ndirection = "{direction}"\npath = "~/{rel}"\n'
+                      f'sha256 = "{hashlib.sha256(text.encode()).hexdigest()}"\ntask = "metis-0883"\n')
+
+
 try:
     # --- чистый файл: ничего, метка 0600 в папке 0700 ---------------------------------------------------------------
     h = fresh()
@@ -110,20 +127,22 @@ try:
     check("метка сессии — файл 0600, папка 0700", os.path.isfile(m) and oct(os.stat(m).st_mode & 0o777) == "0o600"
           and oct(os.stat(os.path.dirname(m)).st_mode & 0o777) == "0o700")
     m0 = os.stat(m).st_mtime
-    # --- опасная роль после метки: отказ, лог, метка не двигается --------------------------------------------------
+    # --- опасная роль после метки: отказ один раз, лог и тревога, метка сдвинулась ----------------------------------
     time.sleep(0.05)
     bad = put(h, APP + "/.claude/agents/bad.md", RISKY)
     rc, dec, why = post(h, APP, COORD)
     check("роль с allowed-tools, записанная мимо Write/Edit, — decision block с путём и правилом",
           rc == 0 and dec == "block" and "protect-config" in why and "bad.md" in why and "metis-0883" in why,
           (rc, dec, why))
-    check("метка с находкой не сдвинулась", os.stat(m).st_mtime == m0, (os.stat(m).st_mtime, m0))
+    check("находка, которую можно одобрить: готовая команда одобрения, метка сдвинулась",
+          "pantheon packs approve-agent ~/" + APP + "/.claude/agents/bad.md" in why and os.stat(m).st_mtime > m0,
+          (why, os.stat(m).st_mtime, m0))
     log = os.path.join(h, ".local/state/pantheon/logs/guard-agents.log")
     lines = open(log, encoding="utf-8").read().splitlines() if os.path.isfile(log) else []
     check("строка в logs/guard-agents.log: сессия, роль, путь", len(lines) == 1
           and lines[0].split("\t")[1:4] == ["s-after-0001", "domain-coordinator", os.path.realpath(bad)], lines)
     rc, dec, why = post(h, APP, COORD)
-    check("следующая команда той же сессии — снова отказ, пока файл не исправлен", dec == "block", (rc, dec, why))
+    check("следующая команда той же сессии — молчит", rc == 0 and dec is None, (rc, dec, why))
     put(h, APP + "/.claude/agents/bad.md", CLEAN)
     rc, dec, why = post(h, APP, COORD)
     check("файл исправлен — отказа нет", rc == 0 and dec is None, (rc, dec, why))
@@ -218,7 +237,7 @@ try:
     rc, dec, why = post(h, APP, COORD)
     check("правка роли в этой worktree — отказ", dec == "block" and "worktrees/w" in why, (rc, dec, why))
     g(os.path.join(top, ".claude/worktrees/w"), "commit", "-qam", "правка")
-    rc, dec, why = post(h, APP, COORD)
+    rc, dec, why = post(h, APP, COORD, "s-after-0010")
     check("правка, закоммиченная в ветку worktree (равна HEAD, не origin), — отказ", dec == "block", (rc, dec, why))
     h, top = repo(origin=False)
     rc, dec, why = post(h, APP, COORD)
@@ -232,6 +251,111 @@ try:
     put(h, APP + "/.claude/worktrees/w/.claude/agents/mail-reader.md", reader.replace("Glob", "Glob, Bash"))
     rc, dec, why = post(h, APP, COORD)
     check("та же роль с tools: …, Bash — отказ, ключ tools назван", dec == "block" and "tools" in why, (rc, dec, why))
+
+    # --- одобрение владельца и повторы (27.12: 1 651 отказ на два файла) ---------------------------------------------
+    probe = "---\nname: source-probe\ndescription: d\ntools: Read, Grep, Glob, Bash\n---\nтело\n"
+    main, copy = APP + "/.claude/agents/source-probe.md", APP + "/.claude/worktrees/w/.claude/agents/source-probe.md"
+    h = fresh()
+    put(h, main, probe)
+    put(h, copy, probe)
+    got = [post(h, APP, who, sid)[1] for sid in ("s-after-0011", "s-after-0012")
+           for who in (COORD, ("dev-opus", True), LEAD)]
+    check("тот же текст в main и worktree: по одному отказу на сессию, субагенты молчат",
+          got == ["block", None, None, "block", None, None], got)
+    al = lines_of(h, ALERTS)
+    check("две сессии и две копии — одна строка журнала и одна тревога с командой", len(lines_of(h, LOG)) == 1
+          and len(al) == 1 and " · guard · athena-proja: " in al[0]
+          and al[0].endswith(f"pantheon packs approve-agent ~/{main}"), (lines_of(h, LOG), al))
+    put(h, main, probe + "правка\n")
+    dec = post(h, APP, COORD, "s-after-0011")[1]
+    check("текст сменился — отказ, вторая строка журнала и тревога", dec == "block" and len(lines_of(h, LOG)) == 2
+          and len(lines_of(h, ALERTS)) == 2, (dec, lines_of(h, LOG)))
+    for label, rel, text, okd, want in (
+            ("одобренный текст в main — тишина", main, probe, (main, probe, "athena-proja"), None),
+            ("одобрение main действует на копию в worktree", copy, probe, (main, probe, "athena-proja"), None),
+            ("одобрен, но изменён на один знак — отказ", main, probe + " ", (main, probe, "athena-proja"), "block"),
+            ("одобрен тот же текст для другого пути — отказ", main, probe,
+             (main.replace("source", "other"), probe, "athena-proja"), "block"),
+            ("одобрен для другого направления — отказ", main, probe, (main, probe, "hermes-site"), "block")):
+        h = fresh()
+        approve(h, okd[0], okd[1], okd[2])
+        put(h, rel, text)
+        rc, dec, why = post(h, APP, COORD)
+        check(label, rc == 0 and dec == want and bool(lines_of(h, LOG)) == bool(want), (rc, dec, why))
+    # две находки одной командой — названы обе; отметка сессии — у каждой, вторая команда молчит
+    other = APP + "/.claude/agents/other.md"
+    h = fresh()
+    put(h, main, probe)
+    put(h, other, probe.replace("source-probe", "other"))
+    rc, dec, why = post(h, APP, COORD)
+    check("два неодобренных файла одной командой — названы оба, две тревоги", dec == "block"
+          and "source-probe.md" in why and "other.md" in why and len(lines_of(h, ALERTS)) == 2
+          and "Строка для Зевса в alerts.md записана" in why and "лиду" not in why, (why, lines_of(h, ALERTS)))
+    check("…вторая команда той же сессии молчит", post(h, APP, COORD)[1] is None)
+    h = fresh()
+    put(h, main, probe)
+    put(h, APP + "/.claude/agents/argus.md", CLEAN)
+    why = post(h, APP, COORD)[2]
+    check("«нельзя» и «можно» одной командой — названы оба", "argus.md" in why and "source-probe.md" in why
+          and "approve-agent ~/" + main in why, why)
+    why = post(h, APP, COORD)[2]
+    check("…следующая команда: «нельзя» повторён, «можно» — нет", "argus.md" in why and "source-probe.md" not in why, why)
+    h = fresh()
+    put(h, copy, probe)
+    post(h, APP, COORD)
+    al = lines_of(h, ALERTS)
+    check("файл только в worktree: команда тревоги — с его настоящим путём, подпись — сведённая", len(al) == 1
+          and al[0].endswith("approve-agent ~/" + copy) and f"агент проекта ~/{main} не одобрен" in al[0]
+          and "нужен" not in al[0], al)
+    # запись не удалась — находка всё равно названа, про тревогу не врём
+    h = fresh()
+    os.makedirs(os.path.join(h, LOG))
+    os.makedirs(os.path.join(h, ALERTS))
+    put(h, main, probe)
+    rc, dec, why = post(h, APP, COORD)
+    check("журнал и alerts.md не пишутся — находка названа, «записана» не сказано", rc == 0 and dec == "block"
+          and "записать не удалось" in why and "Зевса в alerts.md записана" not in why, (rc, dec, why))
+    os.rmdir(os.path.join(h, LOG))
+    os.rmdir(os.path.join(h, ALERTS))
+    post(h, APP, COORD, "s-after-0013")
+    check("…запись снова работает — журнал и тревога дописаны", len(lines_of(h, LOG)) == 1
+          and len(lines_of(h, ALERTS)) == 1, (lines_of(h, LOG), lines_of(h, ALERTS)))
+    for key in ("hooks:\n  Stop: []", "mcpServers: {}"):
+        text = probe.replace("description: d", key)
+        h = fresh()
+        approve(h, main, text)
+        put(h, main, text)
+        got = [post(h, APP, COORD) for _ in range(2)]
+        check(f"{key.split(':')[0]}: запись в agents.toml не действует, команды одобрения нет, без повторов",
+              [g[1] for g in got] == ["block", None] and "не выдаются" in got[0][2] and "approve-agent" not in got[0][2]
+              and "approve-agent" not in lines_of(h, ALERTS)[0], (got, lines_of(h, ALERTS)))
+    h = fresh()
+    approve(h, main, probe)
+    os.makedirs(os.path.join(h, APP, ".claude/agents"))
+    os.symlink(put(h, "src/probe.md", probe), os.path.join(h, main))
+    got = [post(h, APP, COORD)[1] for _ in range(2)]
+    check("ссылка вместо одобренного файла — отказ после каждой команды", got == ["block", "block"], got)
+    h = fresh()
+    approve(h, main, probe)
+    os.rename(os.path.join(h, OKFILE), os.path.join(h, "real.toml"))
+    os.symlink(os.path.join(h, "real.toml"), os.path.join(h, OKFILE))
+    put(h, main, probe)
+    check("файл одобрений — ссылка: одобрений нет", post(h, APP, COORD)[1] == "block")
+    h = fresh()
+    put(h, OKFILE, "[[agent]\n")
+    put(h, main, probe)
+    check("файл одобрений битый: одобрений нет, проверка работает", post(h, APP, COORD)[1] == "block")
+    for label, rel, text in (("имя файла argus.md", APP + "/.claude/agents/argus.md", probe),
+                             ("name: argus", main, probe.replace("source-probe", "argus")),
+                             ("динамическая команда", main, probe + "!`id`\n"),
+                             ("YAML с якорем", main, probe.replace("tools: ", "tools: &a "))):
+        h = fresh()
+        approve(h, rel, text)
+        put(h, rel, text)
+        got = [post(h, APP, COORD)[1] for _ in range(2)]
+        check(f"{label}: одобрение не снимает отказ, он после каждой команды, запись и тревога — одна",
+              got == ["block", "block"] and len(lines_of(h, LOG)) == 1 and len(lines_of(h, ALERTS)) == 1
+              and "approve-agent" not in lines_of(h, ALERTS)[0], (got, lines_of(h, LOG), lines_of(h, ALERTS)))
 
     # --- сбой проверки: журнал сбоев, ход не ломается --------------------------------------------------------------
     h = fresh()
