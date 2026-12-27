@@ -629,7 +629,7 @@ def mark_lock():
     """Общий замок отметки (metis-1526): любая её запись — чтение и запись — под ним. Не взят — OSError."""
     with P.lock("limit-mark") as got:
         if not got:
-            raise OSError("замок отметки limit-mark не взят")
+            raise OSError("блокировка отметки limit-mark не взята — отметку не пишу")
         yield
 
 
