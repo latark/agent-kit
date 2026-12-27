@@ -34,8 +34,8 @@ review-*.md направления с id в заголовке (строка «�
 Свод — по исполнителю×модели×effort и по направлениям, за неделю и с начала: metrics/week-<ГГГГ-Wнн>.md и заметки
 Доска/Учёт/*.md для видов «Учёт недели» и «Учёт с начала» на Пульте.
 
-Свод недели несёт ещё «Скорость конвейера» (metis-1610): что и откуда — metrics_speed.py,
-и «Исходы задач» (metis-0112) — metrics_outcome.py.
+Свод недели несёт ещё «Скорость конвейера» (metis-1610): что и откуда — metrics_speed.py;
+«Исходы задач» и «Ревью argus» (metis-0112) — metrics_outcome.py и metrics_gate.py.
 """
 import fcntl
 import glob
@@ -123,6 +123,11 @@ def speed_mod():
 def outcome_mod():
     """Исходы задач недели (metis-0112)."""
     return lib_mod("metrics_outcome.py")
+
+
+def gate_mod():
+    """Ревью argus: «подозрительно чисто» и снятые «вернуть» (metis-0112)."""
+    return lib_mod("metrics_gate.py")
 
 
 def usage_mod():
@@ -879,6 +884,7 @@ def week_md(s, t):
     parts += O.owner_section(s.get("owner"))
     if "owner_known" in s:
         parts += outcome_mod().section(s["accepted_rows"].get(s["week_name"], []), s["owner_known"], s["owner"], FEW)
+    parts += s.get("gate", [])
     if "speed" in s:
         parts += speed_mod().section(s["speed"])
     if s.get("misses"):
@@ -980,6 +986,8 @@ def weekly(ctx, tasks):
     s = summary(read_rows(ctx.rows_path), ctx.t, post_merge_index(tasks), merged_index(tasks), miss_stats(ctx),
                    owner_mod().waits(os.path.join(ctx.state, "notify-log.jsonl")), owner_week(ctx, tasks))
     s["owner_known"] = outcome_mod().owner_known(ctx.state)
+    s["gate"] = gate_mod().section(_jsonl(os.path.join(ctx.state, "merge-gate", "records.jsonl")), epoch,
+                                   week_start(ctx.t), ctx.t)
     s["speed"] = speed_mod().speed(ctx.state, week_start(ctx.t), ctx.t)
     return s
 

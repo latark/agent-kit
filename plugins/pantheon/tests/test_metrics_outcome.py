@@ -81,6 +81,49 @@ def outcomes():
           got[names[3]].startswith("в среднем ≈ $4.00, медиана $3.00; расход найден у 3 из 4"), got[names[3]])
 
 
+def gate():
+    tmp, ctx = world()
+    clean, away, seq = "Подозрительно чисто", "Отклонённые замечания", [0]
+
+    def v(kind, days, repo="o/a", sha=None, who="argus-1", agent="argus"):
+        """Вердикт days дней назад; без sha — свой head."""
+        seq[0] += 1
+        return {"kind": kind, "repo": [repo], "pr": 7, "sha": sha or f"s{seq[0]}", "time": M.iso(T - days * 86400),
+                "by": {"agent_type": agent, "agent_id": who}}
+
+    def got(records):
+        put(tmp, "state/merge-gate/records.jsonl", records)
+        return lines(ctx)
+
+    out = lines(ctx)
+    check("ревью: реестра нет — «нет данных» у вердиктов, чистоты и отклонённых",
+          [out.get(k) for k in ("Вердикты", clean, away)] == ["нет данных"] * 3, out)
+    none = "таких репозиториев нет"
+    run = lambda n, last=0.0, first=8.0, **kw: [v("accept", first - (first - last) * i / (n - 1), **kw) for i in range(n)]
+    out = got([v("reject", 9)] + run(10))
+    check("ревью: 9 дней без «вернуть», 10 «принять» — подозрительно чисто",
+          out[clean] == "o/a — 9 дн. без «вернуть», «принять» подряд: 10", out[clean])
+    check("ревью: «вернуть» не было вовсе — счёт от первого вердикта", got(run(10))[clean].startswith("o/a — 8 дн."))
+    check("ревью: девять «принять» — мало ревью, строки нет", got([v("reject", 9)] + run(9))[clean] == none)
+    check("ревью: ровно 7 дней — порог не пройден", got([v("reject", 7)] + run(10, first=6))[clean] == none)
+    check("ревью: свежее «вернуть» обрывает серию", got(run(12, last=0.5) + [v("reject", 0)])[clean] == none)
+    check("ревью: «вернуть» другого репозитория серию не обрывает",
+          got(run(10) + [v("reject", 0, repo="o/b")])[clean].startswith("o/a — "))
+    check("ревью: «вернуть» не от argus серию не обрывает",
+          got(run(10) + [v("reject", 0, agent="talos")])[clean].startswith("o/a — "))
+    check("ревью: репозиторий без ревью больше недели — не чисто, а заброшен",
+          got(run(12, last=8, first=30))[clean] == none)
+    out = got([v("reject", 1, sha="h1"), v("accept", 0.5, sha="h1"),                 # снято
+               v("reject", 1, sha="h2"), v("accept", 0.5, sha="h2", who="argus-2"),  # принял другой argus
+               v("reject", 1, sha="h3"), v("accept", 0.5, sha="h4"),                 # новая правка
+               v("reject", 1, sha="h5", who=""), v("accept", 0.5, sha="h5", who=""),  # argus без id
+               v("reject", 12, sha="h6"), v("accept", 11, sha="h6")])                # прошлая неделя
+    check("ревью: отклонённое — только снятое тем же argus на том же head этой недели",
+          out[away].startswith("снятых «вернуть» на том же head — 1; ") and "нет данных (не записываются)" in out[away], out)
+    check("ревью: вердикты недели", out["Вердикты"] == "«принять» — 4, «вернуть» — 4", out["Вердикты"])
+
+
 outcomes()
+gate()
 print(f"{sum(results)} из {len(results)} прошли")
 sys.exit(0 if all(results) else 1)
