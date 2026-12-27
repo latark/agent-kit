@@ -41,11 +41,18 @@ def ans(tid, text):
 
 
 # --- metis-1554: предел переспросов и новая сессия -------------------------------------------------------------------
+_wspec = importlib.util.spec_from_file_location("watch_t", os.path.join(LIB, "watch.py"))
+W = importlib.util.module_from_spec(_wspec)
+_wspec.loader.exec_module(W)
+
+
 class _P:
     """То из pantheon, что нужно asks_text: время, состояние в памяти, тревоги."""
     PANTHEON = os.path.join(ROOT, "asks-pantheon")
     state, alerts = {}, []
-    now = staticmethod(lambda: T0)
+    t = T0
+    now = classmethod(lambda cls: cls.t)
+    watch_mod = staticmethod(lambda: W)  # настоящий GENERIC_WHY из lib/watch.py
     path = staticmethod(lambda *a: os.path.join(ROOT, "asks-state", *a))
     read_json = classmethod(lambda cls, p, d=None: cls.state.get(p, d))
     write_json = classmethod(lambda cls, p, v: cls.state.__setitem__(p, v))
@@ -55,12 +62,33 @@ class _P:
 for i, aid in enumerate(("11111111", "22222222", "33333333"), 1):
     out, count = D.asks_text(_P, T, "zz-gb", "запустить", [(aid, "input needed")], {aid: T0})
     count()
-    check(f"1554: новая сессия, подъём {i}: {'задай снова' if i <= 2 else 'не повторяй'}",
-          ("задай вопрос снова" in out) == (i <= 2) and ("не повторяй их" in out) == (i > 2), out)
+    # metis-1560: общий ярлык — не вопрос: после предела новый запрос того же направления не запрещён
+    check(f"1554: новая сессия, подъём {i}: {'задай снова' if i <= 2 else 'общий запрос'}",
+          ("задай вопрос снова" in out) == (i <= 2) and ("спрашивай как обычно" in out) == (i > 2)
+          and "не повторяй" not in out, out)
 check("1554: тревога о пределе одна", len(_P.alerts) == 1, _P.alerts)
 D.asks_text(_P, T, "zz-gc", "запустить", [("44444444", "blocked"), ("55555555", "blocked")], {})[1]()
 got = _P.state[_P.path("asks-repeat.json")]
 check("1554: две сессии с одним вопросом в один подъём — один повтор", got.get("zz-gc|blocked", [0])[0] == 1, got)
+
+# --- metis-1560: общий запрос и срок после предела --------------------------------------------------------------------
+for q, label in (("permission prompt", True), ("", True), ("какую базу брать?", False)):
+    _P.state.clear()
+    del _P.alerts[:]
+    for i, t in enumerate((T0, T0 + 100, T0 + 200, T0 + 300), 1):
+        _P.t = t
+        out, count = D.asks_text(_P, T, "zz-gd", "запустить", [("66666666", q)], {"66666666": t})
+        count()
+    check(f"1560: «{q}» после предела", ("не повторяй их" in out) != label and ("спрашивай как обычно" in out) == label,
+          out)
+    check(f"1560: «{q}» — тревога одна и не врёт", len(_P.alerts) == 1 and ("окну разрешён" in _P.alerts[0]) == label,
+          _P.alerts)
+    got = _P.state[_P.path("asks-repeat.json")][f"zz-gd|{q}"]
+    check(f"1560: «{q}» — подъём после предела срок не продлил", got == [4, T0 + 100], got)
+    _P.t = T0 + 100 + D.ASK_REPEAT_DAYS * 86400
+    out, _ = D.asks_text(_P, T, "zz-gd", "запустить", [("66666666", q)], {"66666666": _P.t})
+    check(f"1560: «{q}» — срок от последнего повтора в пределе вышел, счёт заново", "задай вопрос снова" in out, out)
+_P.t = T0
 
 # --- счётчик переносов ------------------------------------------------------------------------------------------------
 recs = {"a-1": [ans("a-1", "В — отложить"), ans("a-1", "Б — нет"), ans("a-1", "отложи до завтра"),

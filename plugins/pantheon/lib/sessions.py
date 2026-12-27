@@ -415,8 +415,8 @@ def check_new_name(name, before):
     while True:
         new = [a for a in P.agents_all() or [] if a.get("id") and a.get("id") not in before
                and a.get("state") not in P.DOWN_STATES and alias.fullmatch(str(a.get("name") or ""))]
-        wrong = [a for a in new if a.get("name") != name]
-        if wrong:
+        if wrong := [a for a in new if a.get("name") != name]:
+            P.night_mod()._limit_runs().came_up(name)  # metis-1560: окно поднялось — запуск по runs остаётся взятым
             ids = ", ".join(f"{a['id']} «{a.get('name')}»" for a in wrong)
             P.start_log(f"name-mismatch\t{name}\t{ids}")
             return (f"{name}: новая сессия получила чужое имя — {ids}: имя «{name}» держала другая сессия, сообщения на "

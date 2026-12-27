@@ -389,7 +389,7 @@ def allow_read(t):
     if runs is not None and (isinstance(runs, bool) or not isinstance(runs, int) or runs < 1 or not targets):
         return None, "запись [limits.allow] не разобрана: runs — целое от 1 и только с target"
     if runs is not None and _limit_runs().runs_out(decision, runs):
-        return _by_request(t, f"запуски по {decision} кончились ({runs} из {runs})")
+        return _by_request(t, f"запуски по {decision} кончились ({runs} из {runs}) или счёт не читается")
     return {"pct": float(pct), "until": end, "targets": targets, "decision": decision, "runs": runs}, ""
 
 
@@ -409,7 +409,7 @@ _LR, _RUNS = [], []
 class _NightRules:
     """Что lib/limit_req.py берёт из night: разбор until и счёт запусков (модуль загружен без sys.modules)."""
     _cap_moment = staticmethod(lambda u: _cap_moment(u))
-    runs_out = staticmethod(lambda d, n: _limit_runs().runs_out(d, n))
+    limit_runs = staticmethod(lambda: _limit_runs())
 
 
 def _limit_req():

@@ -8,6 +8,8 @@ runs = 1 при неделе выше потолка: субагенты зап�
 Помощники — из test_owner_cap.py и test_night.py.
 """
 import ast
+import contextlib
+import io
 import os
 import subprocess
 import sys
@@ -30,6 +32,7 @@ def allow(targets='["dir-alpha", "dir-beta"]', runs=1, pct=100, until="2030-01-0
 def fresh(used, sec):
     R._LEAN.clear()
     R._DEAD.clear()
+    R._CAME.clear()
     del R._RIDE[:]
     os.environ.pop(R.LEAN_ENV, None)
     return env(used, 95.0, sec=sec)
@@ -153,8 +156,6 @@ def test_failed_start_returns_run():
 
 def test_unwritable_and_not_needed():
     """Списать нельзя — старт, которому нужно разрешение, не идёт; неделя ниже потолка — старт идёт и без запуска."""
-    import contextlib
-    import io
     fresh(95.0, CAP90 + allow())
     check(gate("dir-alpha"), "шлюз закрыт")
     real, err = P.write_json, io.StringIO()
@@ -173,6 +174,104 @@ def test_unwritable_and_not_needed():
     fresh(20.0, CAP90 + allow())
     P.write_json(P.path("limit-runs.json"), {DEC: 1})
     check(gate("dir-beta") and run("dir-beta") == 0 and spent() == 1, "исчерпанное разрешение держит обычный старт")
+
+
+def raw_state(text):
+    os.makedirs(P.STATE, exist_ok=True)
+    with open(P.path("limit-runs.json"), "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def read_state():
+    with open(P.path("limit-runs.json"), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def quiet(fn, *a):
+    """(результат, stderr) вызова fn."""
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        got = fn(*a)
+    return got, err.getvalue()
+
+
+def status():
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        N._limit_req().cmd_status(N._NightRules)
+    return out.getvalue()
+
+
+def test_status_exhausted_1560():
+    """metis-1560: `limit status` при исчерпанных запусках — «взято N из M», а не «действует»."""
+    e = fresh(95.0, CAP90)
+    rc, q, out = OC._request("--pct", "99", "--until", "2030-01-01 23:00", "--target", "dir-alpha,dir-beta",
+                             "--runs", "2", "--why", "запуск")
+    check(rc == 0 and q, f"заявка: {rc} {out!r}")
+    OC._say(e, q, "А — Да, разрешить")
+    check(gate("dir-alpha") and run("dir-alpha") == 0 and "действует" in status(), f"1 из 2: {status()!r}")
+    check(gate("dir-beta") and run("dir-beta") == 0, "второй запуск не прошёл")
+    got = status()
+    check("взято 2 из 2" in got and "действует" not in got, f"2 из 2: {got!r}")
+    raw_state("{oops")
+    got = status()
+    check("не читается" in got and "действует" not in got, f"битый счёт: {got!r}")
+
+
+def test_came_up_keeps_run_1560():
+    """Окно поднялось под чужим именем, старт вернул 1 — запуск остаётся взятым; метка прежнего старта не действует."""
+    fresh(95.0, CAP90 + allow())
+    real = P.agents_all
+    P.agents_all = lambda: [{"id": "abcd1234", "name": "dir-alpha (2)", "state": "working"}]
+    try:
+        check(gate("dir-alpha"), "шлюз закрыт")
+        got = run("dir-alpha", lambda: 1 if P.check_new_name("dir-alpha", set()) else 0)
+    finally:
+        P.agents_all = real
+    check(got == 1 and spent() == 1, f"окно под чужим именем: {got!r}, списано {spent()}")
+    fresh(95.0, CAP90 + allow())
+    R.came_up("dir-alpha")
+    check(gate("dir-alpha") and run("dir-alpha", lambda: 1) == 1 and spent() == 0, f"старая метка: списано {spent()}")
+
+
+def test_broken_state_is_exhausted_1560():
+    """Битый limit-runs.json — разрешение исчерпано: счёт не обнуляется и не перезаписывается."""
+    al = {"runs": 1, "decision": DEC}
+    for text in ("{oops", "[1]", f'{{"{DEC}": "0"}}', f'{{"{DEC}": -1}}', f'{{"{DEC}": true}}'):
+        fresh(95.0, CAP90 + allow())
+        raw_state(text)
+        check(not gate("dir-alpha") and read_state() == text, f"{text!r}: шлюз открыт")
+        check(R.take("dir-alpha", lambda t, n: al, T) is None and read_state() == text, f"{text!r}: запуск списан")
+        _, err = quiet(R.give_back, "dir-alpha", DEC)
+        check("не читается" in err and read_state() == text, f"{text!r}: возврат: {err!r}")
+    # файл испортился между шлюзом и стартом — старт не идёт
+    fresh(95.0, CAP90 + allow())
+    check(gate("dir-alpha"), "без файла счёта шлюз закрыт")
+    raw_state("{oops")
+    got, _ = quiet(run, "dir-alpha")
+    check(got == "lost" and read_state() == "{oops", f"старт при битом счёте: {got!r}")
+
+
+def test_broken_holders_1560():
+    """Кривые holders никому не дают исчерпанное разрешение и не роняют счёт."""
+    for holders in ('"dir-alpha"', '["dir-alpha"]', f'{{"{DEC}": "dir-alpha"}}', f'{{"{DEC}": [1, null]}}'):
+        fresh(95.0, CAP90 + allow())
+        raw_state(f'{{"{DEC}": 1, "holders": {holders}}}')
+        check(agents_ok("dir-alpha") and not gate("dir-alpha"), f"holders {holders}: разрешение открыто")
+    check(R._names({"holders": {DEC: [1, "a", None]}}, DEC) == ["a"], "_names: не строки не отброшены")
+    fresh(95.0, CAP90 + allow(runs=2))
+    raw_state(f'{{"{DEC}": 1, "holders": 5}}')
+    check(gate("dir-alpha") and run("dir-alpha") == 0 and spent() == 2 and R._names(R._load(), DEC) == ["dir-alpha"],
+          f"holders 5: {read_state()}")
+
+
+def test_holder_stays_until_1560():
+    """Взявшее запуск имя остаётся в holders: неудачный повторный старт того же имени его не убирает."""
+    fresh(95.0, CAP90 + allow(runs=2))
+    check(gate("dir-alpha") and run("dir-alpha") == 0, "первый запуск не прошёл")
+    check(gate("dir-alpha") and run("dir-alpha", lambda: 1) == 1 and spent() == 1, "неудачный повтор не возвращён")
+    check(gate("dir-beta") and run("dir-beta") == 0 and spent() == 2, "второй запуск не прошёл")
+    check(agents_ok("dir-alpha") is None, f"первый взявший потерял разрешение: {agents_ok('dir-alpha')!r}")
 
 
 def test_session_paths_use_one_run():
