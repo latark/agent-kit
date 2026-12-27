@@ -104,7 +104,7 @@ check("капча при чтении: одно уведомление, итог
       and "капча на avito.ru" in res["why"], (res, notes()))
 text = notes()[0] if notes() else ""
 check("в уведомлении сайт, задача, что сделать и команда показа", all(w in text for w in
-      ("avito.ru", "metis-0001", "пройдите её сами в Comet")) and re.search(r"pantheon browser show [0-9a-f]{8}", text), text)
+      ("avito.ru", "metis-0001", "пройдите её сами в " + "comet".capitalize())) and re.search(r"pantheon browser show [0-9a-f]{8}", text), text)
 check("адрес в уведомлении — только домен", not any(w in text for w in ("secret", "path", "hidden", "www.", "https")), text)
 found = re.search(r"browser show ([0-9a-f]{8})", text)
 CID = found.group(1) if found else "00000000"
@@ -159,7 +159,7 @@ code = B.main(["show", CID])
 cmds = [c[1] for c in D.calls if c[0] == "/cmd"]
 check("show: вперёд только вкладка с капчей", code == 0 and cmds == [
       {"method": "Target.activateTarget", "params": {"targetId": "T2"}}]
-      and opened == [["open", "-a", "Comet"]], (code, cmds, opened))
+      and opened == [["open", "-a", "comet".capitalize()]], (code, cmds, opened))
 for name, args in (("без номера", []), ("не номер", ["../../x"]), ("лишний аргумент", [CID, "x"])):
     D.calls.clear()
     check(f"show {name} — код 2", B.main(["show", *args]) == 2 and not D.calls)
@@ -202,6 +202,13 @@ B.CAP.note("comet", None, "", "site.ru", "hcaptcha")
 check("демон не назвал вкладку — уведомление без команды показа", len(notes()) == before + 1
       and "browser show" not in notes()[-1], notes()[-1:])
 
+# --- длинный заголовок задачи --------------------------------------------------------------------------------------
+B.P._task_head = lambda tid: "х" * 300
+B.CAP.notify("comet", "metis-0001", "avito.ru", "0123abcd")
+late = notes()[-1]
+check("длинный заголовок задачи не вытесняет команду показа", "х" * 300 in late
+      and late.index("pantheon browser show 0123abcd") < late.index("Задача"), late)
+
 # --- признаки капчи (JS) на поддельном document ---------------------------------------------------------------------
 RC = "https://www.google.com/recaptcha/api2/"
 CASES = [
@@ -215,6 +222,10 @@ CASES = [
     ("reCAPTCHA невидимая", "", {"frames": [{"src": RC + "anchor?k=1&size=invisible", "w": 256}]}),
     ("reCAPTCHA скрытое задание", "", {"frames": [{"src": RC + "bframe?k=1", "visibility": "hidden"}]}),
     ("reCAPTCHA за экраном", "", {"frames": [{"src": RC + "bframe?k=1", "top": -10000}]}),
+    ("reCAPTCHA ниже экрана", "", {"frames": [{"src": RC + "anchor?k=1", "top": 2000}]}),
+    ("reCAPTCHA правее экрана", "", {"frames": [{"src": RC + "anchor?k=1", "left": 1300}]}),
+    ("reCAPTCHA левее экрана", "", {"frames": [{"src": RC + "anchor?k=1", "left": -500}]}),
+    ("reCAPTCHA видна частью", "recaptcha", {"frames": [{"src": RC + "anchor?k=1", "top": 760}]}),
     ("reCAPTCHA пройдена", "", {"frames": [{"src": RC + "anchor?k=1"}], "values": {"g-recaptcha-response": "ok"}}),
     ("мелкий фрейм", "", {"frames": [{"src": RC + "anchor?k=1", "w": 1, "h": 1}]}),
     ("hCaptcha флажок", "hcaptcha", {"frames": [{"src": "https://newassets.hcaptcha.com/c.html#frame=checkbox&id=1"}]}),
@@ -227,11 +238,13 @@ HARNESS = """const cases = %s, js = %s;
 const out = cases.map(c => {
   const location = { hostname: c.host || 'site.ru', pathname: c.path || '/' };
   const frames = (c.frames || []).map(f => ({ src: f.src, f,
-    getBoundingClientRect: () => ({ width: f.w || 300, height: f.h || 80, right: 300, bottom: (f.top || 100) + (f.h || 80) }) }));
+    getBoundingClientRect: () => { const w = f.w || 300, h = f.h || 80, top = f.top || 100, left = f.left || 0;
+      return { width: w, height: h, top, left, right: left + w, bottom: top + h }; } }));
   const document = { querySelectorAll: s => s === 'iframe[src]' ? frames
     : [{ value: (c.values || {})[s.split('"')[1]] || '' }] };
   const style = n => ({ visibility: n.f.visibility || 'visible', display: 'block', opacity: '1' });
-  return new Function('location', 'document', 'getComputedStyle', 'scrollY', 'return ' + js)(location, document, style, 0);
+  return new Function('location', 'document', 'getComputedStyle', 'innerWidth', 'innerHeight', 'return ' + js)(
+    location, document, style, 1200, 800);
 });
 process.stdout.write(JSON.stringify(out));
 """

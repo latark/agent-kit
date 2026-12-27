@@ -8,7 +8,8 @@ browser.py) и окно вперёд не выводит. Вкладку пок�
 - страница проверки Google (google.*, путь /sorry/) и Яндекса (yandex.*, ya.ru, путь /showcaptcha);
 - видимый фрейм reCAPTCHA (anchor, bframe), hCaptcha (frame=checkbox или challenge), Яндекс SmartCaptcha (checkbox,
   advanced), пока поле ответа пустое; невидимые (size=invisible) и пройденные — не капча. Turnstile не ловим: он часто
-  проходит сам.
+  проходит сам. Фрейм должен хотя бы частью быть в видимой области окна (перекрывающий страницу — в ней): капча формы
+  далеко внизу чтению и действиям не мешает; перед действием цель прокручивается в вид, и капча рядом с ней видна.
 Проверяются чтение (read) и действия; open, eval и net страницу на капчу не проверяют.
 
 Уведомление — одно на вкладку и сайт (запись STATE/browser/captcha/<номер>.json), сразу, без тихих часов; в нём только
@@ -22,7 +23,7 @@ import re
 import subprocess
 
 B = None                                      # globals() lib/browser.py — ставит bind
-APPS = {"chrome": "Google Chrome", "comet": "Comet"}
+APPS = {"chrome": "Google Chrome", "comet": "comet".capitalize()}
 MARKS = frozenset(("google-sorry", "yandex-page", "recaptcha", "hcaptcha", "smartcaptcha"))
 ID_RE = re.compile(r"[0-9a-f]{8}")
 JS = r"""(() => { /*charon-captcha*/
@@ -31,7 +32,8 @@ if (/(^|\.)google\.(com|ru|com\.[a-z]{2}|[a-z]{2})$/.test(h) && p.startsWith('/s
 if (/(^|\.)(yandex\.(ru|com|by|kz|com\.tr)|ya\.ru)$/.test(h) && /^\/showcaptcha(\/|$)/.test(p)) return 'yandex-page';
 const empty = n => ![...document.querySelectorAll('[name="' + n + '"]')].some(x => x.value);
 const seen = f => { const r = f.getBoundingClientRect(), s = getComputedStyle(f);
-  return r.width >= 100 && r.height >= 60 && r.right > 0 && r.bottom + scrollY > 0 && s.visibility !== 'hidden'
+  return r.width >= 100 && r.height >= 60 && r.right > 0 && r.left < innerWidth && r.bottom > 0 && r.top < innerHeight
+    && s.visibility !== 'hidden'
     && s.display !== 'none' && s.opacity !== '0'; };
 for (const f of document.querySelectorAll('iframe[src]')) {
   let u; try { u = new URL(f.src); } catch (e) { continue; }
@@ -111,8 +113,8 @@ def notify(browser, task, site, cid):
         with contextlib.suppress(Exception):
             title = P._task_head(task) or ""
     text = (f"Капча на {site}: пройдите её сами в {app}."
-            + (f" Задача {task}" + (f" — {title}" if title else "") + "." if task else "")
-            + (f" Показать вкладку — в терминале: pantheon browser show {cid}" if cid else ""))
+            + (f" Показать вкладку — в терминале: pantheon browser show {cid}." if cid else "")
+            + (f" Задача {task}" + (f" — {title}" if title else "") + "." if task else ""))
     with contextlib.suppress(Exception):
         P.notify(text, "Харон: капча", group=f"captcha-{cid or site}")
 
