@@ -4,6 +4,7 @@
 Запуск: python3 -I plugins/pantheon/tests/test_agent_ok.py  (код выхода 0 — все прошли)
 Временный HOME и STATE, окно Touch ID и тревоги подменены, как в test_owner_edit.py. Проверяет:
   [черновик] файл --from удалён до применения — своя причина отказа с советом, одобрения нет; команда велит его держать;
+             папки ~/.claude/pantheon ещё нет — проход её заводит (0700) и пишет одобрение;
   [якорь]    has_ref видит якорь в значении ключа-вложения (`[[x]:&a Bash]`) и ссылку сразу за «:»;
   [причина]  отказ называет, какой случай сработал: не закрыто, лишний текст, «#» у левого края, «? » и «: » строкой;
   [ключи]    текст, на который guard не советует approve-agent, она и правда не примет;
@@ -129,8 +130,11 @@ check("черновик удалён до применения — своя пр
 fresh()
 write(DRAFT, TEXT)
 approve(AGENT, "--from", DRAFT)
+CONF = os.path.dirname(AGENTS)
+had = os.path.lexists(CONF)   # новый Mac: ~/.claude/pantheon ещё нет, её заводит первая запись
 last = say_yes_and_run(reqs()[0])
-check("черновик на месте — одобрение записано", os.path.exists(AGENTS) and OE.sha(TEXT) in read(AGENTS), last)
+check("черновик на месте, папки ~/.claude/pantheon не было — одобрение записано, папка только для владельца", not had
+      and os.path.exists(AGENTS) and OE.sha(TEXT) in read(AGENTS) and os.stat(CONF).st_mode & 0o777 == 0o700, (had, last))
 fresh()
 write(AGENT, TEXT + "ещё\n")
 rc, out, errs = approve(AGENT)
