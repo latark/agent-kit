@@ -473,6 +473,14 @@ def main():
     check("координатор: порядок приёмки ночи — в _ref/night-accept.md, в роли только ссылка",
           "Итог по каждой задаче ночной пачки" not in raw_texts["domain-coordinator.md"]
           and "roles/_ref/night-accept.md" in raw_texts["domain-coordinator.md"])
+    flat_plan = " ".join(raw_texts["hephaestus-demo.md"].split())
+    check("hephaestus: в плане эпика у ветки «Область файлов» и сверка пересечений перед слиянием (metis-0110)",
+          "У каждой ветки в плане — «Область файлов»" in flat_plan and "Перед слиянием веток сверь области" in flat_plan)
+    flat_iris = " ".join(raw_texts["iris.md"].split())
+    check("iris: MCP только без CLI, кандидату — роли из карты и правка текстом через PR (metis-0110, 0594)",
+          all(x in flat_iris for x in ("новый MCP-сервер предлагай только когда ту же работу не делает CLI",
+                                       "каким ролям из карты", "не ставь и карту не правь",
+                                       "карта меняется только через PR")))
     check("координатор: черновик PR — сначала gh pr ready (metis-0345)",
           "Черновик PR шлюз не сольёт: сначала `gh pr ready <N>`." in raw_texts["domain-coordinator.md"])
     check("apollo: навык frontend-design не предзагружается шапкой (skills:), вызывается по требованию",
@@ -491,8 +499,9 @@ def main():
     # повторным кругом и accept с кодом 1 без тестов и CI (merge.part), план 1.0, пачка 0; argus #426 (план 1.0):
     # +~350/+~440 — код 1 у accept только без тестов и CI, узкая запись вне ядра (merge.part), high после красной
     # записи или Б (brief, triage)
+    # metis-0110: лидам +~210 — «Область файлов» у ветки в плане эпика
     check("размер роли после выноса: координатор и лиды не больше потолка (знаков)",
-          len(raw_texts["domain-coordinator.md"]) <= 35430 and len(raw_texts["hephaestus-demo.md"]) <= 29770)  # metis-1608 (пачка core-roles): +~510/+~690 (с metis-0913 в handoff.part) (путь _ref и словаря, снятие «вернуть», talos и outside login, outside auth, push координатора, worktree и «не латать» у лида); metis-1051: +70 (supabase_migrate.py в ядре merge.part); metis-1115: +~230/+~340 (merge.part и hephaestus: строка ci: — тесты в CI); metis-0951: +150 (packs и window_launch в ядре merge.part); metis-0900: +244 (external.part «жду вас в окне»); metis-0832: +400/+500 (handoff.part, [person]); metis-0859: +~1150 (triage.part); metis-0858: +~150 (review_rules.py, answers.py в ядре merge.part)
+          len(raw_texts["domain-coordinator.md"]) <= 35430 and len(raw_texts["hephaestus-demo.md"]) <= 29980)  # metis-1608 (пачка core-roles): +~510/+~690 (с metis-0913 в handoff.part) (путь _ref и словаря, снятие «вернуть», talos и outside login, outside auth, push координатора, worktree и «не латать» у лида); metis-1051: +70 (supabase_migrate.py в ядре merge.part); metis-1115: +~230/+~340 (merge.part и hephaestus: строка ci: — тесты в CI); metis-0951: +150 (packs и window_launch в ядре merge.part); metis-0900: +244 (external.part «жду вас в окне»); metis-0832: +400/+500 (handoff.part, [person]); metis-0859: +~1150 (triage.part); metis-0858: +~150 (review_rules.py, answers.py в ядре merge.part)
     for f in ("domain-coordinator.md", "hephaestus-demo.md", "apollo-demo.md"):
         check(f"{f}: перед раздачей — pantheon task overlap, очередь или ветка от ветки PR, argus — только дельта (metis-0665)",
               all(x in " ".join(raw_texts[f].split()) for x in ("Перед раздачей — `pantheon task overlap <id>`",
