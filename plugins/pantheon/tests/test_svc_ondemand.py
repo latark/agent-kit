@@ -969,6 +969,72 @@ def test_never_up():
           f"{rc} {last}")
 
 
+def test_warm_report():
+    """metis-1658: исход прогрева уходит в report; у qmd — одна строка alerts.md на серию неудач."""
+    sys.path.insert(0, LIB)
+    import ondemand
+    seen = []
+
+    def connect(port):
+        a, b = socket.socketpair()
+        b.close()
+        return a
+
+    def missing(port):
+        raise FileNotFoundError(2, "нет такой программы", "qmd")
+
+    def up(port):
+        return subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(60)"], stdin=subprocess.DEVNULL)
+
+    out = []
+    with log_to(ondemand, out):
+        p = ondemand.Proxy([FakeListener()], missing, 0, connect=connect, new_port=lambda: 1, report=seen.append)
+        p.backend()
+        check("прогрев не удался — причина в report", len(seen) == 1 and "нет такой программы" in seen[0], seen)
+        p.start = up
+        p.backend()
+        p.stop_backend()
+        check("прогрев удался — report(None)", seen[1:] == [None], seen)
+
+        def broken(why):
+            raise OSError("диск")
+        p.report = broken
+        port = p.backend()
+        p.stop_backend()
+        check("сбой report прокси не роняет", port == 1 and any("не записана" in ln for ln in out), out)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        _home, pan, _state, env = env_for(tmp, {"PANTHEON_LISTEN_FDS": "3"})
+        code = """import os, sys, types
+sys.path.insert(0, sys.argv[1])
+import pantheon, qmd
+qmd.set_core(pantheon)
+for why in ("раз", "два", None, "три"):
+    qmd.warm_report(why)
+kw = {}
+class Sock:
+    def getsockname(self):
+        return ("127.0.0.1", 1)
+class Proxy:
+    def __init__(self, *a, **k):
+        kw.update(k)
+    def run(self):
+        return 0
+qmd._prepare = lambda: ("qmd", {"port": 1})
+qmd.workdir = lambda: os.environ["HOME"] if os.path.isdir(os.environ["HOME"]) else "."
+qmd.qmd_env = lambda binary: {}
+qmd.ondemand_mod = lambda: types.SimpleNamespace(listen_sockets=lambda: [Sock()], Proxy=Proxy)
+assert qmd.serve() == 0
+print("report", kw.get("report") is qmd.warm_report)
+"""
+        r = subprocess.run([sys.executable, "-I", "-c", code, LIB], env=env, capture_output=True, text=True, timeout=60)
+        path = os.path.join(pan, "alerts.md")
+        lines = [ln for ln in open(path, encoding="utf-8") if "прогрев qmd" in ln] if os.path.exists(path) else []
+        check("qmd: серия неудач — одна строка; после удачного прогрева новая серия пишет снова",
+              len(lines) == 2 and "раз" in lines[0] and "три" in lines[1], f"{lines} {r.stderr}")
+        check("qmd serve отдаёт прокси warm_report", "report True" in r.stdout, r.stdout + r.stderr)
+
+
 # --- весь путь службы: pantheon qmd serve (Python 3.11+) ------------------------------------------------------------
 def env_for(tmp, extra=None):
     home = os.path.join(tmp, "home")
@@ -1200,6 +1266,7 @@ if __name__ == "__main__":
     test_log_unbuffered()
     test_exit_waits()
     test_never_up()
+    test_warm_report()
     test_launchctl_unknown()
     listen = can_listen()
     if listen:
