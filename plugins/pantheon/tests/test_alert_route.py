@@ -85,7 +85,28 @@ ROUTES = [  # (строка, critical, куда должна уйти[, исто
     ("задача guard-agents упала (код 2, подряд 1): x", False, "owner"),
     ("задача plugins-update упала (код 124, подряд 1): таймаут", False, "owner"),
     ("задача merge-window упала (код 1, подряд 1): x", False, "owner"),
-    ("копия ~/p/.claude/worktrees/x (metis) не убрана: есть изменения — координатору: разобрать и убрать вручную", False, "zeus"),
+    ("копия ~/p/.claude/worktrees/x (metis) не убрана: есть изменения — координатору: pantheon wt done ~/p/x", False, "zeus"),
+    # пробел в пути папки (metis-1577)
+    ("копия ~/p/My Project/.claude/worktrees/x y (demo-x) не убрана: есть изменения — координатору: pantheon wt "
+     "done ~/p/x", False, "zeus"),
+    ("копия /Volumes/Big Disk/wt (demo-x) не убрана: есть изменения — координатору: pantheon wt done ~/p/x",
+     False, "zeus"),
+    # путь с пробелом не захватывает соседний текст и не уводит чужие тревоги к Зевсу
+    ("копия базы не сделана: диск ~/p/a b (demo-x) не убрана: x — координатору: pantheon wt done ~/p/x", False,
+     "owner"),
+    ("копия ~/p/a упала: ~/p/b c (demo-x) не убрана: x — координатору: pantheon wt done ~/p/x", False, "owner"),
+    ("копия ~/p/a (demo-x) пропала, ~/p/b c (demo-y) не убрана: x — координатору: pantheon wt done ~/p/x", False,
+     "owner"),
+    ("tests красные: копия ~/p/My Project/x (demo-x) не убрана: x — координатору: pantheon wt done ~/p/x", False,
+     "owner"),
+    ("копия ~/p/My Project/x (demo-x) не убрана: x — координатору: pantheon wt done ~/p/x, и оплатить счёт",
+     False, "owner"),
+    ("копия ~/p/My Project/x (demo-x) не убрана: есть изменения", False, "owner"),
+    ("копия ~/p/My Project/codex-guard (demo-x) не убрана: x — координатору: pantheon wt done ~/p/x", False,
+     "owner"),
+    # путь с пробелом в самой команде — в кавычках
+    ("копия ~/p/My Project/x (demo-x) не убрана: есть изменения — координатору: pantheon wt done '/p/My Project/x'",
+     False, "zeus"),
     ("STATUS.md demo-x не обновлялся 44 дн., а задача «В работе» есть — спросить координатора, где он", False,
      "zeus"),
     ("tests красные: STATUS.md x не обновлялся 44 дн., а задача «В работе» есть — спросить координатора, где он", False,
@@ -106,7 +127,7 @@ ROUTES = [  # (строка, critical, куда должна уйти[, исто
     ("tests красные на main: " + OBS, False, "owner"),
     ("подделка журнала: строка «кэши песочниц: убрано записей 3 (старше 7 дн., без процессов)»", False, "owner"),
     # слово защиты в тексте строки вида журнала — владельцу
-    ("копия ~/p/wt/codex-guard (m) не убрана: есть изменения — координатору: разобрать и убрать вручную", False,
+    ("копия ~/p/wt/codex-guard (m) не убрана: есть изменения — координатору: pantheon wt done ~/p/x", False,
      "owner"),
     # источник — защита: владельцу; тот же текст от дежурного — журнал
     ("кэши песочниц: убрано записей 3 (старше 7 дн., без процессов)", False, "owner", "guard-hookd"),
@@ -166,7 +187,7 @@ def alert_cases(P, out):
     ln = [x for x in alerts(P.PANTHEON) if "не хватило" in x]
     out("вид журнала: строка в alerts.md с «журнал: » после «кто · »", r == "journal" and len(ln) == 1
         and " · watch · журнал: автозакрытие задач" in ln[0], (r, ln))
-    P.alert_once("k0", "v", "копия ~/p/wt (metis) не убрана: есть изменения — координатору: разобрать и убрать вручную",
+    P.alert_once("k0", "v", "копия ~/p/wt (metis) не убрана: есть изменения — координатору: pantheon wt done ~/p/wt",
                  "watch", note="копия")
     ln = [x for x in alerts(P.PANTHEON) if "не убрана" in x]
     out("вид с действием координатора: без пометки (Зевс видит текст) и без уведомления", len(ln) == 1
@@ -361,6 +382,8 @@ MUTANTS = {
     "дайджест повторяет вопрос": ("lib/notify.py", 'c.get("since", 0) > fresh_since', "True"),
     "новые вопросы — только за сутки": ("lib/notify.py", 'self.st.get("fresh_t", self.st.get("digest_t")) or 0', "since"),
     "просьба координатору — в журнал": ("lib/notify.py", 'return "zeus", name', 'return "journal", name'),
+    "путь с пробелом не узнаётся": ("lib/notify.py", '"|" + _P_SPACED + r")', '")'),
+    "путь с пробелом захватывает соседний текст": ("lib/notify.py", '(?:~/|/)[^():]+"', '.+"'),
     "сделанное слияние — срочное": ("lib/tasks.py", "or (not verb and not trouble and URGENT_DONE_RE.match(rest))", ""),
     "отрицание — срочное": ("lib/tasks.py", "URGENT_BEFORE_RE.search(text[:m.start()]) or URGENT_AFTER_RE.match(rest)", "False"),
     "ctx.py показывает журнал текстом": ("hooks/ctx.py", "own = [ln for ln in new if not JOURNAL_LINE.search(ln)]",

@@ -88,7 +88,8 @@ hosts = "primary" идут только на главном Mac (primary_host).
   pantheon pr create|edit|comment|ready|close|reopen|update-branch [<N|ветка>] [флаги gh]   свой PR окна мимо
                                         песочницы (lib/pr_out.py, metis-1334, 1335): репозиторий — origin своей папки, ветка не базовая, текст — из
                                         временной папки или своей копии; одной командой в строке (guard pr-cmd)
-  pantheon worktree add <имя> [--branch B | --detach] [--base REF] | remove <имя> [--force] | list   worktree репозитория текущей папки
+  pantheon worktree add <имя> [--branch B | --detach] [--base REF] [--repo ПУТЬ] | remove <имя> [--force] | list
+                                        worktree репозитория текущей папки (add — или названного --repo)
                                         в .claude/worktrees/<имя> (lib/worktree.py, metis-1225): окну направления мимо
                                         песочницы — только add и remove, одной командой в строке (guard worktree-cmd)
   pantheon supabase migrate <файл> [--dry-run]   миграция Supabase только из ветки по умолчанию origin, со сверкой схемы
@@ -111,7 +112,7 @@ hosts = "primary" идут только на главном Mac (primary_host).
                                         отправка и удаление — Touch ID или «да» на каждую; оплата и важные формы — нет
   pantheon handoff route|touch|status|cancel|run   отказ роли → кто умеет (lib/handoff.py, metis-0832, 0775): route —
                                         подсказка (Харон, Гестия, outside, read, «да» через Зевса); touch — действие из
-                                        белого списка (worktree-remove, deploy, cdp-restart) → проход вне окна → окно
+                                        белого списка (worktree-remove, deploy, cdp-restart, service-restart) → окно
                                         Touch ID с этим действием целиком → исполнение один раз по sha256 текста
   pantheon denials report|backfill      журнал и отчёт отказов окон по классам (lib/denials.py, metis-1135 Д)
   pantheon brew request install|upgrade <формула> [--cask] --task ID --why "…" | status [ID] | cancel ID | run
@@ -237,7 +238,8 @@ hosts = "primary" идут только на главном Mac (primary_host).
                                         --at-list — записи, --at-cancel <id> — отменить (lib/night.py)
   pantheon wake [--dry-run]             поднять прерванные сессии Пантеона с открытой задачей и сказать «продолжай»
   --over-cap (start, wake)              недельный потолок владельца достигнут — start и wake отказаны (код 2), кроме
-                                        start zeus и wake hestia; флаг запускает сверх потолка только из вашего терминала (metis-0444)
+                                        start zeus и wake hestia; флаг запускает сверх потолка только из вашего терминала (metis-0444);
+                                        окна из вашего разрешения (limit request --target) поднимает и общий wake (metis-1571)
   pantheon watch [--dry-run]            дежурный (плановый проход раз в 5 мин): сессии, STATUS.md, swap, worktree, версия Claude Code,
                                         паузы, самозапуск по вашим решениям; --dry-run — кого поднял бы и почему нет
   pantheon reboot-reminder [--now]      пятница после 09:30: Mac не перезагружался с прошлой пятницы — карточка и уведомление
@@ -278,11 +280,11 @@ hosts = "primary" идут только на главном Mac (primary_host).
                                         --apply гасит только брошенное (worktree удалён, задача закрыта, сирота в
                                         папках Пантеона) и печатает вопрос «[id] …» об остальном своём; --pid — после
                                         «да» владельца, только процессы Пантеона (у Гестии — по `pantheon consent`)
-  pantheon reap --auto                  плановый проход раз в 30 мин (metis-0617): гасит только брошенное старше
-                                        30 мин — сироты multiprocessing и сироты в песочнице окна, процессы удалённых
-                                        worktree и закрытых задач, language server без живого claude (прямо под
-                                        launchd, ppid 1, — только в удалённой копии или копии закрытой задачи; в
-                                        живой копии не гасит); строка «погашено: …» в alerts.md
+  pantheon reap --auto                  плановый проход раз в 30 мин (metis-0617): гасит только брошенное старше 30 мин —
+                                        сироты multiprocessing и сироты в песочнице окна, процессы удалённых worktree и
+                                        закрытых задач, language server без живого claude (прямо под launchd, ppid 1, — только
+                                        в копии удалённой или с закрытой задачей; в живой копии не гасит); в alerts.md «погашено: …»
+  pantheon ps [--all]                   снимок процессов и очередей heavy/outside (lib/procsnap.py), только чтение
   pantheon usage [дней]                 отчёт расхода в ~/ai/pantheon/metrics/usage/ (плановый проход раз в неделю);
                                         запись закрыта (окно роли) — отчёт в stdout, причина в stderr, код 1
   pantheon metrics sync|summary|run     учёт по задачам: строки закрытых задач в ~/ai/pantheon/metrics/tasks.jsonl
@@ -1027,7 +1029,7 @@ JOB_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 # Подкоманды pantheon, которые может запускать тик. Пульт (install, uninstall, jobs, run-job, tick, archive) — нет.
 TICK_SUBCOMMANDS = {"view", "commit", "domains", "watch", "revisits", "scout", "board", "sync-answers", "check",
                     "instructions", "agents", "usage", "qmd", "plugins", "reboot-reminder", "read", "autoclose",
-                    "archive", "batch-suggest", "reap"}
+                    "archive", "batch-suggest", "reap", "ps"}
 CLAUDE_VALUE_FLAGS = {"--agent", "--model", "--max-turns", "--name"}
 # Окна задач расписания (P0-3, metis-0063): `claude -p --agent <роль>` из schedule.toml идёт с песочницей
 # settings/job-<роль>.json (собирает sandbox_build), а не без неё. Роль вне таблицы тик не запускает. write — куда
@@ -1681,7 +1683,8 @@ def release_ticks(t):
                            ("map-tick-crash", "карта тестов", map_tick_mod),
                            ("nightly-tick-crash", "ночной полный набор", nightly_tick_mod),
                            ("mcp-report-crash", "итог проверки MCP координаторам", mcp_report_mod),
-                           ("denials-tick-crash", "отчёт отказов", denials_mod)):
+                           ("denials-tick-crash", "отчёт отказов", denials_mod),
+                           ("private-extract-crash", "копия личной выжимки", private_extract_mod)):
         try:
             mod().tick(t)
         except Exception as e:
@@ -2708,7 +2711,8 @@ SECRET_CONFIG_SUFFIX = "-dev"
 # Секретные файлы (К4 netrc и помощники git, К5 токен реестра в ~/.npmrc, К9 история оболочки): правило «x/**» файл не
 # закрывает, поэтому у файла своя форма — сам путь и в denyRead, и в Read(…)
 WINDOW_SECRET_FILES = tuple(os.path.join(HOME, f) for f in (
-    ".netrc", ".git-credentials", ".config/git/credentials", ".npmrc", ".zsh_history", ".bash_history"))
+    ".netrc", ".git-credentials", ".config/git/credentials", ".npmrc", ".zsh_history", ".bash_history")) + (
+    os.path.join(STATE, "outside", "run-allow.toml"),)  # список скриптов с ключом: окну он не виден (metis-1287)
 # Только инструментам Read, Grep, Glob (К11, К12): ~/.zshrc и ~/.claude.json хранят ключ context7, но Bash окна их
 # читает сам — снимок оболочки (PATH, alias) и `claude …` из песочницы; denyRead — после живой пробы
 WINDOW_READ_TOOL_FILES = tuple(os.path.join(HOME, f) for f in (".zshrc", ".claude.json"))
@@ -3171,12 +3175,14 @@ def grant_read_apply(data, paths):
 
 def grants_apply(name, data, grants, folders=()):
     """Разрешения окна name (и «*») — в его настройки, без повторов. folders — свои папки окна (grant_over_own)."""
-    for g in grants:
-        if g["window"] != name and not (g["window"] == "*" and not GRANT_STAR_SKIP.fullmatch(name)):
-            continue
-        g = grant_over_own(name, g, folders)
-        if g.get("read"):
-            grant_read_apply(data, g["read"])
+    mine = [grant_over_own(name, g, folders) for g in grants
+            if g["window"] == name or (g["window"] == "*" and not GRANT_STAR_SKIP.fullmatch(name))]
+    # read всех разрешений — одним вызовом и до write: grant_read_apply узнаёт свои запреты по allowWrite окна, и после
+    # первого открытия или записи второе разрешение молча не применялось (metis-1553)
+    read = [x for g in mine for x in g.get("read", [])]
+    if read:
+        grant_read_apply(data, read)
+    for g in mine:
         for k, keys in GRANT_KEYS.items():
             if k not in g:
                 continue
@@ -7910,7 +7916,7 @@ MERGE_REQUEST_CMDS = ["pantheon merge request *", "pantheon merge status", "pant
 
 def merge_kick():
     """Заявки на слияние по Touch ID (metis-0285), отставшие управляемые настройки guard (metis-0710) и раз в час обход
-    принятых PR без заявки (merge.stuck_pass) — отдельным процессом: окно ждёт пальца до двух минут, тик не ждёт."""
+    принятых PR без заявки (merge.stuck_run) — отдельным процессом: окно ждёт пальца до двух минут, тик не ждёт."""
     try:
         if not (merge_mod().pending() or merge_mod().managed_check() or merge_mod().stuck_due()) or locked("merge-run"):
             return
@@ -7970,12 +7976,12 @@ def owner_edit_kick():
 
 
 def outside_kick():
-    """Проверки вне окна роли ([sb-simplify] п. 7, lib/outside.py) — три отдельных процесса со своими замками: две
+    """Проверки вне окна роли ([sb-simplify] п. 7, lib/outside.py) — отдельные процессы со своими замками: две
     дорожки тестов (metis-1081: `outside run` — полный набор, `outside run --quick` — узкие и другие проекты; тесты идут
     минутами и часами, дорожки — параллельно, в каждой один прогон) и проход серверов (`outside run --serve`, сторож
-    живёт, пока есть серверы). Сервер и «стоп» не ждут тестов (metis-0614). Замок занят — второй проход не зовётся."""
+    живёт, пока есть серверы). Сервер и «стоп» не ждут тестов (metis-0614). Замок занят — второй проход не зовётся. `outside run --env-pass` — скрипты с ключами (metis-1287)."""
     for name, flag, due in (("outside-run", [], "pending_test"), ("outside-quick", ["--quick"], "pending_quick"),
-                            ("outside-serve", ["--serve"], "pending_serve")):
+                            ("outside-serve", ["--serve"], "pending_serve"), ("outside-run-env", ["--env-pass"], "pending_env")):
         try:
             if locked(name) or not getattr(outside_mod(), due)():
                 continue
@@ -8563,6 +8569,16 @@ def nightly_tick_mod():
         spec.loader.exec_module(_NIGHTLY_TICK)
         _NIGHTLY_TICK.set_core(sys.modules[__name__])
     return _NIGHTLY_TICK
+
+
+def private_extract_mod():
+    """lib/private_extract.py — копия личной выжимки по policy.toml и покрытие личных папок (metis-0889, metis-0894)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("pantheon_private_extract", os.path.join(LIB, "private_extract.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.configure(HOME, AI_HOME, STATE, alert_once, clear_once, stamp)
+    return mod
 
 
 def mcp_report_mod():
@@ -9661,39 +9677,12 @@ def check_coordinators(quiet):
 
 
 def check_private_cover(quiet):
-    """metis-0894: личная папка ~/ai/knowledge/<x> из PERSONAL (lib/moved.py) есть на диске, а [private] paths
-    policy.toml её не покрывает — сведения владельца открыты окнам ролей. Предупреждение (тик — тревога один раз на
-    набор), код выхода check не меняет. Имя папки берём из списка ~/ai/knowledge: в окне роли сама папка под denyRead.
-    → список непокрытых папок."""
-    try:
-        with open(os.path.join(HOME, ".claude", "pantheon", "policy.toml"), "rb") as fh:
-            policy = tomllib.load(fh)
-    except (OSError, ValueError):
-        policy = {}
-    covered = [os.path.realpath(os.path.join(HOME, p[2:]) if p.startswith("~/") else p)
-               for p in private_conf(policy)["paths"]]
-    kn = os.path.join(AI_HOME, "knowledge")
-    try:
-        names = set(os.listdir(kn))
-    except OSError:
-        return []
-    bare = []
-    for x in moved_mod().PERSONAL:
-        if x not in names:
-            continue
-        d = os.path.realpath(os.path.join(kn, x))
-        if not any(d == c or d.startswith(c + os.sep) for c in covered):
-            bare.append(x)
-    text = (f"личное ~/ai/knowledge/{{{','.join(bare)}}} не покрыто [private] paths policy.toml — окна ролей его "
-            "читают; добавить пути в [private] paths (или убрать строку paths: умолчание закрывает все)")
+    """Личное: расхождение копий [private_extract] (metis-0889) и непокрытые личные папки (metis-0894),
+    lib/private_extract.py. Тревоги о копиях ставит тик, здесь — только печать. → список непокрытых папок."""
+    m = private_extract_mod()
     if not quiet:
-        if bare:
-            print(f"предупреждение · {text}")
-    elif bare:
-        alert_once("check-private-cover", ",".join(bare), text, "check")
-    else:
-        clear_once("check-private-cover")
-    return bare
+        m.check()
+    return m.cover(private_conf(m.load_policy()[0])["paths"], moved_mod().PERSONAL, quiet)
 
 
 SKILL_DIRS = [d for d in (os.environ.get("PANTHEON_SKILL_DIRS") or "").split(os.pathsep) if d] or [
@@ -10730,8 +10719,8 @@ def main(argv):
         return consent(rest)
     if cmd == "perm":
         return perm_cmd(rest)
-    if cmd == "reap":
-        return culprits_mod().reap(rest)
+    if cmd in ("reap", "ps"):
+        return culprits_mod().reap(rest) if cmd == "reap" else _plugin_map_mod("procsnap").main(rest, culprits_mod(), STATE, HOME)
     if cmd in WATCH_CMDS:
         return watch_cmd(cmd, rest)
     if cmd == "roster":

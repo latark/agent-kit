@@ -79,6 +79,12 @@ def main():
         bad_rd = [n for n in names if rule not in win(n).get("permissions", {}).get("deny", [])]
         check(f"STATE/outside/{sub}: в denyRead песочницы всех окон (нет у {bad_sb})", not bad_sb)
         check(f"STATE/outside/{sub}: правило {rule} у всех окон (нет у {bad_rd})", not bad_rd)
+    # список скриптов с ключом (metis-1287): правит владелец, окно узнаёт только причину отказа
+    allow, rule = os.path.join(state, "outside", "run-allow.toml"), "Read(~/state/outside/run-allow.toml)"
+    bad_sb = [n for n in names if allow not in win(n)["sandbox"]["filesystem"]["denyRead"]]
+    bad_rd = [n for n in names if rule not in win(n).get("permissions", {}).get("deny", [])]
+    check(f"run-allow.toml: в denyRead песочницы всех окон (нет у {bad_sb})", not bad_sb)
+    check(f"run-allow.toml: правило {rule} у всех окон (нет у {bad_rd})", not bad_rd)
     # ключи демона Claude Code (metis-1026, К2): control.key и roster.json — ввод в PTY любой сессии от имени владельца
     daemon = os.path.join(tmp, ".claude", "daemon")
     bad_sb = [n for n in names if daemon not in win(n)["sandbox"]["filesystem"]["denyRead"]]

@@ -982,5 +982,32 @@ for fmt in QFMT:
                 m_bad += 1; print("  МНОГО ЛОЖНЫЙ ДРУГОЙ id", repr(fmt), repr(r), got)
 check(f"[metis-1455] матрица нескольких вопросов в сообщении: {m_n - m_bad}/{m_n} без ошибки", m_bad == 0, m_bad)
 
+# ---- 11. metis-1553: метка одного варианта — текст другого; два вопроса с одним id ----
+def one(question, reply):
+    return A.chat_record(question, reply)
+
+
+CROSS = "[x-1] Сколько?\n1. 2\n2. 3"
+for q1553, r1553 in ((CROSS, "2"), (CROSS, "[x-1] 2"), ("[x-1] Какой по счёту?\n1. второй\n2. третий", "второй"),
+                     ("[x-1] Which?\nA) B\nB) C", "B")):
+    got = one(q1553, r1553)
+    check(f"[metis-1553] {r1553!r} — метка одного варианта и текст другого: не распознан",
+          [n for n, _ in got] == [A.CHAT_NONE_NOTE], got)
+for r1553, k1553 in (("1", "1"), ("3", "2")):
+    got = one(CROSS, r1553)
+    check(f"[metis-1553] {r1553!r} указывает на один вариант — записан {k1553}",
+          [n for n, _ in got] == [A.CHAT_NOTE] and f"вариант: {k1553}" in got[0][1], got)
+got = one("[x-1] Сколько?\n1. 1\n2. 2", "2")
+check("[metis-1553] метка и текст — один и тот же вариант: записан", [n for n, _ in got] == [A.CHAT_NOTE], got)
+
+TWICE = "[a-1] Ставим?\nА — да\nБ — нет\n\n[a-1] Удаляем?\nА — да\nБ — нет"
+for r1553 in ("[a-1] А", "[A-1] Б", "А"):
+    got = one(TWICE, r1553)
+    check(f"[metis-1553] два вопроса с одним id, ответ {r1553!r}: ни один не записан",
+          bool(got) and all(n == A.CHAT_NONE_NOTE for n, _ in got), got)
+got = one(TWICE + "\n\n[b-2] Ещё?\nА — да\nБ — нет", "[a-1] А\n[b-2] Б")
+check("[metis-1553] повтор id среди трёх вопросов: не записан ни один ответ",
+      bool(got) and all(n == A.CHAT_NONE_NOTE for n, _ in got), got)
+
 print("\n%d/%d" % (sum(results), len(results)))
 sys.exit(0 if all(results) else 1)
