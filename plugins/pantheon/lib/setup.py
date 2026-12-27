@@ -209,8 +209,10 @@ def pgit(*args, env=None):
     return run(["git", "-C", PANTHEON, *args], env=env, timeout=600)
 
 
-def backup_plain_files(tree):
-    """Файлы дерева, которые git-crypt не зашифровал (кроме .gitattributes и .gitignore). → (список, ошибка)."""
+def backup_plain_files(tree, seen=None):
+    """Файлы дерева, которые git-crypt не зашифровал (кроме .gitattributes и .gitignore). → (список, ошибка).
+    seen — объекты, уже проверенные как зашифрованные: их не читать снова, новые дописываются."""
+    seen = set() if seen is None else seen
     ls = run(["git", "-C", PANTHEON, "ls-tree", "-r", "-z", tree])
     if ls.returncode != 0:
         return None, "git ls-tree: " + last_line(ls)
@@ -225,7 +227,8 @@ def backup_plain_files(tree):
         if mode == "120000":  # ссылку фильтр не шифрует: цель ушла бы открытой
             plain.append(name)
             continue
-        blobs.append((sha, name))
+        if sha not in seen:
+            blobs.append((sha, name))
     if not blobs:
         return plain, None
     try:
@@ -242,6 +245,8 @@ def backup_plain_files(tree):
         size = int(head[2])
         if not data[nl + 1:nl + 1 + size].startswith(CRYPT_HEADER):
             plain.append(name)
+        else:
+            seen.add(sha)
         pos = nl + 1 + size + 1
     return plain, None
 
@@ -316,6 +321,22 @@ def backup_saved(url):
           f"{BACKUP_SERVICE} -w`. Без ключа резервную копию не расшифровать.", flush=True)
 
 
+def backup_open_commit():
+    """Все коммиты ветки, а не только HEAD (metis-1629): ветки на сервере нет, push отправит каждый, и файл, открытый
+    в одном коммите и удалённый в следующем, ушёл бы в GitHub. → причина отказа или None."""
+    revs = pgit("rev-list", "--reverse", "HEAD")
+    if revs.returncode != 0 or not revs.stdout.split():
+        return "коммиты не перечислить: git rev-list: " + last_line(revs)
+    seen = set()
+    for commit in revs.stdout.split():
+        plain, err = backup_plain_files(commit, seen)
+        if err:
+            return f"коммит {commit[:12]} не проверить: {err}"
+        if plain:
+            return f"git-crypt не зашифровал {len(plain)} файл(ов) ({', '.join(plain[:3])}) в коммите {commit[:12]}"
+    return None
+
+
 def backup_resume(url):
     """origin уже задан. Копия этого шага (один из корней истории ветки — снимок), а ветки на сервере нет — прошлый
     push не прошёл: отправить снова. Чужой origin не трогает. → True, если копия на месте или origin не от этого шага."""
@@ -341,10 +362,9 @@ def backup_resume(url):
         return True
     if any(m != BACKUP_SNAPSHOT_MSG for m in roots):
         return failed("в истории ветки есть прежние коммиты открытым текстом — push не делаю")
-    plain, err = backup_plain_files("HEAD")
-    if err or plain:
-        return failed((err or f"git-crypt не зашифровал {len(plain)} файл(ов) ({', '.join(plain[:3])})")
-                      + " — push не делаю")
+    why = backup_open_commit()
+    if why:
+        return failed(why + " — push не делаю")
     p = pgit("push", "-u", "origin", branch, env=env)
     if p.returncode != 0:
         return failed(f"копии на сервере нет, push не прошёл: {last_line(p)}; повторить: "
