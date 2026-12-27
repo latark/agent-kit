@@ -31,3 +31,4 @@ browser = ""
 # ]
 # mark = "🟦"
 # old_folders = ["~/old/example-site"]
+# addons = ["~/projects/example-tool"]   # папка из folders: её правила — по требованию, не в старт (schema.md)
