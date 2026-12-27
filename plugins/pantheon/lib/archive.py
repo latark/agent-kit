@@ -246,6 +246,28 @@ def check_big_files(quiet):
     return found
 
 
+BOARD_STUCK = "board-locked.json"  # t первого отказа взять BOARD_LOCK; убирается, когда замок взят
+
+
+def _board_stuck(why):
+    """BOARD_LOCK не взят. TEMPFAIL тих, поэтому дольше 6 часов — одна тревога. Отсчёт — от последней синхронизации
+    (commit-ok.json); её нет (файла нет, t = 0, нет remote) — от первого отказа (metis-1002)."""
+    mark = P.path(BOARD_STUCK)
+    first = P.read_json(mark).get("t")
+    if not first:
+        first = P.now()
+        P.write_json(mark, {"t": first})
+    since = P.read_json(P.path("commit-ok.json")).get("t") or first
+    if P.now() - since > 6 * 3600:
+        P.alert_once("commit-board-lock", int(since), f"~/ai/pantheon не коммитится больше 6 часов: {why}",
+                     "pantheon-commit", note="~/ai/pantheon давно не коммитится: занята блокировка доски")
+
+
+def _board_unstuck():
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(P.path(BOARD_STUCK))
+
+
 def commit():
     """commit → fetch и слияние без rebase → push, как Obsidian Git. Слияние шифрованных файлов — git-crypt-merge.sh
     (дописываемые файлы — объединением). Без сети — код TEMPFAIL и тишина; тревога, только если синхронизации
@@ -258,12 +280,10 @@ def commit():
     with P.lock("pantheon-git"), P.lock(P.BOARD_LOCK) as board_free:
         if not board_free:  # board.md переписывает `pantheon board archive` (окно Зевса, metis-0882): вполовину не коммитим
             why = f"блокировка {P.BOARD_LOCK} не взята — board.md переписывают или в hq-rw/locks подложен файл"
-            ok = P.read_json(P.path("commit-ok.json")).get("t") or 0
-            if ok and P.now() - ok > 6 * 3600:  # TEMPFAIL тих: застрявшая блокировка не должна молча остановить синхронизацию
-                P.alert_once("commit-board-lock", int(ok), f"~/ai/pantheon не коммитится больше 6 часов: {why}",
-                             "pantheon-commit", note="~/ai/pantheon давно не коммитится: занята блокировка доски")
+            _board_stuck(why)
             print(f"pantheon commit: {why}, коммит в следующий проход", file=sys.stderr)
             return P.TEMPFAIL
+        _board_unstuck()
         P.clear_once("commit-board-lock")
         data_guard()
         deferred = _big_deferred()
@@ -375,19 +395,20 @@ def archive():
     — самые старые, кроме последних суток, alerts_split) — в ~/ai/pantheon/archive/; STATUS.md
     длиннее предела 9 000 знаков — разделы с датой старше суток в archive/ направления (archive_status). Файл
     состояния и после этого длиннее предела — тревога: строки без даты архив не режет (metis-0397). Запуск — задача
-    `pantheon archive` в schedule.toml раз в сутки или руками."""
+    `pantheon archive` в schedule.toml раз в сутки или руками. BOARD_LOCK не взят — пропускается только доска: тревоги
+    и STATUS.md архивируются, код TEMPFAIL (metis-1002)."""
     t = P.now()
     today = datetime.fromtimestamp(t)
     moved = {"board": 0, "alerts": 0}
     lk = P.lock("pantheon-git")  # коммит тика не захватит доску посреди переписывания
     lk.__enter__()
     blk = P.lock(P.BOARD_LOCK)  # и `pantheon board archive` из окна Зевса не перепишет её одновременно (metis-0882)
-    if not blk.__enter__():
-        blk.__exit__(None, None, None)
-        lk.__exit__(None, None, None)
-        print(f"pantheon archive: блокировка {P.BOARD_LOCK} не взята — board.md переписывают, архив в следующий проход",
-              file=sys.stderr)
-        return P.TEMPFAIL
+    board_free = blk.__enter__()
+    why = f"блокировка {P.BOARD_LOCK} не взята — board.md переписывают или в hq-rw/locks подложен файл"
+    if board_free:
+        _board_unstuck()
+    else:
+        _board_stuck(why)
     os.makedirs(os.path.join(P.PANTHEON, "archive"), exist_ok=True)
 
     def append(name, lines):
@@ -395,7 +416,7 @@ def archive():
             fh.writelines(lines)
 
     board = os.path.join(P.PANTHEON, "board.md")
-    if os.path.exists(board):
+    if board_free and os.path.exists(board):
         lines = open(board, encoding="utf-8").read().splitlines(keepends=True)
         out, old, in_done, item_old = [], {}, False, False
         for ln in lines:
@@ -443,7 +464,10 @@ def archive():
     blk.__exit__(None, None, None)
     lk.__exit__(None, None, None)
     print(f"в архив: доска — {moved['board']} строк, тревоги — {moved['alerts']} строк, "
-          f"STATUS.md — {moved['status']} разделов")
+          f"STATUS.md — {moved['status']} разделов", flush=True)  # flush: причина ниже — последней строкой вывода
+    if not board_free:
+        print(f"pantheon archive: {why}, доска — в следующий проход", file=sys.stderr)
+        return P.TEMPFAIL
     return 0
 
 
