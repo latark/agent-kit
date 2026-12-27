@@ -268,6 +268,9 @@ def _fresh_start(name, a, text, origin, reason=None, goal=None, resume=None):
         return P.window_missing(name, origin, got, "fresh")
     P.clear_once("no-window-" + name)
     role, folder, win, window = got
+    moved = P.launch_swapped(role, folder)
+    if moved:  # до остановки копий: отказ не должен оставить окно погашенным
+        return fresh_skip(name, a, origin, moved)
     if not str(text).startswith(P.START_MARK):
         text = f"{P.START_MARK} поручение от {origin}] {text}"
     if role == "domain-coordinator":
@@ -300,6 +303,9 @@ def _fresh_start(name, a, text, origin, reason=None, goal=None, resume=None):
         return fresh_skip(name, a, origin, why, stopped)
     # схема А (metis-0933): --add-dir папок направления, AGENTS.md, пакет — как у pantheon start
     argv = P.window_launch(role, name, window, win, text, resume=resume)  # argv окна собирает только ядро (класс 5)
+    moved = P.launch_swapped(role, folder)
+    if moved:
+        return fresh_skip(name, a, origin, moved, stopped)
     r = subprocess.run(argv, cwd=folder, env=P.claude_env(), capture_output=True, text=True, timeout=180)
     P.start_log(f"fresh-start\t{name}\t{a.get('id')}\t{origin}\t{r.returncode}" + (f"\t{reason}" if reason else ""))
     if r.returncode != 0:
@@ -1082,6 +1088,11 @@ def start(rest):
         P.start_log(f"zeus\t{origin}\t{P.PANTHEON}")
         os.chdir(P.PANTHEON)
         os.execve(argv[0], argv, P.claude_env())
+    if target == "workshop" and not dry:
+        why = workshop_rebuild()
+        if why:
+            print(f"pantheon start: {why}", file=sys.stderr)
+            return 1
     got = P.start_target(target, rest)
     if isinstance(got, str):
         print(f"pantheon start: {got}", file=sys.stderr)
@@ -1118,6 +1129,21 @@ def start(rest):
             return _start_session(name, role, folder, window, default_task, rest, origin, dry, restart, win,
                                   over_cap=over, race_skip=(origin == "tick"))
         return go() if dry else P.night_mod().one_run(name, go, P.skipped)  # metis-1285, 1552: разрешение с runs
+
+
+def workshop_rebuild():
+    """Папка мастерской переехала или появилась после сборки окон (domains.json помнит прежнюю) — пересобрать окно до
+    запуска, а не ждать планового прохода. → "" или причина, по которой окно не собрано."""
+    built = P.read_json(P.path("domains.json"), {}).get("workshop")
+    if not built or built == P.workshop_dir():
+        return ""
+    print(f"pantheon start: папка мастерской теперь {P.workshop_dir()} — пересобираю окна", file=sys.stderr)
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            P.domains_build()
+    except (OSError, ValueError) as e:
+        return f"окно мастерской не пересобрано: {e}"
+    return ""
 
 
 def run_closed():
@@ -1281,6 +1307,10 @@ def _start_session(name, role, folder, window, default_task, rest, origin, dry, 
     before, why = launch_snapshot(name, role, window, origin, extra_env, run, win, cmd)
     if why:
         print(why, file=sys.stderr)
+        return 1
+    moved = P.launch_swapped(role, folder)
+    if moved:
+        print(f"{cmd}: {moved}", file=sys.stderr)
         return 1
     r = subprocess.run(argv, cwd=folder, env=P.claude_env(), capture_output=True, text=True, timeout=180)
     # metis-1456: код не 0 — и причина (последняя строка вывода claude), иначе в журнале голое «1» без причины
