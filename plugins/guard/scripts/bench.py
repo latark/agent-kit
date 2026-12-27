@@ -5,7 +5,8 @@
     python3 -I plugins/guard/scripts/bench.py --hookd [-n 20] [--out замер.json] [--hooks <папка hooks>]
 
 Для событий PreToolUse Bash, Read, Edit и PostToolUse Bash меряет по отдельности guard плагина (без аргумента),
---managed, --strict и taint — все через запускатель hooks/python.sh, как в hooks.json. Плюс опоры: пустой Python
+--managed, --strict и taint — все через запускатель hooks/python.sh, как в hooks.json; taint-pre — taint на PreToolUse
+через быстрый вход hooks/taint.sh, если он есть (metis-1442). Плюс опоры: пустой Python
 (тот же, что выбирает python.sh), импорт guard_rules из кэша .pyc и пустой /bin/sh. N прогонов после 2 прогревов,
 медиана и p95 (ближайший ранг) в мс. Печатает таблицу, с --out пишет её же в JSON (сравнить «до» и «после»).
 
@@ -100,8 +101,11 @@ def run(n, hooks, launcher, py, env, tmp):
             "guard-managed": ["/bin/sh", launcher, guard, "--managed"],
             "guard-strict": ["/bin/sh", launcher, guard, "--strict"],
             "taint": ["/bin/sh", launcher, os.path.join(hooks, "taint.py")]}
-    events = {("PreToolUse", "Bash"): list(cmds), ("PreToolUse", "Read"): ["guard-plugin", "guard-managed", "guard-strict"],
-              ("PreToolUse", "Edit"): list(cmds), ("PostToolUse", "Bash"): ["guard-plugin", "taint"]}
+    fast = os.path.join(hooks, "taint.sh")   # PreToolUse taint — через быстрый вход, как в hooks.json (metis-1442)
+    cmds["taint-pre"] = ["/bin/sh", fast, *cmds["taint"][1:]] if os.path.isfile(fast) else cmds["taint"]
+    pre = [k for k in cmds if k != "taint"]
+    events = {("PreToolUse", "Bash"): pre, ("PreToolUse", "Read"): ["guard-plugin", "guard-managed", "guard-strict"],
+              ("PreToolUse", "Edit"): pre, ("PostToolUse", "Bash"): ["guard-plugin", "taint"]}
     baselines = {"python -I пустой": [py, "-I", "-c", "pass"],
                  "sh python.sh + пустой": ["/bin/sh", launcher, "-c", "pass"],
                  "import guard_rules (.pyc)": [py, "-I", "-c", f"import sys; sys.path.insert(0, {hooks!r}); "

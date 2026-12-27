@@ -112,7 +112,7 @@ argus и сам ставит обычную заявку или тревогу; 
      после пальца, без окна и без проверки «у Mac»: под замком фраза и шлюз заново, фраза отмечена использованной,
      та же строка merge-approve, `gh pr merge --match-head-commit`. Способ — в merge.jsonl: событие phrase (файл
      owner-log, строка, время записи) и how у merged; в уведомлении о слиянии — «фразой из owner-log/<файл>». Пачку
-     фраза не сливает: только окно Touch ID. Отозвать словами (metis-0970): «не сливай #N» или «стоп, не сливай #N»
+     фраза не сливает: только окно Touch ID; так же PR с миграцией, которая удаляет данные (metis-1438). Отозвать словами (metis-0970): «не сливай #N» или «стоп, не сливай #N»
      первой строкой — если это последняя запись на номер, фраза не в силе (заявка остаётся, ждёт окна Touch ID;
      снять её — `pantheon merge cancel`). Тревога снятой заявки называет путь: «по фразе» или «по Touch ID»
      (metis-0980). Время заголовка записи owner-log — без пояса, проход читает его в нынешнем поясе Mac: сменили пояс
@@ -724,7 +724,7 @@ LIGHT_WEAK_RE = re.compile(
     r"^\+(?:.*(?:\b_exit\b|\bsys\.exit\b|\bSystemExit\b|\b(?:exit|quit)\s*\("
     r"|skip|\bprint\s*\(.*(?:пропуск|пропущен)|xfail|expectedFailure"
     r"|\bassert(?:True)?\s*\(?\s*(?:True|1)\s*(?:[),#;]|$)"
-    r"|\bexcept\s*:|\bexcept\b[^:#]*\b(?:Base)?Exception\b"
+    r"|\bexcept\s*:|(?:\bexcept\b[^:#]*|\bsuppress\s*\([^)#]*)\b(?:(?:Base)?Exception|AssertionError)\b"
     r"|[:;]\s*return(?:\s+(?:None|True|False|0))?\s*(?:[#;].*)?$)"
     r"|\s+return(?:\s+(?:None|True|False|0))?\s*(?:[#;].*)?$)", re.I | re.M)
 # Безобидная форма из LIGHT_WEAK_RE — только в новом файле, видном целиком (light_weak).
@@ -2019,6 +2019,13 @@ def short_why(why, room=400):
     return re.sub(r" \(лёгкий PR ядра:[^)]*\)", " (лёгкий)", t)[:max(room, 0)]
 
 
+def migration_text(view):
+    """«. Миграция удаляет данные: DROP TABLE, DELETE» для окна (metis-1438) или пусто; view — после check_all."""
+    loss = view.get("migration") if isinstance(view, dict) else None
+    what = dict.fromkeys(x for ln in loss or [] for x in ln.rsplit(": ", 1)[-1].split(", "))
+    return f". Миграция удаляет данные: {', '.join(what)[:60]}" if what else ""
+
+
 def window_text(req, view, why, paths):
     """Текст окна одного PR (metis-1281, [metis-1281-view] владельца 20.11): «#N · задача, со слов автора: «что
     меняет». По файлам PR задевает: области ядра словами. Проверки: вердикт шлюза. Слить repo (sha7)[ и затем
@@ -2028,7 +2035,7 @@ def window_text(req, view, why, paths):
     task = pr_task(view)
     label = pr_label(req, task)
     then = f" и затем перезапустить окно {req['restart']}" if req.get("restart") else ""   # metis-1153
-    hit = f". {areas_text(paths)}. Проверки: "
+    hit = f". {areas_text(paths)}{migration_text(view)}. Проверки: "
     end = f". Слить {req['repo']} ({req['sha'][:7]}){then}, файлов {len(set(paths))}."
     said = ", со слов автора: «»"
     room = 400 - len(label) - len(hit) - len(end) - len(said)   # строки прохода вытесняют фразу автора, не наоборот
@@ -2048,6 +2055,8 @@ def batch_window_text(reqs, views, whys, paths):
     Срез проверок — только для вердикта, которого шлюз не пишет и который не влез и так."""
     n = len(reqs)
     tasks = [pr_task(v) for v in views]
+    lost = ", ".join(f"#{r['pr']}" for r, v in zip(reqs, views) if migration_text(v))
+    lost = f". Миграции удаляют данные: {lost}" if lost else ""   # metis-1438
     every = [x for p in paths for x in p]
     end = f" Слить по очереди в {reqs[0]['repo']}, отказ — стоп."   # число PR видно по меткам
     groups = {}                      # вердикт → номера PR: у пачки обычно один-два разных вердикта
@@ -2066,7 +2075,7 @@ def batch_window_text(reqs, views, whys, paths):
     checks = " Проверки: " + "; ".join(h + w for h, w in zip(heads, groups)) + "."
     for named, areas_room in ((1, 70), (1, 40), (1, 20), (1, 0), (0, 0)):
         labels = [f"#{r['pr']}{' ' + t if named and t else ''} ({r['sha'][:7]})" for r, t in zip(reqs, tasks)]
-        hit = areas_text(every, areas_room)
+        hit = areas_text(every, areas_room) + lost
         base = len(end) + len(hit) + 2 + sum(len(x) + 2 for x in labels)
         if base + len(checks) <= 400:
             break
@@ -2804,6 +2813,7 @@ def check_all(req, after=False):
     bad = version_problem(raw)
     if bad:
         return "fail", f"{bad} — номер поднимает workflow release после слияния (metis-0512)", view, None
+    view["migration"] = P.migration_loss(raw)   # metis-1438: окно называет, что удаляется; фраза такой PR не сливает
     return "ok", why, view, paths
 
 
@@ -2821,9 +2831,11 @@ def finger(req, rc=0, phrase=None):
             cur = find_phrase(req)
             if cur is None or cur["key"] != phrase["key"]:
                 return False, "ждёт: фраза уже не в силе"
-        state, why, _, paths = check_all(req, after=True)
+        state, why, view, paths = check_all(req, after=True)
         if state == "ok" and phrase is not None and phrase_core(paths):
             return False, "ждёт: фраза не сливает PR ядра (metis-1026) — нужен Touch ID"
+        if state == "ok" and phrase is not None and migration_text(view):
+            return False, "ждёт: фраза не сливает PR, чья миграция удаляет данные (metis-1438) — нужен Touch ID"
         unreviewed = None
         if state == "ok" and why.startswith(UNREVIEWED):
             # metis-1445: ядро без ревью — строка журнала до строки согласия; не записалась — не сливать
@@ -2917,10 +2929,14 @@ def process(req, click):
     if mark_wait(req, state, why):
         return f"ждёт: {why}"
     core = phrase_core(paths) if phrase is not None else []
+    if phrase is not None and not core and migration_text(view):   # metis-1438: фраза не называет, что удаляется
+        core, whose = view["migration"], "PR с миграцией, которая удаляет данные,"
+    else:
+        whose = "PR ядра"
     if core:   # metis-1026: PR ядра — только Touch ID; фраза не тратится, заявка идёт обычным путём окна
         P.alert_once("merge-phrase-core", phrase["key"],
-                     f"фраза «слей #{req['pr']}» не сливает PR ядра {req['repo']}#{req['pr']} ({req['sha'][:7]}): "
-                     f"{', '.join(core[:3])} — нужен Touch ID у Mac (metis-1026)", "pantheon-merge")
+                     f"фраза «слей #{req['pr']}» не сливает {whose} {req['repo']}#{req['pr']} ({req['sha'][:7]}): "
+                     f"{', '.join(core[:3])} — нужен Touch ID у Mac ({'metis-1026' if whose == 'PR ядра' else 'metis-1438'})", "pantheon-merge")
         req["phrase_core"], phrase = phrase["key"], None
         if not keep(req):
             return gone(req)
@@ -2928,7 +2944,7 @@ def process(req, click):
             return hold
     if phrase is not None:
         return finger(req, None, phrase)[1]
-    if not req.get("restart") and light_paths(req["repo"], paths):
+    if not req.get("restart") and light_paths(req["repo"], paths) and not migration_text(view):   # metis-1438
         mark_light(req)
         return light_wait()
     if not click and P.idle_sec() > PRESENT_SEC:
@@ -3012,7 +3028,7 @@ def process_batch(reqs, click):
         views.append(view)
         whys.append(why)
         paths.append(files or [])
-        light.append(not r.get("restart") and light_paths(r["repo"], files))
+        light.append(not r.get("restart") and light_paths(r["repo"], files) and not migration_text(view))
     if waits:
         return [(r, "ждёт: " + "; ".join(waits)) for r in reqs]
     if all(light):   # metis-1280: пачка вся вне ядра — окна нет; хоть один PR ядра — окно на всю пачку, как раньше
