@@ -255,6 +255,14 @@ def _summary(members, sc):
     return out or ["похожие заголовок и текст"]
 
 
+def directions(tasks):
+    """Направления сводки — у каких есть задачи, кроме inbox (metis-0713): входящую сначала разносит по направлению
+    Зевс, пачек во входящих нет — прикреплять некуда, а новая пачка разъехалась бы при разносе. Посмотреть входящие
+    всё же можно: `pantheon task batch-suggest --direction inbox`."""
+    return sorted({h["direction"] for _, h, _ in tasks.values()
+                   if h.get("type") == "task" and h.get("direction") not in (None, "", "inbox")})
+
+
 def suggest(tasks, direction):
     """Предложения по направлению direction → словарь (см. модуль). tasks — load_tasks(..., WORK_TYPES)."""
     scope = {i: v for i, v in tasks.items() if v[1].get("direction") == direction}
