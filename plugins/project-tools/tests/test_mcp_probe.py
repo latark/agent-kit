@@ -9,10 +9,12 @@ fail с причиной; общий бюджет времени; не одоб�
 попадает. Через CLI: раздел «Серверы MCP», --no-net, --json без и с --probe. Живой сервер на 127.0.0.1 — только где
 можно открыть порт (CI); в окне роли без сокетов этот случай пишет «пропущено».
 """
+import atexit
 import http.client
 import http.server
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -236,6 +238,7 @@ def fp(cfg):
 def make_project(servers, settings, pins=None):
     """pins — имя → запись, чей отпечаток «одобрен на этом Mac» (approved.json, как пишет apply)."""
     home = os.path.realpath(tempfile.mkdtemp(prefix="mcp-probe-test-"))
+    atexit.register(shutil.rmtree, home, True)   # убрать и при падении теста (metis-0089)
     os.makedirs(os.path.join(home, ".claude"))
     root = os.path.join(home, "projects", "p")
     os.makedirs(os.path.join(root, ".claude"))
