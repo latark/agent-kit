@@ -15,7 +15,8 @@
       дописывание в профиль оболочки, алиас claude, launchctl load, crontab;
   инструкции (*.md: CLAUDE.md, память, навыки, роли, правила) — фразы внедрения на русском и английском,
       скрытые символы Юникода, длинный base64, «скачай и выполни», роль с bypassPermissions, рост файла > 50 КБ;
-  policy.toml — расширение привилегий (новые записи в [private], [coordinators], [sandbox_write], [agent_extra], always);
+  policy.toml — расширение привилегий (новые записи в [private], [coordinators], [sandbox_write], [agent_extra],
+      [local_ports], always);
   везде — похожее на ключ (Anthropic, GitHub, AWS, Google, Slack, Hugging Face, приватный ключ).
 
 Слитый выпуск (metis-0209, вариант А; решено владельцем 23.10): файл, побайтно равный файлу plugins/pantheon или
@@ -443,7 +444,7 @@ def check_policy(old, new):
         return {("", str(x)) for x in (v if isinstance(v, list) else [v] if v else [])}
 
     flags = []
-    for key in ("private", "coordinators", "sandbox_write", "agent_extra", "always"):
+    for key in ("private", "coordinators", "sandbox_write", "agent_extra", "local_ports", "always"):
         grown = sorted(items(n, key) - items(o, key))
         if grown:
             flags.append(("policy", f"расширены привилегии [{key}]: {', '.join(f'{a} {b}'.strip() for a, b in grown[:4])}"))
