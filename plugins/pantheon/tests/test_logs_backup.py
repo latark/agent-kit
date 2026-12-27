@@ -122,7 +122,8 @@ os.umask(0o022)
 check("снимок один, журналы байт в байт", len(b.snaps()) == 1 and all(b.copy(n) == d for n, d in FIRST.items()), b.snaps())
 check("тревоги нет", not b.alerts, b.alerts)
 check("папки над копиями, созданные проходом, — 0700", all(
-    stat.S_IMODE(os.stat(b.path(x)).st_mode) == 0o700 for x in ("outside", "outside/test-env")))
+    os.path.isdir(b.path(x)) and stat.S_IMODE(os.stat(b.path(x)).st_mode) == 0o700
+    for x in ("outside", "outside/test-env")))
 SNAP = os.path.join(M.root(b.state), b.snaps()[0])
 check("unconfirmed и скрытые файлы не копируются",
       sorted(json.load(open(os.path.join(SNAP, "manifest.json")))["files"]) == sorted(FIRST), os.listdir(SNAP))
@@ -319,5 +320,5 @@ if os.path.isdir(GUARD):
 else:
     print("skip guard: соседнего плагина нет (копия одного плагина)")
 
-print(f"всего {TOTAL[0]}, FAIL {len(FAILS)}")
+print(f"тестов: {TOTAL[0]}, не прошло: {len(FAILS)}")
 sys.exit(1 if FAILS else 0)
