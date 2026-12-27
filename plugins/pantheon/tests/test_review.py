@@ -219,6 +219,12 @@ def delta_checks(pantheon, git, repo, journal, fake):
     check("delta: мелкая правка поверх проверенного head — дельта-круг, тесты --base прошлого head, код 0",
           r.returncode == 0 and f"круг: дельта {prev[:12]}..{small[:12]} (1 строк" in r.stdout
           and f"--affected --base {prev} --wait" in r.stdout and "готов к argus" in r.stdout, r.stdout + r.stderr)
+    # metis-1094: подсказка называет условия delta_carry — и случай вернувшего, которого не продолжили
+    check("delta: в тексте все условия переноса (delta_carry)", all(x in r.stdout for x in (
+        f"не меньше 2 argus, смотревших сам {prev[:12]}, последним вердиктом дали «принять»",
+        f"хотя бы одно последнее «принять» — на {small[:12]}",
+        f"каждый argus, вернувший {prev[:12]}, сам позже дал «принять» на {small[:12]}",
+        f"вернувшего не продолжили — переноса нет, нужны 2 новых «принять» на {small[:12]}")), r.stdout)
     r = delta(_rec("accept", prev))
     check("delta: записи тестов на прошлом head нет — --affected без --base", r.returncode == 0
           and "круг: дельта" in r.stdout and "--base" not in r.stdout, r.stdout + r.stderr)
