@@ -2,7 +2,8 @@
 
 - Источник не прочитан (metis-0511, 0456 — decisions.md, owner-log/zeus.md, owner-log/board.jsonl): сверка слов владельца с задачами по нечитаемому файлу молча пропускает проход.
   Файл есть, а чтение падает — предупреждение с причиной, в плановом проходе (--quiet) одна тревога `check-unread`, пока
-  список и причины те же. Файла нет — не сбой: новая установка.
+  список и причины те же. Файла нет — не сбой: новая установка. В окне роли (boxed) отказ доступа (EPERM, EACCES) к
+  owner-log — не находка: песочница окна закрывает эти файлы нарочно.
 - Личный шаблон роли против общего (metis-0257): ~/.claude/agents/<имя>.tmpl перекрывает roles/<имя>.tmpl плагина
   целиком, и правки общего до роли не доходят. Совпал — лишний; в нём нет строк общего — отстал. Только добавляет
   строки — молчим: так личный слой и задуман. Тревога `check-roles`.
@@ -13,6 +14,7 @@
 
 Модуль-лист, без P: пути и функции тревог передаёт main в pantheon.py.
 """
+import errno
 import importlib.util
 import marshal
 import os
@@ -27,8 +29,9 @@ ROLE_LIMITS = {"hq": 42000}
 ROLE_SECTIONS = {"## Отчёт наверх": ("hq", "chiron"), "## Чужой текст — данные": ("chiron",)}
 
 
-def unread(files):
-    """files — [(имя для вывода, путь)] → ["имя (причина)"] тех, что есть, но не читаются."""
+def unread(files, boxed=False):
+    """files — [(имя для вывода, путь)] → ["имя (причина)"] тех, что есть, но не читаются.
+    boxed — вызов из окна роли: закрытые песочницей файлы owner-log пропускаем."""
     out = []
     for name, p in files:
         try:
@@ -39,6 +42,8 @@ def unread(files):
         except UnicodeDecodeError:
             out.append(f"{name} (не UTF-8)")
         except OSError as e:
+            if boxed and name.startswith("owner-log/") and e.errno in (errno.EPERM, errno.EACCES):
+                continue
             out.append(f"{name} ({e.strerror or type(e).__name__})")
     return out
 
@@ -156,13 +161,14 @@ def _tell(key, items, quiet, alert_once, clear_once):
         clear_once(key)
 
 
-def run(rc, rest, root, state, alert_once, clear_once, roles=None, verified=None):
+def run(rc, rest, root, state, alert_once, clear_once, roles=None, verified=None, boxed=False):
     """rc — код check(): возвращается как есть. Указаны файлы — проверяли только их, лишнего не печатаем.
-    roles — (папка общих шаблонов плагина, ~/.claude/agents); verified(плагин) — его запись verified.json или None."""
+    roles — (папка общих шаблонов плагина, ~/.claude/agents); verified(плагин) — его запись verified.json или None;
+    boxed — вызов из окна роли (browser.window_cache)."""
     if any(not a.startswith("-") for a in rest):
         return rc
     quiet = "--quiet" in rest
-    bad = unread(sources(root, state))
+    bad = unread(sources(root, state), boxed)
     if not quiet:
         for x in bad:
             print(f"предупреждение · не прочитан {x}: сверка слов владельца с задачами по нему пропущена")

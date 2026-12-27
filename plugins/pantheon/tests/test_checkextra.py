@@ -7,6 +7,10 @@
 Всё во временных папках: HOME, PANTHEON_HOME, PANTHEON_STATE, PANTHEON_VIEW и PANTHEON_PLUGIN_ROLES подменены.
 """
 import atexit
+import contextlib
+import errno
+import importlib.util
+import io
 import json
 import os
 import shutil
@@ -41,8 +45,8 @@ def environ():
             "TMPDIR": ROOT}
 
 
-def run(*args):
-    return subprocess.run([PY311, "-I", RUN_PY, "check", *args], env=environ(), capture_output=True, text=True, timeout=120)
+def run(*args, **extra):
+    return subprocess.run([PY311, "-I", RUN_PY, "check", *args], env=dict(environ(), **extra), capture_output=True, text=True, timeout=120)
 
 
 def alerts():
@@ -71,6 +75,61 @@ def test_unread():
     check("0511: нечитаемый источник без --quiet — предупреждение", warned(r, "не прочитан decisions.md"), r.stdout[-400:])
     quiet_run("0511", "не прочитан decisions.md")
     os.rmdir(dec)
+    before = alerts().count("не прочитан decisions.md")
+    run("--quiet")  # причина устранена — тревога снята, и повтор поломки называется снова
+    os.makedirs(dec)
+    run("--quiet")
+    check("0511: после исправления тревога снята — новая поломка даёт новую",
+          alerts().count("не прочитан decisions.md") == before + 1, alerts()[-500:])
+    os.rmdir(dec)
+    run("--quiet")
+
+
+def test_box():
+    log = os.path.join(STATE, "owner-log", "zeus.md")
+    write(log, "x\n")
+    os.chmod(log, 0)
+    window = {"PANTHEON_TMP": os.path.join(ROOT, "window", "tmp")}
+    r = run()
+    check("0264: вне окна закрытый owner-log — предупреждение", warned(r, "не прочитан owner-log/zeus.md"), r.stdout[-400:])
+    r = run(**window)
+    check("0264: в окне роли закрытый owner-log — не находка", "не прочитан owner-log" not in r.stdout
+          and "Traceback" not in r.stderr, (r.stdout[-400:], r.stderr[-300:]))
+    os.remove(log)
+
+
+def load():
+    path = os.path.join(os.path.dirname(RUN_PY), "checkextra.py")
+    spec = importlib.util.spec_from_file_location("checkextra_under_test", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_direct():
+    ce = load()
+
+    def refuse(code):
+        def fake(*_args, **_kw):
+            raise OSError(code, os.strerror(code))
+        ce.open = fake  # имя модуля перекрывает встроенный open только в этой копии
+
+    names = [("decisions.md", "d"), ("owner-log/zeus.md", "z")]
+    for code in (errno.EPERM, errno.EACCES):
+        refuse(code)
+        inside, outside = ce.unread(names, boxed=True), ce.unread(names)
+        check(f"0264: {errno.errorcode[code]} — в окне пропущен только owner-log, вне окна названы оба",
+              len(inside) == 1 and inside[0].startswith("decisions.md (") and len(outside) == 2, (inside, outside))
+    refuse(errno.EIO)
+    check("0264: другой сбой чтения owner-log назван и в окне", len(ce.unread(names, boxed=True)) == 2,
+          ce.unread(names, boxed=True))
+    del ce.open
+
+    called, out = [], io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc = ce.run(7, ["--quiet", "some.md"], PAN, STATE, lambda *a: called.append(a), lambda *a: called.append(a))
+    check("0264: check с файлами — код прежний, ни вывода, ни тревог", rc == 7 and not called and not out.getvalue(),
+          (rc, called, out.getvalue()))
 
 
 def test_templates():
@@ -102,6 +161,14 @@ def test_templates():
     check("0257: личный не читается — назван, без трассировки", warned(r, "argus.tmpl не сверен", "UnicodeDecodeError")
           and "Traceback" not in r.stderr and r.returncode == base, (r.returncode, r.stdout[-300:], r.stderr[-300:]))
     os.remove(mine)
+    run("--quiet")  # шаблон убран — тревога снята
+    before = alerts().count("argus.tmpl отстал от общего")
+    write(mine, common.replace("Второе правило.\n", "Своё правило.\n"))
+    run("--quiet")
+    check("0257: после исправления тревога снята — новая поломка даёт новую",
+          alerts().count("argus.tmpl отстал от общего") == before + 1, alerts()[-500:])
+    os.remove(mine)
+    run("--quiet")
 
 
 def test_standard():
@@ -130,6 +197,12 @@ def test_standard():
     check("0264: роль по стандарту, исключения hq и chiron и чужой файл без метки сборки — молчит",
           not any(f"роль {n}" in r.stdout for n in ("good", "hq", "chiron", "foreign")), r.stdout[-500:])
     quiet_run("0264", "роль big:")
+    broken = os.path.join(AGENTS, "broken.md")
+    os.makedirs(broken)
+    r = run()
+    check("0264: нечитаемая роль названа, без трассировки", warned(r, "роль broken не прочитана", "IsADirectoryError")
+          and "Traceback" not in r.stderr, (r.stdout[-400:], r.stderr[-300:]))
+    os.rmdir(broken)
 
     # настоящие общие роли плагина держат стандарт: предупреждение на них — либо правка роли, либо предела с причиной
     for d in (ROLES, AGENTS):
@@ -191,12 +264,23 @@ def test_pyc():
     r = run()
     check("0335: битый .pyc — назван, без трассировки", warned(r, own, "не сверить с исходником")
           and "Traceback" not in r.stderr, (r.stdout[-400:], r.stderr[-300:]))
+    os.chmod(own, 0)
+    r = run()
+    check("0335: .pyc не читается — назван, без трассировки", warned(r, own, "не разобрать", "PermissionError")
+          and "Traceback" not in r.stderr, (r.stdout[-400:], r.stderr[-300:]))
+    os.remove(own)
+    os.symlink(os.path.join(ROOT, "gone"), own)
+    r = run()
+    check("0335: .pyc исчез, пока смотрели, — молчит", "чужой .pyc" not in r.stdout, r.stdout[-400:])
+    os.remove(own)
 
 
 for d in (AGENTS, os.path.join(PAN, "directions"), os.path.join(PAN, "inbox", "tasks"), STATE):
     os.makedirs(d, exist_ok=True)
 write(os.path.join(PAN, "directions.toml"), '[[direction]]\nname = "demo-app"\nproject = "Демо"\n')
 test_unread()
+test_box()
+test_direct()
 test_templates()
 test_standard()
 test_pyc()
