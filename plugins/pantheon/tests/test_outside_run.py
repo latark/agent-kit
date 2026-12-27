@@ -235,6 +235,10 @@ finger[0] = 1
 res, rid = run("queue", "list", flags=["--approve"])
 refused("13. палец не приложен — отказ", res, rid, "отказал")
 check("13. отказ не запомнен согласием", not R.load_state()["approved"])
+finger[0] = 3
+res, rid = run("queue", "list", flags=["--approve"])
+refused("13. код 3 помощника (время вышло или окно закрыла система) — «закрыто без ответа», metis-1321", res, rid,
+        "окно Touch ID закрыто без ответа")
 os.environ["PANTHEON_FAKE_IDLE"] = "4000"
 n = len(touches)
 res, rid = run("queue", "list", flags=["--approve"])
