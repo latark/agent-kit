@@ -22,8 +22,9 @@ alerts.md Зевс получает в сводке новых тревог (ctx
   - на других notification_type (простой окна, вход, диалог MCP);
   - чаще раза в 2 минуты на окно: отметка STATE/ctx/wait-owner/<окно> — время последней тревоги. Отметка из будущего
     (часы ушли назад) окно не продлевает.
-После успешного alert хук шлёт `pantheon notify` — уведомление macOS владельцу сразу, щелчок открывает доску; сбой
-уведомления — строка в журнал, хук цел, предел «раз в 2 мин на окно» общий с alert (metis-0907).
+После успешного alert хук шлёт `pantheon notify` — уведомление macOS владельцу сразу, щелчок открывает доску; оно идёт
+в журнал и бюджет политики уведомлений, но ими не задерживается (lib/notify_now.py, metis-0917). Не доставлено — код
+не 0, строка «pantheon notify: код N: причина» в STATE/logs/ctx-hooks.log, хук цел; предел «раз в 2 мин на окно» общий с alert (metis-0907).
 Запрос субагента окна (в событии agent_id) — «окно X (субагент «тип») …»: окно в claude agents работает, а стоит
 его субагент (metis-1183). PermissionRequest на AskUserQuestion / ExitPlanMode — не просьба разрешить команду: тревога «окно ждёт вас: окно ждёт
 ответа на вопрос / решения по плану» без полей вызова (metis-0874 С1).
@@ -204,7 +205,7 @@ def main():
     try:
         r = subprocess.run([os.path.join(PLUGIN, "bin", "pantheon"), "notify", "--title", "Окно ждёт вас",
                             "--group", f"wait-owner-{name}", f"{who}: {msg}"],
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, text=True, timeout=40)  # 15 + 10 с две программы, 3 с замок учёта
         if r.returncode != 0:
             tail = (r.stderr or r.stdout or "").strip().splitlines()[-1:] or [""]
             log(f"{name}\tpantheon notify: код {r.returncode}: {tail[0][:200]}")

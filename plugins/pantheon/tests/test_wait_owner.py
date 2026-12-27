@@ -67,6 +67,17 @@ def sent(state):
         return []
 
 
+def journal(state):
+    """→ (строки журнала политики уведомлений, потрачено бюджета за день)."""
+    try:
+        with open(os.path.join(state, "notify-log.jsonl"), encoding="utf-8") as fh:
+            rows = [json.loads(ln) for ln in fh if ln.strip()]
+        with open(os.path.join(state, "notify.json"), encoding="utf-8") as fh:
+            return rows, json.load(fh).get("used")
+    except OSError:
+        return [], None
+
+
 def run(home, state, role="domain-coordinator", session="metis-pantheon", t=T0, ev=None, via="sh", raw=None,
         notify_log=None):
     env = {"PATH": "/usr/bin:/bin", "HOME": ROOT, "TMPDIR": ROOT, "PANTHEON_HOME": home, "PANTHEON_STATE": state,
@@ -108,6 +119,9 @@ check("запрос разрешения → одно уведомление в 
       sent(state) == ["Окно ждёт вас|metis-pantheon: Claude needs your permission to use Bash||wait-owner-metis-pantheon"],
       sent(state))
 check("хук ничего не печатает в окно", r.stdout == "", r.stdout)
+jlog, used = journal(state)
+check("0917: «ждёт вас» — одна строка журнала политики с показом и единица бюджета дня", len(jlog) == 1
+      and jlog[0]["id"] == "wait-owner-metis-pantheon" and jlog[0]["shown"] and used == 1, (jlog, used))
 
 # 2. повтор раньше 2 минут — тишина; через 121 с — новая строка
 r = run(home, state, t=T0 + 60)
@@ -267,16 +281,17 @@ STUB = os.path.join(ROOT, "stub-root")
 os.makedirs(os.path.join(STUB, "hooks"))
 os.makedirs(os.path.join(STUB, "bin"))
 shutil.copy(HOOK, os.path.join(STUB, "hooks", "wait-owner.py"))
-with open(os.path.join(STUB, "bin", "pantheon"), "w") as fh:
+with open(os.path.join(STUB, "bin", "pantheon"), "w", encoding="utf-8") as fh:
     fh.write('#!/bin/sh\nif [ "$1" = alert ]; then\n  if [ -e "$MARK" ]; then echo present >> "$OUT"; else echo absent >> "$OUT"; fi\n'
-             '  exit "${ALERT_RC:-0}"\nfi\nexit 0\n')
+             '  exit "${ALERT_RC:-0}"\nfi\n'
+             'if [ "$1" = notify ]; then echo "не доставлено — проба" >&2; exit "${NOTIFY_RC:-0}"; fi\nexit 0\n')
 os.chmod(os.path.join(STUB, "bin", "pantheon"), 0o755)
 
 
-def run_stub(state, out, rc=0, t=T0):
+def run_stub(state, out, rc=0, t=T0, notify_rc=0):
     env = {"PATH": "/usr/bin:/bin", "HOME": ROOT, "TMPDIR": ROOT, "PANTHEON_STATE": state, "PANTHEON_NOW": str(t),
            "PANTHEON_ROLE": "workshop", "PANTHEON_SESSION": "w1", "PANTHEON_WAIT_OWNER_DELAY": "0", "OUT": out,
-           "MARK": os.path.join(state, "ctx", "wait-owner", "w1"), "ALERT_RC": str(rc)}
+           "MARK": os.path.join(state, "ctx", "wait-owner", "w1"), "ALERT_RC": str(rc), "NOTIFY_RC": str(notify_rc)}
     return subprocess.run([sys.executable, "-I", os.path.join(STUB, "hooks", "wait-owner.py")], input=json.dumps(EV),
                           capture_output=True, text=True, env=env, timeout=60)
 
@@ -292,6 +307,16 @@ run_stub(state, out, rc=1, t=T0 + 500)
 check("alert упал (код 1) → отметка снята", not os.path.exists(os.path.join(state, "ctx", "wait-owner", "w1")))
 run_stub(state, out, rc=0, t=T0 + 501)
 check("после сбоя следующий вызов снова шлёт alert", open(out).read().split() == ["present", "present"], open(out).read())
+
+# 0917: код сбоя доставки от pantheon notify — в журнале хука; доставлено — строки нет
+for code in (7, 0):
+    home, state = place()
+    r = run_stub(state, os.path.join(ROOT, f"stub-out-n{code}"), notify_rc=code)
+    logp = os.path.join(state, "logs", "ctx-hooks.log")
+    log = open(logp, encoding="utf-8").read() if os.path.exists(logp) else ""
+    check(f"0917: notify вернул {code} → " + ("код и причина в ctx-hooks.log, хук цел" if code else "строки сбоя нет"),
+          r.returncode == 0 and ("pantheon notify: код 7: не доставлено — проба" in log if code
+                                 else "pantheon notify" not in log), (r.returncode, r.stderr, log))
 
 # 10в. metis-1259: сбой запуска alert (OSError) отметку снимает; отметку не записать — alert всё равно идёт;
 # из двух одновременных запросов занимает отметку один
@@ -354,5 +379,5 @@ check("pantheon notify: пустой текст и --title без значени
                          env={"PATH": "/usr/bin:/bin", "HOME": ROOT, "PANTHEON_HOME": home, "PANTHEON_STATE": state,
                               "PANTHEON_NOTIFY_LOG": nlog(state)}).returncode == 2 for a in (["--title", "x", " "], ["x", "--title"])))
 
-print(f"\n{sum(results)}/{len(results)} прошли")
+print(f"\n{sum(results)}/{len(results)}")
 sys.exit(0 if all(results) else 1)
