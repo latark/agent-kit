@@ -3624,7 +3624,7 @@ def _opt_in(a, opts):
     return name in opts or (name.startswith("--") and len(name) > 2 and any(o.startswith(name) for o in opts))
 
 
-def _dst_refs(dst):
+def _dst_refs(dst, fold=True):
     """Полные ref, в которые git может понять назначение refspec (metis-0983) — по его правилам, а не по строке:
     refs/… — как есть; heads/, tags/, remotes/ — с refs/ спереди (fetch — get_local_ref, push — правило refs/%s:
     «git push origin X:heads/main» пишет в refs/heads/main); прочее короткое — refs/heads/ или refs/tags/.
@@ -3675,7 +3675,7 @@ def fetch_problem(texts):
         dst = spec.lstrip("+").partition(":")[2]
         # назначение — только refs/remotes/* и теги: refs/replace/* подменяет объекты, refs/notes/* и прочие ref
         # защищённого репозитория fetch ролям тоже не пишет (Д2 argus-2 #380); пустое назначение — только FETCH_HEAD
-        if dst and not all(r.lower().startswith(("refs/remotes/", "refs/tags/")) for r in _dst_refs(dst)):
+        if dst and not all(r.startswith(("refs/remotes/", "refs/tags/")) for r in _dst_refs(dst, fold=False)):
             return f"refspec «{spec}» пишет не в refs/remotes/* и не в теги, а в {dst}"
     return None
 
@@ -5192,12 +5192,28 @@ def _wt_named(n, t):
     return w is not None and w[:1] == ["worktree"]
 
 
+# Тело heredoc — текст: разбор строку понял, разделитель в кавычках, на строке с `<<` одна команда cat, tee, git или gh
+# без `|`, `;`, `&`, скобок и подстановок. Всё остальное (bash <<EOF, cat <<EOF | sh) судится сырой проверкой
+WT_TEXT_HEREDOC = re.compile(r"""^(?P<line>[ \t]*(?:cat|tee|git|gh)\b(?:[^\n|;&()`$]|\$(?!\())*<<(?!<)-?[ \t]*(?P<q>['"])(?P<tag>\w+)(?P=q)"""
+                             r"""(?:[^\n|;&()`$]|\$(?!\())*)\n.*?^[ \t]*(?P=tag)$""", re.M | re.S)
+
+
+def _wt_drop_text(cmd, cwd):
+    targets, cmds = bash_analysis(cmd, cwd)
+    if not cmds and targets == [UNRESOLVED]:
+        return cmd
+    return WT_TEXT_HEREDOC.sub(lambda m: m.group("line"), cmd)
+
+
 def check_worktree_cmd(event, tool, tool_input):
     if tool != "Bash":
         return None
-    cmd = tool_input.get("command") or ""
+    cmd = (tool_input.get("command") or "").rstrip("\n")  # перевод строки в конце — не вторая команда (metis-1245)
     norm = _wt_norm(cmd)
     raw = any(WORKTREE_RAW.match(ln) for ln in norm.splitlines() or [""])
+    if raw:  # строка «pantheon worktree …» только в теле heredoc с текстом — не команда (metis-1245)
+        plain = _wt_norm(_wt_drop_text(cmd, os.path.realpath(event.get("cwd") or os.getcwd())))
+        raw = any(WORKTREE_RAW.match(ln) for ln in plain.splitlines() or [""])
     if not raw:
         targets, cmds = bash_analysis(cmd, os.path.realpath(event.get("cwd") or os.getcwd()))
         failed = not cmds and targets == [UNRESOLVED]
@@ -5265,7 +5281,8 @@ def check_git_out(event, tool, tool_input):
             continue
         if base != "git":
             continue
-        p = _git_sub(t)
+        # папка `git -C "$d"` не вычислена — подкоманду всё равно видно (metis-0152: цикл по репозиториям с log)
+        p = _git_sub(["." if x is None and i and t[i - 1] == "-C" else x for i, x in enumerate(t)])
         if p is None:
             if None in t or any(x in GIT_NET for x in t if x):
                 return GIT_OUT_BARE.format(sub="push|fetch|pull")
