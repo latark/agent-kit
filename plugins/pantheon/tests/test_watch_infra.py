@@ -785,6 +785,10 @@ def test_daemon_role_0336():
         n = len(cleared)
         envs.clear()
         check(c.daemon_role_lines() == [] and len(cleared) == n, "0336: окружение не прочитано — без строки и снятия")
+    for code, out in ((1, "x HOME=/h"), (0, "claude daemon run")):  # ps отказал; вывод без окружения
+        fake = subprocess.CompletedProcess([], code, out)
+        with _Patched(c.subprocess, {}, run=lambda *a, r=fake, **kw: r):
+            check(c._ps_env(7) is None, f"0336: {code} {out!r} принят за окружение")
 
 
 if __name__ == "__main__":
