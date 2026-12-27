@@ -182,8 +182,8 @@ def main():
                  '\n[[direction]]\nname = "iris-nonplan"\nproject = "np"\nfolders = ["~/projects/np-not-yet"]\n'
                  'does = "Нет"\ndoes_not = "Чужое"\nexamples = ["раз", "два", "три"]\n')
     r = run("iris-later")
-    check("planned = true без папок: код 0, «запланировано», ни одного «НЕТ»",
-          r.returncode == 0 and "запланировано" in r.stdout and "НЕТ" not in r.stdout, r.stdout)
+    check("planned = true без папок: «запланировано», «НЕТ» только на «да» — код 1 (metis-1046)",
+          r.returncode == 1 and "запланировано" in r.stdout and r.stdout.count("НЕТ") == 2, r.stdout)
     r = run("iris-nonplan")
     check("без planned папки нет — по-прежнему «НЕТ» и код 1",
           r.returncode == 1 and "НЕТ     папки направления есть" in r.stdout and "запланировано" not in r.stdout)

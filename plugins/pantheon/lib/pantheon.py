@@ -7445,15 +7445,14 @@ def direction_check(name):
     res, d = direction_gate(name)
     add = lambda ok, text: res.append((bool(ok), text))
     god = name.split("-", 1)[0]
-    add(d.get("does") and d.get("does_not") and 3 <= len(d.get("examples") or []) <= 6,
-        "в записи есть does, does_not и 3–5 examples (ROLE-11)")
     folders = [os.path.realpath(os.path.expanduser(f)) for f in d.get("folders") or []]
     if d.get("planned") is True and not (folders and all(os.path.isdir(f) for f in folders)):
-        # запланировано (metis-1043): записано в реестр заранее, папок и «да» на заведение ещё нет — не ошибка
-        res = [(ok, t) for ok, t in res if t.startswith(("имя", "запись в directions.toml"))]
-        res.append((True, "запланировано (planned = true в directions.toml): папок ещё нет, остальные проверки "
-                    "пропущены до заведения"))
+        # запланировано (metis-1043): папок ещё нет — не ошибка; строки ворот о «да» остаются, без «да» код 1 (metis-1046)
+        add(True, "запланировано (planned = true в directions.toml): папок ещё нет, остальные проверки пропущены "
+                  "до заведения")
         return res
+    add(d.get("does") and d.get("does_not") and 3 <= len(d.get("examples") or []) <= 6,
+        "в записи есть does, does_not и 3–5 examples (ROLE-11)")
     add(folders and all(os.path.isdir(f) for f in folders), "папки направления есть на этом Mac: "
         + (", ".join(tilde(f) for f in folders) or "folders пуст"))
     off = [f for f in d.get("folders") or [] if not layout_folder_ok(f)]
@@ -7511,9 +7510,6 @@ def direction_check(name):
     return res
 
 
-TOOL_REFUSAL = "Отказ: <инструмент> — причина"
-
-
 def project_tools_cmd():
     """Команда project-tools: соседний плагин рядом (клон репозитория — тот же код, что у этого pantheon), иначе в
     PATH (установленный плагин; версия без --json даст код 2 — предупреждения не будет). Нет — None."""
@@ -7523,35 +7519,14 @@ def project_tools_cmd():
 
 def direction_warnings(name):
     """Предупреждения координатору (metis-1043), код выхода не меняют: в папке направления по карте стеков есть стек,
-    а инструмента нет (`project-tools check --json`), и в AGENTS.md проекта нет пометки отказа — строки «Отказ: …
-    <инструмент> …». Нет команды project-tools или она упала — молча: это совет, а не ворота. → [строка]."""
+    а инструмента и пометки отказа в AGENTS.md проекта нет (dircheck.folder_tools_warning). → [строка]."""
     d = direction_gate(name)[1]
     cmd = project_tools_cmd()
     if not cmd or d.get("planned") is True:
         return []
-    out = []
-    for folder in dict.fromkeys(os.path.realpath(os.path.expanduser(f)) for f in d.get("folders") or []):
-        if not os.path.isdir(folder):
-            continue
-        try:
-            r = subprocess.run([cmd, "check", "--json", "--dir", folder], capture_output=True, text=True, timeout=60)
-            data = json.loads(r.stdout) if r.returncode == 0 else {}
-            missing = [(m["tool"], m["stack"]) for m in data.get("missing") or []]
-        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
-            continue
-        try:
-            with open(os.path.join(folder, "AGENTS.md"), encoding="utf-8") as fh:
-                refusals = [l for l in fh.read().splitlines() if re.match(r"\W*отказ", l, re.I)]
-        except OSError:
-            refusals = []
-        todo = [(t, st) for t, st in missing
-                if not any(re.search(rf"(?<![\w-]){re.escape(t)}(?![\w-])", l) for l in refusals)]
-        if todo:
-            out.append(f"ВНИМАНИЕ {tilde(folder)}: стек есть, инструмента нет — "
-                       + ", ".join(f"{t} ({st})" for t, st in todo)
-                       + ". Подключить: навык project-tools (`project-tools check`); отказ — строка в AGENTS.md "
-                       + f"проекта «{TOOL_REFUSAL}»")
-    return out
+    folders = dict.fromkeys(os.path.realpath(os.path.expanduser(f)) for f in d.get("folders") or [])
+    lines = [folder_tools_warning(cmd, f, tilde(f)) for f in folders if os.path.isdir(f)]
+    return [line for line in lines if line]
 
 
 # `pantheon direction init` (metis-0042): папку нового направления создаёт команда, а не Метида — её окну guard и
@@ -10619,6 +10594,7 @@ _attach("layout")         # карта «что где» и папки вне р
 _attach("core_review")    # pantheon gate core-review off|on|status — заявкой owner-edit (metis-1445)
 _attach("notify_now")     # pantheon notify: код доставки и учёт в политике (metis-0917)
 _attach("cardcheck")      # check: задача без карточки и карточка без задачи (metis-0579)
+_attach("dircheck")       # direction check: AGENTS.md проекта, project-tools (metis-1046)
 
 
 def main(argv):
