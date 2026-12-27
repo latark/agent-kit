@@ -8583,7 +8583,7 @@ def private_extract_mod():
     spec = importlib.util.spec_from_file_location("pantheon_private_extract", os.path.join(LIB, "private_extract.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    mod.configure(HOME, AI_HOME, STATE, alert_once, clear_once, stamp)
+    mod.configure(HOME, AI_HOME, STATE, alert_once, clear_once, stamp, private_conf)
     return mod
 
 

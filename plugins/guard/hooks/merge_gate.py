@@ -3866,6 +3866,12 @@ def merge_problem(role, sub, pdir, cwd, moved, args, cmd="", event=None):
         return "только из папки своего репозитория, без cd в команде. " + (MERGE_PROTECT if is_metis else MERGE_INTERNAL)
     if re.search(r"\bGH_[A-Z0-9_]+", cmd):  # GH_REPO, GH_HOST, GH_CONFIG_DIR, GH_TOKEN — уводят gh от проверенного
         return "без переменных GH_* в команде (GH_REPO, GH_HOST и другие). " + (MERGE_PROTECT if is_metis else MERGE_INTERNAL)
+    # то же из окружения окна (metis-0312): gh возьмёт GH_REPO, GH_HOST и GH_CONFIG_DIR сам, а шлюз сверял репозиторий
+    # папки или -R; без роли эту сверку делает check_owner_merge
+    env = [v for v in G.GH_REDIRECT_ENV if os.environ.get(v)]
+    if env:
+        return (f"без {', '.join(env)} в окружении окна: gh ушёл бы от проверенного репозитория. "
+                + (MERGE_PROTECT if is_metis else MERGE_INTERNAL))
     why, repos, numbers, auto, heads = _merge_args(args)
     # репозитории защит — remote папок metis-pantheon: gh сливает в репозиторий из remote папки, а не в папку, и клон
     # agent-kit в своей папке иначе слился бы как внутреннее
