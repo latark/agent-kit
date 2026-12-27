@@ -6,6 +6,7 @@
 Обвязка (репозиторий, копия, возраст) — из test_wt_cleanup.py: всё во временных папках. Значения .env* — подставные.
 """
 import contextlib
+import errno
 import json
 import os
 import stat
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_wt_cleanup as C  # noqa: E402  — repo, copy, age, in_process; Env и check — из test_watch
@@ -404,6 +406,79 @@ def test_expire_pair_together_1591():
             os.listdir = real
         check(gone == 0 and bad == ["untracked: сбой чтения"] and all(map(os.path.exists, pair)),
               f"1591: список не прочитан, а половина удалена: {gone} {bad}")
+
+
+def old_pair(e, stem):
+    now = time.time() + 400 * DAY
+    return now, [big(e, f"patches/{stem}.patch", 200, now, 0), big(e, f"untracked/{stem}.tar.gz", 200, now, 0)]
+
+
+def test_open_error_keeps_pair_1679():
+    """Любой сбой открытия untracked оставляет пару; файл или ссылка вместо папки — не наша, патч уходит по сроку."""
+    e, _, _ = C.repo()
+    now, pair = old_pair(e, "p")
+    base = e.st("wt-archive")
+    with C.in_process(e) as watch:
+        for code in (errno.EIO, errno.EMFILE, errno.EACCES):
+            real = os.open
+
+            def fail(path, *args, code=code, real=real, **kw):
+                if path == "untracked":
+                    raise OSError(code, "сбой открытия")
+                return real(path, *args, **kw)
+
+            os.open = fail
+            try:
+                got = watch.WS.expire(base, now), watch.WS.shrink(base, now, cap=0)[0]
+            finally:
+                os.open = real
+            check(got == ((0, ["untracked: сбой открытия"]), 0) and all(map(os.path.exists, pair)),
+                  f"1679: errno {code}: {got}")
+        os.remove(pair[1])
+        folder = os.path.dirname(pair[1])
+        os.rmdir(folder)
+        for make in (lambda: put(base, "untracked"), lambda: os.symlink("patches", folder)):
+            make()
+            put(base, "patches/p.patch")
+            gone, _bad = watch.WS.expire(base, time.time() + 400 * DAY)
+            check(gone == 1 and not os.path.exists(pair[0]), f"1679: чужое вместо папки держит патч: {gone}")
+            os.remove(folder)
+
+
+def test_flag_keeps_pair_1679():
+    """Флаг, не дающий удалить, на любой половине или на её папке — до первого удаления, пара цела (подставной st_flags:
+    на Linux chflags нет)."""
+    e, _, _ = C.repo()
+    now, pair = old_pair(e, "p")
+    base = e.st("wt-archive")
+    fields = ("st_ino", "st_ctime_ns", "st_size", "st_mode", "st_mtime", "st_ctime")
+    with C.in_process(e) as watch:
+        for target in (*pair, os.path.dirname(pair[1])):
+            for flag in (stat.UF_IMMUTABLE, stat.UF_APPEND, stat.SF_IMMUTABLE, stat.SF_APPEND):
+                real, realf, ino = os.stat, os.fstat, os.stat(target).st_ino
+
+                def flagged(st, ino=ino, flag=flag):
+                    return types.SimpleNamespace(**{k: getattr(st, k) for k in fields},
+                                                 st_flags=flag if st.st_ino == ino else 0)
+
+                os.stat = lambda *a, real=real, flagged=flagged, **kw: flagged(real(*a, **kw))
+                os.fstat = lambda fd, realf=realf, flagged=flagged: flagged(realf(fd))
+                try:
+                    gone, bad = watch.WS.expire(base, now)
+                finally:
+                    os.stat, os.fstat = real, realf
+                check(gone == 0 and len(bad) == 1 and all(map(os.path.exists, pair)),
+                      f"1679: флаг {flag} на {os.path.basename(target)}: {gone} {bad}")
+        if not hasattr(os, "chflags"):
+            print("пропущено: нужен macOS — настоящий chflags uchg")
+            return
+        for target in pair:
+            os.chflags(target, stat.UF_IMMUTABLE)
+            try:
+                gone, bad = watch.WS.expire(base, now)
+            finally:
+                os.chflags(target, 0)
+            check(gone == 0 and bad and all(map(os.path.exists, pair)), f"1679: uchg: {gone} {bad}")
 
 
 @contextlib.contextmanager

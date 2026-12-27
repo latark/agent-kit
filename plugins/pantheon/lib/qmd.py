@@ -405,15 +405,17 @@ def embed():
     P.write_atomic(cleanup_stamp(), f"{int(P.now())}\n")
     before = vec_blocks()
     step = "перекладка векторов qmd"
+    limit = left  # срок идущего шага: его и называет отказ по времени (metis-1679)
     try:
-        code = rebuild_vectors(left)
+        code = rebuild_vectors(limit)
         if code not in (0, REBUILD_UNFAMILIAR):  # миллион старых cleanup за остаток срока не удалит — не держим базу
             print(f"{step}: код {code}; векторы посчитаны, уборка не прошла, повтор — через сутки", file=sys.stderr)
             return code
         step = "qmd cleanup"
-        code = run(["cleanup"], timeout=max(end - time.monotonic(), 1))
+        limit = max(end - time.monotonic(), 1)
+        code = run(["cleanup"], timeout=limit)
     except subprocess.TimeoutExpired:
-        print(f"уборка индекса ({step}) не уложилась в {int(left)} с и остановлена; повтор — через сутки",
+        print(f"уборка индекса ({step}) не уложилась в {int(limit)} с и остановлена; повтор — через сутки",
               file=sys.stderr)
         return 1
     if code:
