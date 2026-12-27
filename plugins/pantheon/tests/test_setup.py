@@ -222,26 +222,8 @@ def remote_commits(env):
     return git_out(env, env["GH_REMOTE"], "rev-list", "--all").split()
 
 
-def backup_retry_tests():
-    """metis-0482: повтор после упавшего push, занятая ссылка, HEAD уже в refs/pantheon/*."""
-    root, env, _ = new_root(with_uv=True)
-    pan = prep_pan(env)
-    hook = rejecting_remote(env)
-    r1 = setup(env, "да\n", "--add", "backup")
-    r2 = setup(env, "", "--add", "backup")
-    check("повтор после упавшего push, push снова падает: «не вышло» с причиной, код 1, не «пропуск»",
-          r1.returncode == 1 and r2.returncode == 1 and "[не вышло] резервная копия" in r2.stdout
-          and "push не прошёл" in r2.stdout and "[пропуск]" not in r2.stdout and not remote_commits(env),
-          (r1.returncode, r2.returncode, r2.stdout[-600:]))
-    os.remove(hook)
-    r3 = setup(env, "", "--add", "backup")
-    check("повтор после упавшего push: копия отправлена, «ок», код 0, второго репозитория нет, upstream задан",
-          r3.returncode == 0 and "[ок] резервная копия" in r3.stdout and "Сохраните ключ" in r3.stdout
-          and len(remote_commits(env)) == 1
-          and git_out(env, pan, "rev-parse", "--abbrev-ref", "@{u}").startswith("origin/")
-          and len([x for x in log_of(env) if x.startswith("gh repo create")]) == 1,
-          (r3.returncode, r3.stdout[-600:], log_of(env)))
-
+def backup_retry_refusal_tests():
+    """Повтор, когда отправлять нельзя или некуда: причина и код 1."""
     for name, why in (("нет сервера", "не проверить"), ("открытый файл", "не зашифровал"),
                       ("открытая история", "открытым текстом"),
                       ("снятая голова", "HEAD не на ветке")):
@@ -271,6 +253,29 @@ def backup_retry_tests():
               r.returncode == 1 and "[не вышло] резервная копия" in r.stdout and why in r.stdout
               and not remote_commits(env), (r.returncode, r.stdout[-600:]))
 
+
+def backup_retry_tests():
+    """metis-0482: повтор после упавшего push, занятая ссылка, HEAD уже в refs/pantheon/*."""
+    root, env, _ = new_root(with_uv=True)
+    pan = prep_pan(env)
+    hook = rejecting_remote(env)
+    r1 = setup(env, "да\n", "--add", "backup")
+    r2 = setup(env, "", "--add", "backup")
+    check("повтор после упавшего push, push снова падает: «не вышло» с причиной, код 1, не «пропуск»",
+          r1.returncode == 1 and r2.returncode == 1 and "[не вышло] резервная копия" in r2.stdout
+          and "push не прошёл" in r2.stdout and "[пропуск]" not in r2.stdout and not remote_commits(env),
+          (r1.returncode, r2.returncode, r2.stdout[-600:]))
+    os.remove(hook)
+    r3 = setup(env, "", "--add", "backup")
+    check("повтор после упавшего push: копия отправлена, «ок», код 0, второго репозитория нет, upstream задан",
+          r3.returncode == 0 and "[ок] резервная копия" in r3.stdout and "Сохраните ключ" in r3.stdout
+          and len(remote_commits(env)) == 1
+          and git_out(env, pan, "rev-parse", "--abbrev-ref", "@{u}").startswith("origin/")
+          and len([x for x in log_of(env) if x.startswith("gh repo create")]) == 1,
+          (r3.returncode, r3.stdout[-600:], log_of(env)))
+
+    backup_retry_refusal_tests()
+
     root, env, _ = new_root(with_uv=True)
     pan = prep_pan(env, history=True)
     git_out(env, pan, "remote", "add", "origin", "file://" + os.path.join(root, "нет", "x.git"))
@@ -297,6 +302,29 @@ def backup_retry_tests():
     refs = git_out(env, pan, "for-each-ref", "--format=%(refname)", "refs/pantheon/").split()
     check("HEAD уже достижим из refs/pantheon/*: ссылки pre-backup-2 нет", r.returncode == 0
           and refs == ["refs/pantheon/pre-backup"], (r.returncode, refs, r.stdout[-400:]))
+
+    root, env, _ = new_root(with_uv=True)
+    prep_pan(env)
+    env["GC_KEY"] = ""  # export-key вышел с кодом 0, но ничего не отдал
+    r = setup(env, "да\n", "--add", "backup")
+    check("export-key без ключа: «не вышло», в Связку не пишем, код 1",
+          r.returncode == 1 and "ключа нет" in r.stdout
+          and not any(x.startswith(("security add", "security -i", "gh repo")) for x in log_of(env)),
+          (r.returncode, r.stdout[-500:], log_of(env)))
+
+
+def backup_question_checks(qline, lg):
+    check("копия: вопрос до «да» — история заменится одним снимком, прежняя останется в refs/pantheon/pre-backup",
+          "заменится одним снимком" in qline and "прежние коммиты останутся" in qline
+          and "refs/pantheon/pre-backup" in qline and qline.rstrip().endswith("[да/нет, по умолчанию нет]"),
+          qline[:600])
+    check("копия: вопрос называет, что уйдёт открытым", all(w in qline for w in (
+        "Открытыми", "имена файлов и папок", ".gitignore", ".gitattributes", "сообщения коммитов")), qline[:900])
+    check("копия: ключ берётся через stdout (`export-key -`), а не файлом в $TMPDIR", "git-crypt export-key -" in lg, lg)
+    want = ["git-crypt init", "git-crypt export-key", "security add-generic-password", "gh repo create"]
+    pos = [next((i for i, x in enumerate(lg) if x.startswith(w)), -1) for w in want]
+    check("копия: порядок — git-crypt init, export-key, ключ в Связку, и только потом gh repo create",
+          -1 not in pos and pos == sorted(pos), (pos, lg))
 
 
 def main():
@@ -467,17 +495,7 @@ def main():
           r.returncode == 0 and "[ок] резервная копия" in out
           and "Завести резервную копию в приватном репозитории GitHub" in out, out[-1500:])
     qline = next((ln for ln in out.splitlines() if "Завести резервную копию" in ln), "")
-    check("копия: вопрос до «да» — история заменится одним снимком, прежняя останется в refs/pantheon/pre-backup",
-          "заменится одним снимком" in qline and "прежние коммиты останутся" in qline
-          and "refs/pantheon/pre-backup" in qline and qline.rstrip().endswith("[да/нет, по умолчанию нет]"),
-          qline[:600])
-    check("копия: вопрос называет, что уйдёт открытым", all(w in qline for w in (
-        "Открытыми", "имена файлов и папок", ".gitignore", ".gitattributes", "сообщения коммитов")), qline[:900])
-    check("копия: ключ берётся через stdout (`export-key -`), а не файлом в $TMPDIR", "git-crypt export-key -" in lg, lg)
-    want = ["git-crypt init", "git-crypt export-key", "security add-generic-password", "gh repo create"]
-    pos = [next((i for i, x in enumerate(lg) if x.startswith(w)), -1) for w in want]
-    check("копия: порядок — git-crypt init, export-key, ключ в Связку, и только потом gh repo create",
-          -1 not in pos and pos == sorted(pos), (pos, lg))
+    backup_question_checks(qline, lg)
     check("копия: gh repo create pantheon-hq --private, один раз",
           [x for x in lg if x.startswith("gh repo")] == ["gh repo create pantheon-hq --private"], lg)
     sec = [x for x in lg if x.startswith("security add-generic-password")]
@@ -595,15 +613,6 @@ def main():
               and GC_KEY not in out and GC_KEY_B64 not in out, (r.returncode, out[-700:]))
         check(f"сбой «{fail}»: GitHub {'тронут только после локальной подготовки' if github else 'не тронут'}",
               any(x.startswith("gh repo create") for x in lg) == github, lg)
-
-    root, env, _ = new_root(with_uv=True)
-    prep_pan(env)
-    env["GC_KEY"] = ""  # export-key вышел с кодом 0, но ничего не отдал
-    r = setup(env, "да\n", "--add", "backup")
-    check("export-key без ключа: «не вышло», в Связку не пишем, код 1",
-          r.returncode == 1 and "ключа нет" in r.stdout
-          and not any(x.startswith(("security add", "security -i", "gh repo")) for x in log_of(env)),
-          (r.returncode, r.stdout[-500:], log_of(env)))
 
     root, env, _ = new_root(with_uv=True)
     prep_pan(env)

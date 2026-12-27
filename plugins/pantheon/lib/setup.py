@@ -353,6 +353,21 @@ def backup_resume(url):
     return True
 
 
+def backup_key():
+    """Ключ git-crypt в base64 — только через stdout, файлом на диск не ложится; stdout в отчёт не попадает.
+    → ключ или None (причина уже в отчёте)."""
+    try:
+        r = subprocess.run(["git-crypt", "export-key", "-"], cwd=PANTHEON, capture_output=True, timeout=900)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        report(BACKUP, "не вышло", f"git-crypt export-key: {type(e).__name__}")
+        return None
+    if r.returncode != 0 or not r.stdout:
+        why = r.stderr.decode(errors="replace").strip().splitlines()
+        report(BACKUP, "не вышло", "git-crypt export-key: " + (why[-1] if why else f"код {r.returncode}, ключа нет"))
+        return None
+    return base64.b64encode(r.stdout).decode()
+
+
 def step_backup(name=BACKUP_REPO):
     """Резервная копия ~/ai/pantheon: приватный репозиторий GitHub под git-crypt (metis-0476). Сначала всё
     локальное (git-crypt, ключ в Связке, снимок), GitHub — последним: при сбое до него снаружи ничего нет.
@@ -392,16 +407,9 @@ def step_backup(name=BACKUP_REPO):
             report(BACKUP, "не вышло", "git-crypt init: " + last_line(r))
             return False
     if not has_key:
-        try:  # ключ — только через stdout, файлом на диск не ложится; stdout в отчёт не попадает
-            r = subprocess.run(["git-crypt", "export-key", "-"], cwd=PANTHEON, capture_output=True, timeout=900)
-        except (OSError, subprocess.TimeoutExpired) as e:
-            report(BACKUP, "не вышло", f"git-crypt export-key: {type(e).__name__}")
+        secret = backup_key()
+        if not secret:
             return False
-        if r.returncode != 0 or not r.stdout:
-            why = r.stderr.decode(errors="replace").strip().splitlines()
-            report(BACKUP, "не вышло", "git-crypt export-key: " + (why[-1] if why else f"код {r.returncode}, ключа нет"))
-            return False
-        secret = base64.b64encode(r.stdout).decode()
         ok, why = PLAT.keychain_add(BACKUP_SERVICE, "pantheon", secret)
         del secret
         if not ok:
