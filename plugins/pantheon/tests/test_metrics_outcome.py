@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Показатели metis-0112 в своде недели: исходы задач, ревью argus, цена обвязки, расход простоя.
+
+Всё — во временной папке: строки учёта, журналы и транскрипты поддельные. Каждый показатель проверяется дважды: числом
+на известных данных и «нет данных» без источника.
+
+Запуск: python3 -I plugins/pantheon/tests/test_metrics_outcome.py  (код выхода 0 — все прошли)
+"""
+import atexit
+import importlib.util
+import json
+import os
+import shutil
+import sys
+import tempfile
+from datetime import datetime
+
+PLUGIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+spec = importlib.util.spec_from_file_location("metrics_under_test", os.path.join(PLUGIN, "lib", "metrics.py"))
+M = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(M)
+
+results = []
+T = datetime(2026, 10, 21, 15, 0).timestamp()  # среда; неделя 2026-W43 началась 19.10
+
+
+def check(name, ok, got=None):
+    results.append(bool(ok))
+    print(("ok  " if ok else "FAIL") + " " + name + ("" if ok or got is None else f" — получено {got!r}"))
+
+
+def put(root, name, records):
+    path = os.path.join(root, name)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in records)
+
+
+def world():
+    tmp = os.path.realpath(tempfile.mkdtemp(prefix="metrics-outcome-"))
+    atexit.register(shutil.rmtree, tmp, True)
+    return tmp, M.Ctx(os.path.join(tmp, "pantheon"), os.path.join(tmp, "state"), tmp, T)
+
+
+def lines(ctx, tasks=None, **kw):
+    """Строки «- название: значение» свода → {название: значение}."""
+    md = M.week_md(M.weekly(ctx, tasks or {}, **kw), ctx.t)
+    return dict(x[2:].split(": ", 1) for x in md.split("\n") if x.startswith("- ") and ": " in x)
+
+
+def outcomes():
+    tmp, ctx = world()
+    names = ("Без вмешательства владельца", "Причины эскалаций (задач)", "Попыток на задачу", "Цена принятой задачи")
+    got = lines(ctx)
+    check("исходы: задач нет — «нет данных» у всех четырёх", [got.get(n) for n in names] == ["нет данных"] * 4, got)
+
+    def row(n, closed="2026-10-20T12:00:00", **kw):
+        return {"id": f"x-000{n}", "status": "done", "closed": closed[:10], "closed_at": closed, "argus_last": "принять",
+                "argus_rounds": 1, "tokens_total": 1000, "usd": 1.0, **kw}
+
+    put(tmp, "pantheon/metrics/tasks.jsonl", [
+        row(1), row(2, usd=3.0, argus_rounds=4, owner_answers=2, owner_notes=1),
+        row(3, usd=8.0, argus_rounds=1, owner_moves=1, owner_returns=1), row(4, tokens_total=0, usd=0, argus_rounds=0),
+        row(5, argus_last="вернуть", usd=500.0, owner_notes=1),       # не принята
+        row(6, closed="2026-10-10T12:00:00", usd=900.0, argus_rounds=9)])  # другая неделя
+    got = lines(ctx)
+    check("исходы: журнала владельца нет — вмешательства «нет данных», а не 100 %",
+          [got[n] for n in names[:2]] == ["нет данных"] * 2, got)
+    put(tmp, "state/owner-log/board.jsonl", [{"kind": "move", "id": "x-0002", "question": "Опубликовать страницу?"}])
+    got = lines(ctx)
+    check("исходы: доля без владельца — 2 из 4 принятых", got[names[0]] == "50% (2 из 4 принятых)", got[names[0]])
+    want = "ответ на вопрос — 1, заметка — 1, перенос карточки — 1, из них возврат назад — 1; темы ответов"
+    check("исходы: причины по видам, темы без журнала ответов — «нет данных»", got[names[1]] == want + ": нет данных",
+          got[names[1]])
+    ctx.acts, ctx.to_owner = lambda: {"x-0002": [T - 3600]}, lambda text, who: False
+    got = lines(ctx)
+    check("исходы: тема ответа — по тексту вопроса", got[names[1]] == want + " недели: «необратимое» — 1", got[names[1]])
+    check("исходы: попытки — среднее, наибольшее и у скольких известно",
+          got[names[2]] == "в среднем 2.0, больше всего 4 (x-0002); известно у 3 из 4", got[names[2]])
+    check("исходы: цена — среднее и медиана по задачам с расходом",
+          got[names[3]].startswith("в среднем ≈ $4.00, медиана $3.00; расход найден у 3 из 4"), got[names[3]])
+
+
+outcomes()
+print(f"{sum(results)} из {len(results)} прошли")
+sys.exit(0 if all(results) else 1)

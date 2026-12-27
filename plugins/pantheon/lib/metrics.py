@@ -34,7 +34,8 @@ review-*.md направления с id в заголовке (строка «�
 Свод — по исполнителю×модели×effort и по направлениям, за неделю и с начала: metrics/week-<ГГГГ-Wнн>.md и заметки
 Доска/Учёт/*.md для видов «Учёт недели» и «Учёт с начала» на Пульте.
 
-Свод недели несёт ещё «Скорость конвейера» (metis-1610): что и откуда — metrics_speed.py.
+Свод недели несёт ещё «Скорость конвейера» (metis-1610): что и откуда — metrics_speed.py,
+и «Исходы задач» (metis-0112) — metrics_outcome.py.
 """
 import fcntl
 import glob
@@ -106,12 +107,22 @@ def owner_mod():
     return _OWNER
 
 
-def speed_mod():
-    """metrics_speed.py рядом — скорость конвейера (metis-1610)."""
-    spec = importlib.util.spec_from_file_location("pantheon_metrics_speed", os.path.join(PLUGIN, "lib", "metrics_speed.py"))
+def lib_mod(name):
+    """Часть свода из соседнего файла lib/<name>."""
+    spec = importlib.util.spec_from_file_location("pantheon_" + name[:-len(".py")], os.path.join(PLUGIN, "lib", name))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def speed_mod():
+    """Скорость конвейера (metis-1610)."""
+    return lib_mod("metrics_speed.py")
+
+
+def outcome_mod():
+    """Исходы задач недели (metis-0112)."""
+    return lib_mod("metrics_outcome.py")
 
 
 def usage_mod():
@@ -866,6 +877,8 @@ def week_md(s, t):
               "(notify-log), «работа» — остальное.", "",
               O.time_table(s.get("accepted_rows", {}), s.get("waits"), FEW), ""]
     parts += O.owner_section(s.get("owner"))
+    if "owner_known" in s:
+        parts += outcome_mod().section(s["accepted_rows"].get(s["week_name"], []), s["owner_known"], s["owner"], FEW)
     if "speed" in s:
         parts += speed_mod().section(s["speed"])
     if s.get("misses"):
@@ -966,6 +979,7 @@ def weekly(ctx, tasks):
     """Свод по записанным строкам со всем, что берётся из журналов: пропуски, ожидания, действия владельца, скорость."""
     s = summary(read_rows(ctx.rows_path), ctx.t, post_merge_index(tasks), merged_index(tasks), miss_stats(ctx),
                    owner_mod().waits(os.path.join(ctx.state, "notify-log.jsonl")), owner_week(ctx, tasks))
+    s["owner_known"] = outcome_mod().owner_known(ctx.state)
     s["speed"] = speed_mod().speed(ctx.state, week_start(ctx.t), ctx.t)
     return s
 
