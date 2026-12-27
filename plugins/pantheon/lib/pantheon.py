@@ -6467,7 +6467,7 @@ def launch_swapped(role, folder):
     """metis-0997: между проверкой папки запуска и subprocess.run проходит до десятков секунд (ожидание имени), а окно
     пишет папку-родителя. Перед запуском: папка, в которой сейчас стартует сессия координатора, всё ещё настоящая и на
     своём пути → "", иначе причина. Остаток: миллисекунды между этой проверкой и запуском."""
-    if role != "domain-coordinator" or os.path.realpath(folder) == folder and os.path.isdir(folder):
+    if role != "domain-coordinator" or _link_free(folder) and os.path.isdir(folder):  # /tmp и /var — не ссылки окна
         return ""
     return f"папка запуска {folder} изменилась после проверки (символьная ссылка или её нет) — окно не запускаю (metis-0997)"
 
