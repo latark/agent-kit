@@ -171,7 +171,7 @@ ROUTES = (
      "аккаунта, госкабинет) — только владелец сам; «да» и Touch ID не действуют. В отчёт — ссылка и что ввести."),
     ("guard", "шлюз слияния", re.compile(
         r"plugins/guard|managed-settings|\.claude/settings[\w.-]*\.json|\.claude/pantheon/|policy\.toml|grants\.toml"
-        r"|approvals\.toml|hooks\.json|guard_rules|window_rules|protect_config", re.I), "merge",
+        r"|approvals\.toml|hooks\.json|guard_rules|window_rules|protect_config|tg_secret\.py", re.I), "merge",
      "Правка защит и настроек guard — только PR и шлюз слияния: `pantheon merge request <N> -R <owner/repo>` (Touch "
      "ID владельца — в шлюзе, на проверенный коммит). Отдельный Touch ID вне шлюза её не разрешает."),
     ("batch-delete", "«да» словами", re.compile(

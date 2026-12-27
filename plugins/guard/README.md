@@ -2,7 +2,7 @@
 
 Правила, которые Claude Code проверяет сам, а не на память модели. Хук PreToolUse (Bash, Write, Edit, MultiEdit,
 NotebookEdit, Read, Grep, Glob, WebFetch, Agent, Task, Skill, EnterWorktree) и Stop; хуки зовут короткий вход `hooks/guard.py`,
-правила — модуль `hooks/guard_rules.py`, его шапка их перечисляет (metis-0148). Флаг «сессия читала сырой Telegram» — отдельный `hooks/taint.py` с правилами в `hooks/taint_rules.py` (раздел tg-taint).
+правила — модуль `hooks/guard_rules.py`, его шапка их перечисляет (metis-0148); разбор текста tg-secret — рядом, в `hooks/tg_secret.py` (metis-1490). Флаг «сессия читала сырой Telegram» — отдельный `hooks/taint.py` с правилами в `hooks/taint_rules.py` (раздел tg-taint).
 
 ## От чего защищает (модель угроз, SEC-27, [sb-simplify] 27.10)
 
