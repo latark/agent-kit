@@ -2135,7 +2135,7 @@ def _services_sync(sched, only):
     have = set()
     with contextlib.suppress(OSError):
         have = {f[len(SVC_PREFIX):-6] for f in os.listdir(agents) if f.startswith(SVC_PREFIX) and f.endswith(".plist")}
-    for name in sorted(have | set(want)):
+    for name in sorted(have | svc_forget(want)):
         if only and name != only:
             continue
         plist = _svc_plist(name)

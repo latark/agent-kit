@@ -11,7 +11,7 @@ import sys
 import time
 
 __all__ = [
-    "service_run", "run_job", "run_direction_job", "next_run", "jobs_show", "svc_unknown", "tail_hold",
+    "service_run", "run_job", "run_direction_job", "next_run", "jobs_show", "svc_unknown", "svc_forget", "tail_hold",
 ]
 
 SVC_UNKNOWN_PASSES = 3  # столько проходов подряд без ответа launchctl — тревога
@@ -61,6 +61,17 @@ def svc_unknown(name, state):
                      f"gui/{os.getuid()}/{P.SVC_PREFIX}{name}", "pantheon-tick",
                      note=f"Служба {name}: состояние не узнать")
     return True
+
+
+def svc_forget(want):
+    """Имена служб расписания (want); счёт «не узнать» выбывших сбрасывается — вернётся служба, считать заново."""
+    p, _, seen = _counts("svc-unknown.json")
+    kept = {k: v for k, v in seen.items() if k in want}
+    if kept != seen:
+        P.write_json(p, kept)
+        for name in seen.keys() - kept.keys():
+            P.clear_once("svc-unknown-" + name)
+    return set(want)
 
 
 def service_run(name):

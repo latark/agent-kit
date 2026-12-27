@@ -247,6 +247,12 @@ def bad_counters():
         P.write_json(p, [1])
         check("1463: не словарь и служба отвечает — перезаписан пустым",
               not P.svc_unknown("qmd", 0) and json.loads(read(p)) == {}, read(p))
+        P.write_json(p, {"qmd": 2, "gone": 2})
+        P.services_sync({"service": []})  # обе выбыли из расписания
+        check("1463: служба выбыла из расписания — счёт сброшен", P.read_json(p) == {}, read(p))
+        P.write_json(p, {"qmd": 2, "gone": 2})
+        check("1463: счёт службы из расписания остаётся", P.svc_forget({"qmd": {}}) == {"qmd"}
+              and P.read_json(p) == {"qmd": 2}, read(p))
     finally:
         os.environ.clear()
         os.environ.update(saved)
@@ -296,10 +302,11 @@ def waits_word():
     """metis-0542: «ждёт вас» из строки журнала не уходит в alerts.md и на доску."""
     tmp, home, state, env = make()
     new(env, "задача")
+    os.makedirs(os.path.join(tmp, "view", "Доска"), exist_ok=True)
     run(env, "check", "--quiet", t=T0 + 10)
     run(env, "task", "set", "metis-0001", "--note", "остался хвост: ответ ждёт вас с пятницы", t=T0 + 20)
     run(env, "check", "--quiet", t=T0 + 60)
-    board = read(os.path.join(tmp, "view", "Доска", "Хвосты.md"))
+    board = read(os.path.join(tmp, "view", "Доска", "Хвосты.md"))  # папку создаём до check: без неё файла нет
     got = lines_with(home, "в журнале")
     check("0542: «ждёт вас» из журнала не попадает в alerts.md и Хвосты.md",
           len(got) == 1 and "ждёт-вас" in got[0] and "ждёт вас" not in alerts_of(home)
