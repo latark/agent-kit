@@ -79,6 +79,9 @@ def t_loss(h):
             ("DO после строки с «--»", _file("select '--'; do $$ begin delete from a; end $$;"), True),
             ("DO после длинного комментария", _file("do /*" + "x" * 900 + "*/ $$ begin delete from a; end $$;"), True),
             ("DO language 'plpgsql'", _file("do language 'plpgsql' $$ begin delete from a; end $$;"), True),
+            ("DO из двух строк", _file("do 'begin del'\n  -- шов\n  'ete from a; end';"), True),
+            ("DO U&'…'", _file("do U&'begin \\0064elete from a; end';"), True),
+            ("точка с пробелами в имени", _file("update public . a set b = 1;"), True),
             ("DO E'…'", _file("do E'begin delete from a; end';"), True),
             ("DO E'…' с экранированием", _file("do E'begin \\x64elete from a; end';"), True),
             ("строка со словом delete — не в счёт", _file("select 'delete from a', E'drop table \\n a';"), False),
@@ -133,8 +136,13 @@ def t_answer(h):
     for name, text, kw in (
             ("«да» на «Отложить»", yes.replace("Слить", "Отложить"), {}),
             ("«нет» на вопрос другими словами", f"вопрос: [a-1] Точно сливаем {repo}#5?\nответ: Нет", {}),
-            ("свой текст", q + "\nответ: подожди", {"note": "окно вопросов, свой текст"})):
+            ("не распознан в чате", q + "\nпричина: нет варианта\nдословно: подожди",
+             {"note": "ответ в чате не распознан"})):
         check(f"после «да» — {name}: согласие снято", not said((yes, {"shift": -60}), (text, {**kw, "name": "a"})))
+    free = {"note": "окно вопросов, свой текст"}
+    check("после «да» — свой текст в том же окне: согласие снято", not said((yes, {"shift": -60}), ("подожди", free)))
+    check("свой текст в чужом окне — согласие в силе", said((yes, {"shift": -60}), ("подожди", {**free, "name": "a"})))
+    check("свой текст до «да» — согласие в силе", said(("подожди", {**free, "shift": -60}), (yes, {})))
     check("после «да» — ответ о другом PR: согласие в силе",
           said((yes, {"shift": -60}), (q.replace("#5", "#6") + "\nответ: Нет", {"name": "a"})))
     said((yes, {}))

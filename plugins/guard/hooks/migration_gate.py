@@ -31,7 +31,7 @@ MIGRATION_FILE = re.compile(r"(?:.*/)?supabase/migrations/.+\.sql", re.I | re.S)
 # незакрытое тянется до конца: иначе поиск конца шёл бы заново с каждого начала
 SQL_TOKEN = re.compile(r"""--[^\n]*|/\*.*?(?:\*/|\Z)|\be'(?:\\.|''|[^'\\])*(?:'|\Z)|'(?:''|[^'])*(?:'|\Z)"""
                        r"""|"(?:""|[^"])*(?:"|\Z)|(?<![\w$])\$((?:[^\W\d]\w*)?)\$.*?(?:\$\1\$|\Z)""", re.I | re.S)
-SQL_DO = re.compile(r"\bdo(?:\s+language\s+(?:\w+|''))?\s*$", re.I)
+SQL_DO = re.compile(r"\bdo(?:\s+language\s+(?:\w+|''))?(?:\s+u&)?\s*$", re.I)
 SQL_UPDATE = re.compile(r"\bupdate\s+(?:only\s+)?[\w.]+(?:\s*\*)?(?:\s+(?:as\s+)?\w+)?\s+set\b", re.I)
 # узкий список (metis-1438): строки или таблица пропадают. DROP POLICY, FUNCTION, TRIGGER, INDEX, VIEW, CONSTRAINT,
 # DEFAULT, NOT NULL данных не удаляют. Второе выражение ищем после первого
@@ -51,12 +51,14 @@ SQL_LOSS = (
 def sql_plain(sql, code=False):
     """SQL без комментариев, строк и тел функций; имя в кавычках — слово q_…. Тело DO выполняется сразу, поэтому
     остаётся со строками (code): в них бывает EXECUTE 'drop table …'. DO ищется в уже очищенном тексте перед телом."""
-    out, tail, last = [], "", 0
+    out, tail, last, joined = [], "", 0, False
     for m in SQL_TOKEN.finditer(sql):
         t, gap = m.group(0), sql[last:m.start()]
         last = m.end()
         tail = re.sub(r"\s+", " ", tail + gap)[-300:]
         do = not code and SQL_DO.search(tail)
+        cut = joined and not gap.strip()   # do 'начало' 'конец' — одна строка, слово может быть разорвано
+        joined = t[0] in "'eE" and bool(do) or cut and t[0] not in "'eE"
         if t[0] == '"':
             # drop table"a"cascade — слова раздельно, "public"."a" — вместе
             new = (" " if re.search(r"\w$", gap) else "") + "q_" + re.sub(r"\W", "_", t[1:-1]) \
@@ -66,7 +68,7 @@ def sql_plain(sql, code=False):
             new = f" {sql_plain(t[n:-n], True)} " if code or do else " '' "
         elif t[0] in "'eE":
             new = f" {t} " if code else " '' "
-            if do and "\\" in t:
+            if cut or do and "\\" in t:
                 new = " ; delete from q_do ; "   # тело DO с экранированием не прочитать — считаем, что удаляет
             elif do:
                 new = " " + sql_plain(t[t.index("'") + 1:-1].replace("''", "'"), True) + " "
@@ -116,8 +118,8 @@ def migration_loss(files):
             out.append(f"{name}: дифф не виден")
             continue
         new = "\n".join(";" if r.startswith("@@") else r[1:] for r in rows if r[:1] in ("+", " ", "@"))
-        got = sql_loss(sql_plain(new) if f.get("status") == "added" else
-                       re.sub(r"\s*\.\s*", ".", re.sub(r'--[^\n]*|"', " ", new)))
+        text = sql_plain(new) if f.get("status") == "added" else re.sub(r'--[^\n]*|"', " ", new)
+        got = sql_loss(re.sub(r"\s*\.\s*", ".", text))
         if got:
             out.append(f"{name}: {', '.join(got)}")
     return out
@@ -152,15 +154,18 @@ def owner_said_yes(state_dir, repo, pr, sha, now=None):
             return False
         heads = list(LOG_HEAD.finditer(text))
         for m, after in zip(heads, [h.start() for h in heads[1:]] + [len(text)], strict=True):
-            q, cut, _ = text[m.end():after].strip().partition("\nответ:")
+            body = text[m.end():after].strip()
+            q, cut, _ = body.partition("\nответ:")
             note = m.group(2).strip()
-            if not note.startswith(ANSWER_HEADS) or not cut or not named.search(q):
+            # «свой текст» в окне пишется без вопроса: снимает согласие из этого же журнала
+            free = note == ANSWER_HEADS[0] + ", свой текст" and last is not None and last[2] == path
+            if not note.startswith(ANSWER_HEADS) or not (named.search(body) or free):
                 continue
             # согласие — только ответ на вопрос о слиянии этого SHA; любой более поздний ответ об этом PR его снимает
-            fits = note in ANSWER_HEADS and "миграц" in q.lower() and asks.match(q) \
+            fits = note in ANSWER_HEADS and cut and "миграц" in q.lower() and asks.match(q) \
                 and any(sha.startswith(x) for x in re.findall(r"(?<!\w)[0-9a-f]{7,40}(?!\w)", q))
             if last is None or m.group(1) >= last[0]:
-                last = m.group(1), text[m.end():after] if fits else ""
+                last = m.group(1), text[m.end():after] if fits else "", path
     # заметка к варианту — слова владельца: в ней бывает условие («только после копии»), а не простое «да»
     if last is None or not consent_is_yes(last[1]) or re.search(r"^заметка:[ \t]*\S", last[1], re.M):
         return False
