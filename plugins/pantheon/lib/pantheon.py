@@ -4908,6 +4908,21 @@ def auto_rules_missing(policy):
         clear_once("auto-rules-missing")
 
 
+def local_ports(policy, names):
+    """Окна направлений с местными портами — policy.toml [local_ports] windows (metis-1212). Не список или имя, которого
+    нет среди names, — не берётся и тревога; раздела нет — ни у кого."""
+    conf = policy.get("local_ports", {})
+    want = conf.get("windows", []) if isinstance(conf, dict) else None
+    good = [n for n in want if isinstance(n, str) and n in names] if isinstance(want, list) else []
+    bad = [n for n in want if n not in good] if isinstance(want, list) else ["windows — не список"]
+    if bad:
+        alert_once("local-ports-bad", repr(bad), f"policy.toml [local_ports]: не взято — {', '.join(map(str, bad))}; "
+                   "нужно windows = [\"<направление>\"] с именами из directions.toml", "pantheon")
+    else:
+        clear_once("local-ports-bad")
+    return good
+
+
 def window_launch(role, name, window, settings, prompt=None, resume=None, bg=True):
     """Весь argv запуска окна роли (metis-0933, класс 5 «граница ядра»): claude [--resume <сессия>] [--bg] --agent
     <роль> --name <имя>, флаги схемы А окна направления window (window_flags), --settings <файл окна>, текст поручения
@@ -5361,9 +5376,13 @@ def sandbox_build(domains, policy_path, stores=None, leads=None, stop_live=False
             ex += [c for c in MERGE_REQUEST_CMDS if c not in ex]
         # окна направлений и мастерская сами поднимают dev-сервер и гоняют тесты своего проекта ([sb-simplify] 27.10):
         # Unix-сокеты (tsx IPC, профиль Chromium) — только в своём кэше окна, не в $TMPDIR (/tmp/claude-<uid> общий у
-        # всех сессий). Местных портов (allowLocalBinding) нет: он открывает весь localhost — и местный прокси (выход наружу
-        # мимо allowedDomains), и 9222 браузера; проверено в бинарнике 2.1.311, ревью 27.10
+        # всех сессий). Местных портов (allowLocalBinding) по умолчанию нет: он открывает весь localhost — и местный прокси
+        # (выход наружу мимо allowedDomains), и 9222 браузера; проверено в бинарнике 2.1.311, ревью 27.10. Окну
+        # направления их даёт только строка владельца в policy.toml [local_ports] (metis-1212, решение 28.12)
         data["sandbox"]["network"]["allowUnixSockets"] = [cache]
+        if direction and name in port_windows:
+            data["sandbox"]["network"]["allowLocalBinding"] = True
+            data["env"]["PANTHEON_PORTS"] = "1"   # роль видит, что тесты с портом идут в окне (_parts/dev.part)
         # TMPDIR песочница ставит свой (/tmp/claude-<uid>, env окна его не перебивает — проба 27.10): тесты с сокетами
         # запускают `TMPDIR=$PANTHEON_TMP …`
         os.makedirs(os.path.join(cache, "tmp"), exist_ok=True)
@@ -5401,6 +5420,7 @@ def sandbox_build(domains, policy_path, stores=None, leads=None, stop_live=False
     else:
         clear_once("auto-rules-bad")
     auto_rules_missing(policy)
+    port_windows = local_ports(policy, domains)
     built = []
     for name, folders in domains.items():
         mine = leads.get(name, [])
