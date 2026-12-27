@@ -115,8 +115,9 @@ if mode == "1":
     print("hookd-stats: журнал не прочесть: нет доступа", file=sys.stderr)
     sys.exit(1)
 n = 2 if mode == "3" else 0
-fb = 10 if mode == "share" else 5
-print(json.dumps({"calls": 100, "daemon": 100 - fb, "fallbacks": fb, "share": fb / 100, "canary_diff": n}))
+fb = 10 if mode in ("share", "few") else 5
+n_calls = 20 if mode == "few" else 100
+print(json.dumps({"calls": n_calls, "daemon": n_calls - fb, "fallbacks": fb, "share": fb / n_calls, "canary_diff": n}))
 sys.exit(3 if mode == "3" else 0)
 '''
 
@@ -568,21 +569,25 @@ def test_stats():
     mark = os.path.join(h, "state", "once")
     marked = lambda: [x for x in os.listdir(mark) if x.startswith("hookd-share")]  # noqa: E731
     check("доля откатов 5% — тревоги нет", "откатов на медленный путь" not in alerts(h), alerts(h)[-400:])
-    write(os.path.join(h, "stats-mode"), "share")
+    write(os.path.join(h, "stats-mode"), "few")
     stats(h, T0 + 4 * 86400)
+    check("доля высокая, но вызовов всего 20 — тревоги нет", "откатов на медленный путь" not in alerts(h)
+          and not marked(), alerts(h)[-400:])
+    write(os.path.join(h, "stats-mode"), "share")
+    stats(h, T0 + 5 * 86400)
     check("доля откатов 10% при коде 0 — тревога с числами", alerts(h).count("откатов на медленный путь 10 из 100") == 1
           and "10.0%, предел 5%" in alerts(h) and marked(), alerts(h)[-400:])
-    stats(h, T0 + 5 * 86400)
+    stats(h, T0 + 6 * 86400)
     check("доля всё ещё высокая — на другой день тревога снова", alerts(h).count("откатов на медленный путь") == 2,
           alerts(h)[-400:])
     write(os.path.join(h, "stats-mode"), "0")
-    stats(h, T0 + 6 * 86400)
+    stats(h, T0 + 7 * 86400)
     check("доля упала до предела — тревоги нет, метка снята", alerts(h).count("откатов на медленный путь") == 2
           and not marked(), marked())
     # нет python.sh в дереве — тоже тревога, не исключение
     os.remove(os.path.join(g, "scripts", "hookd-stats.py"))
     install_guard(h, g, "1.0.0")
-    r = stats(h, T0 + 7 * 86400)
+    r = stats(h, T0 + 8 * 86400)
     check("нет hookd-stats.py в дереве guard — тревога, без исключения",
           r.returncode == 0 and "нет hookd-stats.py в проверенном дереве guard" in alerts(h), alerts(h)[-300:])
 

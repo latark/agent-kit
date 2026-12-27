@@ -1776,6 +1776,7 @@ HOOKD_INSTALL_TIMEOUT = 180  # сборка клиента cc и plutil — се
 HOOKD_RETRY = 3600           # не поставилась из того же дерева guard — повтор через час, а не на каждом проходе
 HOOKD_STATS_EVERY = 86400    # hookd-stats (F9) — раз в сутки
 HOOKD_SHARE_MAX = 0.05       # доля откатов демона хуков за сутки, выше которой — тревога (metis-0977)
+HOOKD_SHARE_CALLS = 100      # меньше вызовов за сутки — доля ничего не говорит
 
 
 def svc_socket(svc):
@@ -2042,7 +2043,7 @@ def hookd_stats_tick(t):
     """Сводка демона хуков (F9) раз в сутки, пока служба стоит (есть её plist): `hookd-stats.py --json` из проверенного
     дерева guard. Код 3 — за сутки есть canary-diff (демон решил не так, как медленный путь): тревога раз в день с
     уведомлением — в тихие часы оно ждёт утреннего итога. Доля откатов выше HOOKD_SHARE_MAX — тревога раз в день
-    (metis-0977). Другой код, таймаут, нет файла, не JSON — тревога «сводка не прошла», тик не падает. Время запуска
+    (metis-0977), если вызовов не меньше HOOKD_SHARE_CALLS. Другой код, таймаут, нет файла, не JSON — тревога «сводка не прошла», тик не падает. Время запуска
     пишется до вызова: сбой не повторяется на каждом проходе."""
     if not os.path.exists(_svc_plist(HOOKD_SVC)):
         return
@@ -2074,7 +2075,8 @@ def hookd_stats_tick(t):
             code, data = f"{code}, вывод не JSON", None
     write_json(path("hookd-stats.json"), {"at": t, "code": code, "stats": data})
     share = data.get("share") if data else None
-    if isinstance(share, (int, float)) and share > HOOKD_SHARE_MAX:
+    enough = data and isinstance(data.get("calls"), int) and data["calls"] >= HOOKD_SHARE_CALLS
+    if isinstance(share, (int, float)) and share > HOOKD_SHARE_MAX and enough:
         alert_once("hookd-share", stamp(t)[:10], f"демон хуков: откатов на медленный путь {data.get('fallbacks')} из "
                    f"{data.get('calls')} за сутки ({share:.1%}, предел {HOOKD_SHARE_MAX:.0%}) — хуки идут медленно; "
                    "причины: ~/.local/state/pantheon/logs/hookd-fallback.log", "pantheon-tick")
