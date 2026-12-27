@@ -90,6 +90,7 @@ allowLocalBinding не открываем (отказ 15.10). Поэтому о�
   (или на странице, когда элемент вне form, как у КАД) нет секретных полей (type_secret), личных данных (PERSONAL_DATA:
   имя, адрес, паспорт, ИНН, СНИЛС, дата рождения), заполненной textarea, а надпись без слов действия (LINK_ACT_WORDS,
   EXPAND_DENY); «Найти» — при любом методе, «Применить» и «Показать» — только GET, role=search или поле type=search.
+  Слова действия, оплаты, важной формы и удаления — в полной надписи (act_words, metis-1551).
 - Поиск, фильтр и листание (metis-1120) — без поручения и согласия на читаемом сайте (free_reason): форма с полями
   только однострочными (без email и tel), флажками, датами и списками и GET, или role=search, или поле type=search с
   кнопкой «найти/поиск/find/search», или кнопка поиска (SEARCH_BUTTON: надпись целиком «Найти», «Поиск лотов») — с
@@ -1057,7 +1058,7 @@ IMPORTANT_FIELD = re.compile(r"passw|пароль|\botp\b|one.?time|sms.?code|к
 # Д1 metis-0765: поле «код» вместе с кнопкой «Подтвердить»; поле почты или телефона вместе с кнопкой смены или привязки
 CODE_FIELD = re.compile(r"(?<![\wа-яё])(?:код|code|pin|пин)(?![\wа-яё])", re.I)
 CONFIRM_BUTTON = re.compile(r"подтверд|confirm|verify|провер", re.I)
-CONTACT_FIELD = re.compile(r"e-?mail|почт|phone|телефон|\btel\b|моб", re.I)
+CONTACT_FIELD = re.compile(r"e-?mail|почт|phone|телефон|\btel\b|(?<![а-яё])моб", re.I)   # не «Автомобиль»
 CONTACT_BUTTON = re.compile(r"измен|смен|привяз|обнов|подтверд|change|update|confirm|verify|link\b|bind", re.I)
 CONTACT_NOUN = re.compile(r"изменени\w*|обновлени\w*|\bchanges\b|\bupdates\b", re.I)   # «История изменений» — раскрытие
 IMPORTANT_WORDS = re.compile(r"""(?ix)
@@ -1074,6 +1075,7 @@ IMPORTANT_WORDS = re.compile(r"""(?ix)
 """)
 # F3: удаление — надпись или атрибуты цели; пачка — «все», «выбранные», число от 2 или два отмеченных флажка и больше
 DELETE_WORDS = re.compile(r"удал|(?<![а-яё])стереть|очист|уничтож|delete|remove|erase|trash|\bdel\b", re.I)
+IRREVERSIBLE = (PAY_WORDS, IMPORTANT_WORDS, DELETE_WORDS)
 DELETE_HREF = re.compile(r"delete|remove|destroy", re.I)   # путь и запрос ссылки: удаляющая ссылка — удаление
 BATCH_WORDS = re.compile(r"\bвс[её]\b|\bвсех\b|выбранн|отмеченн|\ball\b|selected|checked|"
                          r"(?<![\w.,:/-])(?:[2-9]|[1-9]\d+)(?![\w.,:/-])", re.I)
@@ -1674,30 +1676,35 @@ def _expand_unsafe(a):
     return bool(a.get("tag") in EXPAND_STOP or a.get("ce") or a.get("fa") or a.get("ctag"))
 
 
+def act_words(facts, words, up=True):
+    """Есть ли слова из words в полной надписи цели (full_label), а при up — и её интерактивных предков (metis-1551:
+    classify в простом блоке длиннее 80 знаков слов не ищет). Надпись длиннее FULL_MAX проверена не вся — тоже True."""
+    i, n = target_of(facts)
+    chain = [a for a in facts.get("chain") or [] if isinstance(a, dict)] if up else []
+    labels = [_label(facts), full_label(n)] + [full_label(a) for a in chain[(i or 0) + 1:] if interactive(a)]
+    return any(len(x) > FULL_MAX or any(w.search(x) for w in words) for x in labels)
+
+
 def expand_click(facts):
     """Раскрытие блока, вкладки или списка без формы (metis-1268: КАД «Электронное дело», «Полная хронология») → причина
     или None. Разрешающий признак цели обязателен: aria-expanded или aria-controls, role=tab, тег summary или надпись
     из EXPAND_WORDS; на REGISTRY_HOSTS — признак (кроме надписи) И надпись EXPAND_WORDS или REGISTRY_TAB_WORDS вместе;
     пустая надпись — нет. Ни цель, ни узел цепочки над точкой нажатия не опасен (_expand_unsafe:
     ссылка, поле, label, форма, form=; кнопка submit или без type — только без формы-владельца); формы у цели нет (FACTS_JS берёт и форму-владельца
-    предка button/input и label.control); полная надпись цели и интерактивных предков (full_label, metis-1551: classify
-    в простом блоке длиннее 80 знаков слов не ищет) без слов действия (EXPAND_DENY, LINK_ACT_WORDS), оплаты, важной
+    предка button/input и label.control); полная надпись цели и интерактивных предков (act_words, metis-1551) без слов действия (EXPAND_DENY, LINK_ACT_WORDS), оплаты, важной
     формы и удаления (PAY_WORDS, IMPORTANT_WORDS, DELETE_WORDS), атрибуты — без LINK_ACT_WORDS. Поэтому раскрытие перекрывает отказ click_kind «вложен в
     интерактивный предок» только при безопасных предках. Классификатор (оплата, вход, удаление) — до этого; после
     нажатия адрес сверяется (after_click)."""
     if facts.get("form") is not None:
         return None
     chain = [n for n in facts.get("chain") or [] if isinstance(n, dict)]
-    i, n = target_of(facts)
+    _, n = target_of(facts)
     if _expand_unsafe(n) or any(_expand_unsafe(a) for a in chain):
         return None
     label = _label(facts)
     if not label:
         return None
-    labels = [label, full_label(n)] + [full_label(a) for a in chain[(i or 0) + 1:] if interactive(a)]
-    text = " | ".join(labels)
-    if (any(len(x) > FULL_MAX for x in labels) or any(w.search(text) for w in (
-            EXPAND_DENY, LINK_ACT_WORDS, PAY_WORDS, IMPORTANT_WORDS, DELETE_WORDS))
+    if (act_words(facts, (EXPAND_DENY, LINK_ACT_WORDS, *IRREVERSIBLE))
             or LINK_ACT_WORDS.search(str(n.get("attrs") or ""))):
         return None
     sign = bool(n.get("ax") or n.get("role") == "tab" or n.get("tag") == "summary")
@@ -1773,7 +1780,8 @@ def search_submit(facts, op):
     поля «название, ИНН или ОГРН» — это поиск); надпись нажимаемого элемента и всех отправляющих элементов формы без слов
     действия (LINK_ACT_WORDS, EXPAND_DENY); признак поиска: надпись SEARCH_SUBMIT_LABEL при любом методе формы,
     SEARCH_WEAK_LABEL («Применить», «Показать») — только при GET, role=search или поле type=search. Оплату, важную
-    форму и удаление classify отсёк до этого (free_reason зовут только для ordinary)."""
+    форму и удаление classify отсёк до этого (free_reason зовут только для ordinary), но не в длинном блоке: полную
+    надпись цели, а без надписи «Найти» — и интерактивных предков, смотрит act_words (metis-1551)."""
     fields = [f for f in facts.get("fields") or [] if isinstance(f, dict)]
     if not fields:
         return None
@@ -1795,6 +1803,8 @@ def search_submit(facts, op):
     # нужен признак поиска (fail closed): надпись нажимаемого — «Найти», «Подобрать»…, «Применить» и «Показать» при
     # GET, поле type=search или role=search; без него — по поручению (проверка безопасности #579: одного отсутствия слов действия мало)
     label, get = _label(facts), (facts.get("form") or {}).get("method") == "get"
+    if act_words(facts, (EXPAND_DENY, LINK_ACT_WORDS, *IRREVERSIBLE), up=not SEARCH_SUBMIT_LABEL.fullmatch(label)):
+        return None
     if not (SEARCH_SUBMIT_LABEL.fullmatch(label) or (get and SEARCH_WEAK_LABEL.fullmatch(label)) or facts.get("srch") is True
             or any(f.get("type") == "search" for f in fields)):
         return None
@@ -1839,6 +1849,9 @@ def free_reason(facts, op, cls):
         if el.get("type") == "search" or facts.get("srch") is True:
             return "поле поиска"
         return "ввод"
+    # metis-1551: «Купить» в длинном блоке classify не видит; у кнопки «Найти» предков (обёртка с onclick) не смотрим
+    if act_words(facts, IRREVERSIBLE, up=not SEARCH_SUBMIT_LABEL.fullmatch(_label(facts))):
+        return None
     return free_form(facts, op) or search_submit(facts, op)
 
 

@@ -1561,6 +1561,22 @@ check("[K8][metis-1551] FACTS_JS отдаёт полную надпись цел
 for sel in ("#s-get", "#s-get2"):
     got = B.search_submit(D.els[SF][sel], "click")
     check(f"[S6][metis-1551] GET-форма {sel}: «Показать» и «Применить» — поиск", got == B.SEARCH_SUBMIT, got)
+# тот же блок через submit: поле type=search вне form делало поиском любую надпись (возврат argus, PR #657)
+LS, QS = "https://example-reads.ru/long-search", [field("q", "", type_="search")]
+GETF = {"action": LS, "label": "", "method": "get"}
+WRAP = dict(node("div", onclick=True, label=CALM), full=CALM * 3 + "Купить")
+D.page(LS, {**{s: dict(v, fields=QS) for s, v in LONGS.items()},
+            **{f"#g-{k}": dict(long_div(CALM + w), fields=[QX], form=GETF, x=150.0 + k) for k, w in enumerate(HIDDEN)},
+            "#g-send": dict(long_div(CALM + "Отправить"), fields=QS, x=155.0),
+            "#g-find": dict(long_div("Найти", tag="button", role="button", chain=[WRAP]), fields=QS, x=156.0)})
+for sel in [s for s in LONGS if s[:5] in ("#l-80", "#l-20", "#l-up")] + ["#l-max", "#g-0", "#g-1", "#g-2", "#g-send"]:
+    res = act("submit", sel, LS)
+    check(f"[S6][metis-1551] submit {sel}: опасное слово в длинной надписи рядом с поиском — без поручения отказ, "
+          "нажатия нет", res["state"] == "refused" and "поручения" in res["why"] and not D.clicked()
+          and not touches(), res)
+res = act("submit", "#g-find", LS)
+check("[S6][metis-1551] submit «Найти» внутри обёртки с onclick, где есть «Купить», — поиск, как раньше",
+      res["state"] == "done" and len(D.clicked()) == 1 and not touches() and not mandates(), res)
 
 # metis-1551: смена почты или телефона на странице без тега form — тоже важная
 CT = "https://example-reads.ru/me"
@@ -1587,6 +1603,9 @@ for sel in ("#c-more", "#c-hist", "#c-nav", "#c-none"):
     res = act("click", sel, CT)
     check(f"[F2][metis-1551] {sel}: раскрытие и ссылка рядом с полем почты, «Привязать» без контакта — нажато",
           res["state"] == "done" and len(D.clicked()) == 1 and not mandates(), res)
+for lab, want in (("Автомобиль", "ordinary"), ("Мобильный", "important"), ("Ваш моб.", "important")):
+    got = B.classify(dict(facts(node("button", "", label="Изменить"), fields=[field("f1", "", label=lab)]), url=CT), "click")[0]
+    check(f"[F2][metis-1551] «Изменить» рядом с полем «{lab}» — {want}", got == want, got)
 got = B.classify(dict(facts(node("input", "text", label="Обновить"), fields=MAILF), url=CT), "type")[0]
 check("[F2][metis-1551] ввод в поле на странице с почтой без form — не важная", got == "ordinary", got)
 
