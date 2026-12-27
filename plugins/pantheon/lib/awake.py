@@ -730,7 +730,7 @@ def inbox_wake(agents, registry, doms, t):
             why = f"нет места: сессий Пантеона {len(running) + len(shop)} из {W.SESSIONS_MAX}"
         if not why:
             ok, gw = gate("wake", t, agents=agents, registry=registry, target=d)
-            why = None if ok else f"недельный лимит: {gw}"
+            why = None if ok else W.GW.held(gw)
         if not why and (started or RESUMED or W.ONESHOT_STARTED):  # общая с самозапуском и разовыми запусками
             why = "одна сессия за проход — в следующий"
         if not why:  # папки направления нет на этом Mac, нет в domains.json — start откажет кодом 2, как потолок
