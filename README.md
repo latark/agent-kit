@@ -470,7 +470,12 @@
   сразу после отчёта субагента или слияния PR, агенту без вопроса и без сырого git; свежая правка — моложе 10 мин (lock
   субагента без meta — 3 ч). Код 0 — убрана или заявка принята, 1 — нельзя, причина последней строкой, 2 — не копия
   `.claude/worktrees` папок реестра. В окне роли и для занятой копии — заявка, её исполняет проход.
-  Эту команду называет тревога «копия … не убрана» (metis-1562): пределы архива у неё — 5 ГБ и 50 000 файлов (обход —
+  Архив `wt-archive` (metis-1583, `lib/wt_keep.py`): патчи и tar.gz живут 30 дней, вместе — не больше 10 ГБ (сверх —
+  уходят самые старые, но не моложе суток; журналы `removed-<день>.txt` остаются). Что убрано — строкой в `alerts.md`
+  (журнал), а если архив и после этого сверх предела — просьбой координатору.
+  Тревога «копия … не убрана» советует голую `pantheon wt done <путь>`, только когда она сработает (отказ от пределов
+  дежурного, а проверки и пределы самой команды проходят). Иначе — «wt done сейчас откажет — сначала …, затем …».
+  Пределы архива у `pantheon wt done` (metis-1562) — 5 ГБ и 50 000 файлов (обход —
   50 000 записей без зависимостей), сверх — отказ с причиной и кодом 1 (не «занята»: заявка не остаётся, копия цела;
   записей больше — удалить из копии лишнее и повторить). Конфиг копии с `lfs.repositoryformatversion` и
   `remote.<имя>.gcrypt-{id,participants,publish-participants,signingkey}` уборке не мешает; прочие незнакомые ключи —
@@ -1510,6 +1515,7 @@
     python3 -I plugins/pantheon/tests/test_watch.py   # дежурный: самозапуск, сбои, паузы, стоп, техперезапуск, журналы, пересмотры; разрезан на части (план 1.0, Т2): test_watch_{zeus,stop,oneshot,sandbox,infra,nudge,respawn,ghost}.py, общее — tests/_watch_common.py
     python3 -I plugins/pantheon/tests/test_merge.py   # слияние по Touch ID (lib/merge.py): палец, шлюз, заявки; части — test_merge_{window,ci,env,batch}.py, общее — tests/_merge_common.py
     python3 -I plugins/pantheon/tests/test_wt_cleanup.py   # уборка копий .claude/worktrees: слитые, lock субагента, патч и архив, pantheon wt done
+    python3 -I plugins/pantheon/tests/test_wt_keep.py      # срок и предел wt-archive, совет тревоги о копии
     python3 -I plugins/pantheon/tests/test_culprits.py   # виновники памяти: тревога на эпизод и повтор, чей процесс, reap и reap --auto
     python3 -I plugins/pantheon/tests/test_probes.py  # замеры вне окна: плановый проход пишет probes.json, окно читает свежий, старый/битый — как раньше
     python3 -I plugins/pantheon/tests/test_tick.py    # планировщик: сон, пробуждение, питание, простой, лимит, главный Mac

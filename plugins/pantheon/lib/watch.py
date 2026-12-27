@@ -67,7 +67,6 @@ import random
 import shutil
 import stat
 import re
-import shlex
 import subprocess
 import sys
 import tarfile
@@ -75,7 +74,6 @@ import tempfile
 import time
 import tomllib
 from datetime import date, datetime, timedelta
-from functools import partial
 
 P = None  # модуль pantheon (lib/pantheon.py) — ставит set_core()
 
@@ -1855,13 +1853,6 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
         ("" if j else ", журнал не записан") + ")"
 
 
-def _cmd_passes(root, wt, block, ctx, deadline):
-    """Убрала бы здесь `pantheon wt done` (metis-1583): её проверки всухую и пределы её архива."""
-    if wt_one(root, wt, block, ctx, requested=True, dry=True, deadline=deadline)[0] != "plan":
-        return False
-    return _save_files(wt, wt_env(root, wt), True)[1] is None
-
-
 def _dur(sec):
     return f"{sec / 3600:g} ч" if sec >= 3600 else f"{sec / 60:g} мин"
 
@@ -1985,6 +1976,17 @@ def _in_worktrees(wt):
     return os.sep + os.path.join(".claude", "worktrees") + os.sep in wt + os.sep
 
 
+def _wt_decide(root, wt, block, ctx, requested, limit, short):
+    """wt_one → (вердикт, текст, совет). Совет — для «keep» (metis-1583): `wt done` советуем голой, только если она
+    пройдёт — её проверки всухую и пределы её архива."""
+    verdict, text = wt_one(root, wt, block, ctx, requested=requested, deadline=limit)
+
+    def passes():
+        dry = wt_one(root, wt, block, ctx, requested=True, dry=True, deadline=limit)[0]
+        return dry == "plan" and _save_files(wt, wt_env(root, wt), True)[1] is None
+    return verdict, text, verdict == "keep" and WTK.advice(text, requested, passes, root, wt, short)
+
+
 def worktrees(agents, registry, doms, t):
     """Копии .claude/worktrees/* (QA-05, metis-0616, metis-0835) — решает wt_one: дежурный убирает сам пустые (почти
     сразу), слитые (через сутки), неслитые (ветка остаётся) и грязные (сначала патч и архив) — без живой сессии,
@@ -2000,8 +2002,7 @@ def worktrees(agents, registry, doms, t):
     по порядку в STATE/wt-deferred.json, следующий проход начинает с них; первая копия прохода идёт без срока, так что
     каждый проход продвигает очередь. Заявки `wt done` отложенных копий ждут. Причина: уборка копий под нагрузкой
     диска держала проход до таймаута 600 с (run-job watch, rc 124), а с ним — все проверки после неё."""
-    ctx = WtCtx(agents, registry, t)
-    reqs = wt_requests(doms, t)
+    ctx, reqs, home = WtCtx(agents, registry, t), wt_requests(doms, t), P.HOME
     removed = []
     seen = []
     deferred = []
@@ -2032,7 +2033,7 @@ def worktrees(agents, registry, doms, t):
                 os.lstat(wt)
             except OSError:
                 continue  # пропавшую или недоступную копию дальше не трогаем; prune решает _prune_state
-            short = wt.replace(P.HOME, "~")
+            short = wt.replace(home, "~")
             if not _in_worktrees(wt):
                 # копия вне штатной папки: только тревога, никогда не удаляем
                 if _has_inside(wt, ctx.live):
@@ -2048,10 +2049,7 @@ def worktrees(agents, registry, doms, t):
             req = reqs.pop(wt, None)
             try:
                 limit = deadline if ran else None
-                verdict, text = wt_one(root, wt, block, ctx, requested=bool(req), deadline=limit)
-                if verdict == "keep":
-                    arg = short if re.fullmatch(r"[\w./~-]+", short) else shlex.quote(wt)
-                    todo = WTK.advice(text, bool(req), partial(_cmd_passes, root, wt, block, ctx, limit), root, wt, arg)
+                verdict, text, todo = _wt_decide(root, wt, block, ctx, bool(req), limit, short)
             except _OutOfTime:
                 if req:
                     reqs[wt] = req
@@ -2071,13 +2069,13 @@ def worktrees(agents, registry, doms, t):
         for root in seen:
             need_prune, blockers = _prune_state(root, ctx.live)
             for path, ex in blockers:
-                P.alert_once(f"watch-prune-{path}", "unreadable", f"запись копии {path.replace(P.HOME, '~')} "
+                P.alert_once(f"watch-prune-{path}", "unreadable", f"запись копии {path.replace(home, '~')} "
                              f"недоступна ({ex}) — prune отложен", "watch")
             if need_prune and not blockers:
                 # без --expire: git worktree prune по умолчанию убирает записи без папки сразу (срок
                 # gc.worktreePruneExpire — только у gc); locked-записи git не трогает
                 _git("-C", root, "worktree", "prune")
-        WTK.sweep(wt_archive(), t, P.HOME, P.alert_once)
+        WTK.sweep(wt_archive(), t, home, P.alert_once)
         if deferred:
             P.write_json(P.path(WT_DEFERRED), deferred)
             print(f"уборка копий: срок {budget:g} с вышел за {time.monotonic() - start:.0f} с — отложено "
@@ -2092,7 +2090,7 @@ def worktrees(agents, registry, doms, t):
     if removed:
         P.alert_once("watch-wt-removed", today(t), f"уборка копий: убрано {len(removed)} — " + "; ".join(removed[:3])
                      + (f" и ещё {len(removed) - 3}" if len(removed) > 3 else "")
-                     + f"; журнал дня — {wt_archive('removed-' + today(t) + '.txt').replace(P.HOME, '~')}", "watch")
+                     + f"; журнал дня — {wt_archive('removed-' + today(t) + '.txt').replace(home, '~')}", "watch")
 
 
 MAIN_COPY_LAG = 86400        # основная копия agent-kit отстала от origin/main дольше — тревога (metis-1027)

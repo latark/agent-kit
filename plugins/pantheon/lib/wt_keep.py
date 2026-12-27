@@ -43,11 +43,11 @@ def journal(path, t, home, repo, wt, branch, head, kind, saved):
     return path
 
 
-def advice(reason, requested, passes, repo, wt, arg):
+def advice(reason, requested, passes, repo, wt, short):
     """Что писать после «координатору: » о копии, которую не убрали. requested — отказала сама `wt done`; passes() —
     прошла бы она здесь (зовётся только для отказа дежурного по пределу). Голую команду советуем, лишь когда она
     сработает, иначе — сначала что устранить."""
-    done = f"pantheon wt done {arg}"
+    done = "pantheon wt done " + (short if re.fullmatch(r"[\w./~-]+", short) else shlex.quote(wt))
     if not requested and LIMIT_RE.search(reason) and passes():
         return done
     fix = "устранить причину"
