@@ -478,6 +478,45 @@ def test_one_window_mixed():
           and "ждут окна: 1" in b.outs[-1], (b.req(7), b.req(8), b.req(9), b.outs[-1]))
 
 
+def test_one_window_old_heads():
+    """Окно ждёт щелчка, а его PR уже готовы на новых head: другому готовому PR второго окна нет."""
+    for name, old, other in (("пачка", (7, 8), 9), ("одиночная", (7,), 5)):
+        b = many(sorted((*old, other)))
+        if len(old) == 1:
+            journal(b, "merge-failed", T0 - 7 * HOUR, sha=head(other), pr=other)   # other — первым и одиночно
+        mc.request_batch(b, old)
+        b.set("touchid-rc", 2)   # окно не показать: уведомление, заявка ждёт щелчка, и проход её head не сверяет
+        b.run()
+        for pr in old:
+            b.view(head(pr + 10), pr=pr)
+            accepted(b, sha=head(pr + 10), pr=pr)
+        b.set("gh-list.json", json.dumps([
+            {"number": pr, "headRefOid": head(pr + 10 if pr in old else pr), "isDraft": False, "baseRefName": "main",
+             "updatedAt": f"2026-10-01T00:00:{pr:02d}Z"} for pr in (*old, other)]))
+        b.run(t=T0 + HOUR, extra=mc.AWAY)
+        check(f"1533 п.8: стоит {name} на прошлых head, её PR готовы на новых — второго окна нет",
+              b.req(other) is None and all((b.req(pr) or {}).get("sha") == head(pr) for pr in old)
+              and f"ждут окна: {len(old) + 1}" in b.outs[-1], (b.req(7), b.req(other), b.outs[-1]))
+
+
+def test_batch_one_created():
+    code = f"""
+import itertools, sys; sys.path.insert(0, {mc.LIBDIR!r})
+import pantheon as p
+m = p.merge_mod()
+tick = itertools.count({T0})
+p.now = lambda: float(next(tick))
+print("поставлено", m.stuck_mod().stuck_request([({REPO!r}, n, "%040x" % n, {{}}, {{}}) for n in (7, 8)]))
+"""
+    b = box()
+    os.makedirs(os.path.dirname(b.req_path()), mode=0o700, exist_ok=True)
+    r = subprocess.run([mc.PY311, "-I", "-c", code], env=b.env(T0), capture_output=True, text=True, timeout=60)
+    q7, q8 = b.req(7) or {}, b.req(8) or {}
+    check("1533 п.8: секунда сменилась посреди постановки — created у заявок пачки общий",
+          "поставлено 2" in r.stdout and q7.get("batch") == q8.get("batch") == [7, 8]
+          and q7.get("created") == q8.get("created"), (q7, q8, r.stdout, r.stderr))
+
+
 def test_tick():
     def kick(b):
         code = "import sys; sys.path.insert(0, %r); import pantheon as p; p.merge_kick()" % mc.LIBDIR

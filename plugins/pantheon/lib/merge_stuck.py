@@ -208,7 +208,8 @@ def stuck_request(rows):
         if not got:   # замок не взят — сверка не в счёт
             return 0
         past, words = stuck_past(), stuck_words()
-        reqs = [{"repo": repo, "pr": pr, "sha": sha, "by": "плановый проход", "created": int(P.now()),
+        t = int(P.now())   # одно на всех: created — часть ключа пачки (merge.batch_key)
+        reqs = [{"repo": repo, "pr": pr, "sha": sha, "by": "плановый проход", "created": t,
                  "summary": M.body_summary(view)} for repo, pr, sha, view, was in rows
                 if pr not in words and past.get((repo, pr, sha), {}) == was and not standing(repo, pr, sha)]
         batch = [r["pr"] for r in reqs]
@@ -236,11 +237,14 @@ def place(ready):
             n += stuck_request([row])
         else:
             window.append(row)
-    if not window or any(not q.get("light") for q in M.queue() if (q["repo"], q["pr"]) not in
-                         {(r[0], r[1]) for r in ready}):
-        return n, len(window)
+    if not window:
+        return n, 0
     first = window[0]
     group = [first] if first[4] else [r for r in window if r[0] == first[0] and not r[4]][:M.MAX_BATCH]
+    # окно уже стоит; не в счёт — одиночная заявка прошлого head, которую новая заменит (заявку пачки — нет, standing)
+    fresh = {(r[0], r[1]) for r in group}
+    if any(not q.get("light") and (q.get("batch") or (q["repo"], q["pr"]) not in fresh) for q in M.queue()):
+        return n, len(window)
     return n + stuck_request(group), len(window) - len(group)
 
 
