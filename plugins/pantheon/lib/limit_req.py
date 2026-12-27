@@ -158,7 +158,7 @@ def granted(t, night):
                 continue
         except P.ConsentLogError:
             return None
-        if req.get("runs") and night._runs_spent(req["id"]) >= req["runs"]:
+        if req.get("runs") and night.runs_out(req["id"], req["runs"]):
             continue
         if best is None or req["created"] > best[0]:
             best = (req["created"], {"pct": float(req["pct"]), "until": end, "targets": tuple(req["targets"]),

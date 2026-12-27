@@ -666,8 +666,12 @@ def test_allow_target_1128():
     check(N.gate("autostart", T, heavy=0, target="dir-alpha") == (True, ""), "1128: target строкой")
 
 
+def _take(name):
+    return N._limit_runs().take(name, N.allow_for, T)
+
+
 def test_allow_runs_1285():
-    """metis-1285: [limit-…] с runs = N и target пускает ровно N запусков (allow_spend списывает), (N+1)-й — отказ;
+    """metis-1285: [limit-…] с runs = N и target пускает ровно N запусков (take списывает), (N+1)-й — отказ;
     слово с посторонним [id] красную зону и потолок не открывает."""
     cap = '[limits.owner_cap]\npct = 100\ndecision = "zeus-limit"\n'
     al = ('[limits.allow]\npct = 100\nuntil = "2030-01-01"\ndecision = "limit-1285-test"\n'
@@ -675,16 +679,16 @@ def test_allow_runs_1285():
     env(90.0, 90.0, sec=cap + al)  # красная зона
     for i in (1, 2):
         check(N.gate("autostart", T, heavy=0, target="dir-alpha") == (True, ""), f"1285: запуск {i} открыт")
-        check(N.allow_spend("dir-alpha", T) is True, f"1285: запуск {i} списан")
+        check(_take("dir-alpha") == "limit-1285-test", f"1285: запуск {i} списан")
     ok, why = N.gate("autostart", T, heavy=0, target="dir-alpha")
     check(not ok and "красная" in why, f"1285: (N+1)-й открыт: {ok} {why}")
     check("кончились" in "\n".join(N.status_lines(T)), "1285: status не говорит, что запуски кончились")
-    check(N.allow_spend("dir-alpha", T) is False, "1285: сверх N списан")
+    check(_take("dir-alpha") is None, "1285: сверх N списан")
     # чужой target и разрешение без runs не списываются
     env(90.0, 90.0, sec=cap + al)
-    check(N.allow_spend("dir-gamma", T) is False, "1285: чужой target списан")
+    check(_take("dir-gamma") is None, "1285: чужой target списан")
     env(90.0, 90.0, sec=cap + al.replace("runs = 2\n", ""))
-    check(N.allow_spend("dir-alpha", T) is False, "1285: без runs списан")
+    check(_take("dir-alpha") is None, "1285: без runs списан")
     # кривой runs не действует
     for bad in ("runs = 0\n", "runs = true\n", 'runs = "2"\n'):
         env(90.0, 90.0, sec=cap + al.replace("runs = 2\n", bad))
