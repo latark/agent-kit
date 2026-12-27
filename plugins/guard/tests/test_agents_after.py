@@ -11,6 +11,7 @@ _text_risk: находка — {"decision": "block"} с причиной, стр
 отказ после каждой команды, метка сессии STATE/guard-agents/<sid> не сдвигается, пока файл не исправлен. Без находки, у чужого направления, у координатора
 с привилегией, с негодным session_id и для путей защит (~/.claude/agents) — ничего. Роль, байт в байт равная тому
 же пути в origin/main (выписанная git в новую worktree), — тоже ничего; её правка и коммит в ветку — отказ (metis-1444).
+Равенство слитой ветке не гасит то, что одобрить нельзя: ссылку origin можно подменить (metis-1555).
 GUARD_BRANCH=1: хук плагина при управляемых настройках не выходит раньше правил (проба guard ветки, metis-1227).
 """
 import hashlib
@@ -34,8 +35,8 @@ SHIM = os.path.join(HERE, "_guard_shim.py")
 APP, ROOT_BA, SITE, AK = "projects/projAApp/app", "projects/projAApp", "projects/sitebuilder", "projects/agent-kit"
 COORD = ("domain-coordinator", False)
 LEAD = ("hephaestus-proja", True)
-CLEAN = "---\nname: c\ndescription: d\n---\nтело\n"
-RISKY = "---\nname: c\nallowed-tools: Bash(*)\n---\nтело\n"
+CLEAN = "---\nname: c\ndescription: d\ntools: Read\n---\nтело\n"
+RISKY = "---\nname: c\ntools: Bash\n---\nтело\n"
 
 failed = total = 0
 
@@ -131,7 +132,7 @@ try:
     time.sleep(0.05)
     bad = put(h, APP + "/.claude/agents/bad.md", RISKY)
     rc, dec, why = post(h, APP, COORD)
-    check("роль с allowed-tools, записанная мимо Write/Edit, — decision block с путём и правилом",
+    check("роль с tools: Bash, записанная мимо Write/Edit, — decision block с путём и правилом",
           rc == 0 and dec == "block" and "protect-config" in why and "bad.md" in why and "metis-0883" in why,
           (rc, dec, why))
     check("находка, которую можно одобрить: готовая команда одобрения, метка сдвинулась",
@@ -217,16 +218,16 @@ try:
                                "init.defaultBranch=main", *args], capture_output=True, text=True, env=env,
                               timeout=SUB_TIMEOUT, check=True).stdout
 
-    def repo(origin=True):
+    def repo(origin=True, name="r.md", text=RISKY, ref="refs/remotes/origin/main"):
         h = fresh()
         top = os.path.join(h, APP)
         shutil.rmtree(os.path.join(top, ".git"))
         g(top, "init", "-q")
-        put(h, APP + "/.claude/agents/r.md", RISKY)
-        g(top, "add", ".claude/agents/r.md")
+        put(h, APP + "/.claude/agents/" + name, text)
+        g(top, "add", ".claude/agents/" + name)
         g(top, "commit", "-qm", "роль")
         if origin:
-            g(top, "update-ref", "refs/remotes/origin/main", "HEAD")
+            g(top, "update-ref", ref, "HEAD")
         g(top, "worktree", "add", "-q", "-b", "w", os.path.join(top, ".claude/worktrees/w"))
         return h, top
     h, top = repo()
@@ -242,6 +243,33 @@ try:
     h, top = repo(origin=False)
     rc, dec, why = post(h, APP, COORD)
     check("роль из git без слитой ветки origin — отказ, как прежде", dec == "block", (rc, dec, why))
+    # metis-1555: слитая ветка гасит только то, что можно одобрить или исправить написанием; ссылка — своя, подменённая
+    for ref in ("refs/remotes/origin/HEAD", "refs/remotes/origin/main"):
+        for label, name, text, want in (
+                ("tools: Bash", "r.md", RISKY, [None, None]),
+                ("без tools", "r.md", CLEAN.replace("tools: Read\n", ""), [None, None]),
+                ("Tools", "r.md", CLEAN.replace("tools:", "Tools:"), [None, None]),
+                ("hooks", "r.md", CLEAN.replace("tools: Read", "hooks: {}"), ["block", None]),
+                ("mcpServers", "r.md", CLEAN.replace("tools: Read", "mcpServers: {}"), ["block", None]),
+                ("имя роли Пантеона", "argus.md", CLEAN, ["block", "block"]),
+                ("динамическая команда", "r.md", CLEAN + "!`id`\n", ["block", "block"])):
+            h, top = repo(name=name, text=text, ref=ref)
+            got = [post(h, APP, COORD)[1] for _ in range(2)]
+            check(f"1555 {ref[20:]} равна файлу, {label} → {want}", got == want, got)
+    # metis-1531: без tools — на одобрение; ключ прав с неверным написанием — раз за сессию, команды одобрения нет
+    h = fresh()
+    put(h, APP + "/.claude/agents/bare.md", CLEAN.replace("tools: Read\n", ""))
+    rc, dec, why = post(h, APP, COORD)
+    check("роль без строки tools — отказ с командой одобрения", dec == "block" and "нет строки tools" in why
+          and "approve-agent ~/" + APP + "/.claude/agents/bare.md" in why, (rc, dec, why))
+    h = fresh()
+    put(h, APP + "/.claude/agents/spelled.md", CLEAN.replace("tools:", "allowed-tools:"))
+    got = [post(h, APP, COORD) for _ in range(2)]
+    al = lines_of(h, ALERTS)
+    check("allowed-tools: верное написание названо, approve-agent не советуется, без повтора",
+          [x[1] for x in got] == ["block", None] and "верное написание — «tools»" in got[0][2]
+          and "исправь написание" in got[0][2] and "approve-agent" not in got[0][2] and len(al) == 1
+          and "исправь написание" in al[0] and "approve-agent" not in al[0], (got, al))
     # metis-1484: mailkeeper — репозиторий без origin, роль mail-reader с tools только для чтения из main проекта
     reader = "---\nname: mail-reader\ndescription: d\ntools: Read, Grep, Glob\nmodel: inherit\n---\nтело\n"
     h = fresh()
@@ -386,7 +414,7 @@ try:
         except ValueError:
             return "сбой"
     check("плагин при управляемых без флага — правила выходят сразу (решения нет)", pre({}) is None)
-    check("GUARD_BRANCH=1 при управляемых — правила ветки судят (deny роли с allowed-tools)",
+    check("GUARD_BRANCH=1 при управляемых — правила ветки судят (deny роли с tools: Bash)",
           pre({"GUARD_BRANCH": "1"}) == "deny")
     check("GUARD_BRANCH=0 — как без флага", pre({"GUARD_BRANCH": "0"}) is None)
     check("GUARD_OFF=protect-config — проверка после хода выключена вместе с правилом", off_ok)
