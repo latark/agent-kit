@@ -37,6 +37,7 @@
 import atexit
 import contextlib
 import copy
+import errno
 import fnmatch
 import glob
 import hashlib
@@ -51,6 +52,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unicodedata
 
 PLUGIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -752,13 +754,18 @@ import ctypes, os, sys
 d, a, b, stop, ready = sys.argv[1:6]
 os.chdir(d)
 open(ready, "w").close()  # chdir сделан: следующий обменщик может менять d местами (metis-1118)
-rx = ctypes.CDLL(None).renamex_np
-n = 0
+rx = ctypes.CDLL(None, use_errno=True).renamex_np
+n = err = 0
 while not os.path.exists(stop):
     if rx(a.encode(), b.encode(), 2) == 0:  # RENAME_SWAP: a и b меняются местами одним вызовом
         n += 1
         if n == 1:
             open(ready + ".swapped", "w").close()  # первая перестановка сделана (metis-1029)
+    elif n == 0 and err != ctypes.get_errno():  # почему подмена не идёт (metis-1629)
+        err = ctypes.get_errno()
+        with open(ready + ".tmp", "w") as fh:
+            fh.write(str(err))
+        os.rename(ready + ".tmp", ready + ".errno")
 if n % 2:
     rx(a.encode(), b.encode(), 2)
 print(n)
@@ -770,7 +777,7 @@ def swap_np(d, a, b, stop):
     if os.path.exists(stop):
         os.unlink(stop)
     ready = f"{stop}.{a}.ready"
-    for f in (ready, ready + ".swapped"):
+    for f in (ready, ready + ".swapped", ready + ".errno"):
         if os.path.exists(f):
             os.unlink(f)
     p = subprocess.Popen([sys.executable, "-I", "-c", SWAP_NP, d, a, b, stop, ready], stdout=subprocess.PIPE, text=True)
@@ -778,17 +785,28 @@ def swap_np(d, a, b, stop):
     deadline = time.monotonic() + 30
     while not os.path.exists(ready) and p.poll() is None and time.monotonic() < deadline:
         time.sleep(0.005)
-    p.swapped = ready + ".swapped"
+    p.swapped, p.errno = ready + ".swapped", ready + ".errno"
     return p
 
 
-def swaps_ready(procs, limit=30):
-    """True — каждый обменщик сделал хотя бы одну перестановку; не успел за limit секунд (нагрузка) — «пропущено»,
-    а не FAIL (metis-1029); умерший обменщик — FAIL: это ошибка теста, а не нагрузка."""
+NO_SWAP_ENV = (errno.ENOTSUP, errno.ENOSYS, errno.EPERM, errno.EACCES)  # том или песочница не дают RENAME_SWAP
+
+
+def swaps_ready(procs, limit=30, fail=check):
+    """True — каждый обменщик сделал хотя бы одну перестановку; не успел за limit секунд (нагрузка) или среда её не
+    умеет (NO_SWAP_ENV) — «пропущено», а не FAIL (metis-1029); умерший обменщик и любая другая ошибка renamex_np —
+    FAIL: ENOENT значит, что подготовка сломана и имён нет (metis-1629)."""
     deadline = time.monotonic() + limit
     while not all(os.path.exists(p.swapped) for p in procs):
         if any(p.poll() is not None for p in procs):
-            check("круг F: обменщик завершился, не начав подмену", False, [p.poll() for p in procs])
+            fail("круг F: обменщик завершился, не начав подмену", False, [p.poll() for p in procs])
+            return False
+        errs = [int(open(p.errno).read()) for p in procs if os.path.exists(p.errno) and not os.path.exists(p.swapped)]
+        if any(e not in NO_SWAP_ENV for e in errs):
+            fail("круг F: подмена не идёт — подготовка сломана", False, [os.strerror(e) for e in errs])
+            return False
+        if errs:
+            print("     пропущено: среда не умеет RENAME_SWAP — круг F:", os.strerror(errs[0]))
             return False
         if time.monotonic() >= deadline:
             print("     пропущено: подмена не стартовала — круг F")
@@ -900,18 +918,27 @@ def class_f_hooks(tmp):
     else:
         print("     пропущено: нужен macOS (renamex_np) — круг F, фоновая подмена")
     if sys.platform == "darwin":
-        # metis-1029: ветка «подмена не стартовала» — обменщик живой, но имён нет: ни одной перестановки
+        # metis-1629: обменщик живой, но имён нет (сломанная подготовка, ENOENT) — FAIL, а не «пропущено»
         stop = os.path.join(tmp, "f-idle.stop")
         idle = swap_np(tmp, "нет-a", "нет-b", stop)
-        out = io.StringIO()
+        out, fails = io.StringIO(), []
         try:
             with contextlib.redirect_stdout(out):
-                ready = swaps_ready([idle], limit=0.5)
+                ready = swaps_ready([idle], fail=lambda *a: fails.append(a))
         finally:
             idle_swaps = swap_stop([idle], stop)
-        check("круг F: подмена не стартовала — «пропущено», а не FAIL",
-              not ready and "пропущено: подмена не стартовала" in out.getvalue() and idle_swaps == [0],
-              (ready, out.getvalue(), idle_swaps))
+        check("круг F: меняемых имён нет (ENOENT) — FAIL, а не «пропущено»",
+              not ready and [f[1:] for f in fails] == [(False, [os.strerror(errno.ENOENT)])]
+              and not out.getvalue() and idle_swaps == [0], (ready, fails, out.getvalue(), idle_swaps))
+        for code, said in ((errno.ENOTSUP, "среда не умеет"), (None, "подмена не стартовала")):  # None — нагрузка
+            fake = types.SimpleNamespace(poll=lambda: None, swapped=stop + ".no", errno=f"{stop}.{code}")
+            if code:
+                put(fake.errno, str(code))
+            out, fails = io.StringIO(), []
+            with contextlib.redirect_stdout(out):
+                ready = swaps_ready([fake], limit=0.05, fail=lambda *a: fails.append(a))  # noqa: B023 — зовётся сразу
+            check(f"круг F: {said} — «пропущено», а не FAIL",
+                  not ready and not fails and f"пропущено: {said}" in out.getvalue(), (ready, fails, out.getvalue()))
         put(os.path.join(tmp, "f-live", "a"), "a\n")
         put(os.path.join(tmp, "f-live", "b"), "b\n")
         live = swap_np(os.path.join(tmp, "f-live"), "a", "b", stop)

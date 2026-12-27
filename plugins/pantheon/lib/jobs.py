@@ -195,7 +195,10 @@ def settle(name, rc, st, log):
     st.pop("waiting", None)
     cut = name == "board" and rc == P.BUDGET_CUT  # 77 — «бюджет кончился» только у доски (metis-1014)
     st["fails"] = 0 if rc == 0 or cut else int(st.get("fails") or 0) + 1
-    board_cuts(name, st, cut, log)
+    if name == "board":
+        board_cuts(name, st, cut, log)
+    else:
+        st.pop("cuts", None)  # бюджет времени есть только у доски; прежний код писал всем «cuts: 0» (metis-1629)
     return fail_alarm(name, rc, st)
 
 
