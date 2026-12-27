@@ -897,8 +897,10 @@ answer и плановый проход, это скрипты, guard их не 
     `core.sshCommand=ssh`, `core.pager=cat`, протоколы — только https и ssh, `--no-recurse-submodules`, push —
     `--no-verify`. Окружение без `GIT_*`, `XDG_CONFIG_HOME`, `PAGER`, `SSH_ASKPASS`, PATH фиксирован,
     `GIT_CONFIG_NOSYSTEM=1`. Отказ кодом 2, если в config копии есть include, includeIf, url.*, credential.*,
-    remote.*.uploadpack|receivepack|pushurl|proxy|mirror, core.hooksPath|fsmonitor|sshCommand|pager и подобное, а
-    также alternates, grafts и config.worktree. remote — только имя, его URL — только github.com/<владелец>/<репо>.
+    remote.*.uploadpack|receivepack|pushurl|proxy|mirror, core.fsmonitor|sshCommand|pager и подобное, а
+    также alternates, grafts и config.worktree. core.hooksPath — отказ, только если это не папка внутри рабочего дерева,
+    своего или основной копии (metis-1473, 1497): хуков обёртка всё равно не исполняет. remote — только имя, его URL —
+    только github.com/<владелец>/<репо>.
     Флагов нет; push — только рабочая ветка (`HEAD:<ветка>`, `<ветка>[:<ветка>]`, без +, удаления, main и master),
     fetch пишет только refs/remotes/* и теги. git в `~/ai/pantheon` (архив, `P.git`) — `git_hard` с теми же `-c`.
   - guard (правило git-out): строка с `pantheon git` — целиком `pantheon git push|fetch` и простые слова, без флагов,

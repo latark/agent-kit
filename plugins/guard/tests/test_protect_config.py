@@ -233,7 +233,7 @@ def main():
             "tools: Read, Grep, Glob", "tools: Read", "tools: [Read, Grep]", "tools: Glob ,Grep")],
         *[(f"agents: {k!r} — отказ", "deny", APP, COORD, W(APP + "/.claude/agents/x.md", fm(k))) for k in (
             "tools: Read, Bash", "tools: Read, Write", "tools: Read, Edit", "tools: Read(*)", 'tools: "Read"',
-            "tools: [Read, Grep", "tools: Read,\n  Bash", "tools:\n  - Read", "tools: Read\ntools: Bash",
+            "tools: [Read, Grep", "tools: Read,\n  Bash", "tools: Read\n , Bash", "tools:\n  - Read", "tools: Read\ntools: Bash",
             "tools: read", "tools: Read, Grep # c", "tools: Read, mcp__x__y", "Tools: Read", "description: d")],
         ("skills: tools: Read — отказ (у навыка ключа нет)", "deny", APP, COORD, W(skill, fm("tools: Read, Grep"))),
         ("agents: !`cmd` в теле — отказ", "deny", APP, COORD, W(APP + "/.claude/agents/x.md", "---\nname: x\n---\n!`id`\n")),
