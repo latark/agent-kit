@@ -2558,14 +2558,13 @@ def domains_build(if_changed=False):
         domains[name] = folders
         if isinstance(d.get("pnpm_store"), str):
             stores[name] = d["pnpm_store"]
-        if "addons" in d:
-            addons[name], bad = addon_folders(folders, d["addons"])
-            if bad:
-                alert_once(f"addons-{name}", repr(bad), f"directions.toml: addons направления {name} не взяты — "
-                           f"{', '.join(map(str, bad))}: аддон — папка из folders этого направления, кроме первой (папки "
-                           "запуска)", "pantheon")
-            else:
-                clear_once(f"addons-{name}")
+        addons[name], bad = addon_folders(folders, d.get("addons", []))
+        if bad:
+            alert_once(f"addons-{name}", repr(bad), f"directions.toml: addons направления {name} не взяты — "
+                       f"{', '.join(map(str, bad))}: аддон — папка из folders этого направления, кроме первой (папки "
+                       "запуска)", "pantheon")
+        else:
+            clear_once(f"addons-{name}")
         # лиды направления — субагенты его окна (P0-6); имена как у roles_build
         bases = d.get("leads") if isinstance(d.get("leads"), list) else []
         if re.fullmatch(r"[a-z0-9]+-[a-z0-9-]+", name):
@@ -4170,26 +4169,37 @@ def window_dirs(folders):
 # папки из folders, чьи проекты к работе направления относятся не всегда (sessync, tg-read у Метиды). Папка остаётся
 # рабочей (--add-dir, права, хуки пакета), но её CLAUDE.md, .claude/rules и AGENTS.md в старт окна и каждого субагента
 # не идут. Сам Claude Code правила папки --add-dir при чтении её файла не подгружает (проба 27.12, 2.1.358), поэтому
-# окно получает указатель в файле AGENTS.md, а субагент — строку хука SubagentStart (ctx.py addons, ADDONS_ENV).
+# окно и субагент получают указатель хуком SessionStart и SubagentStart (ctx.py addons), а первую правку в аддоне без
+# чтения его правил отклоняет PreToolUse (ctx.py addon-gate). Всё — по ADDONS_ENV из того же файла настроек, что и
+# claudeMdExcludes: у продолженной сессии (respawn) исключения без указателя не бывает.
 # Исключаются только файлы самих папок: в worktree аддона (.claude/worktrees/<имя>) правила грузятся как обычно.
 ADDONS_ENV = "PANTHEON_ADDONS"
 ADDON_MEMORY = ("CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/rules/**")
 
 
 def addon_folders(folders, addons):
-    """Поле addons реестра → ([настоящие пути], [что не взято]): только папки из folders и не папка запуска."""
+    """Поле addons реестра → ([настоящие пути], [что не взято]): только папки из folders, внутри которых нет ни папки
+    запуска, ни ~/.claude (иначе исключились бы их правила)."""
     if not isinstance(addons, list):
         return [], [addons]
-    allowed, good, bad = window_folders(folders)[1:], [], []
+    wf, good, bad = window_folders(folders), [], []
+    keep = [*wf[:1], os.path.realpath(os.path.join(HOME, ".claude"))]
+    allowed = [f for f in wf[1:] if not any(_under(k, f) for k in keep)]
     for a in addons:
         p = os.path.realpath(os.path.expanduser(a)) if isinstance(a, str) and a else None
         (good if p in allowed else bad).append(p if p in allowed else a)
     return list(dict.fromkeys(good)), bad
 
 
-def addon_excludes(dirs, addons):
-    """claudeMdExcludes окна: файлы памяти папок --add-dir, которые лежат в аддонах (и вложенных в них проектов)."""
-    return [os.path.join(d, m) for d in dirs if any(_under(d, a) for a in addons) for m in ADDON_MEMORY]
+def in_addon(d, folders, addons):
+    """Папка --add-dir относится к аддону: ближайшая к ней папка из folders — аддон (вложенная своя папка — нет)."""
+    near = max((f for f in window_folders(folders) if _under(d, f)), key=len, default=None)
+    return near in addons
+
+
+def addon_excludes(folders, addons):
+    """claudeMdExcludes окна: файлы памяти папок --add-dir, которые относятся к аддонам, вместе с вложенными проектами."""
+    return [os.path.join(d, m) for d in window_dirs(folders)[1] if in_addon(d, folders, addons) for m in ADDON_MEMORY]
 
 
 FOLDER_TEXT_LIMIT = 256 << 10  # AGENTS.md и CLAUDE.md папки окна: больше — не вклеиваем в системную подсказку
@@ -4864,12 +4874,7 @@ def window_flags(window, name=None):
         clear_once(f"untrusted-dir-{window}")
     args = [x for d in dirs for x in ("--add-dir", d)]
     parts = [f"# Правила проекта {tilde(os.path.dirname(a))} (AGENTS.md)\n\n{text}"
-             for a, text in window_agents_md(launch, [d for d in dirs if not any(_under(d, a) for a in side)])]
-    side = [a for a in side if a in dirs]
-    if side:
-        parts.append("# Аддоны направления\n\nПравила этих проектов в контекст не загружены. Перед работой в любом из них "
-                     "прочитай его CLAUDE.md и AGENTS.md (какие есть) и следуй им; поручаешь работу там субагенту — назови "
-                     "ему папку проекта: " + ", ".join(tilde(a) for a in side) + ".")
+             for a, text in window_agents_md(launch, [d for d in dirs if not in_addon(d, folders, side)])]
 
     def run_file(ext, text):
         out = path("settings", "run", f"{name or window}.{ext}")
@@ -5216,8 +5221,10 @@ def sandbox_build(domains, policy_path, stores=None, leads=None, stop_live=False
             data["env"][ADD_DIRS_ENV] = "1"
             side = (addons or {}).get(name)
             if side:  # правила аддонов — не в старт окна и субагентов, а строкой-указателем (addon_excludes)
-                data["claudeMdExcludes"] = addon_excludes(window_dirs(folders)[1], side)
-                data["env"][ADDONS_ENV] = os.pathsep.join(side)
+                data["claudeMdExcludes"] = addon_excludes(folders, side)
+                # указатель — только на папки, которые окно подключает (без ~/.claude и пути через ссылку); доверие
+                # меняется между сборками, его проверяет сам хук (ctx.py addon_trusted)
+                data["env"][ADDONS_ENV] = os.pathsep.join(a for a in side if a in window_dirs(folders)[1])
             deny_list = data["permissions"].setdefault("deny", [])
             deny_list += [t for t in WORKTREE_TOOLS if t not in deny_list]
             data["sandbox"]["excludedCommands"] += window_excluded(name)
