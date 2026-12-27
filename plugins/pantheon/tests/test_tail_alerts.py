@@ -181,6 +181,53 @@ def unread_source():
         check(f"0541: {what} снова читается — повторной тревоги нет", not got, str(got))
 
 
+def file_links():
+    """metis-0542: общие имена и даты, строка таблицы, пробелы и точка в конце ссылки, предел чтения."""
+    tmp = os.path.realpath(tempfile.mkdtemp(prefix="tail-links-"))
+    inbox = os.path.join(tmp, "knowledge", "inbox")
+
+    def orphans(body, *names):
+        for n in names:
+            put(os.path.join(inbox, n), "# a\n")
+        tasks = {"x-0001": ("p", {"id": "x-0001"}, body)}
+        got = {os.path.basename(p) for p, _ in T.inbox_orphans(tasks, inbox, T0)}
+        for n in names:
+            os.remove(os.path.join(inbox, n))
+        return got
+
+    generic = ("report.md", "audit.md", "plan.md", "2026-10-26.md", "report-2026-10-26.md")
+    got = orphans("2026-10-26 report audit plan report.md audit.md plan.md report-2026-10-26.md", *generic)
+    check("0542: общее имя и дата в имени не связаны с задачей только по имени", got == set(generic), str(got))
+    got = orphans("см. inbox/report.md и research-qmd-2026-10-26.md", "report.md", "research-qmd-2026-10-26.md")
+    check("0542: ссылка с папкой и ссылка на особое имя с датой — связь есть", not got, str(got))
+    got = orphans("разбор «Отчёт по теме.md», затем notes-x.md. Ещё memo.md.", "Отчёт по теме.md", "notes-x.md",
+                  "memo.md")
+    check("0542: имя с пробелами и ссылка с точкой в конце фразы — тревоги нет", not got, str(got))
+    check("0542: строка таблицы «| Д |» — долг; «| Б |» — нет",
+          T.D_FINDING_RE.match("| Д | a.py:1 долг |") and T.D_FINDING_RE.match("|Д1|x|")
+          and not T.D_FINDING_RE.match("| Б | a.py:1 |"))
+    put(os.path.join(inbox, "research-huge.md"), "x" * T.READ_CHARS + "\nfindings: 0\n")
+    review = os.path.join(tmp, "directions", "metis-pantheon", "review-9-huge.md")
+    put(review, "x" * T.READ_CHARS + "\n- Д долг\n")
+    got = [os.path.basename(p) for p, _ in T.inbox_orphans({}, inbox, T0)]
+    check("0542: файл в одну строку читается до предела: findings: 0 и Д за пределом не видны",
+          got == ["research-huge.md"] and T.review_debts({}, tmp, T0) == [], str(got))
+
+
+def waits_word():
+    """metis-0542: «ждёт вас» из строки журнала не уходит в alerts.md и на доску."""
+    tmp, home, state, env = make()
+    new(env, "задача")
+    run(env, "check", "--quiet", t=T0 + 10)
+    run(env, "task", "set", "metis-0001", "--note", "остался хвост: ответ ждёт вас с пятницы", t=T0 + 20)
+    run(env, "check", "--quiet", t=T0 + 60)
+    board = read(os.path.join(tmp, "view", "Доска", "Хвосты.md"))
+    got = lines_with(home, "в журнале")
+    check("0542: «ждёт вас» из журнала не попадает в alerts.md и Хвосты.md",
+          len(got) == 1 and "ждёт-вас" in got[0] and "ждёт вас" not in alerts_of(home)
+          and "ждёт-вас" in board and "ждёт вас с пятницы" not in board, f"{alerts_of(home)} {board}")
+
+
 def main():
     tmp, home, state, env = make()
     inbox = os.path.join(tmp, "ai", "knowledge", "inbox")
@@ -488,4 +535,6 @@ def main():
 if __name__ == "__main__":
     merged_stuck_e2e()  # до main: main печатает итог по results и выходит
     unread_source()
+    file_links()
+    waits_word()
     main()

@@ -10,7 +10,12 @@ import stat
 
 TAIL_FILE_HOURS = 24
 FINDINGS_ZERO_RE = re.compile(r"^findings:\s*0\s*$", re.M)
-D_FINDING_RE = re.compile(r"^\s*(?:[-*]\s+|\d+[.)]\s+)?\**Д\d*(?![\w])\**\s*[·.:—–)-]?\s*\S")
+# перед «Д» — маркер списка или «|» строки таблицы
+D_FINDING_RE = re.compile(r"^\s*(?:\|\s*|[-*]\s+|\d+[.)]\s+)?\**Д\d*(?![\w])\**\s*[·.:—–)|-]?\s*\S")
+READ_CHARS = 256 * 1024  # больше из файла не читается: файл в одну строку не берётся в память целиком
+GENERIC_STEMS = {"report", "audit", "plan", ""}  # такие имена (и одна дата) встречаются в любом тексте
+DATE_RE = re.compile(r"\d{4}-\d\d-\d\d")
+WAITS_RE = re.compile(r"(жд[её]т)\s+(вас)", re.I)
 
 
 def _names(d):
@@ -65,12 +70,25 @@ def _task_refs(tasks):
         parts += [str(head.get(k) or "") for k in ("source", "from", "title")]
         parts.append(body or "")
     text = "\n".join(parts)
-    return text, set(re.findall(r"[\w.-]+", text))
+    return text, {w.rstrip(".") for w in re.findall(r"[\w.-]+", text)}  # точка в конце фразы — не часть имени
 
 
-def _file_linked(name, text, words):
+def _file_linked(p, text, words):
+    """Ссылается ли текст задач на файл. Общее имя (report, audit, plan, дата) — только вместе с папкой."""
+    name = os.path.basename(p)
     stem = os.path.splitext(name)[0]
-    return name in words or stem in words or (("." in stem) and stem in text)
+    if set(re.split(r"[-_. ]+", DATE_RE.sub("", stem).lower())) <= GENERIC_STEMS:
+        return f"{os.path.basename(os.path.dirname(p))}/{name}" in text
+    if name in words or (" " in name and name in text):
+        return True
+    if not any(c in stem for c in "-_. "):  # одно слово без расширения — не ссылка
+        return False
+    return stem in words or (("." in stem or " " in stem) and stem in text)
+
+
+def plain_tails(items):
+    """«ждёт вас» из строки журнала не должно попасть в alerts.md и на доску просьбой к владельцу; ключи не меняются."""
+    return [(kind, key, WAITS_RE.sub(r"\1-\2", where)) for kind, key, where in items]
 
 
 def inbox_orphans(tasks, inbox_dir, t, hours=TAIL_FILE_HOURS):
@@ -80,11 +98,11 @@ def inbox_orphans(tasks, inbox_dir, t, hours=TAIL_FILE_HOURS):
     out = []
     try:
         for p in _old_files(inbox_dir, t, hours):
-            if _file_linked(os.path.basename(p), text, words):
+            if _file_linked(p, text, words):
                 continue
             try:
                 with open(p, encoding="utf-8") as fh:
-                    if FINDINGS_ZERO_RE.search("".join(fh.readline() for _ in range(40))):
+                    if FINDINGS_ZERO_RE.search("\n".join(fh.read(READ_CHARS).split("\n")[:40])):
                         continue
             except UnicodeDecodeError:
                 pass  # не текст — ссылки на него всё равно нет
@@ -104,11 +122,11 @@ def review_debts(tasks, pantheon, t, hours=TAIL_FILE_HOURS):
     try:
         for dn in _names(base):
             for p in _old_files(os.path.join(base, dn), t, hours, rx):
-                if _file_linked(os.path.basename(p), text, words):
+                if _file_linked(p, text, words):
                     continue
                 try:
                     with open(p, encoding="utf-8") as fh:
-                        for i, ln in enumerate(fh, 1):
+                        for i, ln in enumerate(fh.read(READ_CHARS).split("\n"), 1):
                             if D_FINDING_RE.match(ln):
                                 out.append((p, i))
                                 break

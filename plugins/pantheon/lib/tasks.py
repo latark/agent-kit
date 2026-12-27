@@ -28,7 +28,8 @@ _spec.loader.exec_module(_deferral)
 _spec = _ilu.spec_from_file_location("pantheon_tailfiles", os.path.join(os.path.dirname(os.path.abspath(__file__)), "tailfiles.py"))
 _tail = _ilu.module_from_spec(_spec)
 _spec.loader.exec_module(_tail)
-inbox_orphans, review_debts, file_tails, D_FINDING_RE = _tail.inbox_orphans, _tail.review_debts, _tail.file_tails, _tail.D_FINDING_RE
+inbox_orphans, review_debts, file_tails, plain_tails = _tail.inbox_orphans, _tail.review_debts, _tail.file_tails, _tail.plain_tails
+D_FINDING_RE, READ_CHARS = _tail.D_FINDING_RE, _tail.READ_CHARS
 
 SCHEMA_VERSION = 1
 TYPES = ("task", "stage", "project", "story")

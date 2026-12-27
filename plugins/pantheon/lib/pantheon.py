@@ -10030,7 +10030,6 @@ def check(paths=None, quiet=False):
                  + files
                  + [("часть", f"{i}:{hashlib.sha1(ln.encode()).hexdigest()[:10]}", f"{i}: «{ln[:140]}»")
                     for i, ln in T.part_stalled(tasks_now, now())]
-                 # metis-1255: PR слит, задача висит дольше 3 суток — одна тревога на задачу, со списком пунктов
                  + [("сверка", k, w) for _, k, w in stuck or []]
                  # metis-0615: «часть» без неотмеченных пунктов — остаток не записан; сразу, не через сутки
                  + [("часть-пусто", f"{i}:{hashlib.sha1(ln.encode()).hexdigest()[:10]}",
@@ -10038,6 +10037,7 @@ def check(paths=None, quiet=False):
                  # metis-0868 п. 5: время строки журнала ставит код; строка «из будущего» дописана руками на глаз
                  + [("время", f"{i}:{hashlib.sha1(ln.encode()).hexdigest()[:10]}",
                      f"{i}: строка журнала позже часов системы — «{ln[:140]}»") for i, ln in T.journal_future(tasks_now, now())])
+        tails = T.plain_tails(tails)
         stall = T.stalled(tasks_now, now())  # metis-0583: doing/review без записи в журнале дольше 2 суток — без тревоги
         # metis-0572: расхождения доски («ответил, а waiting», «PR слит, а задача открыта») — в Хвосты.md и на карточку
         off = [("доска", k, f"{k}: {text}") for k, text in board_drift(T, tasks_now, read_json(path("autoclose-prs.json"), {}),
