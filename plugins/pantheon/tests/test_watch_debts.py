@@ -84,6 +84,24 @@ def test_saved_agent_takes_newest_0491():
         check(got["id"] == "n", f"взята запись {got['id']} из {[a['id'] for a in mine]}")
 
 
+def test_zeus_renewed_mark_without_pid_1376():
+    """metis-1376: метка saved без pid (прежняя версия) — запасная проверка по sessionId: другая сессия Зевса — метка
+    перезапуска снята; та же сессия, метка без sessionId или Зевса нет — стоит."""
+    for what, rec, live, gone in (("другая сессия", {"sessionId": SID_A}, SID_B, True),
+                                  ("та же сессия", {"sessionId": SID_A}, SID_A, False),
+                                  ("метка без id", {}, SID_B, False),
+                                  ("Зевса нет", {"sessionId": SID_A}, None, False)):
+        e = Env()
+        e.agents([bg("zeus", "working", SID_A, pid=23)])
+        e.run("restart", "--prepare", "обновление", t=T0)
+        os.makedirs(e.st("maintenance"), exist_ok=True)
+        with open(e.st("maintenance", "zeus.json"), "w", encoding="utf-8") as fh:
+            json.dump({"time": "2026-10-15 00:46", "state": "STATUS.md", "by": "zeus"} | rec, fh)
+        e.agents([bg("zeus", "working", live, pid=24)] if live else [bg("coord-q", "working", SID_B, pid=25)])
+        r = e.run("restart", "--status", t=T0 + 40)
+        check(os.path.exists(e.st("maintenance.json")) != gone, f"{what}: снята={not gone} {r.stdout!r} {r.stderr[-200:]!r}")
+
+
 if __name__ == "__main__":
     sys.path.append(os.path.join(os.path.dirname(ROOT), "guard", "tests"))
     from _par import run_cases  # случаи параллельно, каждый в своём fork (metis-0544)

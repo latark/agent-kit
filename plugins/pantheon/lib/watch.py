@@ -4749,12 +4749,19 @@ def zeus_renewed(names, saved):
     """metis-0338: Зевс (zeus*) поднят заново после `pantheon saved`. Признак — у каждого есть живая сессия с этим именем
     (claude agents или реестр имён вкладок), и среди живых нет процесса, что записал saved (pid, а при наличии и procStart
     метки): после `pantheon start zeus --restart` процесс другой. /clear даёт новый sessionId в том же процессе — это не
-    перезапуск (metis-0837, Д4), поэтому по sessionId не судим. Метки с pid нет — не знаем, False (метку снимет --done)."""
+    перезапуск (metis-0837, Д4), поэтому при pid в метке по sessionId не судим. Метка без pid (записана прежней версией
+    или claude agents не ответил) — запасная проверка по sessionId, как до metis-0837 (metis-1376); нет и его — не
+    знаем, False (метку снимет --done)."""
     agents, reg = P.agents_all() or [], P.sessions_registry()
     for n in names:
         rec = saved.get(n) or {}
         live = holders(n, agents, reg)
-        if not rec.get("pid") or not live or any(_same_process(a, rec) for a in live):
+        if rec.get("pid"):
+            same = any(_same_process(a, rec) for a in live)
+        else:
+            sid = rec.get("sessionId")
+            same = not sid or any(a.get("sessionId") == sid for a in live)
+        if not live or same:
             return False
     return True
 
