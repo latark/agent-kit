@@ -256,6 +256,16 @@ def test_autostart_goal_released_on_handover_0631():
           f"0631 Б2: сессию со своей задачей в doing остановили на паузе: {e3.calls()}")
     check("цель окна на задачах, которые ушли: mk-0001 (ведёт agent-kit-5); сессия ведёт свои mk-0002 — снимем, когда "
           "подъём откроется (весь планировщик на паузе)" in e3.alerts(), f"0631 Б2: нет тревоги: {e3.alerts()[-400:]}")
+    os.remove(e3.st("paused"))  # metis-1684: та же причина с другими числами — тревога «снимем» одна
+    sched = os.path.join(e3.pantheon, "schedule.toml")
+    was = open(sched).read() if os.path.exists(sched) else None
+    for n, mm in enumerate((-1, -2)):
+        e3.schedule(f'primary_host = "mac-a"\n[defaults]\nlimit_max_pct = 70\n[limits]\nheavy_max = {mm}\n')
+        e3.run("watch", t=T0 + 120 + n * 20, extra={"FAKE_STOP_MARK": "1"})
+    check(e3.alerts().count("снимем, когда подъём откроется (тяжёлых уже") == 1,
+          f"1684: тревога повторилась из-за чисел: {e3.alerts()[-900:]}")
+    os.remove(sched) if was is None else open(sched, "w").write(was)
+    open(e3.st("paused"), "w").write("x\n")
     # ревью argus Б1: между снимком и блокировкой владелец поднял окно вручную — под блокировкой отказ, stop не зовётся
     os.remove(e3.st("paused"))
     manual = bg("mk-dir", "working", "e6e10631-5", pid=55, started=T0 + 150)
