@@ -7576,7 +7576,7 @@ def direction_init(name):
     """pantheon direction init <имя>: папка нового направления по вашей галочке. → код выхода."""
     res, d = direction_gate(name)
     if not all(ok for ok, _ in res):
-        for ok, text in res:
+        for ok, text in mark_unseen_yes(res, lambda: zeus_log_text("direction " + name), ConsentLogError):
             print(("готово  " if ok else "НЕТ     ") + text)
         print("ничего не создано: ворота не пройдены")
         return 1
