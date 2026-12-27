@@ -167,16 +167,17 @@ def t_core_0598(h):
 
 def t_core_1051(h):
     """metis-1051 (решение владельца 13.11): команда миграций Supabase — ядро: PR, который её меняет, ждёт владельца;
-    её тест и соседний файл lib — нет. Списки ядра merge.py и window_rules.py — те же (сверяют test_merge_window и
-    test_window_rules)."""
+    с metis-1589 — и её проход вне окна outside_migrate.py: он берёт ключ базы и пишет в неё. Её тест и соседний файл
+    lib — нет. Списки ядра merge.py и window_rules.py — те же (сверяют test_merge_window и test_window_rules)."""
     sha = h.sha["agent-kit"]
     h.seed(rec("tests", "latark/agent-kit", None, sha, "dev-opus"), rec("accept", "latark/agent-kit", 7, sha))
     cmd = f"gh pr merge 7 --match-head-commit {sha}"
-    path = "plugins/pantheon/lib/supabase_migrate.py"
-    h.gh(["README.md", path])
-    merge_case(f"защиты: metis-1051 — {path} — отказ", h.pre(cmd, pdir="projects/agent-kit"), False,
-               CORE + ": PR задевает " + path)
-    h.gh(["plugins/pantheon/tests/test_supabase_migrate.py", "plugins/pantheon/lib/supabase.py"])
+    for path in ("plugins/pantheon/lib/supabase_migrate.py", "plugins/pantheon/lib/outside_migrate.py"):
+        h.gh(["README.md", path])
+        merge_case(f"защиты: metis-1051, 1589 — {path} — отказ", h.pre(cmd, pdir="projects/agent-kit"), False,
+                   CORE + ": PR задевает " + path)
+    h.gh(["plugins/pantheon/tests/test_supabase_migrate.py", "plugins/pantheon/tests/test_outside_migrate.py",
+          "plugins/pantheon/lib/supabase.py"])
     merge_case("защиты: metis-1051 — тест миграций и соседний lib/supabase.py — проходит",
                h.pre(cmd, pdir="projects/agent-kit"), True)
 
