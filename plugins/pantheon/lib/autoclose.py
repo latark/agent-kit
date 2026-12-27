@@ -473,7 +473,7 @@ def fetch(cache_file, state_file, t, repos, env=None, budget=FETCH_BUDGET, core=
             keep_prev(repo, "all", "не хватило времени прохода")
             continue
         data, err = gh_json(["pr", "list", "--repo", repo, "--state", "merged", "--limit", str(LIMIT), "--json",
-                             "number,headRefName,headRefOid,baseRefName,body,mergedAt,mergeCommit,files,changedFiles,"
+                             "number,headRefName,headRefOid,baseRefName,body,createdAt,mergedAt,mergeCommit,files,changedFiles,"
                              "isCrossRepository"],
                             env, timeout=min(90, rleft()))
         if err or not isinstance(data, list):
@@ -484,7 +484,7 @@ def fetch(cache_file, state_file, t, repos, env=None, budget=FETCH_BUDGET, core=
             if not isinstance(pr, dict):
                 continue
             row = {"number": pr.get("number"), "headRefName": pr.get("headRefName") or "", "body": (pr.get("body") or "")[:4000],
-                   "mergedAt": pr.get("mergedAt"), "oid": ((pr.get("mergeCommit") or {}).get("oid") or ""),
+                   "createdAt": pr.get("createdAt"), "mergedAt": pr.get("mergedAt"), "oid": ((pr.get("mergeCommit") or {}).get("oid") or ""),
                    "cross": pr.get("isCrossRepository") is not False}  # PR из форка (или gh не сказал) — не PR пачки
             # path null у файла слитого PR — пропустить, а не упасть на endswith (metis-0674)
             files = [f["path"] for f in pr.get("files") or [] if isinstance(f, dict) and isinstance(f.get("path"), str)]

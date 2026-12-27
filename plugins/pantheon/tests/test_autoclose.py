@@ -122,7 +122,7 @@ def write_gh(gh, repo, state, prs):
 
 
 def pr(n, branch, body, t, oid="abcdef0123456789", files=None):
-    return {"number": n, "title": "t", "headRefName": branch, "body": body, "mergedAt": iso_utc(t),
+    return {"number": n, "title": "t", "headRefName": branch, "body": body, "createdAt": iso_utc(t - 3600), "mergedAt": iso_utc(t),
             "mergeCommit": {"oid": oid}, "files": [{"path": f} for f in files or []]}
 
 
@@ -790,6 +790,8 @@ def test_former_heads():
                                       "files": [], "isCrossRepository": True}])
         A.fetch(cf, os.path.join(state, "s.json"), T0 + 1200, ["a/b"], env=dict(env))
         c = A.load_state(cf)
+        check("fetch: у слитого в кэше есть createdAt — по нему метрика «PR от открытия до слияния» (metis-1610)",
+              [r.get("createdAt") for r in c["merged"]["a/b"]] == [iso_utc(T0 - 3600)] * 3, c["merged"])
         check("fetch: cross в кэше — False только у PR из самого репозитория (слитые и открытые)",
               [r.get("cross") for r in c["merged"]["a/b"]] == [False, True, True]
               and [r.get("cross") for r in c["open_prs"]["a/b"]] == [False, True], (c["merged"], c["open_prs"]))

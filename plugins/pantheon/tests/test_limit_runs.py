@@ -187,6 +187,17 @@ def test_nonzero_exit_but_window_up_1603():
         check(gate("dir-alpha"), "шлюз закрыт")
         P.agents_all = boom
         check(run("dir-alpha", lambda: 1) == 1 and spent() == 0, f"claude agents не ответил: списано {spent()}, ждали 0")
+        # metis-1624: не ответил до старта, ответил после — прежняя копия не новая
+        for silent in (boom, lambda: None):
+            fresh(95.0, CAP90 + allow())
+            P.agents_all = lambda: []
+            check(gate("dir-alpha"), "шлюз закрыт")
+            P.agents_all = silent
+
+            def late():
+                P.agents_all = lambda: [old]
+                return 1
+            check(run("dir-alpha", late) == 1 and spent() == 0, f"до старта ответа нет: списано {spent()}, ждали 0")
     finally:
         P.agents_all = real
 

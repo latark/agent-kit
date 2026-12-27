@@ -471,7 +471,7 @@ def test_owner_logs_daily():
 
 
 def test_revisits_repeat_and_edge():
-    """Пересмотр: напоминание в срок, повтор через 3 дня, новое событие — сразу."""
+    """Пересмотр: напоминание в срок, без повтора (metis-0231), новое событие — сразу."""
     e = Env()
     day = time.strftime("%Y-%m-%d", time.localtime(T0 - 86400))
     open(os.path.join(e.pantheon, "revisits.toml"), "w").write(
@@ -480,9 +480,9 @@ def test_revisits_repeat_and_edge():
     e.run("revisits", t=T0)
     check(e.alerts().count("пора пересмотреть R-a") == 1, "R-a в срок")
     e.run("revisits", t=T0 + 86400)
-    check(e.alerts().count("пора пересмотреть R-a") == 1, "R-a повторилось раньше 3 дней")
+    check(e.alerts().count("пора пересмотреть R-a") == 1, "R-a повторилось на следующий день")
     e.run("revisits", t=T0 + 3 * 86400 + 10)
-    check("снова: пора пересмотреть R-a" in e.alerts(), "R-a не повторилось через 3 дня")
+    check(e.alerts().count("пора пересмотреть R-a") == 1, "R-a повторилось через 3 дня")
     with open(e.st("events.jsonl"), "a") as fh:
         fh.write(json.dumps({"t": T0, "event": "cc_updated", "version": "2.1.300"}) + "\n")
     e.run("revisits", t=T0 + 3 * 86400 + 20)
