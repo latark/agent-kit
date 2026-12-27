@@ -416,7 +416,8 @@ def main():
     check("Lead Delivery: «does not cover» с --force и :<branch>/--delete",
           "does not cover `--force`" in lead and "`--delete`, `:<branch>`" in lead)
     check("Lead Delivery: main/master только как исключение, строка (4) ограничена репозиториями направления",
-          "not `main`, `master`" in lead and lead.count("master") == 1
+          "not `main`, `master`" in lead and lead.count("master") == 2
+          and "refuses `main` and `master` as that branch" in lead
           and "on one of this direction's repositories" in lead.split("(4)")[1])
     check_lead_parts(lead)
     check("Lead Delivery: круг сессий не шире координатора и лидов — без «any subagent»",
