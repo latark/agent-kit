@@ -5,7 +5,8 @@
 dev-stop-verify.py разработчиков, но проверка другая: у текста, юридического разбора и синтеза нет тестов и worktree.
 
 Что проверяет — по отчёту исполнителя (поле last_assistant_message события, иначе последний текст ассистента в
-agent_transcript_path) и файлу, который отчёт называет:
+agent_transcript_path; берётся только последний ход: ход без текста — работа возвращается) и файлу, который
+отчёт называет:
   1. в отчёте есть строка «Итог: <путь к файлу .md или .txt>» (путь абсолютный или от ~), файл лежит в
      ~/ai/pantheon/directions/<имя>/drafts/ (после realpath), есть и не пустой;
   2. в файле есть таблица Markdown «утверждение → источник»: в шапке столбцы со словами «утверждение» и «источник»,
@@ -59,9 +60,10 @@ FORBIDDEN = [
 
 
 def report_text(ev):
-    """Последний текст исполнителя: поле события или agent_transcript_path. None — взять неоткуда."""
+    """Текст последнего хода исполнителя: поле события или agent_transcript_path. Ход без текста — пустая строка
+    (более ранний текст за него не сдаётся, metis-0485). None — взять неоткуда."""
     msg = ev.get("last_assistant_message")
-    if isinstance(msg, str) and msg.strip():
+    if isinstance(msg, str):
         return msg
     # transcript_path в SubagentStop — транскрипт главной сессии, а не исполнителя: его не читаем (metis-0473)
     path = ev.get("agent_transcript_path")
@@ -71,14 +73,18 @@ def report_text(ev):
         fh = open(path, encoding="utf-8", errors="replace")  # битый байт не отменяет проверку (metis-0481)
     except OSError:
         return None
-    last = None
+    last, turn = None, None  # тексты последнего сообщения ассистента и его id
     with fh:
         for line in fh:
             try:
                 d = json.loads(line)
             except ValueError:
                 continue
-            if not isinstance(d, dict) or d.get("type") != "assistant":  # JSON-строка не объект (metis-1575)
+            if not isinstance(d, dict):  # JSON-строка не объект (metis-1575)
+                continue
+            if d.get("type") == "user" and last is not None:  # результат инструмента: прежний текст — не последний ход
+                last, turn = [], None
+            if d.get("type") != "assistant":
                 continue
             m = d.get("message")
             content = m.get("content") if isinstance(m, dict) else None
@@ -89,9 +95,11 @@ def report_text(ev):
                          if isinstance(x, dict) and x.get("type") == "text" and isinstance(x.get("text"), str)]
             else:
                 texts = []
-            if any(t.strip() for t in texts):
-                last = "\n".join(texts)
-    return last
+            mid = m.get("id") if isinstance(m, dict) else None
+            if mid is None or mid != turn:  # блоки одного сообщения идут строками с общим id
+                last, turn = [], mid
+            last += texts
+    return None if last is None else "\n".join(last)
 
 
 def cells(line):

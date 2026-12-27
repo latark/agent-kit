@@ -153,7 +153,25 @@ def hook_tests():
         fh.write(json.dumps({"type": "assistant", "message": {"content": [
             {"type": "tool_use", "id": "t1", "name": "Read", "input": {}}]}}) + "\n")
     r = stop(transcript=tr)
-    check("text-stop: отчёт из транскрипта (последний текст ассистента) — пропуск", r.returncode == 0)
+    check("text-stop: последний ход транскрипта без текста — более ранний «Итог:» не сдаёт, отказ",
+          r.returncode == 2 and "Итог:" in r.stderr)
+    r = stop("", transcript=tr)
+    check("text-stop: пустой last_assistant_message — отказ", r.returncode == 2 and "Итог:" in r.stderr)
+
+    def line(mid, block):
+        return json.dumps({"type": "assistant", "message": {"id": mid, "content": [block]}}) + "\n"
+
+    said, call = {"type": "text", "text": rep(good)}, {"type": "tool_use", "id": "t2", "name": "Read", "input": {}}
+    done = json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t2"}]}}) + "\n"
+    for i, (name, body, code) in enumerate((
+            ("отчёт из транскрипта (последний ход с текстом)", line("m1", call) + done + line("m2", said), 0),
+            ("блоки одного сообщения — один ход", line("m1", said) + line("m1", call), 0),
+            ("после текста новое сообщение без текста — отказ", line("m1", said) + line("m2", call), 2),
+            ("после текста результат инструмента и тишина — отказ", line("m1", said) + done, 2))):
+        t = os.path.join(tmp, f"turn-{i}.jsonl")
+        write(t, body)
+        r = stop(transcript=t)
+        check(f"text-stop: {name}", r.returncode == code)
     with open(tr, "a", encoding="utf-8") as fh:
         fh.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "Готово."}]}}) + "\n")
     r = stop(transcript=tr)
@@ -179,6 +197,8 @@ def hook_tests():
     check("text-stop: не JSON на входе — не держит", r.returncode == 0)
     r = stop(rep(bad), extra_env={"PANTHEON_TEXT_STOP_OFF": "1"})
     check("text-stop: PANTHEON_TEXT_STOP_OFF=1 — выключен", r.returncode == 0)
+    r = stop(rep(bad), extra_env={"PANTHEON_TEXT_STOP_OFF": "0"})
+    check("text-stop: PANTHEON_TEXT_STOP_OFF=0 — проверка идёт", r.returncode == 2)
 
     odd_transcript_test(stop, tmp)
     main_transcript_test(env, tmp)
