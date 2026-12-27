@@ -127,6 +127,14 @@ def test_not_dict():
               line and line.startswith("ВНИМАНИЕ demo") and f"вернул не словарь, а {kind}" in line, line)
     fake_tool(tool, "не json")
     check("не JSON — молча, как раньше", dircheck.folder_tools_warning(tool, REPO, "demo") is None)
+    # metis-1683: имена из чужого JSON — не строки и с управляющими символами
+    fake_tool(tool, '{"missing": [{"tool": 5, "stack": ["a"]}, {"tool": "x\\u001b[31m", "stack": "n\\next\\u202e"}]}')
+    try:
+        line = dircheck.folder_tools_warning(tool, REPO, "demo")
+    except TypeError as e:
+        line = f"TypeError: {e}"
+    check("нестроковые tool и stack не роняют, управляющие символы вырезаны",
+          line and "5 (['a']), x[31m (next)." in line and line.isprintable(), repr(line))
 
 
 def test_planned():

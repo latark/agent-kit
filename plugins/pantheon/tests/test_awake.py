@@ -1399,6 +1399,14 @@ def test_inbox_gates():
         ib.e.gate_ok = (True, None)
         ib.run(MON + 600)
         check(len(ib.starts) == 1, f"после открытия шлюза не поднял: {ib.starts}")
+    with Inbox() as ib:  # metis-1683: не лимит недели — тревога есть, причина без «недельный лимит:»
+        ib.run(MON)
+        ib.word(MON + 100)
+        ib.order("hermes-site", "2026-10-19-1203-zeus-a.md", MON + 200)
+        ib.e.gate_ok = (False, "Mac перегружен: нагрузка выше 20")
+        ib.run(MON + 300)
+        check("ждёт подъёма — Mac перегружен" in alerts_text(ib.e) and "недельный лимит:" not in alerts_text(ib.e),
+              f"причина ожидания не названа верно: {alerts_text(ib.e)!r}")
     with Inbox() as ib:
         ib.run(MON)
         ib.word(MON + 100)

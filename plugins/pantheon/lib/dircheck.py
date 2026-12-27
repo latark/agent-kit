@@ -43,7 +43,9 @@ def folder_tools_warning(cmd, folder, shown):
         if not isinstance(data, dict):
             return (f"ВНИМАНИЕ {shown}: инструменты не сверены — `project-tools check --json` вернул не словарь, а "
                     f"{type(data).__name__}")
-        missing = [(m["tool"], m["stack"]) for m in data.get("missing") or []]
+        # имена из чужого JSON: не строка не роняет, управляющие символы в вывод не идут (metis-1683)
+        missing = [tuple("".join(filter(str.isprintable, str(m[k]))) for k in ("tool", "stack"))
+                   for m in data.get("missing") or []]
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         return None
     refusals = [l for l in read_plain(os.path.join(folder, "AGENTS.md")).splitlines() if re.match(r"\W*отказ", l, re.I)]

@@ -183,7 +183,7 @@ def run_job(name):
             if alarm:
                 tail = (out or "").strip().splitlines()[-1:] or [""]
                 route = P.alert(f"задача {name} упала (код {rc}, подряд {st['fails']}): {tail[0][:200]} — журнал "
-                                f"{log.replace(P.HOME, '~')}", "pantheon-tick")
+                                f"{P.tilde(log)}", "pantheon-tick")
                 if job.get("notify", True) and route != "journal":  # первый сбой — журнал (план трения 1.6)
                     P.notify_soon("job-" + name, f"Задача {name} упала (код {rc})")
             return rc
@@ -246,7 +246,7 @@ def board_cuts(name, st, cut, log):
     st["cuts"] = int(st.get("cuts") or 0) + 1 if cut else 0
     if st["cuts"] == BOARD_CUTS:
         P.alert(f"задача {name}: бюджет времени кончился {BOARD_CUTS} раз подряд — проход не доходит до конца; журнал "
-                f"{log.replace(P.HOME, '~')}", "pantheon-tick")
+                f"{P.tilde(log)}", "pantheon-tick")
 
 
 def settle(name, rc, st, log):
@@ -379,7 +379,7 @@ def jobs_show():
                     state = f"{why}; {state}"
                 pid = None
             elif ok and svc["name"] == P.HOOKD_SVC:  # сокет и простой — у демона guard, не в schedule.toml
-                where = os.path.join(P.HOOKD_DIR, "hookd.sock").replace(P.HOME, "~")
+                where = P.tilde(os.path.join(P.HOOKD_DIR, "hookd.sock"))
                 state = (f"идёт по запросу, pid {pid}" if pid else f"по требованию: ждёт запроса на {where}"
                          if pid == 0 else "не загружена — плановый проход поставит установщиком guard")
             elif ok and P.svc_persistent(svc):

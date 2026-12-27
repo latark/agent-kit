@@ -95,6 +95,7 @@ RO = _load_beside("restart_owner")    # перезапуск окон по «д�
 SW = _load_beside("sandbox_walk")     # возраст записей кэша песочниц, память обходов (metis-1243)
 WTK = _load_beside("wt_keep")         # совет тревоги о неубранной копии (metis-1583)
 WS = _load_beside("wt_safe")          # уборка копий: что нельзя сохранить (metis-1629)
+GW = _load_beside("gate_why")         # причина отказа night.gate и приставка «недельный лимит» (metis-1683)
 OL = _load_beside("owner_log_keep")   # срок журналов ваших слов, общий с копиями (COMM-10, metis-1028)
 ST = _load_beside("wt_storm")         # разрастание копий: число и объём по репозиториям (metis-0619)
 _open_paths, _open_dir, _unlock_tree = SW.open_paths, SW.open_dir, SW.unlock_tree
@@ -326,12 +327,11 @@ def wake_block(name, agents, registry, auto, nudge=False):
         # открытая ночь с бюджетом); самозапуск по задаче сверх того проверяет autostart()
         ok, why = P.night_mod().gate("respawn", P.now(), agents, registry, target=name)
         if not ok:
-            return f"недельный лимит: {why}"
+            return GW.held(why)
     return None
 
 
-WAIT_REASONS = ("идёт технический", "пауза по нагрузке", "весь планировщик", "не главный", "в schedule.toml нет",
-                "пятичасовой", "недельный лимит")
+WAIT_REASONS = ("идёт технический", "пауза по нагрузке", "весь планировщик", "не главный", "в schedule.toml нет", "пятичасовой")
 
 
 # тот же текст, что sessions.AGENTS_SILENT: sessions.py ставит загрузчик с P (_attach), простым импортом его не взять
@@ -2560,7 +2560,7 @@ def pauses_clear(agents, registry, t):
         with contextlib.suppress(FileNotFoundError):
             os.remove(P.path("pauses", name + ".json"))
         why = wake_block(name, agents, registry, auto=True) if p.get("was") and name != "_all" else None
-        if why and why.startswith(WAIT_REASONS):
+        if why and (isinstance(why, GW.Held) or why.startswith(WAIT_REASONS)):
             # своя причина ушла, но будить ещё нельзя (общая пауза, техперезапуск, лимит, не главный Mac) — пауза
             # остаётся до следующего прохода, иначе остановленная ею сессия так и не продолжилась бы (ревью argus)
             P.write_json(P.path("pauses", name + ".json"), p)
@@ -3180,7 +3180,7 @@ def oneshots(agents, registry, doms, t):
         why = wake_block(d, agents, registry, auto=not word, nudge=bool(poke))
         if not why:
             ok, gw = N.gate("autostart", t, [a for a in agents if a not in hold], registry, target=d, owner=word)
-            why = None if ok else f"недельный лимит: {gw}"
+            why = None if ok else GW.held(gw)
         if not why and started:
             why = "одна сессия за проход — в следующий"
         if why:
@@ -3491,7 +3491,7 @@ def autostart(agents, registry, doms, t, dry=False):
         # тоже новое дело, а простаивающий держатель тяжёлым не считается (его working остался от прежнего процесса)
         if not why:
             ok, gw = P.night_mod().gate("autostart", t, [a for a in agents if a not in hold], registry, target=d)
-            why = None if ok else f"недельный лимит: {gw}"
+            why = None if ok else GW.held(gw)
         nxt = float(s.get("next") or float(s.get("last") or 0) + AUTOSTART_BACKOFF)
         if not why and t < nxt and (not swap or s.get("swap") == swap["a"].get("id")):
             why = f"пауза между попытками до {P.stamp(nxt)[11:16]}"
@@ -3541,8 +3541,8 @@ def autostart(agents, registry, doms, t, dry=False):
                 P.alert_once(f"autostart-trust-{d}", got[2], f"самозапуск {d} невозможен: {why}", "watch")
                 P.notify_soon(f"autostart-trust-{d}", f"{d}: нужно ваше доверие к папке", group=f"autostart-{d}",
                               once=True)
-            elif not why.startswith(("пауза между", "одна сессия", "не главный Mac", "недельный лимит", "ночью идут",
-                                     "поднято разовым")):
+            elif not (isinstance(why, GW.Held) or why.startswith(("пауза между", "одна сессия", "не главный Mac",
+                                                                  "ночью идут", "поднято разовым"))):
                 P.alert_once(f"autostart-wait-{d}", f"{today(t)}-{why[:40]}", f"самозапуск {d} ждёт: {why} (задачи "
                              f"{', '.join(tids[:3])})", "watch")
             continue

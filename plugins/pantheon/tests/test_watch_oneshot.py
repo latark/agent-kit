@@ -71,6 +71,49 @@ def test_oneshot_week_gate_0284():
     check(_oneshot_rec(e, oid)["done_at"], "запущенная запись не погашена")
 
 
+def test_wait_reason_load_1683():
+    """metis-1683: отказ gate не из-за лимита недели (тяжёлые, нагрузка) разовый запуск и самозапуск называют его же
+    словами, без «недельный лимит:»; тревоги «самозапуск ждёт» по нему по-прежнему нет."""
+    e, oid = _oneshot_env()
+    e.schedule('primary_host = "mac-a"\n[defaults]\nlimit_max_pct = 70\n[limits]\nheavy_max = 0\n')
+    e.task("athena-0009", "athena-a")
+    e.run("watch", t=T0 + 30)  # с этого прохода учитываются решения владельца
+    e.board("athena-0009", T0 + 60)
+    out = e.run("watch", "--dry-run", t=T0 + 660).stdout
+    check("athena-a: ждёт — тяжёлых уже 0 из 0" in out, f"1683: самозапуск, причина: {out[-500:]}")
+    e.run("watch", t=T0 + 720)
+    wait = _oneshot_rec(e, oid)["wait"] or ""
+    check(wait.startswith("тяжёлых уже 0 из 0"), f"1683: разовый запуск, причина: {wait!r}")
+    check(not _bgs(e) and "самозапуск athena-a ждёт" not in e.alerts(), f"1683: {e.calls()} {e.alerts()[-300:]}")
+
+
+def test_week_pause_kept_1683():
+    """metis-1683: пауза, снятие которой держит отказ gate, остаётся до следующего прохода."""
+    e = Env()
+    e.direction("p1-dir")
+    e.agents([bg("p1-dir", "working", "p1p1p1p1-1", pid=41)])
+    e.run("pause", "p1-dir", "--reason", "swap", t=T0)
+    e.agents([bg("p1-dir", "stopped", "p1p1p1p1-1")])
+    e.week_pct = 70.0
+    e.run("watch", t=T0 + 60)
+    check(os.path.exists(e.st("pauses", "p1-dir.json")), f"1683: пауза снята при закрытом gate: {e.alerts()[-300:]}")
+
+
+def test_gate_why_prefix_1683():
+    """metis-1683: «недельный лимит:» — только у причин лимита недели; отказ gate помечен Held в обоих случаях."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("gate_why", os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), "lib", "gate_why.py"))
+    gw = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gw)
+    for why in ("недельный потолок владельца 80 % достигнут", "красная зона — неделя 70 %",
+                "лимит неизвестен (31 мин)", "новая неделя, расход неизвестен"):
+        check(gw.held(why) == f"недельный лимит: {why}" and isinstance(gw.held(why), gw.Held), f"1683: {why}")
+    for why in ("Mac перегружен: нагрузка выше 12", "тяжёлых уже 2 из 2", "ночь не открыта",
+                "после 04:00 пятичасовой лимит неизвестен"):
+        check(gw.held(why) == why and isinstance(gw.held(why), gw.Held), f"1683: {why} → {gw.held(why)}")
+
+
 def test_red_memory_warns_oneshot_0523():
     """[sb-simplify] п. 5 (metis-0523; было metis-0261 А — «отложено»): красный замер памяти разовый запуск не держит —
     запуск в том же проходе, запись погашена, в тревогах — предупреждение о памяти, а не «ждёт»."""
