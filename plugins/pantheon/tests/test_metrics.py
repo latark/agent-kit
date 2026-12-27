@@ -790,9 +790,61 @@ def load():
     check("нагрузка: доля замеров недели под давлением", line + want + "\n" in out, out[out.find("## Нагрузка"):][:300])
 
 
+def otel():
+    """metis-1612: петли и доля ошибок по ролям из поддельных событий OTel; нет событий — «нет данных OTel»."""
+    tmp = tempfile.mkdtemp()
+    atexit.register(shutil.rmtree, tmp, True)
+    state = os.path.join(tmp, "state")
+    os.makedirs(os.path.join(state, "otel"))
+    ctx = M.Ctx(os.path.join(tmp, "p"), state, tmp, T0 + 3600, None, None)
+
+    def md():
+        return M.week_md(M.weekly(ctx, {}), ctx.t)
+
+    empty = md()
+    check("otel: журнала нет — «Нет данных OTel», таблицы и нулей нет",
+          "Нет данных OTel" in empty and "| роль |" not in empty, empty[-1500:])
+
+    def attrs(d):
+        return [{"key": k, "value": {"stringValue": v}} for k, v in d.items()]
+
+    seq = iter(range(1000))
+
+    def ev(role, arg, ok="true", agent="", at=T0, sid="s1", name="tool_result"):
+        n = next(seq)
+        a = {"event.name": name, "event.sequence": str(n), "session.id": sid, "tool_name": "Bash", "success": ok}
+        a.update({k: v for k, v in (("tool_input", arg), ("agent_id", agent)) if v})
+        res = attrs({"pantheon.role": role}) if role else []
+        return json.dumps({"resourceLogs": [{"resource": {"attributes": res}, "scopeLogs": [{"logRecords": [
+            {"timeUnixNano": str(int(at * 1e9)), "attributes": attrs(a)}]}]}]})
+
+    lines = [
+        # dev: серия из трёх ls (одна петля); потом pwd, pwd (вторая), вызов другого агента между ними её не рвёт
+        ev("dev", "ls"), ev("dev", "ls", "false"), ev("dev", "ls"),
+        ev("dev", "pwd"), ev("dev", "x", agent="sub"), ev("dev", "pwd"), ev("dev", "ls"),
+        # lead: одинаковый вход не подряд и в разных сессиях — не петля
+        ev("lead", "a"), ev("lead", "b"), ev("lead", "a"), ev("lead", "a", sid="s2", ok="false"),
+        # без роли и без входа вызова: ошибки считаются, петли — «нет данных»
+        ev(None, None), ev(None, None, "false"),
+        # не в счёт: чужая неделя, будущее, другое событие, обрыв
+        ev("dev", "old", "false", at=T0 - 9 * 86400), ev("dev", "new", "false", at=T0 + 7200),
+        ev("dev", "p", "false", name="user_prompt"), "{обрыв", "[]"]
+    with open(os.path.join(state, "otel", "e.jsonl"), "w", encoding="utf-8") as fh:
+        fh.write("".join(x + "\n" for x in reversed(lines)))
+    order = [c["seq"] for c in M.side_mod("otel").calls(state, 0, T0 + 3600)]
+    check("otel: вызовы — по времени и event.sequence, а не по порядку строк", order[-13:] == list(range(13)), order)
+    out = md()
+    part = out[out.find("## Петли"):][:800]
+    for name, row in (("dev: две петли, ошибки 1 из 7", "| dev | 7 | 14% (1 из 7) | 2 |"),
+                      ("lead: не подряд и чужая сессия — не петля", "| lead | 4 | 25% (1 из 4) | 0 |"),
+                      ("без входа петли — «нет данных»", "| без роли | 2 | 50% (1 из 2) | нет данных |")):
+        check(f"otel: {name}", row + "\n" in out, part)
+
+
 unit()
 speed()
 load()
+otel()
 limit()
 digest()
 argus_repo()

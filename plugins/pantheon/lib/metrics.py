@@ -35,7 +35,7 @@ review-*.md направления с id в заголовке (строка «�
 Доска/Учёт/*.md для видов «Учёт недели» и «Учёт с начала» на Пульте.
 
 Свод недели несёт ещё «Скорость конвейера» (metis-1610): что и откуда — metrics_speed.py — и «Нагрузку Mac»
-(metis-1611, metrics_load.py).
+(metis-1611, metrics_load.py), и «Петли и ошибки инструментов» по ролям (metis-1612, metrics_otel.py).
 """
 import fcntl
 import glob
@@ -108,7 +108,7 @@ def owner_mod():
 
 
 def side_mod(name):
-    """metrics_<name>.py рядом — раздел свода: speed (metis-1610), load (metis-1611)."""
+    """metrics_<name>.py рядом — раздел свода: speed (metis-1610), load (metis-1611), otel (metis-1612)."""
     spec = importlib.util.spec_from_file_location(f"pantheon_metrics_{name}",
                                                   os.path.join(PLUGIN, "lib", f"metrics_{name}.py"))
     mod = importlib.util.module_from_spec(spec)
@@ -872,6 +872,8 @@ def week_md(s, t):
         parts += side_mod("speed").section(s["speed"])
     if "load" in s:
         parts += side_mod("load").section(s["load"])
+    if "otel" in s:
+        parts += side_mod("otel").section(s["otel"])
     if s.get("misses"):
         parts += ["## Пропуски argus: доля по классам (metis-0401)", "",
                   "Пропуск — ошибка в PR, который argus принял; пометка — `pantheon review miss`. «Принято PR» — PR с "
@@ -972,6 +974,8 @@ def weekly(ctx, tasks):
                    owner_mod().waits(os.path.join(ctx.state, "notify-log.jsonl")), owner_week(ctx, tasks))
     s["speed"] = side_mod("speed").speed(ctx.state, week_start(ctx.t), ctx.t)
     s["load"] = side_mod("load").levels(ctx.state, week_start(ctx.t), ctx.t)
+    otel = side_mod("otel")
+    s["otel"] = otel.by_role(otel.calls(ctx.state, week_start(ctx.t), ctx.t))
     return s
 
 
