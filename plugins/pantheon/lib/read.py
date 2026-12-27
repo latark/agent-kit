@@ -1,9 +1,11 @@
 """Чтение личной переписки по заявке (metis-0267; любой указатель — metis-0508; источник — надстройка, metis-0385/0272).
 
-  pantheon read request --direction D (--folder ИМЯ | --chat УКАЗАНИЕ)… --since ГГГГ-ММ-ДД --until ГГГГ-ММ-ДД
-                        --why "вопрос" [--profile default] [--steps reader,verify]
+  pantheon read request --direction D (--folder ИМЯ | --chat УКАЗАНИЕ [--in ГДЕ] | --chat-image ФАЙЛ)…
+                        --since ГГГГ-ММ-ДД --until ГГГГ-ММ-ДД --why "вопрос" [--profile default] [--steps reader,verify]
         заявка: папка STATE/read/<rid>/ (0700, вне git и коллекций qmd), request.json (0600). --folder и --chat
-        повторяются в любом сочетании; УКАЗАНИЕ — id, @имя, ссылка или название, как их понимает источник. Чаты по
+        повторяются в любом сочетании; УКАЗАНИЕ — id, @имя, ссылка или название, как их понимает источник; --in —
+        папка этого чата или группа, если чат — её тема. --chat-image — один снимок экрана с открытым чатом: название
+        с него прочтёт читатель. Указания, снимок и выбор из нескольких (metis-0272) — lib/read_pick.py. Чаты по
         указаниям найдёт плановый проход; вопрос владельцу со списком чатов придёт карточкой во входящие Зевса.
         Из окна роли (STATE окну закрыт) — очередь окна <кэш окна>/read/<rid>.req.json (0600): проход `read run`
         в начале забирает её, проверяет заново и ставит by по имени окна из папки кэша. Окно не опознано, а STATE
@@ -34,9 +36,11 @@
   RESOLVE_BUDGET (300 с) на все; export — EXPORT_TIMEOUT (600 с) на все чаты заявки вместе; verify — VERIFY_TIMEOUT
   (30 с) на пункт и VERIFY_BUDGET (240 с) на все пункты части. Срок вышел — группе SIGTERM, через STOP_GRACE (2 с)
   SIGKILL, и это код 124, то есть сбой.
-  resolve --since S --until U --kind folder|chat -- УКАЗАНИЕ
+  resolve --since S --until U --kind folder|chat|topic [--in=ГРУППА] -- УКАЗАНИЕ
       S и U — ГГГГ-ММ-ДД, оба дня включительно. УКАЗАНИЕ — одна строка до SPEC_MAX знаков: для folder — имя папки, для
-      chat — id, @имя, ссылка t.me или название. stdout — один объект JSON в UTF-8, не больше RESOLVE_OUT байт
+      chat — id, @имя, ссылка t.me или название; для topic — название темы форума, а --in= (только у topic, одним
+      словом argv) — группа, как у chat. Тема — чат со своим id: он же подходит в resolve --kind chat и в export
+      (выгрузка — только этой темы). Тем источник не умеет — код 2. stdout — один объект JSON в UTF-8, не больше RESOLVE_OUT байт
       (больше или не JSON — сбой resolve-bad), одно из:
         {"status": "ok", "chats": [{"id": "…", "title": "…", "kind": "…", "messages": N|null}, …]}
             папка — её чаты (пустая папка — пустой список), чат — ровно один (больше одного — сбой); messages — целое
@@ -70,7 +74,7 @@ metis-0821) проверяет заявку и источник как обыч�
 по образцу `pantheon outside`. `read run` (плановый проход, вне песочницы окон) под замком read, до остальных этапов,
 забирает файлы из read/ всех кэшей окон. Каждую заявку — заново: имя <rid>.req.json по RID_RE и тот же rid внутри; только
 обычный файл без перехода по ссылкам (lstat, O_NOFOLLOW, одна жёсткая ссылка), не больше QUEUE_MAX байт; поля — только
-FIELDS; by — имя окна по папке кэша, а не из файла; created — время прохода: «да» владельца, данное раньше, к ней не
+FIELDS и image (хеш снимка; сам снимок — рядом, <rid>.shot, проверяется так же); by — имя окна по папке кэша, а не из файла; created — время прохода: «да» владельца, данное раньше, к ней не
 подходит; validate; номер не занят. Затем папка STATE/read/<rid> — так же, как у заявки вне окна. Файл из очереди
 удаляется в любом случае; плохая заявка — запись queue-bad-<код> в журнал (номер и код, без текста). За проход из
 очереди одного окна берутся первые QUEUE_PASS_MAX (20) файлов по имени, остальные ждут следующего; срок прохода вышел
@@ -78,9 +82,10 @@ FIELDS; by — имя окна по папке кэша, а не из файла
 
 Этапы `read run` (состояние — state.json в папке заявки, журнал — STATE/logs/read.jsonl: только номер, числа, время):
   0. resolving → каждое указание — `resolve`. Найденные чаты (без повторов) — chats.json (0600): id, название, тип,
-     число сообщений. Отказ (этап refused, причина с числами — в `read status` и карточкой во входящие Зевса): папка
-     пуста, имя не найдено, подходит несколько (в карточке — только число; названия и id — candidates.md, путь к
-     нему — уведомлением владельцу),
+     число сообщений. Подходит несколько чатов — этап choosing: вопрос «[read-<rid>-chat]» карточкой, номер из
+     candidates.md называет владелец (read_pick.py), затем снова resolving. Отказ (этап refused, причина с числами —
+     в `read status` и карточкой во входящие Зевса): папка пуста, имя не найдено, папок подходит несколько или выбор
+     не поможет другим указаниям (в карточке — только число; названия и id — candidates.md, путь — уведомлением),
      чатов больше MAX_CHATS, известных сообщений больше MAX_MESSAGES. Иначе — этап requested и карточка во входящих
      Зевса с вопросом дословно: «[read-<rid>] Разрешить выгрузку: чатов N — <id> M сообщ.; …; всего …; даты, без
      вложений, …, названия чатов — файл <путь к list.md>, хеш <12 знаков>». Названия и типы чатов — от источника, то есть
@@ -157,6 +162,7 @@ FIELDS; by — имя окна по папке кэша, а не из файла
 """
 import contextlib
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -185,7 +191,6 @@ DEFAULT_STEPS = ["reader", "verify"]
 STEPS_DONE = {"reader", "verify"}                       # сделаны
 STEPS_LATER = {"reader2": "второй читатель ищет пропуски", "quotes": "дословные выдержки по запросу"}
 SCHEMA_KINDS = {"numbered"}                              # вид ответа читателя, который умеет разбирать split_items
-SPEC_KINDS = {"--folder": "folder", "--chat": "chat"}
 SPEC_MAX = 200            # указание — одна строка, не длиннее
 SPECS_MAX = 20            # указаний в заявке — не больше
 # Пределы под папку (metis-0508, подняты владельцем 31.10). Период — не длиннее MAX_DAYS. Объём — на всю заявку:
@@ -260,6 +265,19 @@ WINDOW_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")   # имя окна — па�
 def set_core(mod):
     global P
     P = mod
+
+
+class _Self:
+    """Этот модуль для read_pick: имена — на момент обращения (P ставит set_core, срок — cmd_run, прочее — тесты)."""
+    def __getattr__(self, name):
+        return globals()[name]
+
+
+_spec = importlib.util.spec_from_file_location("pantheon_read_pick", os.path.join(os.path.dirname(os.path.abspath(
+    __file__)), "read_pick.py"))
+PICK = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(PICK)
+PICK.set_read(_Self())
 
 
 def err(text):
@@ -339,7 +357,7 @@ def remove_part(d):
 
 
 def remove_scratch(d, keep_dumps=False):
-    """Выгрузки, проверенные пункты частей, папка части, список чатов для читателя, ответ читателя, пункт и ответ
+    """Выгрузки, проверенные пункты частей, папка части, список чатов для читателя, ответы читателя, пункт и ответ
     resolve — всё, что живёт только внутри прохода. keep_dumps — этап reading: выгрузки и items.md переживают проход."""
     try:
         names = os.listdir(d)
@@ -347,7 +365,7 @@ def remove_scratch(d, keep_dumps=False):
         return
     remove_part(d)
     for x in names:
-        if x in (CHATS_MD, ANSWER, ITEM, RESOLVED) or (not keep_dumps and (RAW_RE.fullmatch(x) or x == ITEMS_MD)):
+        if x in (CHATS_MD, ANSWER, ITEM, RESOLVED, PICK.SHOT_OUT) or (not keep_dumps and (RAW_RE.fullmatch(x) or x == ITEMS_MD)):
             remove_file(os.path.join(d, x))
 
 
@@ -356,6 +374,7 @@ def remove_request(rid):
     if os.path.islink(d):
         os.remove(d)
     elif _real_dir(d):
+        PICK.close_card(read_json(os.path.join(d, "state.json")), "заявка удалена: выбор чата больше не нужен")
         shutil.rmtree(d)
 
 
@@ -428,17 +447,17 @@ def clean_chat(c, with_count=True):
     return out
 
 
-def spec_label(spec):
-    q = " ".join(spec["q"].split())
-    return f"папка «{q}»" if spec["kind"] == "folder" else f"«{q}»"
-
-
 # --- заявка ---------------------------------------------------------------------------------------------------------
+
+def req_fields(data):
+    """Поля заявки, и только они; image — если снимок есть: хеш заявок без снимка от него не зависит."""
+    return {k: data.get(k) for k in FIELDS + (("image",) if data.get("image") is not None else ())}
+
 
 def consent_hash(req, chats):
     """Хеш, на который соглашается владелец: заявка и найденный список чатов вместе (id, название, тип, число
     сообщений). Чат, добавленный в chats.json после вопроса, меняет хеш — старое «да» на него не действует."""
-    data = json.dumps({"req": {k: req.get(k) for k in FIELDS},
+    data = json.dumps({"req": req_fields(req),
                        "chats": [[c["id"], c["title"], c["kind"], c.get("messages")] for c in chats]},
                       ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(data.encode("utf-8")).hexdigest()[:HASH_LEN]
@@ -493,27 +512,6 @@ def ok_question(rid, req, n, sh):
             f"{short(os.path.join(folder(rid), SUMMARY))}, пунктов {n}, хеш {sh}")
 
 
-def check_specs(specs):
-    """Причина отказа по указаниям или None."""
-    if not isinstance(specs, list) or not specs:
-        return "нужно хотя бы одно указание: --folder ИМЯ или --chat id/@имя/ссылка/название"
-    if len(specs) > SPECS_MAX:
-        return f"указаний больше {SPECS_MAX}"
-    seen = set()
-    for s in specs:
-        if not isinstance(s, dict) or set(s) != {"kind", "q"} or s["kind"] not in SPEC_KINDS.values():
-            return "указание не по образцу"
-        q = s["q"]
-        if (not isinstance(q, str) or not q.strip() or len(q) > SPEC_MAX or "<<<" in q or ">>>" in q
-                or re.search(r"[\x00-\x1f\x7f]", q)):
-            return f"указание — одна строка до {SPEC_MAX} знаков, без «<<<» и «>>>»"
-        key = (s["kind"], " ".join(q.casefold().split()))
-        if key in seen:
-            return f"указание повторяется: {spec_label(s)}"
-        seen.add(key)
-    return None
-
-
 def validate(req):
     """Причина отказа или None."""
     if not RID_RE.fullmatch(str(req.get("rid"))):
@@ -523,7 +521,7 @@ def validate(req):
         return "направление не по образцу"
     if not _real_dir(os.path.join(P.PANTHEON, "directions", d)):
         return f"нет направления {d}"
-    bad = check_specs(req.get("specs"))
+    bad = PICK.check_request(req)
     if bad:
         return bad
     try:
@@ -601,28 +599,19 @@ def load_profile(name):
     return prompt, schema
 
 
-REQUEST_USAGE = ("pantheon read request --direction D (--folder ИМЯ | --chat id/@имя/ссылка/название)… "
-                 "--since ГГГГ-ММ-ДД --until ГГГГ-ММ-ДД --why \"…\"")
+REQUEST_USAGE = ("pantheon read request --direction D (--folder ИМЯ | --chat id/@имя/ссылка/название [--in ПАПКА/ГРУППА] | "
+                 "--chat-image ФАЙЛ)… --since ГГГГ-ММ-ДД --until ГГГГ-ММ-ДД --why \"…\"")
 
 
 def cmd_request(args):
-    opts, specs, i = {}, [], 0
-    names = {"--direction": "direction", "--since": "since", "--until": "until", "--why": "why",
-             "--profile": "profile", "--steps": "steps"}
-    must = {"direction", "since", "until", "why"}
-    while i < len(args):
-        k = args[i]
-        if i + 1 >= len(args) or (k not in names and k not in SPEC_KINDS) or names.get(k) in opts:
-            err(REQUEST_USAGE)
-            return 2
-        if k in SPEC_KINDS:
-            specs.append({"kind": SPEC_KINDS[k], "q": args[i + 1].strip()})
-        else:
-            opts[names[k]] = args[i + 1]
-        i += 2
-    if not must <= set(opts) or not specs:
-        err("pantheon read request: нужны --direction, --since, --until, --why и хотя бы одно --folder или --chat — "
-            + REQUEST_USAGE)
+    got = PICK.parse_args(args)
+    if got is None:
+        err(REQUEST_USAGE)
+        return 2
+    opts, specs, image = got
+    if not {"direction", "since", "until", "why"} <= set(opts) or not (specs or image):
+        err("pantheon read request: нужны --direction, --since, --until, --why и хотя бы одно --folder, --chat или "
+            "--chat-image — " + REQUEST_USAGE)
         return 2
     t = P.now()
     rid = datetime.fromtimestamp(t).strftime("%Y%m%d-%H%M") + "-" + secrets.token_hex(2)
@@ -632,19 +621,20 @@ def cmd_request(args):
            "until": opts["until"], "why": why, "profile": opts.get("profile", "default"),
            "steps": [x.strip() for x in opts["steps"].split(",")] if "steps" in opts else list(DEFAULT_STEPS),
            "by": who, "created": int(t)}
-    bad = validate(req)
+    try:
+        shot = PICK.attach(req, image)
+        bad = validate(req)
+        if not bad:
+            source()
+    except ValueError as e:
+        bad = str(e)
     if bad:
         err(f"pantheon read request: отказ — {bad}")
-        return 2
-    try:
-        source()
-    except ValueError as e:
-        err(f"pantheon read request: отказ — {e}")
         return 2
     q = own_queue()
     if q:   # окно роли: STATE ему закрыт — заявка в очередь окна, её заберёт `read run`
         try:
-            p = queue_put(q, req)
+            p = queue_put(q, req, shot)
         except OSError as e:
             err(f"pantheon read request: заявку не записать в очередь окна ({type(e).__name__}: {e})")
             return 1
@@ -653,7 +643,7 @@ def cmd_request(args):
                 "окна».\n")
     else:
         try:
-            head = f"Заявка read-{rid}: {short(create_request(req))}\n"
+            head = f"Заявка read-{rid}: {short(create_request(req, shot))}\n"
         except PermissionError as e:   # песочница окна, которое не опознано как окно роли (metis-0821)
             err(f"pantheon read request: заявку не записать в {short(root())} ({type(e).__name__}: {e.strerror or e}). "
                 "Похоже на окно роли, которое не опознано: нет PANTHEON_TMP и XDG_CACHE_HOME внутри "
@@ -665,7 +655,7 @@ def cmd_request(args):
             return 1
     folders = sum(1 for s in specs if s["kind"] == "folder")
     print(head +
-          f"Указаний {len(specs)} (папок {folders}, чатов {len(specs) - folders}). Чаты по ним найдёт плановый проход "
+          f"Указаний {len(specs)} (папок {folders}, чатов {len(specs) - folders}){' и снимок' if image else ''}. Чаты по ним найдёт плановый проход "
           f"(задача read-run, без модели); список чатов с числом сообщений и вопрос владельцу «[read-{rid}] Разрешить "
           f"выгрузку…» придут карточкой во входящие Зевса. Отказ (не найдено, папка пуста, больше {MAX_CHATS} чатов "
           f"или {MAX_MESSAGES} сообщений) — с причиной в `pantheon read status`. Ответа владельца нет за "
@@ -673,13 +663,16 @@ def cmd_request(args):
     return 0
 
 
-def create_request(req):
-    """Папка заявки STATE/read/<rid> (0700), request.json и state.json (0600). FileExistsError — номер занят. → папка."""
+def create_request(req, shot=None):
+    """Папка заявки STATE/read/<rid> (0700), request.json, снимок и state.json (0600). FileExistsError — номер занят,
+    PICK.BadShot — снимок не тот, что назван в заявке. → папка."""
+    PICK.check_shot(req, shot)
     ensure_root()
     d = folder(req["rid"])
     os.mkdir(d, 0o700)
     os.chmod(d, 0o700)
     write_new(os.path.join(d, "request.json"), json.dumps(req, ensure_ascii=False, indent=1))
+    PICK.save_shot(d, req, shot)
     write_state(d, {"phase": "resolving", "attempts": 0})
     log(req["rid"], "request", specs=len(req["specs"]))
     return d
@@ -695,13 +688,14 @@ def own_queue():
     return os.path.join(cache, QUEUE) if cache else None
 
 
-def queue_put(q, req):
-    """Заявка в очередь окна: <rid>.req.json, 0600, временный файл и rename (без перехода по ссылкам). → путь."""
+def queue_put(q, req, shot=None):
+    """Заявка в очередь окна: <rid>.req.json, 0600, временный файл и rename (без перехода по ссылкам); снимок — раньше неё. → путь."""
     o = P.outside_mod()
     dfd = o._open_dir(q, create=True)
     if dfd is None:
         raise OSError(f"{short(q)} — не папка (или ссылка)")
     try:
+        PICK.queue_shot(dfd, req["rid"], shot)
         o._write_in(dfd, req["rid"] + QUEUE_SUFFIX, json.dumps(req, ensure_ascii=False, indent=1))
     finally:
         os.close(dfd)
@@ -763,15 +757,15 @@ def take_one(o, dfd, name, window):
         if not isinstance(data, dict) or data.get("rid") != rid:
             code = "json"
         else:
-            req = {k: data.get(k) for k in FIELDS}
+            req = req_fields(data)
             req.update(by=window, created=int(P.now()))
             if validate(req):
                 code = "invalid"
     if code is None:
         try:
-            create_request(req)
-        except FileExistsError:
-            code = "dup"
+            create_request(req, PICK.take_shot(dfd, req))
+        except (FileExistsError, PICK.BadShot) as e:
+            code = {FileExistsError: "dup"}.get(type(e), "shot")
     if code:
         log(rid, "queue-bad-" + code, size=st.st_size)
         return 0
@@ -791,7 +785,7 @@ def take_queues():
             log(None, "queue-bad-dir")
             continue
         try:
-            for name in sorted(os.listdir(dfd))[:QUEUE_PASS_MAX]:
+            for name in PICK.queue_names(dfd)[:QUEUE_PASS_MAX]:
                 if left() <= 0:   # срок прохода вышел: остальное — следующим
                     log(None, "queue-deadline")
                     return n
@@ -800,6 +794,8 @@ def take_queues():
                 except Exception:  # одна заявка не останавливает другие; текста в журнале нет
                     o._unlink_in(dfd, name)
                     log(None, "queue-error")
+                finally:
+                    PICK.drop_shot(dfd, name)
         finally:
             os.close(dfd)
     return n
@@ -978,7 +974,9 @@ def call(argv, cwd, out=None, timeout=600):
 
 
 def resolve_argv(src, req, spec):
-    return [src, "resolve", "--since", req["since"], "--until", req["until"], "--kind", spec["kind"], "--", spec["q"]]
+    group = [f"--in={spec['in']}"] if spec["kind"] == "topic" else []
+    return [src, "resolve", "--since", req["since"], "--until", req["until"], "--kind", spec["kind"], *group, "--",
+            spec["q"]]
 
 
 def export_argv(src, req, chat, raw):
@@ -1042,82 +1040,6 @@ def refuse_card(rid, req, reason, n_cand, dumped=False):
         return tid
     except (OSError, ValueError):
         return None
-
-
-def resolve_all(rid, req, st):
-    """resolving → chats.json и вопрос владельцу (этап requested) или отказ. → событие."""
-    d = folder(rid)
-    try:
-        src, _ = source()
-    except ValueError as e:
-        return f"ждёт: {e}"
-    if left() < RESOLVE_BUDGET:
-        return "ждёт следующего прохода: до конца срока этого не хватит на поиск чатов"
-    end = time.monotonic() + RESOLVE_BUDGET
-    chats, seen, problems, cands = [], set(), [], []
-    for spec in req["specs"]:
-        rc, data = ask_resolve(src, d, req, spec, min(RESOLVE_TIMEOUT, end - time.monotonic()))
-        if rc == TEMP_RC:
-            st["attempts"] = int(st.get("attempts") or 0) + 1
-            if st["attempts"] < MAX_ATTEMPTS:
-                write_state(d, st)
-                log(rid, "resolve-wait", rc=rc, attempts=st["attempts"])
-                return f"поиск чатов ждёт (источник ответил «временно», попытка {st['attempts']})"
-        status = data.get("status") if data else None
-        if rc != 0 or status not in ("ok", "not_found", "ambiguous"):
-            fail(rid, st, f"resolve-{rc}" if rc else "resolve-bad", "resolve-failed", rc=rc)
-            return f"поиск чатов не удался (код источника {rc}" + (", ответ не по контракту)" if rc == 0 else ")")
-        label = spec_label(spec)
-        if status == "not_found":
-            problems.append(f"{label} — {'папки' if spec['kind'] == 'folder' else 'чата'} не нашлось")
-            continue
-        if status == "ambiguous":
-            raw = data.get("candidates")
-            got = [clean_chat(c, with_count=False) for c in raw[:CANDIDATES_MAX]] if isinstance(raw, list) else []
-            got = [c for c in got if c]
-            if not got:   # не список или ни одной годной записи: «подходит несколько (0)» владельцу не скажешь
-                fail(rid, st, "resolve-bad", "resolve-failed", rc=0)
-                return "поиск чатов не удался (ответ источника не по контракту)"
-            problems.append(f"{label} — подходит несколько ({len(got)}), нужно точнее")
-            cands += [(label, c) for c in got]
-            continue
-        raw = data.get("chats")
-        got = [clean_chat(c) for c in raw] if isinstance(raw, list) else [None]
-        if None in got or (spec["kind"] == "chat" and len(got) > 1):
-            fail(rid, st, "resolve-bad", "resolve-failed", rc=0)
-            return "поиск чатов не удался (ответ источника не по контракту)"
-        if not got:
-            problems.append(f"{label} — {'папка пуста' if spec['kind'] == 'folder' else 'чата не нашлось'}")
-        for c in got:
-            if c["id"] not in seen:
-                seen.add(c["id"])
-                chats.append(c)
-    if problems:
-        return refuse(rid, req, st, "not-resolved", "; ".join(problems), cands, specs=len(req["specs"]))
-    known = sum(c["messages"] for c in chats if c["messages"] is not None)
-    if len(chats) > MAX_CHATS:
-        return refuse(rid, req, st, "too-many-chats", f"чатов {len(chats)} — больше предела {MAX_CHATS} на заявку: "
-                      f"разделите папку на несколько заявок", chats=len(chats))
-    if known > MAX_MESSAGES:
-        return refuse(rid, req, st, "too-big", f"сообщений за период {known} в {len(chats)} чатах — больше предела "
-                      f"{MAX_MESSAGES} на заявку: сузьте период или число чатов",
-                      chats=len(chats), messages=known)
-    p = os.path.join(d, CHATS_JSON)
-    remove_file(p)
-    write_new(p, json.dumps(chats, ensure_ascii=False, indent=1))
-    write_names(d, LIST_MD, f"Заявка read-{rid}: чаты к выгрузке, {req['since']} — {req['until']}",
-                [f"{c['id']} «{c['title']}» ({c['kind']}), сообщений за период: "
-                 f"{c['messages'] if c.get('messages') is not None else 'неизвестно'}" for c in chats])
-    h = consent_hash(req, chats)
-    q = question(req, chats, h)
-    st.update(phase="requested", attempts=0, resolved_at=int(P.now()), chats=len(chats), messages_known=known,
-              question=q)
-    st["ask_card"] = ask_card(rid, req, chats, q)
-    write_state(d, st)
-    log(rid, "resolved", chats=len(chats), messages=known)
-    with contextlib.suppress(Exception):
-        P.notify("Заявка на чтение переписки ждёт вашего «да» — карточка во входящих Зевса", group=f"read-{rid}")
-    return f"чатов найдено {len(chats)} — вопрос владельцу во входящих Зевса"
 
 
 def ask_card(rid, req, chats, q):
@@ -1796,12 +1718,12 @@ def process(rid):
     if phase == "exporting":   # прошлый проход оборван посреди разбора (SIGKILL): без новой выгрузки по тому же «да»
         fail(rid, st, "interrupted", "interrupted")
         return "прошлый проход оборван посреди разбора — сбой, новой выгрузки нет"
-    if phase in ("resolving", "requested") and t - req["created"] > REQUEST_TTL:
+    if phase in (*PICK.PHASES, "requested") and t - req["created"] > REQUEST_TTL:
         remove_request(rid)
         log(rid, "expired")
         return "согласия нет — заявка удалена"
-    if phase == "resolving":
-        return resolve_all(rid, req, st)
+    if phase in PICK.PHASES:
+        return PICK.step(rid, req, st)
     if phase in ("requested", "reading", "summarized"):
         chats = load_chats(d)
         if chats is None:
@@ -1946,6 +1868,7 @@ def main(rest):
                 f"удаляет владелец вне окна: pantheon read cancel {rid}")
             return 1
         remove_file(p)
+        remove_file(PICK.queued_shot(p))
         print(f"заявка read-{rid} снята из очереди окна")
         return 0
     if sub == "cancel" and RID_RE.fullmatch(rid):

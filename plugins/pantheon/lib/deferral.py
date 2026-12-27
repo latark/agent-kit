@@ -130,7 +130,7 @@ def hold(T, pantheon, t, tasks, cards, log_path, registry, primary, policy, aler
 # metis-1453: окно athena 29.11 пять раз возвращалось с вопросом, на который владелец уже ответил: фраза запуска «ответа
 # на это нет, задай вопрос снова» ответов не искала. Здесь — поиск ответа и предел повторов одного вопроса.
 ASK_REPEAT_MAX = 2
-ASK_REPEAT_DAYS = 14
+ASK_REPEAT_DAYS = 14  # после предела подъём срока не продлевает; под общим ярлыком новый запрос разрешён (metis-1560)
 _LEAD_ID = re.compile(r"\s*\[([a-z0-9][a-z0-9-]{0,40})\]\s*")
 _LAUNCH_ASK = re.compile(r"(?:запустить|перезапустить|вернуть)\s+[a-z][a-z0-9-]*\?$", re.I)
 ASK_TEXT_MIN = 30  # вопрос без [id] сверяется по тексту, только если общая часть не короче
@@ -228,7 +228,8 @@ def asks_text(P, T, name, verb, asked, since):
     st = P.read_json(p, {})
     st = {k: v for k, v in (st if isinstance(st, dict) else {}).items()
           if isinstance(v, list) and len(v) == 2 and all(type(x) in (int, float) for x in v) and t - v[1] < ASK_REPEAT_DAYS * 86400}
-    done, maybe, later, again, stop, alerts = [], [], [], [], [], []
+    done, maybe, later, again, stop, common, alerts = [], [], [], [], [], [], []
+    generic = P.watch_mod().GENERIC_WHY  # «permission prompt» и подобные: ярлык, а не вопрос (metis-1560)
     seen = set()
     for aid, q in asked:
         got = ask_answer(q, since.get(aid, t), log, dec, heads, time.strftime("%Y-%m-%d", time.localtime(t)), name)
@@ -242,12 +243,15 @@ def asks_text(P, T, name, verb, asked, since):
         if key in seen:  # один подъём — один повтор, сколько бы сессий ни спрашивали то же самое
             continue
         seen.add(key)
-        n = st.get(key, [0, 0])[0] + 1
-        st[key] = [n, t]
-        (again if n <= ASK_REPEAT_MAX else stop).append(f"«{q[:160]}»")
+        was = st.get(key, [0, t])
+        n = was[0] + 1
+        st[key] = [n, t if n <= ASK_REPEAT_MAX else was[1]]  # metis-1560: после предела срок не продлевается
+        label = not q or bool(generic.fullmatch(q))  # под одним ярлыком бывают разные запросы — новый не запрещаем
+        (again if n <= ASK_REPEAT_MAX else common if label else stop).append(f"«{q[:160]}»")
         if n == ASK_REPEAT_MAX + 1:
-            alerts.append(f"{name}: вопрос «{q[:120]}» возвращался {ASK_REPEAT_MAX} раза без ответа — окно больше его не "
-                          "повторяет; ответьте Зевсу, когда удобно")
+            then = "новый запрос под тем же названием окну разрешён" if label else "окно больше его не повторяет"
+            alerts.append(f"{name}: вопрос «{q[:120]}» возвращался {ASK_REPEAT_MAX} раза без ответа — {then}; "
+                          "ответьте Зевсу, когда удобно")
 
     def count():
         P.write_json(p, st)
@@ -271,4 +275,8 @@ def asks_text(P, T, name, verb, asked, since):
     if stop:
         out += (" Эти вопросы уже задавались несколько раз и ждут владельца: " + "; ".join(stop) + " — не повторяй их и "
                 "не продолжай по догадке; бери другую работу, а если её нет — отчёт «Статус: заблокировано».")
+    if common:
+        out += (" Перед смертью окно не раз ждало на общем запросе " + "; ".join(common) + " — это название, а не вопрос, "
+                "и чей был запрос, не видно. Нужно новое разрешение или есть новый вопрос владельцу — спрашивай как "
+                "обычно; по прежнему, оставшемуся без ответа, по догадке не продолжай.")
     return out, count

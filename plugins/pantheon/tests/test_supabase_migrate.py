@@ -747,7 +747,7 @@ check("record_origins: закреплён только a (github из merge_repo
 env = {**os.environ, **GIT_ENV, "PATH": BIN + os.pathsep + os.environ.get("PATH", ""), "PANTHEON_STATE": STATE,
        "PANTHEON_HOME": os.path.join(ROOT, "pantheon"), "PANTHEON_NO_NOTIFY": "1",
        "PANTHEON_CLAUDE_TMP": os.path.join(ROOT, "ctmp")}
-env.pop("PANTHEON_WINDOW", None)  # окно, из которого идёт тест, — не окно теста: у него нет списка в STATE теста
+for k in ("PANTHEON_WINDOW", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"): env.pop(k, None)  # noqa: E701 — терминал владельца
 os.makedirs(env["PANTHEON_CLAUDE_TMP"], exist_ok=True)
 r = subprocess.run([PY311, "-I", os.path.join(LIB, "run.py"), "supabase", "migrate", p(LOCAL), "--dry-run"], env=env,
                    capture_output=True, text=True, timeout=120, cwd=REPO)

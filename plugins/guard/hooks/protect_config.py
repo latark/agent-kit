@@ -680,6 +680,7 @@ def _moved_dirs(tool, tool_input, cwd):
 
 # `cd /папка && одна команда` из простых слов: не выполнился cd — не выполнится и команда, значит писать она может только
 # из новой папки. Кавычек, `$` (в том числе $OLDPWD), `~-`, `;`, `|`, `&`, `>`, шаблонов и второго && здесь нет
+# Звено `..` в пути cd не сужает (metis-1580): bash считает его по тексту (логически), realpath — от цели ссылки
 CD_THEN = re.compile(r"[ \t]*cd[ \t]+(/[\w./@%+-]*)[ \t]*&&((?:[\w./@%+,:= \t-]|~/)+)\Z")
 
 
@@ -688,7 +689,7 @@ def _cd_then(event, tool, tool_input, targets):
     не заменяет, и `cd /p && cp a .claude/skills/x/y.md` судился ещё и как запись в навыки папки окна (metis-1530).
     Только убирает: остаётся то, что есть и у той же команды, запущенной прямо из новой папки. Другая форма — как было."""
     m = CD_THEN.match(tool_input.get("command") or "") if tool == "Bash" else None
-    if not m:
+    if not m or ".." in m[1].split("/"):
         return targets
     there = G.write_targets({**event, "cwd": m[1]}, tool, {**tool_input, "command": m[2]})[1]
     return targets if G.UNRESOLVED in there else [p for p in targets if p in there]

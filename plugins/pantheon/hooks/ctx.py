@@ -73,6 +73,7 @@
                      Пантеона (hq, domain-coordinator, workshop; не субагентам и не вне окон ролей). Модель
                      оценивает время на глаз и ошибается на час; PANTHEON_NOW подменяет часы для тестов. Перед
                      часами — отложенная вставка после сжатия, если она дождалась границы (metis-0788).
+  ctx.py addons      SubagentStart: где прочитать правила аддонов направления (PANTHEON_ADDONS окна).
   ctx.py dir-added   DirectoryAdded: штабу открыли папку через /add-dir — строка в alerts.md (SEC-26).
   ctx.py state-len   PostToolUse Write|Edit|MultiEdit по ~/ai/pantheon/** (metis-0274): правленый файл состояния
                      (board.md, STATUS.md направления) длиннее STATE_FILE_LIMIT знаков → модели additionalContext
@@ -2347,6 +2348,16 @@ def cmd_dir_added(ev):
     return 0
 
 
+def cmd_addons(ev):
+    """SubagentStart: правила аддонов направления (addons реестра) в старт не загружены — строка, где их прочитать."""
+    dirs = [tilde(d) for d in (os.environ.get("PANTHEON_ADDONS") or "").split(os.pathsep) if d]
+    if dirs:
+        emit("SubagentStart", ["[Пантеон: аддоны] Правила этих проектов в контекст не загружены: " + ", ".join(dirs)
+                               + ". Если работаешь в одном из них — сначала прочитай его CLAUDE.md и AGENTS.md (какие "
+                               "есть) и следуй им."])
+    return 0
+
+
 # --- ответ в окне вопросов (metis-0022) -------------------------------------------
 
 ANSWER_NOTE = "окно вопросов"          # пометка заголовка: по ней (и только по ней) pantheon consent узнаёт ответ
@@ -2879,9 +2890,9 @@ def main():
     fn = {"owner-log": cmd_owner_log, "answer": cmd_answer, "stop": cmd_stop, "start": cmd_start, "clock": cmd_clock,
           "rewake": cmd_rewake, "dir-added": cmd_dir_added, "maint-post": cmd_maint_post, "deferred": cmd_deferred,
           "maint-pre": cmd_maint_pre, "push": cmd_push, "qmd-query": cmd_qmd_query,
-          "state-len": cmd_state_len}.get(cmd)
+          "state-len": cmd_state_len, "addons": cmd_addons}.get(cmd)
     if not fn:
-        print("ctx.py: owner-log | answer | stop | start | clock | rewake | dir-added | maint-post | deferred | maint-pre | push | qmd-query | state-len",
+        print("ctx.py: owner-log | answer | stop | start | clock | rewake | dir-added | maint-post | deferred | maint-pre | push | qmd-query | state-len | addons",
               file=sys.stderr)
         return 0
     try:

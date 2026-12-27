@@ -7,12 +7,17 @@
 превысить runs.
 
 STATE/limit-runs.json: {"<decision>": сколько взято, "holders": {"<decision>": [имена взявших]}}; прежний вид — без
-holders. Взявшему окну исчерпанное по runs разрешение служит дальше, до until и pct: субагенты запущенного направления
-работают (night.agent_gate, riding). Новому запуску — нет, и чужому окну тоже.
+holders. Файл есть, но не читается (не JSON, не объект, счёт не целое от 0) — разрешения с runs считаются
+исчерпанными: счёт не обнуляется и не перезаписывается (metis-1560). Окно поднялось под чужим именем (check_new_name)
+— запуск остаётся взятым.
+Взявшему окну исчерпанное по runs разрешение служит дальше, до until и pct: субагенты запущенного направления
+работают (night.agent_gate, riding). Имя остаётся в holders, пока жив счёт: держат его только until и pct разрешения,
+конец окна и неудачный повторный старт того же имени его не убирают. Новому запуску — нет, и чужому окну тоже.
 
 Запуск, который шлюз пропустил только по такому разрешению (lean), а взять его уже не вышло, не идёт: разрешение забрал
 другой. Запуск, которому разрешение не нужно (неделя ниже потолка и красной зоны), на счёт не смотрит.
 """
+import json
 import os
 import subprocess
 import sys
@@ -23,6 +28,7 @@ START_TIMED_OUT = 124
 _LEAN = {}     # имя → decision: шлюз этого процесса пропустил запуск только по разрешению с runs
 _RIDE = []     # [(имя, decision или None — любое)]: чьё исчерпанное разрешение сейчас действует
 _DEAD = set()  # decision, который не удалось списать (нет записи в STATE): этот процесс считает его исчерпанным
+_CAME = set()  # имя: окно поднялось, хоть старт и ответил неудачей (metis-1560) — запуск не возвращается
 
 
 def set_core(mod):
@@ -31,13 +37,32 @@ def set_core(mod):
 
 
 def _load():
-    st = P.read_json(P.path("limit-runs.json"), {})
-    return st if isinstance(st, dict) else {}
+    """Счёт из limit-runs.json: файла нет — пусто; не читается или не объект — None."""
+    try:
+        with open(P.path("limit-runs.json"), encoding="utf-8") as fh:
+            st = json.load(fh)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return None
+    return st if isinstance(st, dict) else None
 
 
 def _count(st, decision):
-    n = st.get(decision)
-    return n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else 0
+    """Сколько запусков взято; None — счёт не читается, разрешение считается исчерпанным."""
+    if st is None:
+        return None
+    n = st.get(decision, 0)
+    return n if type(n) is int and n >= 0 else None
+
+
+def taken(decision):
+    return _count(_load(), decision)
+
+
+def came_up(name):
+    """Окно name поднялось (пусть под чужим именем): взятый им запуск не возвращать."""
+    _CAME.add(name)
 
 
 def _names(st, decision):
@@ -58,7 +83,10 @@ def runs_out(decision, runs):
     if decision in _DEAD:
         return True
     st = _load()
-    if _count(st, decision) < runs:
+    n = _count(st, decision)
+    if n is None:
+        return True
+    if n < runs:
         return False
     names = _names(st, decision)
     return not any(name in names and only in (None, decision) for name, only in _RIDE)
@@ -102,9 +130,10 @@ def take(name, allow_for, t):
             if not al or not al.get("runs"):
                 return None
             st, dec = _load(), al["decision"]
-            if _count(st, dec) >= al["runs"]:  # allow_for мог пропустить по чужому riding — списание строже
+            n = _count(st, dec)
+            if n is None or n >= al["runs"]:  # allow_for мог пропустить по чужому riding — списание строже
                 return None
-            _save(st, dec, _count(st, dec) + 1, _names(st, dec) + [name])
+            _save(st, dec, n + 1, _names(st, dec) + [name])
             return dec
     except OSError as e:
         _DEAD.add(al["decision"])
@@ -117,10 +146,14 @@ def give_back(name, decision):
     try:
         with P.lock("limit-runs"):
             st = _load()
+            n = _count(st, decision)
+            if n is None:
+                print(f"pantheon: запуск {name} по {decision} не возвращён — limit-runs.json не читается", file=sys.stderr)
+                return
             names = _names(st, decision)
             if name in names:
                 names.remove(name)
-                _save(st, decision, max(0, _count(st, decision) - 1), names)
+                _save(st, decision, max(0, n - 1), names)
     except OSError as e:
         print(f"pantheon: запуск {name} по {decision} не возвращён ({type(e).__name__}: {e}) — остаётся взятым",
               file=sys.stderr)
@@ -145,6 +178,7 @@ def one_run(name, start, lost, allow_for, t):
             return lost(why)
         return start()
     keep = True
+    _CAME.discard(name)
     try:
         with riding(name, took):
             got = start()
@@ -157,5 +191,5 @@ def one_run(name, start, lost, allow_for, t):
         raise
     finally:
         _LEAN.pop(name, None)
-        if not keep:
+        if not keep and name not in _CAME:
             give_back(name, took)
