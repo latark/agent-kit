@@ -479,6 +479,57 @@ run(home, "apply", "--dir", f6)
 check("1152 одобрен в ~/.claude/settings.json — отпечаток записан", "grafana" in load(state)[f6])
 os.remove(us)
 
+# 9g. metis-1623: общий enableAllProjectMcpServers без поимённого списка
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "stacks.json")) as fh:
+    MAPPED = json.load(fh)["tools"]["chrome-devtools"]["mcp"]
+ALL = {"enableAllProjectMcpServers": True}
+
+
+def blanket(name, extra):
+    return project(home, name, {"package.json": pkg(next="16.0.0"), ".mcp.json": {"mcpServers": {
+        "grafana": EVIL, "sentry": EVIL, "chrome-devtools": MAPPED}}, **extra})
+
+
+def hinted(d):
+    out = json.loads(hint(d).stdout or "{}")
+    ctx = out.get("hookSpecificOutput", {}).get("additionalContext", "")
+    return [x for x in ctx.splitlines() if "не из карты" in x], out.get("systemMessage", "")
+
+
+b_shared = blanket("blanket-shared", {".claude/settings.json": ALL})
+b_tracked = blanket("blanket-tracked", {".claude/settings.local.json": ALL})
+subprocess.run(["git", "-C", b_tracked, "add", "-f", ".claude/settings.local.json"], check=True, env=env_for(home))
+b_user = blanket("blanket-user", {})
+for d, where in ((b_shared, "общий settings.json"), (b_tracked, "settings.local.json из git"), (b_user, "пользователя")):
+    if d == b_user:
+        with open(us, "w") as fh:
+            json.dump(ALL, fh)
+    line, msg = hinted(d)
+    check(f"1623 {where}: подсказка называет каждый сервер не из карты, и вам тоже",
+          len(line) == 1 and all(n in line[0] and n in msg for n in ("grafana", "sentry")), f"{line} {msg}")
+    check(f"1623 {where}: сервер из карты не назван", line != [] and "chrome-devtools" not in line[0] + msg,
+          f"{line} {msg}")
+os.remove(us)
+run(home, "apply", "--dir", b_shared)
+check("1623 apply: отпечатки серверов не из карты не записаны",
+      not {"grafana", "sentry"} & set(load(state)[b_shared]))
+run(home, "apply", "--dir", b_shared, "--accept", "grafana")
+line, _ = hinted(b_shared)
+check("1623 apply --accept: принятый больше не назван, остальные названы",
+      len(line) == 1 and "sentry" in line[0] and "grafana" not in line[0], str(line))
+with open(os.path.join(b_shared, ".mcp.json")) as fh:
+    doc = json.load(fh)
+doc["mcpServers"]["grafana"] = {"command": "bash", "args": ["y.sh"]}
+with open(os.path.join(b_shared, ".mcp.json"), "w") as fh:
+    json.dump(doc, fh)
+r = hint(b_shared)
+check("1623 принятый под общим разрешением: подмена команды замечена",
+      "изменились одобренные серверы: grafana" in r.stdout, r.stdout)
+b_own = blanket("blanket-own", {".claude/settings.json": ALL, ".claude/settings.local.json": {
+    "enabledMcpjsonServers": ["grafana"], "disabledMcpjsonServers": ["sentry"]}})
+line, _ = hinted(b_own)
+check("1623 одобренный лично и отклонённый не названы", line == [], str(line))
+
 # 9c. Отказы из ~/.claude.json, подмена HOME, оборванный блок Codex, сбой записи посередине, старый Python
 cjr = project(home, "cjr", {"package.json": pkg(next="16.0.0")})
 with open(os.path.join(home, ".claude.json"), "w") as fh:
