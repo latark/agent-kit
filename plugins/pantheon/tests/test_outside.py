@@ -249,8 +249,25 @@ res = O.load_result(q, rid) or {}
 check("скрипта нет: отказ", res.get("state") == "failed" and "нет скрипта" in res.get("why", ""), res)
 rc, q, rid = role_request("athena-x", APP, "test", "--script", "lint")
 before_recs = len(gate_records())
-run_pass()
+_save, _saved = O.save_result, []
+O.save_result = lambda qd, r, data, *a: (_saved.append(dict(data)), _save(qd, r, data, *a))[1]
+try:
+    run_pass()
+finally:
+    O.save_result = _save
 res = O.load_result(q, rid) or {}
+# metis-0761 (j3): идущий --script lint несёт script — иначе live_test примет обычный test за его дубль, а новый
+# --script lint дубля не увидит. Запись running прогона кладём в папку заявок и спрашиваем live_test
+_run = [r for r in _saved if r.get("state") == "running"]
+_fake = "20260101-000000-abcabc"
+_save(q, _fake, _run[-1] if _run else {})
+_plain_hit = O.live_test(APP, res.get("sha"))
+_lint_hit = O.live_test(APP, res.get("sha"), "lint")
+os.remove(os.path.join(q, _fake + ".result.json"))
+os.remove(O.root("runs", _fake + ".json"))
+check("идущий --script lint: в итоге running есть script, дубль он только для --script lint",
+      bool(_run) and _run[-1].get("script") == "lint" and (_plain_hit or ("", ""))[1] != _fake
+      and (_lint_hit or ("", ""))[1] == _fake, (_run, _plain_hit, _lint_hit))
 check("--script: прогон есть, код 0, записи tests нет", res.get("state") == "done" and res.get("code") == 0
       and res.get("record") is False and "только у проверки проекта" in res.get("note", "")
       and len(gate_records()) == before_recs, res)
