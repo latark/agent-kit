@@ -495,7 +495,8 @@
 - `plugins/pantheon/lib/watch.py` — дежурный и управление сессиями (шаг 1.4): `pantheon watch [--dry-run]`, `agents`,
   `who`, `revisits`, `wake <имя>`, `stop|resume <имя>|--all`, `pause <имя>|--all --reason limit|swap|manual`,
   `restart --prepare|--status|--go|--cancel`, `saved`, `infra-check`, `wt done|plan`. Подключает его `pantheon.py`
-  (`watch_cmd`).
+  (`watch_cmd`). Перезапуск окна по одному согласию (`restart --only`, окно из заявки на слияние, метки
+  `restart-owner/<id>@<окно>`) — в `lib/restart_owner.py` (metis-1143).
   Очистка Зевса (metis-0136): контекст от 150 тыс., Зевс ждёт ввода, нет фоновых задач и открытого вопроса, с конца хода
   прошло 20 мин, доска и `handoff/zeus-*/HANDOFF.md` записаны после него — дежурный поднимает новую сессию. Не хватает
   только записи файлов — сначала напоминание, а через 60 мин после хода очистка всё равно идёт: слова владельца и последние
@@ -1655,7 +1656,7 @@
     python3 -I plugins/pantheon/tests/test_heavy_outside.py # heavy в окне роли: проверка проекта — заявкой outside test на HEAD (metis-1188)
     python3 -I plugins/pantheon/tests/test_outside_load.py # outside под нагрузкой: ожидание спада load, один повтор после таймаутов, heavy вне TEST_TIMEOUT
     python3 -I plugins/pantheon/tests/test_read.py    # чтение переписки: папка, список, имена, согласие на список чатов, пределы
-    python3 -I plugins/pantheon/tests/test_watch.py   # дежурный: самозапуск, сбои, паузы, стоп, техперезапуск, журналы, пересмотры; разрезан на части (план 1.0, Т2): test_watch_{zeus,stop,oneshot,sandbox,infra,nudge,respawn,ghost}.py, общее — tests/_watch_common.py
+    python3 -I plugins/pantheon/tests/test_watch.py   # дежурный: самозапуск, сбои, паузы, стоп, техперезапуск, журналы, пересмотры; разрезан на части (план 1.0, Т2): test_watch_{zeus,stop,oneshot,sandbox,infra,nudge,respawn,ghost,debts}.py, общее — tests/_watch_common.py
     python3 -I plugins/pantheon/tests/test_merge.py   # слияние по Touch ID (lib/merge.py): палец, шлюз, заявки; части — test_merge_{window,ci,env,batch}.py, общее — tests/_merge_common.py
     python3 -I plugins/pantheon/tests/test_wt_cleanup.py   # уборка копий .claude/worktrees: слитые, lock субагента, патч и архив, pantheon wt done
     python3 -I plugins/pantheon/tests/test_culprits.py   # виновники памяти: тревога на эпизод и повтор, чей процесс, reap и reap --auto
