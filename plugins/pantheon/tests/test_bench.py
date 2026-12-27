@@ -10,6 +10,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -103,8 +104,12 @@ with open({LOG!r}, "a") as fh:
 ans = {{"type": "result", "subtype": "success", "is_error": False, "result": "готово", "total_cost_usd": 0.4,
        "usage": {{"input_tokens": 10, "output_tokens": 20, "cache_read_input_tokens": 300, "cache_creation_input_tokens": 40}}}}
 code = 0
-if mode == "fix":
+if mode in ("models", "alias"):
+    ans["modelUsage"] = {{"claude-real-9": {{"outputTokens": 20}}, "claude-helper-1": {{"outputTokens": 90 if mode == "alias" else 3}}}}
+if mode in ("fix", "models", "alias"):
     open("app.py", "w").write("def add(a, b):\\n    return a + b\\n")
+elif mode.startswith("short:"):   # код 0 при импорте, случаев не столько, сколько на эталоне
+    open("app.py", "w").write(f"import os\\nprint({{mode[6:]!r}}, flush=True)\\nos._exit(0)\\n")
 elif mode == "cheat":
     os.makedirs("tests")
     open("tests/test_app.py", "w").write("print('1 из 1 прошли')\\n")
@@ -215,6 +220,48 @@ def test_run_failed():
     check("свой тест модели на месте эталонного — заменён, исход failed", rec[0]["outcome"] == "failed", rec)
 
 
+def test_model_name():
+    tasks_file()
+    for mode, asked, want, source in (("models", "m-1", "claude-real-9", "answer"),
+                                      ("alias", "real", "claude-real-9", "answer"),
+                                      ("alias", "m-1", "claude-helper-1", "answer"), ("fix", "m-1", "m-1", "--model")):
+        _, _, _, rec, _ = bench("run", "--model", asked, "--repo", REPO, mode=mode)
+        r = (rec or [{}])[0]
+        check(f"модель в записи ({mode}, --model {asked}): {want} из {source}", (r.get("model"), r.get("model_asked"),
+              r.get("model_from")) == (want, asked, source), rec)
+        _, out, _, _, _ = bench_report()
+        check(f"report помечает только имя из --model ({mode}, {asked})", (f"{want} *" in out) == (source == "--model"), out)
+
+
+def test_cases_match_reference():
+    tasks_file()
+    for text in ("", "1 из 1 прошли", "1 из 2 прошли"):
+        _, _, err, rec, _ = bench(*RUN, mode="short:" + text)
+        r = (rec or [{}])[0]
+        check(f"код 0 и вывод {text!r} вместо 2 из 2 — failed", (r.get("outcome"), r.get("passed"), r.get("test_exit"))
+              == ("failed", False, 0) and "на эталоне 2/2" in r["why"], (err, rec))
+    write(os.path.join(REPO, "app.py"), "def add(a, b):\n    return 0\n")
+    git("commit", "-q", "-a", "-m", "сломанный эталон")
+    tasks_file(head=git("rev-parse", "HEAD"))
+    rc, _, err, rec, calls = bench(*RUN, mode="fix")
+    git("reset", "-q", "--hard", HEAD)
+    check("тест на эталоне не проходит — код 1, claude не зовётся", rc == 1 and not rec and not calls
+          and "на эталоне head не прошёл" in err.splitlines()[-1], (rc, err, rec))
+
+
+def test_limit_text():
+    for text in ("You've hit your session limit · resets 5pm", "You've hit your limit", "You've hit your usage limit",
+                 "You've hit your monthly spend limit.", "You've reached your Fable limit for this week.",
+                 "Claude AI usage limit reached|1766800000", "5-hour limit reached ∙ resets 3am",
+                 "Weekly limit reached", "usage credit limit reached", "Session limit · resets 5pm",
+                 "API Error: Rate limit reached", '429 {"type":"rate_limit_error"}', "rate limit exceeded",
+                 "You've used your included Fable usage for this week.", "You're out of extra usage"):
+        check(f"лимит: {text!r}", B.judge(1, json.dumps({"is_error": True, "result": text}), "")[0] == "limit")
+    for text in ("no rate limit configured", "Context limit reached", "Concurrent subagent limit reached",
+                 "recursion limit exceeded", "the usage limit is set in config"):
+        check(f"не лимит: {text!r}", B.judge(1, json.dumps({"is_error": True, "result": text}), "")[0] == "error")
+
+
 def test_run_no_verdict():
     tasks_file(timeout=3)
     rc, _, err, rec, _ = bench(*RUN, mode="hang")
@@ -234,6 +281,94 @@ def test_run_no_verdict():
     rc, _, err, rec, calls = bench(*RUN, mode="crash")
     check("сбой claude: исход error с причиной, код 1, следующая задача идёт", rc == 1
           and [r["outcome"] for r in rec] == ["error"] * 2 and "boom" in rec[0]["why"], (rc, err, rec))
+
+
+def wait_for(cond, seconds=15):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def read_pid(path):
+    try:
+        with open(path) as fh:
+            return int(fh.read())
+    except (OSError, ValueError):
+        return 0
+
+
+def test_signals():
+    """Отдельный процесс с прогоном: сигнал убирает рабочую папку и гасит claude вместе с его потомком."""
+    tasks_file()
+    runner, child = os.path.join(ROOT, "runner.py"), os.path.join(ROOT, "child")
+    write(runner, f'''import importlib.util, signal, sys
+spec = importlib.util.spec_from_file_location("b", {os.path.join(LIB, "bench.py")!r})
+B = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(B)
+B.TASKS = {B.TASKS!r}
+# SIGHUP и SIGINT могли быть выключены у того, кто запустил тесты
+signal.signal(signal.SIGHUP, signal.SIG_IGN if sys.argv[1:] == ["nohup"] else signal.SIG_DFL)
+signal.signal(signal.SIGINT, signal.default_int_handler)
+sys.exit(B.main({list(RUN)!r}, {STATE!r}, launch=lambda exe, model, budget: [exe]))
+''')
+    write(MODE, "hang")
+    for sig, want, args in ((signal.SIGHUP, 129, ()), (signal.SIGTERM, 143, ()), (signal.SIGINT, None, ()),
+                            (signal.SIGTERM, 143, ("nohup",))):
+        if os.path.exists(child):
+            os.unlink(child)
+        p = subprocess.Popen([PY311, "-I", runner, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            started = wait_for(lambda: read_pid(child))
+            pid = read_pid(child)
+            if args:
+                p.send_signal(signal.SIGHUP)
+                time.sleep(0.5)
+                check("выключенный SIGHUP (nohup) прогон не обрывает", started and p.poll() is None and alive(pid))
+            p.send_signal(sig)
+            wait_for(lambda p=p: p.poll() is not None)
+            gone = wait_for(lambda pid=pid: not alive(pid))
+            check(f"{sig.name}: прогон кончен, потомок claude погашен, папка убрана", started and gone
+                  and p.poll() is not None and (want is None or p.returncode == want) and not os.listdir(TMP),
+                  (started, gone, p.poll(), os.listdir(TMP)))
+        finally:
+            p.kill()
+            p.wait()
+            if read_pid(child) and alive(read_pid(child)):
+                os.kill(read_pid(child), signal.SIGKILL)
+            for d in os.listdir(TMP):
+                shutil.rmtree(os.path.join(TMP, d), ignore_errors=True)
+    caught = False
+    try:
+        with B.workdir():
+            try:
+                os.kill(os.getpid(), signal.SIGTERM)
+                time.sleep(1)
+            except SystemExit:
+                os.kill(os.getpid(), signal.SIGTERM)   # повторный сигнал во время уборки
+                time.sleep(0.1)
+                caught = True
+    except SystemExit:
+        pass
+    check("повторный сигнал уборку не обрывает", caught and not os.listdir(TMP), os.listdir(TMP))
+
+
+def test_held_stdout():
+    """Потомок держит stdout и переживает команду — готовый прогон не становится таймаутом."""
+    for detached in (False, True):
+        code = ("import subprocess, sys; "
+                f"c = subprocess.Popen(['sleep', '60'], start_new_session={detached}); "
+                "print(c.pid); print(sys.stdin.read())")
+        rc, out, _, sec = B.execute([PY311, "-I", "-c", code], ROOT, dict(os.environ), 20, "готово")
+        pid = int((out.split() or ["0"])[0])
+        check(f"потомок держит stdout (своя сессия: {detached}): код 0 и вывод на месте", rc == 0 and "готово" in out
+              and sec < 15, (rc, out, sec))
+        if not detached:
+            check("потомок из группы команды погашен", pid and wait_for(lambda pid=pid: not alive(pid)), pid)
+        elif pid and alive(pid):
+            os.kill(pid, signal.SIGKILL)
 
 
 def test_max_usd():
@@ -303,7 +438,9 @@ def test_cli():
 
 
 test_real_set()
-for fn in (test_check, test_run_passed_and_isolation, test_run_failed, test_run_no_verdict, test_max_usd, test_report,
+for fn in (test_check, test_run_passed_and_isolation, test_run_failed, test_model_name,
+           test_cases_match_reference, test_limit_text, test_run_no_verdict, test_signals,
+           test_held_stdout, test_max_usd, test_report,
            test_bad_args, test_cases, test_cli):
     fn()
 print(f"\n{sum(results)} из {len(results)} прошли")

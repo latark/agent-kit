@@ -267,6 +267,56 @@ check("команда с записью второй раз не считает�
 check("запись из кэша окна роли читается", abs(res["demo-0023"]["sum"].dollars() - 2) < 1e-6,
       res["demo-0023"]["sum"].usd)
 
+# --- ссылка вместо записи и чужой id сессии (metis-1545) -------------------------------------------------------------
+def alone(name):
+    """Свои STATE и HOME без записей → (state, home, путь записи)."""
+    state, home = os.path.join(ROOT, name, "state"), os.path.join(ROOT, name, "home")
+    os.makedirs(state)
+    os.makedirs(os.path.join(home, *C.CACHES))
+    return state, home, os.path.join(state, C.SESSIONS)
+
+
+state, home, path = alone("bad-sid")
+for sid in ("", "../x", "a b", "s\n", "x" * 65):
+    C.log_session(state, home, "demo-0001", "doing", env={"CLAUDE_CODE_SESSION_ID": sid})
+check("неверный CLAUDE_CODE_SESSION_ID — записи нет", not os.path.exists(path))
+state, home, path = alone("link-write")
+victim = os.path.join(ROOT, "victim")
+open(victim, "w").close()
+os.symlink(victim, path)
+C.log_session(state, home, "demo-0001", "doing", env={"CLAUDE_CODE_SESSION_ID": "s1"})
+check("запись по символической ссылке не идёт", os.path.getsize(victim) == 0, os.path.getsize(victim))
+state, home, path = alone("link-read")
+logged(10, "s1", "demo-0001", "doing", victim)
+os.symlink(victim, path)
+open(os.path.join(home, *C.CACHES, "notdir"), "w").close()  # вместо папки окна — файл
+errors = []
+got = C.session_log(state, home, errors.append)
+check("чтение по символической ссылке не идёт; ссылка и не-папка — не сбой", got == [] and errors == [], (got, errors))
+
+# --- большая запись (metis-1545) --------------------------------------------------------------------------------------
+state, home, path = alone("big")
+with open(path, "w", encoding="utf-8") as fh:
+    fh.write(("x" * 1023 + "\n") * 9000)  # 9 МБ
+logged(10, "s-new", "demo-0001", "doing", path)
+got = C.session_log(state, home, errors.append)
+check("запись за 8 МБ не теряется", [(s, i) for _, s, i, _ in got] == [("s-new", "demo-0001")], got)
+
+# --- перенос владельца на доске (metis-1545) --------------------------------------------------------------------------
+note(task("demo-0016"), jr(30, "владелец: перенёс «В работе» → «Готово»"))
+note(task("demo-0017"), jr(30, "владелец: перенёс «Очередь» → «В работе»"),
+     jr(31, "агент: владелец: перенёс «В работе» → «Готово»"))
+tasks = T.load_tasks(PAN, T.WORK_TYPES)
+check("перенос владельца — смена статуса", [s for _, _, s in C.journal_events(tasks, "demo-0016")] == ["done"],
+      C.journal_events(tasks, "demo-0016"))
+check("«→ В работе» и пересказ в заметке агента — не смена", C.journal_events(tasks, "demo-0017") == [])
+check("колонки доски — те же, что в tasks.py", all(C.OWNER_COLUMNS.get(k) == v[0] for k, v in T.OWNER_TARGETS.items())
+      and C.OWNER_COLUMNS.get(T.OLD_HUMAN_WAIT) == "waiting")
+put("s16.jsonl", [*cmd(10, "pantheon task set demo-0016 status=doing"), msg(15, 100000), msg(45, 5000000)])
+tasks = T.load_tasks(PAN, T.WORK_TYPES)
+r = C.task_cost(ctx, tasks, "demo-0016")
+check("смена статуса владельцем закрывает интервал", abs(r["sum"].dollars() - 2) < 1e-6, r["sum"].usd)
+
 # --- worktree чужой задачи (metis-1529) -------------------------------------------------------------------------------
 task("demo-0025")
 task("demo-0026")

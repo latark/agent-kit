@@ -672,8 +672,7 @@ def _ghost_core(e):
 
 
 def test_ghost_generic_question_key_1540():
-    """metis-1540 п. 2: общий waitingFor («permission prompt») у разных сессий — разные вопросы, счётчик повторов у каждой
-    свой; текстовый вопрос — один на направление."""
+    """metis-1554 (вместо «у каждой сессии свой», metis-1540 п. 2): ключ повтора — без id сессии и у общего waitingFor."""
     e = _ghost_env("zz-ga", updated=T0 - 1000)
     p, _ = _ghost_core(e)
     T = p.tasks_mod()
@@ -681,7 +680,7 @@ def test_ghost_generic_question_key_1540():
         for q in ("permission prompt", "какую базу брать?"):
             T._deferral.asks_text(p, T, "zz-ga", "запустить", [(aid, q)], {aid: T0})[1]()
     got = {k: v[0] for k, v in p.read_json(p.path("asks-repeat.json"), {}).items()}
-    check(sorted(got.values()) == [1, 1, 2], f"1540: счётчики повторов: {got}")
+    check(sorted(got.values()) == [2, 2], f"1554: счётчики повторов: {got}")
 
 
 def test_word_do_restart_and_timeout_1540():
@@ -726,6 +725,19 @@ def test_word_do_restart_and_timeout_1540():
         except subprocess.TimeoutExpired:
             out = "исключение"
         return out, len(counted), len(cleared)
+
+    # metis-1554: claude agents при проверке «поднялось ли» сам упал — «не поднялось», а не исключение наружу
+    agents_ok = p.agents_all
+    for boom in (OSError("нет claude"), subprocess.TimeoutExpired("claude agents", 1)):
+        def broken(err=boom):
+            raise err
+        p.agents_all = broken
+        try:
+            got = w.came_up("zz-ga", [old])
+        except (OSError, subprocess.SubprocessError) as e:
+            got = e
+        check(got is False, f"1554 came_up при {type(boom).__name__}: {got!r}")
+    p.agents_all = agents_ok
 
     for verb, how, window, want in (
             ("перезапустить", 0, False, ("перезапущено", 1, 1)),

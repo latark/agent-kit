@@ -17,8 +17,8 @@ CLAUDE_CODE_SESSION_ID в STATE/task-sessions.jsonl (log_session). Окну ро
 - точно — субагент, в поручении которого назван id (названо несколько — поровну), и записи с id в ветке или папке,
   кроме времени, когда окно вело другую задачу, а эту — нет;
 - оценка — окно, которое взяло задачу (`pantheon task set ID status=doing`, `task claim ID`): его сообщения от взятия до
-  следующей смены статуса — командой любого окна или записью планового прохода в журнале карточки («→ review»,
-  закрытие по слиянию) — и его субагенты без id в поручении. Несколько задач в работе сразу — поровну между ними.
+  следующей смены статуса — командой любого окна или записью в журнале карточки (плановый проход: «→ review»,
+  закрытие по слиянию; перенос владельца на доске) — и его субагенты без id в поручении. Несколько задач в работе сразу — поровну между ними.
   Сообщения с id другой задачи в ветке или папке сюда не идут.
 Ни той ни другой связи нет — числа нет: «связь не найдена».
 
@@ -51,8 +51,12 @@ CLAIM_RE = re.compile(r"\s*claim\s+([a-z][a-z0-9]{1,11}-\d{3,})\b")
 STATUSES = ("inbox", "todo", "doing", "waiting", "review", "done", "dropped")
 ARROW_RE = re.compile(rf"→\s*({'|'.join(STATUSES)})\b")
 PASS = "плановый проход: "  # чья запись журнала — смена статуса: чужое «inbox 1248 → done» в заметке агента не в счёт
+# ход владельца на доске (tasks.py): колонки — ключи tasks.OWNER_TARGETS
+OWNER_MOVE_RE = re.compile(r"владелец: перенёс «[^»]*» → «([^»]*)»")
+OWNER_COLUMNS = {"Входящие": "inbox", "Очередь": "todo", "В работе": "doing", "Нужен ответ": "waiting",
+                 "Ждёт вас": "waiting", "Готово": "done", "Отменено": "dropped"}
 SESSIONS = "task-sessions.jsonl"
-SESSIONS_LIMIT = 8 << 20
+LINE_LIMIT = 4096  # запись — около 150 байт; длиннее — не запись
 SID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 CACHES = ("Library", "Caches", "pantheon-sandbox")  # там же, где lib/tasknote.py
 WINDOW_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
@@ -213,20 +217,20 @@ def log_session(state, home, tid, status, env=None):
     print(f"предупреждение · запись «сессия → задача» не сделана: {why}", file=sys.stderr)
 
 
-def _log_bytes(path, error):
+def _log_lines(path, error):
+    """Все строки файла записи, построчно: предела на размер нет — иначе новые записи за ним пропали бы."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as e:
         if e.errno not in (errno.ELOOP, errno.ENOTDIR):  # ссылка и не-папка окна — не запись
             error(e)
-        return b""
+        return
     try:
-        return os.read(fd, SESSIONS_LIMIT) if stat.S_ISREG(os.fstat(fd).st_mode) else b""
+        with os.fdopen(fd, "rb") as fh:
+            if stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                yield from iter(lambda: fh.readline(LINE_LIMIT), b"")
     except OSError as e:
         error(e)
-        return b""
-    finally:
-        os.close(fd)
 
 
 def _log_row(raw):
@@ -248,7 +252,7 @@ def session_log(state, home, error):
         error(e)
         wins = []
     paths = [os.path.join(state, SESSIONS)] + [os.path.join(caches, w, SESSIONS) for w in wins if WINDOW_RE.fullmatch(w)]
-    return [row for p in paths for row in map(_log_row, _log_bytes(p, error).splitlines()) if row]
+    return [row for p in paths for row in map(_log_row, _log_lines(p, error)) if row]
 
 
 # --- окно, которое вело задачу -------------------------------------------------------------------------------------
@@ -281,13 +285,18 @@ def read(files, path, last):
 
 
 def journal_events(tasks, tid):
-    """Смены статуса из записей планового прохода в журнале карточки, кроме «doing» (окна в записи нет):
-    [(время, None, статус)]. Время в журнале — с точностью до минуты, берём её конец: взятие в ту же минуту не должно остаться открытым."""
+    """Смены статуса из журнала карточки — записи планового прохода и переносы владельца на доске, кроме «doing» (окна в
+    записи нет): [(время, None, статус)]. Время в журнале — с точностью до минуты, берём её конец: взятие в ту же минуту
+    не должно остаться открытым."""
     out = []
     for t, text in M.journal(tasks[tid][2]) if tid in tasks else []:
-        if not text.startswith(PASS):
+        move = OWNER_MOVE_RE.fullmatch(text.strip())
+        if move:
+            st = OWNER_COLUMNS.get(move.group(1), "doing")
+        elif text.startswith(PASS):
+            st = "done" if "закрыта по слиянию" in text else (ARROW_RE.findall(text) or ["doing"])[-1]
+        else:
             continue
-        st = "done" if "закрыта по слиянию" in text else (ARROW_RE.findall(text) or ["doing"])[-1]
         if st != "doing":
             out.append((t + 59, None, st))
     return out

@@ -40,6 +40,28 @@ def ans(tid, text):
     return {"kind": "answer", "id": tid, "answer": text}
 
 
+# --- metis-1554: предел переспросов и новая сессия -------------------------------------------------------------------
+class _P:
+    """То из pantheon, что нужно asks_text: время, состояние в памяти, тревоги."""
+    PANTHEON = os.path.join(ROOT, "asks-pantheon")
+    state, alerts = {}, []
+    now = staticmethod(lambda: T0)
+    path = staticmethod(lambda *a: os.path.join(ROOT, "asks-state", *a))
+    read_json = classmethod(lambda cls, p, d=None: cls.state.get(p, d))
+    write_json = classmethod(lambda cls, p, v: cls.state.__setitem__(p, v))
+    alert = classmethod(lambda cls, text, *a: cls.alerts.append(text))
+
+
+for i, aid in enumerate(("11111111", "22222222", "33333333"), 1):
+    out, count = D.asks_text(_P, T, "zz-gb", "запустить", [(aid, "input needed")], {aid: T0})
+    count()
+    check(f"1554: новая сессия, подъём {i}: {'задай снова' if i <= 2 else 'не повторяй'}",
+          ("задай вопрос снова" in out) == (i <= 2) and ("не повторяй их" in out) == (i > 2), out)
+check("1554: тревога о пределе одна", len(_P.alerts) == 1, _P.alerts)
+D.asks_text(_P, T, "zz-gc", "запустить", [("44444444", "blocked"), ("55555555", "blocked")], {})[1]()
+got = _P.state[_P.path("asks-repeat.json")]
+check("1554: две сессии с одним вопросом в один подъём — один повтор", got.get("zz-gc|blocked", [0])[0] == 1, got)
+
 # --- счётчик переносов ------------------------------------------------------------------------------------------------
 recs = {"a-1": [ans("a-1", "В — отложить"), ans("a-1", "Б — нет"), ans("a-1", "отложи до завтра"),
                 {"kind": "request", "id": "a-1", "answer": "отложить"}]}

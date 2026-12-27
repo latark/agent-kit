@@ -12,7 +12,16 @@ files (что взять из head перед прогоном теста), time
 
 Прогон задачи: файлы base во временной папке со свежим `git init` (ни истории, ни remote) → `claude -p` с
 инструментами Read, Edit, Write, Grep, Glob, без Bash, веба, MCP, плагинов и настроек пользователя → поверх кладутся
-files из head → тест. Теста PR и его решения модель не видит. Папка убирается при любом исходе.
+files из head → тест. Теста PR и его решения модель не видит. Папка убирается при любом исходе, и по Ctrl+C, SIGTERM,
+SIGHUP (кроме SIGKILL).
+
+Граница изоляции теста: это не песочница. Подменены только HOME и TMPDIR и убраны переменные входа; код, написанный
+моделью, идёт в тесте с правами пользователя — читает и пишет всё то же, что и он (настоящий дом виден через
+pwd.getpwuid), ходит в сеть, может оставить процесс в своей сессии и напечатать поддельные строки со счётом случаев.
+
+Перед первым прогоном задачи её тест идёт на эталоне head без модели: passed — код 0 и столько же случаев (прошло и
+всего), сколько там. В записи model — из ответа claude (model_from: answer), а когда ответ модели не назвал (таймаут,
+сбой) — строка --model (model_from: --model, в report со звёздочкой); model_asked — всегда строка --model.
 
 Исход (outcome): passed и failed — вердикт теста; остальное вердиктом не считается: timeout — модель не уложилась,
 limit — лимит подписки, budget — кончился --max-usd, error — claude не запустился или вернул ошибку, test-timeout —
@@ -45,7 +54,12 @@ FIELDS = {"id": str, "title": str, "pr": int, "base": str, "head": str, "prompt"
           "timeout": int}
 TEST_TIMEOUT = 180
 VERDICTS = ("passed", "failed")
-LIMIT_RE = re.compile(r"(usage|session|weekly|5-hour|rate|opus|sonnet) limit|hit your .{0,30}limit|limit reached", re.I)
+# Тексты лимита подписки и API из claude. Голое «rate limit» или «limit reached» не в счёт: «no rate limit configured»,
+# «Context limit reached» и лимит субагентов набор останавливать не должны.
+LIMIT_RE = re.compile(
+    r"(?:hit|reached) your [^.\n·]{0,40}?\blimit\b"
+    r"|\b(?:usage|session|weekly|5-hour|spend|rate|opus|sonnet|fable|haiku)(?: usage| credit)? limit (?:reached|exceeded)"
+    r"|\blimit\b ?[·∙|] ?resets|\brate_limit_error\b|used your included [^.\n]{0,20}usage|out of (?:extra )?usage", re.I)
 # Окружение модели и теста — белый список: переменные ролей, сессии Claude Code и git до них не доходят. Ключа API в
 # списке нет: замер идёт по входу подписки.
 ENV_KEEP = ("HOME", "PATH", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR",
@@ -167,16 +181,24 @@ def overlay(repo, sha, files, dst):
 
 @contextlib.contextmanager
 def workdir():
-    """Временная папка прогона; убирается при любом исходе, и по SIGTERM."""
-    def stop(*_):
-        raise SystemExit(143)
-    old = signal.signal(signal.SIGTERM, stop)
+    """Временная папка прогона; убирается при любом исходе, и по SIGTERM и SIGHUP (SIGINT — это KeyboardInterrupt)."""
+    caught = (signal.SIGTERM, signal.SIGHUP)
+
+    def stop(num, _frame):
+        for sig in caught:   # повторный сигнал не должен оборвать уборку
+            signal.signal(sig, signal.SIG_IGN)
+        raise SystemExit(128 + num)
+    old = {sig: signal.getsignal(sig) for sig in caught}
+    for sig in caught:
+        if old[sig] != signal.SIG_IGN:   # под nohup SIGHUP уже выключен — так и оставляем
+            signal.signal(sig, stop)
     d = os.path.realpath(tempfile.mkdtemp(prefix="bench-"))
     try:
         yield d
     finally:
         shutil.rmtree(d, ignore_errors=True)
-        signal.signal(signal.SIGTERM, old)
+        for sig in caught:
+            signal.signal(sig, old[sig])
         if os.path.exists(d):
             print(f"предупреждение · временная папка не убралась: {d}", file=sys.stderr)
 
@@ -188,23 +210,28 @@ def clean_env(**extra):
 
 
 def execute(cmd, cwd, env, timeout, stdin=""):
-    """Команда своей группой процессов → (код или None при таймауте, stdout, stderr, секунды). Группа гасится всегда."""
+    """Команда своей группой процессов → (код или None при таймауте, stdout, stderr, секунды). Группа гасится всегда.
+
+    Ввод и вывод — через временные файлы, а не каналы: ждём конца самой команды, и потомок, который держит stdout
+    (и из чужой сессии, куда killpg не достаёт), не превращает готовый прогон в таймаут."""
     t0 = time.monotonic()
-    p = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         text=True, encoding="utf-8", errors="replace", start_new_session=True)
-    try:
-        out, err = p.communicate(stdin, timeout=timeout)
-        code = p.returncode
-    except subprocess.TimeoutExpired:
-        code, out, err = None, "", ""
-    finally:
-        with contextlib.suppress(OSError):
-            os.killpg(p.pid, signal.SIGKILL)
-        if p.poll() is None:
-            p.wait()
-        for pipe in (p.stdin, p.stdout, p.stderr):
+    with tempfile.TemporaryFile() as fin, tempfile.TemporaryFile() as fout, tempfile.TemporaryFile() as ferr:
+        fin.write(stdin.encode())
+        fin.seek(0)
+        p = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=fin, stdout=fout, stderr=ferr, start_new_session=True)
+        try:
+            code = p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            code = None
+        finally:
             with contextlib.suppress(OSError):
-                pipe.close()
+                os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+        out, err = "", ""
+        if code is not None:
+            fout.seek(0)
+            ferr.seek(0)
+            out, err = (f.read().decode("utf-8", errors="replace") for f in (fout, ferr))
     return code, out, err, time.monotonic() - t0
 
 
@@ -229,7 +256,7 @@ def run_test(task, tree, tmp):
     os.makedirs(td, exist_ok=True)
     env = clean_env(HOME=home, TMPDIR=td)
     for k in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"):
-        env.pop(k, None)   # код модели в тесте вход подписки не видит
+        env.pop(k, None)   # в окружении теста токена нет; это не песочница (граница — в шапке файла)
     code, out, err, sec = execute([sys.executable, "-I", os.path.join(tree, task["test"])], tree, env, TEST_TIMEOUT)
     ok, total = cases(out)
     return {"code": code, "ok": ok, "total": total, "seconds": sec, "tail": (out + err).strip()[-400:]}
@@ -299,9 +326,32 @@ def usage_of(ans):
             "cache_write": _num(u.get("cache_creation_input_tokens"), int), "usd": _num(ans.get("total_cost_usd"))}
 
 
-def run_one(task, repo, exe, model, budget, launch):
-    """Один прогон задачи моделью → запись results.jsonl."""
-    rec = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "model": model, "task": task["id"]}
+def model_of(ans, asked):
+    """Модель из ответа claude (ключи modelUsage) или "". Ключей несколько (служебные вызовы другой моделью) — из тех,
+    чьё имя содержит asked, а если таких нет, из всех берётся давший больше всего токенов вывода."""
+    used = ans.get("modelUsage") if isinstance(ans.get("modelUsage"), dict) else {}
+    names = [k for k in used if asked in k] or list(used)
+
+    def output(k):
+        return (_num(used[k].get("outputTokens")) if isinstance(used[k], dict) else None) or 0
+    return max(names, key=output, default="")
+
+
+def reference(task, repo):
+    """Тест задачи на эталоне head, без модели → результат run_test; не прошёл — BenchError."""
+    with workdir() as tmp:
+        tree = os.path.join(tmp, "repo")
+        snapshot(repo, task["head"], tree)
+        overlay(repo, task["head"], task["files"], tree)
+        ref = run_test(task, tree, tmp)
+    if ref["code"] != 0:
+        raise BenchError(f"{task['id']}: тест на эталоне head не прошёл — проверьте pantheon bench check")
+    return ref
+
+
+def run_one(task, repo, exe, model, budget, launch, ref):
+    """Один прогон задачи моделью → запись results.jsonl. ref — результат reference() для сверки числа случаев."""
+    rec = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "task": task["id"]}
     test = {"code": None, "ok": None, "total": None}
     with workdir() as tmp:
         tree = os.path.join(tmp, "repo")
@@ -316,6 +366,11 @@ def run_one(task, repo, exe, model, budget, launch):
             test = run_test(task, tree, tmp)
             outcome = {None: "test-timeout", 0: "passed"}.get(test["code"], "failed")
             why = "" if outcome == "passed" else test["tail"]
+            if outcome == "passed" and (test["ok"], test["total"]) != (ref["ok"], ref["total"]):
+                outcome = "failed"
+                why = f"код теста 0, но случаев {_frac(test['ok'], test['total'])}, а на эталоне {_frac(ref['ok'], ref['total'])}"
+    answered = model_of(ans, model)
+    rec |= {"model": answered or model, "model_asked": model, "model_from": "answer" if answered else "--model"}
     return rec | {"outcome": outcome, "passed": outcome == "passed", "cases_ok": test["ok"], "cases_total": test["total"],
                   "seconds": round(sec, 1), **usage_of(ans), "exit": code, "test_exit": test["code"], "why": why}
 
@@ -337,11 +392,13 @@ def run(tasks, repo, state, model, launch, runs=1, max_usd=None):
     if not os.access(exe, os.X_OK):
         raise BenchError("claude не найден на PATH")
     plan = [t for _ in range(runs) for t in tasks]
-    left, lost = max_usd, 0
+    left, lost, refs = max_usd, 0, {}
     for i, t in enumerate(plan):
         if left is not None and left < 0.0001:   # меньше — --max-budget-usd округлился бы до нуля
             return f"остановлено перед {t['id']}: расход дошёл до --max-usd {max_usd:g}; сделано {i} из {len(plan)}"
-        rec = run_one(t, repo, exe, model, left, launch)
+        if t["id"] not in refs:   # до вызова модели: сломанный эталон не тратит лимит
+            refs[t["id"]] = reference(t, repo)
+        rec = run_one(t, repo, exe, model, left, launch, refs[t["id"]])
         save(state, rec)
         print(f"{rec['outcome']:<8} {t['id']}: случаев {_frac(rec['cases_ok'], rec['cases_total'])}, {rec['seconds']} с, "
               f"токены вход {_n(rec['input'])} выход {_n(rec['output'])} кэш {_n(rec['cache_read'])}, {_usd(rec['usd'])}",
@@ -367,7 +424,8 @@ def read_results(state):
             for ln in filter(str.strip, fh):
                 try:
                     r = json.loads(ln)
-                    out.append({"model": str(r["model"]), "outcome": str(r["outcome"]), **{
+                    out.append({"model": str(r["model"]), "outcome": str(r["outcome"]),
+                                "unconfirmed": r.get("model_from") != "answer", **{
                         k: _num(r.get(k)) for k in ("seconds", "input", "output", "cache_read", "cache_write", "usd")}})
                 except (ValueError, KeyError, TypeError, AttributeError):
                     bad += 1
@@ -395,6 +453,7 @@ def summary(rows):
             if r["outcome"] not in VERDICTS:
                 other[r["outcome"]] = other.get(r["outcome"], 0) + 1
         out.append({"model": model, "passed": sum(r["outcome"] == "passed" for r in v), "total": len(v), "other": other,
+                    "unconfirmed": sum(r["unconfirmed"] for r in mine),
                     **{k: _median(v, k) for k in ("seconds", "input", "output", "cache_read", "cache_write", "usd")},
                     "usd_total": round(sum(costs), 4) if costs else None})
     return out
@@ -414,13 +473,16 @@ def _frac(a, b):
 
 def report(rows):
     head = ["модель", "прошло", "время, с", "вход", "выход", "кэш чт.", "кэш зап.", "$ за прогон", "$ всего", "без вердикта"]
-    table = [head] + [[s["model"], f"{s['passed']}/{s['total']}", _n(s["seconds"]), _n(s["input"]), _n(s["output"]),
+    rows_by_model = summary(rows)
+    table = [head] + [[s["model"] + (" *" if s["unconfirmed"] else ""), f"{s['passed']}/{s['total']}", _n(s["seconds"]), _n(s["input"]), _n(s["output"]),
                        _n(s["cache_read"]), _n(s["cache_write"]), _usd(s["usd"]), _usd(s["usd_total"]),
-                       ", ".join(f"{k} {n}" for k, n in sorted(s["other"].items())) or "—"] for s in summary(rows)]
+                       ", ".join(f"{k} {n}" for k, n in sorted(s["other"].items())) or "—"] for s in rows_by_model]
     wide = [max(len(r[i]) for r in table) for i in range(len(head))]
     for r in table:
         print("  ".join(c.ljust(w) for c, w in zip(r, wide)).rstrip())
     print("время, токены и $ за прогон — медианы по прогонам с вердиктом теста")
+    if any(s["unconfirmed"] for s in rows_by_model):
+        print("* — имя модели у части прогонов взято из --model: ответ claude модели не назвал")
 
 
 # --- команда ---
