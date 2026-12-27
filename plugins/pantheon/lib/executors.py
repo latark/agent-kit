@@ -845,11 +845,11 @@ def window_rules_hit(wt, base):
 
 
 def _branch_dir(wt):
+    """Своя новая папка запуска для логов и отчёта. Не предсказуемое имя: такую папку в общем $TMPDIR могла завести
+    другая сессия (metis-0374)."""
     br = _git(wt, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or "detached"
     safe = re.sub(r"[^\w.-]+", "-", br).strip("-") or "branch"
-    d = os.path.join(os.environ.get("TMPDIR") or tempfile.gettempdir(), f"tmp-codex-{safe}")
-    os.makedirs(d, exist_ok=True)
-    return d
+    return tempfile.mkdtemp(prefix=f"tmp-codex-{safe}-", dir=os.environ.get("TMPDIR") or None)
 
 
 def _subject(brief):
