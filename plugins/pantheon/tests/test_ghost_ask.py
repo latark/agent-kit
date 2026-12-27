@@ -55,8 +55,10 @@ def _said(item):
 def _watch(e, run, t):
     """Проход дежурного до конца, без сбоя двух наших проверок. Код выхода не годится: он не 0 и от сбоя посторонней."""
     r = e.run("watch", t=t, argv=[PY311, "-I", run])
-    p = e.st("watch-last")
-    last = P_json(p) if os.path.exists(p) else {}
+    last = {}
+    if os.path.exists(e.st("watch-last")):
+        with open(e.st("watch-last"), encoding="utf-8") as fh:
+            last = json.load(fh)
     ok = last.get("time") == t and not {"сессии", "ответы на вопросы умерших окон"} & set(last.get("failed") or [])
     return [] if ok else [f"watch: код {r.returncode}: {last} {r.stderr[-300:]}"]
 
