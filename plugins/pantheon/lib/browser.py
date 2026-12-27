@@ -18,6 +18,8 @@ allowLocalBinding не открываем (отказ 15.10). Поэтому о�
                                                          раскрытие блока или вкладки вне формы (metis-1268)
   pantheon browser type СЕЛЕКТОР ТЕКСТ --task ID         ввод в текстовое поле или textarea
   pantheon browser submit СЕЛЕКТОР --task ID             отправка формы: Touch ID или «да» владельца на каждую
+  pantheon browser submit --script ПУТЬ --task ID        сценарий формы из папки мастерской целиком (metis-1211,
+                                                         lib/browser_script.py): согласие на каждый запуск
   pantheon browser delete СЕЛЕКТОР --task ID             удаление: один элемент — Touch ID или «да», пачка — «да»
   pantheon browser download URL --task ID [--to ПАПКА]   скачать файл в <направление задачи>/inbox/<сайт>/ (metis-0830)
   pantheon browser status [ID]                           итог заявки или последние итоги
@@ -153,6 +155,11 @@ _SPEC = importlib.util.spec_from_file_location("pantheon_captcha", os.path.join(
 CAP = importlib.util.module_from_spec(_SPEC)   # капча на странице (metis-0077)
 _SPEC.loader.exec_module(CAP)
 CAP.bind(globals())
+_SPEC = importlib.util.spec_from_file_location("pantheon_browser_script",
+                                               os.path.join(os.path.dirname(__file__), "browser_script.py"))
+SCRIPT = importlib.util.module_from_spec(_SPEC)   # сценарий формы из мастерской (metis-1211)
+_SPEC.loader.exec_module(SCRIPT)
+SCRIPT.bind(globals())
 
 
 def set_core(mod):
@@ -196,7 +203,8 @@ OPS = ("health", "open", "read", "eval", "net", "download", "allow") + ACTS
 ID_RE = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")
 WINDOW_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 TASK_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
-LIMITS = {"url": 2000, "expr": 4000, "selector": 500, "text": 4000, "why": 200, "site": 300, "actions": 60}
+LIMITS = {"url": 2000, "expr": 4000, "selector": 500, "text": 4000, "why": 200, "site": 300, "actions": 60,
+          "script": 500}
 WAIT_DEFAULT, WAIT_MAX = 240, 590
 WAIT_ACT = 300                                # allow, submit, delete: окно Touch ID ждёт пальца до 120 с
 REQ_TTL = 300                                 # нажатие, ввод, отправка, удаление, allow старше 5 мин — сбой
@@ -473,6 +481,10 @@ def owner_card(card, win):
 
 class Fail(Exception):
     """Сбой: демон, браузер, журнал (код 1, состояние failed)."""
+
+
+class Unsent(str):
+    """Текст итога отправки, после которой страница не изменилась: сценарий (browser_script.py) на ней встаёт."""
 
 
 def err(text):
@@ -1901,6 +1913,8 @@ def act(req, win, domains):
     op, b, task, sel = req["op"], req["browser"], req["task"], req["selector"]
     host = page_check(b, here_url(b, win), domains, task, "во вкладке", win)
     site = site_word(host)
+    if req.get("only_site") and not listed(host, (req["only_site"],)):   # шаг сценария (metis-1211)
+        raise Refuse(f"{op}: вкладка на {site}, а сценарий — на {req['only_site']}; действия нет")
     mandate = mandate_for(task, host, op)
     facts = page_facts(b, sel, win, focus=(op == "type"))
     fhost = page_check(b, facts["url"], domains, task, "при замере страница на", win)
@@ -2009,9 +2023,9 @@ def act(req, win, domains):
         _save("asks", f"grant-{secrets.token_hex(4)}.json",   # согласие не съедено: один повтор той же отправки
               {"grant": True, "task": task, "browser": b, "window": win, "key": url_key(facts["url"]), "selector": sel,
                "kind": kind, "digest": form_digest(facts), "sig": after, "issued": P.now(), "used": None})
-        return "done", out + "; страница не изменилась — отправка, похоже, не прошла: один повтор той же командой без " \
-                             "нового согласия (час)", ""
-    return "done", out + "; страница не изменилась — отправка, похоже, не прошла", ""
+        return "done", Unsent(out + "; страница не изменилась — отправка, похоже, не прошла: один повтор той же "
+                                    "командой без нового согласия (час)"), ""
+    return "done", Unsent(out + "; страница не изменилась — отправка, похоже, не прошла"), ""
 
 
 # --- выполнение заявки --------------------------------------------------------------------------------------------
@@ -2042,7 +2056,9 @@ def check_req(req):
         raise Refuse("allow: нужны САЙТ, ДЕЙСТВИЯ (click,type,submit,delete) и --why «цель поручения»")
     if op == "allow":
         parse_actions(req["actions"])
-    if op in ACTS and not req.get("selector"):
+    if req.get("script") is not None and (op != "submit" or req.get("selector") or not req["script"]):
+        raise Refuse("--script ПУТЬ — только у submit и без селектора")
+    if op in ACTS and not req.get("selector") and not req.get("script"):
         raise Refuse(f"{op}: нужен селектор")
     if req.get("focus") is not None and not isinstance(req.get("focus"), bool):
         raise Refuse("--focus — да или нет")
@@ -2072,6 +2088,8 @@ def execute(req, win, domains, eval_on=True):
                         f"пароль демона у прохода {'есть' if tok else 'НЕТ'}"), ""
     if op == "allow":
         return do_allow(req, win, domains)
+    if req.get("script"):
+        return SCRIPT.run(req, win, domains)
     if op in ACTS:
         return do_act(req, win, domains)
     bad = eval_bad(req["expr"]) if op == "eval" else None
@@ -2922,6 +2940,8 @@ USAGE = """pantheon browser health|open|read|eval|net|status [--browser chrome|c
   submit СЕЛЕКТОР --task ID      отправка формы: Touch ID или «да» на каждую; поиск, фильтр, листание (method=get,
                                  role=search, поле type=search в форме, кнопка «Найти»/«Поиск …» и в POST, и вне формы)
                                  — без поручения и согласия
+  submit --script ПУТЬ --task ID   сценарий (JSON с шагами open, type, click, submit на одном сайте) из папки задачи
+                                 мастерской: Touch ID или «да» на каждый запуск; у шагов правила те же
   --focus                        эмуляция фокуса вкладки (open, read/eval/net по адресу; у действий — по умолчанию)
   --no-focus                     действие без эмуляции фокуса
   Селектор — ровно один элемент; не прошедшая обычная отправка (страница не изменилась) — один повтор без нового
@@ -2939,7 +2959,7 @@ def parse(args):
     opts, pos, i = {"browser": default_browser(), "wait": None, "task": None, "here": False, "why": None}, [], 0
     while i < len(args):
         a = args[i]
-        if a in ("--browser", "--wait", "--task", "--why", "--to"):
+        if a in ("--browser", "--wait", "--task", "--why", "--to", "--script"):
             if i + 1 >= len(args):
                 raise ValueError(f"{a}: нет значения")
             opts[a[2:]] = args[i + 1]
@@ -2958,7 +2978,7 @@ def parse(args):
         raise ValueError("нет действия")
     op, rest = pos[0], pos[1:]
     if opts["wait"] is None:                  # файл в десятки МБ — дольше чтения страницы
-        opts["wait"] = (WAIT_MAX if op == "download" else WAIT_ACT if op in ("allow", "submit", "delete")
+        opts["wait"] = (WAIT_MAX if op == "download" or "script" in opts else WAIT_ACT if op in ("allow", "submit", "delete")
                         else WAIT_DEFAULT)
     try:
         wait = int(opts["wait"])
@@ -2977,6 +2997,9 @@ def parse(args):
             "click": ["selector"], "type": ["selector", "text"], "submit": ["selector"], "delete": ["selector"]}[op]
     if "to" in opts:
         req["to"] = opts["to"]
+    if "script" in opts:
+        req["script"] = opts["script"]
+        need = [] if op == "submit" else need
     if len(rest) != len(need):
         raise ValueError(f"{op}: ждём {' '.join(n.upper() for n in need) or 'без аргументов'}")
     req.update(zip(need, rest))

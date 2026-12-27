@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import sys
 
@@ -75,6 +76,8 @@ try:
     hq = win("hq")
     for cmd in ("pantheon browser click a", "pantheon browser type a b", "pantheon browser submit f --task metis-1",
                 "pantheon browser --task metis-1 delete a", "sh ~/.local/bin/pantheon browser --here click a",
+                "pantheon browser --script form/a.json submit --task metis-1",
+                "pantheon browser --task metis-1 --script form/a.json submit",
                 "pantheon browser $A a"):
         expect(f"0762: субагент окна штаба — {cmd} — отказ", "deny",
                bash(cmd, role="general-purpose", pdir="ai/pantheon", penv=hq), "metis-0762")
@@ -85,6 +88,13 @@ try:
     for cmd in ("pantheon browser click a", "pantheon browser submit f --task metis-1"):
         got = bash(cmd, role="charon", pdir="ai/pantheon", penv=hq)
         check(f"0762: charon — {cmd} — не отклоняется этим правилом", "metis-0762" not in got[1], got[:2])
+    kit = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    flags = []
+    for path, rx in (("guard/hooks/guard_rules.py", r"_BROWSER_VALUE_FLAGS = \{([^}]*)\}"),
+                     ("pantheon/lib/browser.py", r"if a in \((\"--browser\"[^)]*)\)")):
+        with open(os.path.join(kit, path), encoding="utf-8") as fh:
+            flags.append(sorted(re.findall(r"--[a-z]+", re.search(rx, fh.read()).group(1))))
+    check("0762: ключи browser со значением — те же, что в browser.py parse", flags[0] == flags[1], flags)
     got = bash("pantheon browser open https://example.com", role="general-purpose", pdir="ai/pantheon", penv=hq)
     check("0762: чтение — не отклоняется этим правилом", "metis-0762" not in got[1], got[:2])
     expect("0762: своя сессия без роли — можно", "allow", bash("pantheon browser click a", role=None, sub=False))

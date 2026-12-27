@@ -5898,7 +5898,7 @@ def check_web_private(event, tool, tool_input):
 
 
 BROWSER_IRREVERSIBLE = {"click", "type", "submit", "delete"}  # lib/browser.py ACTS
-_BROWSER_VALUE_FLAGS = {"--browser", "--wait", "--task", "--why", "--to"}  # lib/browser.py parse
+_BROWSER_VALUE_FLAGS = {"--browser", "--wait", "--task", "--why", "--to", "--script"}  # lib/browser.py parse
 
 
 def _browser_act(words):
