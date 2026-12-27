@@ -1884,7 +1884,8 @@ def narrow_plan(d, sha, argv, line, base):
 def save_result(qdir, rid, res, private=None):
     """Итог — в STATE/outside/runs/<ID>.json и, если заявка из папки, в <ID>.result.json рядом с ней. Запись в runs/
     несёт ещё qdir и дорожку прохода (lane, metis-1081): recover_results, сторож и уборка копий берут только свою.
-    private — поля только для <ID>.result.json папки заявок (runs/ читают окна; код адреса входа, argus #453 Д)."""
+    private — поля только для <ID>.result.json папки заявок (runs/ читают окна; код адреса входа, argus #453 Д;
+    срез процессов прогона, metis-0925)."""
     res = {"id": rid, "updated": P.stamp(), **res}
     text = json.dumps({**res, **(private or {})}, ensure_ascii=False, indent=1)
     os.makedirs(root("runs"), mode=0o700, exist_ok=True)
@@ -2062,16 +2063,16 @@ def procs_of(pid, keys=None):
 class TestWatch:
     """Сторож идущего теста rid (metis-0873), tick для wait_proc и prepare. Снимает прогон, если (1) лежит «стоп» своего
     окна (own_stop: папка заявки или очередь терминала владельца; метка из чужой папки — stop-foreign, не снимает) или
-    (2) раз в SUPERSEDE_EVERY с head ушёл: обычная заявка — HEAD папки d не sha прогона (грязное дерево без нового
-    коммита — не повод); test --sha — stale_head по свежему кэшу или более новая заявка --sha из того же qdir на тот же
+    (2) раз в SUPERSEDE_EVERY с head ушёл: обычная заявка — HEAD папки d не sha прогона две сверки подряд (ушёл и
+    вернулся — checkout, rebase — прогон идёт дальше, metis-0925; грязное дерево без нового коммита — не повод); test --sha — stale_head по свежему кэшу или более новая заявка --sha из того же qdir на тот же
     клон, где sha — предок нового. Причина (why) ставится до того, как tick вернёт True и wait_proc погасит группу:
-    снятый прогон записи для шлюза и строки full.jsonl не даёт. Раз в PROCS_EVERY с — срез процессов в итог running."""
+    снятый прогон записи для шлюза и строки full.jsonl не даёт. Раз в PROCS_EVERY с — срез процессов в итог running своей папки заявок."""
 
     def __init__(self, rid, qdir, window, d, sha=None, pin=False, src=None, script=None, base=None, app=None):
         self.rid, self.qdir, self.window, self.d, self.sha = rid, qdir, window, d, sha
         self.pin, self.src, self.script, self.base, self.app = pin, src, script, base, app
         self.why, self.by, self.where = None, [], []
-        self.running, self.pid = None, None
+        self.running, self.pid, self.moved = None, None, False   # moved — прошлая сверка видела чужой HEAD
         self.keys = {}   # ключи тестов прогона (metis-1016): их значения вырезаются из среза процессов
         now = time.monotonic()
         self.next_head, self.next_procs = now + SUPERSEDE_EVERY, now + PROCS_EVERY
@@ -2089,7 +2090,8 @@ class TestWatch:
             return None
         if not self.pin:
             cur = head_state(self.d)[0]
-            return f"superseded: HEAD ушёл {self.sha[:12]}→{cur[:12]}" if cur and cur != self.sha else None
+            was, self.moved = self.moved, bool(cur and cur != self.sha)
+            return f"superseded: HEAD ушёл {self.sha[:12]}→{cur[:12]}" if was and self.moved else None
         why = stale_head(self.src, self.sha) if self.src and not self.script else None
         if why:
             return f"superseded: {why}"
@@ -2120,7 +2122,7 @@ class TestWatch:
                 return True
         if self.running and self.pid and now >= self.next_procs:
             self.next_procs = now + PROCS_EVERY
-            save_result(self.qdir, self.rid, {**self.running, "procs": procs_of(self.pid, self.keys)})
+            save_result(self.qdir, self.rid, self.running, private={"procs": procs_of(self.pid, self.keys)})
         return False
 
     def clean_why(self):
