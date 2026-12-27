@@ -34,6 +34,7 @@ def put(root, name, records):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:
         fh.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in records)
+    os.utime(path, (T, T))  # отбор транскриптов — по времени файла, а «сейчас» в тесте своё
 
 
 def world():
@@ -176,8 +177,74 @@ def wrap():
           mod.SKIPPED in text and core not in text, text[-1500:])
 
 
+def turn(at, kind, source="system", **origin):
+    """Запись user, начинающая ход."""
+    SEQ[0] += 1
+    return {"type": "user", "uuid": f"u{SEQ[0]}", "timestamp": M.iso(at), "turnOrigin": kind, "promptSource": source,
+            "origin": {"kind": kind, **origin}, "message": {"role": "user", "content": "x"}}
+
+
+def service(at, **kw):
+    SEQ[0] += 1
+    return {"uuid": f"u{SEQ[0]}", "timestamp": M.iso(at), **kw}
+
+
+def idle():
+    tmp, ctx = world()
+    registry(tmp)
+    compact, peer, goal, cron = "Сжатие в простое", "Сообщения сессий", "Проверки /goal", "Расписание"
+    log = ".claude/projects/-w/s1.jsonl"
+    got = lines(ctx)
+    check("простой: транскриптов нет — «нет данных» у всех четырёх",
+          all(got[k].startswith("нет данных — ") for k in (compact, peer, goal, cron)), got)
+
+    def run(*records):
+        put(tmp, log, records)
+        return lines(ctx)
+
+    def boundary(at, trigger="auto"):
+        return service(at, type="system", subtype="compact_boundary", compactMetadata={"trigger": trigger,
+                                                                                         "preTokens": 250_000})
+
+    out = run(msg(T - 9000), boundary(T - 9000 + 1800),  # простой
+              msg(T - 6000), boundary(T - 6000 + 299),   # посреди работы
+              msg(T - 5000), boundary(T - 5000 + 1800, "manual"),
+              msg(T - 9 * 86400), boundary(T - 9 * 86400 + 1800),
+              msg(T - 2000), {"type": "user", "timestamp": M.iso(T - 1000), "message": {"content": [
+                  {"type": "tool_result", "content": "долгая команда"}]}}, boundary(T - 990))
+    check("простой: сжатие — только авто после паузы от 5 минут на этой неделе",
+          out[compact].startswith("1 раз, сжато контекста 250 тыс. токенов; $ — нет данных"), out[compact])
+
+    meta = {"type": "user", "timestamp": M.iso(T - 90), "turnOrigin": "peer", "isMeta": True, "message": {"content": "y"}}
+    fire = turn(T - 60, "scheduled")
+    del fire["origin"]  # так пишет Claude Code
+    inside = [{"type": "user", "timestamp": M.iso(T - 95), "message": {"content": "z"}, **kw} for kw in (
+        {"isCompactSummary": True}, {"toolUseResult": {"role": "assistant"}})]
+    records = [turn(T - 100, "peer"), meta, msg(T - 95, 1.0), *inside, msg(T - 94, 2.0),
+               turn(T - 90, "human", "typed"), msg(T - 85, 50.0),
+               turn(T - 80, "peer", handback=True), msg(T - 75, 60.0),
+               fire, msg(T - 55, 4.0), turn(T - 50, "task_notification"), msg(T - 45, 70.0),
+               turn(T - 9 * 86400, "peer"), msg(T - 9 * 86400, 80.0)]
+    out = run(*records)
+    check("простой: сообщения сессий — ход целиком, без отчётов субагентов и прошлой недели",
+          out[peer] == "ходов 1, 300 тыс. токенов, ≈ $3.00", out[peer])
+    check("простой: расписание — свой ход, остальное «нет данных»",
+          out[cron].startswith("ходов 1, 400 тыс. токенов, ≈ $4.00; запуски") and "нет данных" in out[cron], out[cron])
+    put(tmp, ".claude/projects/-w/s2.jsonl", records)
+    put(tmp, ".claude/projects/-w/s1/subagents/agent-a.jsonl", [turn(T - 30, "peer"), msg(T - 29, 9.0)])
+    check("простой: копия сессии и транскрипт субагента счёта не меняют", lines(ctx)[peer] == out[peer], lines(ctx)[peer])
+    old = {"type": "user", "timestamp": M.iso(T - 20), "message": {"content": "ввод старого формата"}}
+    check("простой: ввод без turnOrigin кончает ход сообщения сессии",
+          run(turn(T - 100, "peer"), msg(T - 90, 1.0), old, msg(T - 10, 5.0))[peer].endswith("≈ $1.00"))
+
+    status = lambda at, **kw: service(at, type="attachment", attachment={"type": "goal_status", "met": False, **kw})
+    out = run(msg(T - 99), status(T - 90, sentinel=True), status(T - 80), status(T - 70), status(T - 9 * 86400))
+    check("простой: /goal — проверки недели без постановки цели", out[goal].startswith("2; $ — нет данных"), out[goal])
+
+
 outcomes()
 gate()
 wrap()
+idle()
 print(f"{sum(results)} из {len(results)} прошли")
 sys.exit(0 if all(results) else 1)

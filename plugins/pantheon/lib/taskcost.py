@@ -113,22 +113,33 @@ class Files:
             self._error(e)
             return False
 
-    def lines(self, path, *words, some=(b"",)):
-        """Записи JSON строк, где есть все words и хоть одно из some (bytes)."""
+    def raw(self, path):
+        """Строки файла (bytes) с проверкой предела времени; не открылся — он в denied."""
         try:
             with open(path, "rb") as fh:
                 for n, raw in enumerate(fh):
                     if n % 200 == 0:
                         self.tick()
-                    if all(w in raw for w in words) and any(w in raw for w in some):
-                        try:
-                            d = json.loads(raw)
-                        except ValueError:
-                            continue
-                        if isinstance(d, dict):
-                            yield d
+                    yield raw
         except OSError as e:
             self._error(e)
+
+    @staticmethod
+    def parse(raw):
+        """Запись строки; не разобралась или не объект — {}."""
+        try:
+            d = json.loads(raw)
+        except ValueError:
+            return {}
+        return d if isinstance(d, dict) else {}
+
+    def lines(self, path, *words, some=(b"",)):
+        """Записи JSON строк, где есть все words и хоть одно из some (bytes)."""
+        for raw in self.raw(path):
+            if all(w in raw for w in words) and any(w in raw for w in some):
+                d = self.parse(raw)
+                if d:
+                    yield d
 
     def usage(self, path):
         """Сообщения модели файла: (запись, message, usage)."""

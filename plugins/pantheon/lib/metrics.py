@@ -36,7 +36,7 @@ review-*.md направления с id в заголовке (строка «�
 
 Свод недели несёт ещё «Скорость конвейера» (metis-1610): что и откуда — metrics_speed.py;
 «Исходы задач» и «Ревью argus» (metis-0112) — metrics_outcome.py и metrics_gate.py;
-«Цена обвязки» — metrics_spend.py.
+«Цена обвязки» и «Расход простоя» — metrics_spend.py.
 """
 import fcntl
 import glob
@@ -133,7 +133,7 @@ def gate_mod():
 
 
 def spend(ctx, tasks):
-    """Цена обвязки (metis-0112) — читает транскрипты, минуты: только для `pantheon metrics summary`."""
+    """Цена обвязки и расход простоя (metis-0112) — читает транскрипты, минуты: только для `pantheon metrics summary`."""
     return lib_mod("metrics_spend.py").collect(cost_mod(), ctx, tasks, week_start(ctx.t), CORE_DIRECTION)
 
 
