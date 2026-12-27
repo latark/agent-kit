@@ -186,6 +186,23 @@ check("опечатка в имени роли ([role.r11]) — запись п�
 n = names_load({"hq"}, {"r1", "hqq"}, CAT + '[window.r1]\nplugins = []\nmcp = []\n')
 n2 = names_load({"hq", "r1"}, {"hq"}, CAT + '[role.r1]\nmcp = []\n')
 check("имя из списка ролей не годится для окна и наоборот", n["skipped"] == ["[window.r1]"] and n2["skipped"] == ["[role.r1]"])
+# metis-0611: опечатка ключа в пропущенной записи видна сразу, карта остаётся в силе
+n = names_load({"hq"}, {"r1"}, CAT + '[window.hqq]\nplugin = []\nmcp = []\n[window.hq]\nplugins = []\nmcp = []\n')
+check("пропущенная запись с опечаткой ключа — строка в skipped_bad, [window.hq] действует",
+      len(n["skipped_bad"]) == 1 and "[window.hqq]" in n["skipped_bad"][0] and "plugins" in n["skipped_bad"][0]
+      and "hq" in n["window"], n)
+n = names_load({"hq"}, {"r1"}, CAT + '[role.r11]\nmcps = []\n')
+check("то же для роли", len(n["skipped_bad"]) == 1 and "[role.r11]" in n["skipped_bad"][0], n)
+check("верная пропущенная запись — skipped_bad пуст", names_load({"hq"}, {"r1"},
+      CAT + '[window.hqq]\nplugins = []\nmcp = []\n')["skipped_bad"] == [])
+write(os.path.join(ROOT, "local611.toml"), '[window.nobody]\nplugin = []\nmcp = []\n')
+n = M.overlay(names_load({"hq"}, {"r1"}), os.path.join(ROOT, "local611.toml"), {"mt"}, {"hq"})
+check("личная часть: опечатка ключа в пропущенной записи — в skipped_bad",
+      len(n["skipped_bad"]) == 1 and "[window.nobody]" in n["skipped_bad"][0], n)
+# metis-0611: настоящая карта на установке без направлений — ни одного пропуска (тревоги plugin-map-name нет)
+n = M.load(MAP, {"direction", "hq", "hestia", "workshop", "job-clio", "job-prometheus", "job-iris"}, None)
+check("настоящая карта, только окна системы: skipped и skipped_bad пусты",
+      n["skipped"] == [] and n["skipped_bad"] == [], (n["skipped"], n["skipped_bad"]))
 try:
     M.load(os.path.join(ROOT, "нет-такого.toml"))
     missing = False

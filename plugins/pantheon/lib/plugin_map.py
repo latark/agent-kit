@@ -39,7 +39,8 @@ def load(path, windows=None, roles=None):
     «оставить» вне каталога (опечатка молча выключила бы нужное). windows и roles — множества известных имён окон и
     ролей (None — не сверять): запись [window.X] или [role.X] с неизвестным именем пропускается (не применяется) и
     попадает в out["skipped"] как «[window.X]»; остальная карта действует. Отвергать всю карту нельзя: одна опечатка
-    или удалённое из реестра направление сняла бы ограничения со всех окон и ролей (fail-open)."""
+    или удалённое из реестра направление сняла бы ограничения со всех окон и ролей (fail-open). Ключи и значения пропущенной
+    записи всё равно проверяются: ошибка — строка в out["skipped_bad"] (metis-0611), карта тоже остаётся в силе."""
     try:
         with open(path, "rb") as fh:
             raw = tomllib.load(fh)
@@ -57,7 +58,7 @@ def load(path, windows=None, roles=None):
                          "project-tools) карта не выключает, в каталоге их быть не может")
     if not (isinstance(mcp, list) and all(isinstance(x, str) and MCP_NAME.fullmatch(x) for x in mcp)):
         raise ValueError("карта плагинов: catalog.mcp — список имён серверов")
-    out = {"plugins": list(plugins), "mcp": list(mcp), "window": {}, "role": {}, "skipped": []}
+    out = {"plugins": list(plugins), "mcp": list(mcp), "window": {}, "role": {}, "skipped": [], "skipped_bad": []}
     for kind, keys in (("window", ("plugins", "mcp")), ("role", ("mcp",))):
         section = raw.get(kind, {})
         if not isinstance(section, dict):
@@ -66,9 +67,18 @@ def load(path, windows=None, roles=None):
         for name, entry in section.items():
             if known is not None and name not in known:
                 out["skipped"].append(f"[{kind}.{name}]")
+                _check_skipped(out, kind, name, entry, keys)
                 continue
             out[kind][name] = _entry(out, kind, name, entry, keys)
     return out
+
+
+def _check_skipped(out, kind, name, entry, keys):
+    """Разбор пропущенной записи: опечатка в ключе видна сразу, а не когда имя появится в реестре (metis-0611)."""
+    try:
+        _entry(out, kind, name, entry, keys)
+    except ValueError as e:
+        out["skipped_bad"].append(str(e))
 
 
 def _entry(out, kind, name, entry, keys):
@@ -116,6 +126,7 @@ def overlay(pmap, path, allowed, system=()):
     for name, entry in raw.get("window", {}).items():
         if name in system or (allowed is not None and name not in allowed):
             skipped.append(f"[window.{name}] (личная часть)")
+            _check_skipped(pmap, "window", name, entry, ("plugins", "mcp"))
             continue
         got[name] = _entry(pmap, "window", name, entry, ("plugins", "mcp"))
     pmap["window"].update(got)  # после разбора всех записей: битая запись не оставит карту наполовину личной
