@@ -406,14 +406,13 @@ def step_backup(name=BACKUP_REPO):
 
 
 def step_notifier():
+    """Только проверка (metis-0009): сам terminal-notifier не ставится и не запускается."""
     if shutil.which("terminal-notifier"):
         report("terminal-notifier", "ок", "уже стоит")
-    elif PLAT.brew_path():
-        ok, msg = PLAT.brew_install("terminal-notifier")
-        report("terminal-notifier", "ок" if ok else "не вышло", "поставлен через Homebrew" if ok else msg)
     else:
         report("terminal-notifier", "пропуск",
-               "нет Homebrew: поставьте его (https://brew.sh), затем `brew install terminal-notifier`")
+               "не найден; поставьте сами: `brew install terminal-notifier` (нет команды brew — сначала Homebrew, "
+               "https://brew.sh). Без него уведомления приходят без перехода в карточку")
     print(PLAT.NOTIFY_HELP, flush=True)
 
 
