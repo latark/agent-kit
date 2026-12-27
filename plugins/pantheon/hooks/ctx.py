@@ -2361,6 +2361,26 @@ def addon_dirs():
     return [d for d in (os.environ.get("PANTHEON_ADDONS") or "").split(os.pathsep) if d and os.path.isdir(d)]
 
 
+def addon_trusted(folder):
+    """Папке дано доверие Claude Code (как folder_trusted в lib/pantheon.py: своё «Да» по корню git, без git — от
+    родителя), и её не подменили ссылкой после сборки. Без доверия окно папку не подключает — звать следовать её
+    правилам нельзя."""
+    d = os.path.realpath(folder)
+    try:
+        with open(os.path.join(HOME, ".claude.json"), encoding="utf-8") as fh:
+            proj = json.load(fh).get("projects") or {}
+    except (OSError, ValueError, AttributeError):
+        return False
+    if d != folder or not isinstance(proj, dict):
+        return False
+    while True:
+        if isinstance(proj.get(d), dict) and proj[d].get("hasTrustDialogAccepted"):
+            return True
+        if os.path.isdir(os.path.join(d, ".git")) or d in (HOME, os.sep) or os.path.dirname(d) == d:
+            return False
+        d = os.path.dirname(d)
+
+
 def addon_of(path):
     """(аддон, корень его копии) для файла path или None. Копия — сам аддон или его git worktree, где бы она ни лежала:
     у worktree .git — файл «gitdir: <аддон>/.git/worktrees/<имя>»."""
@@ -2409,7 +2429,7 @@ def cmd_addon_gate(ev):
         return 0
     fp = os.path.join(str(ev.get("cwd") or ""), os.path.expanduser(fp))
     hit = addon_of(fp)
-    if not hit:
+    if not hit or not addon_trusted(hit[0]):
         return 0
     addon, root = hit
     if ev.get("hook_event_name") == "PostToolUse":
@@ -2434,7 +2454,7 @@ def cmd_addon_gate(ev):
 def cmd_addons(ev):
     """SessionStart и SubagentStart: правила аддонов направления (addons реестра) в старт не загружены — строка, где их
     прочитать."""
-    dirs = [tilde(d) for d in addon_dirs()]
+    dirs = [tilde(d) for d in addon_dirs() if addon_trusted(d)]
     if dirs:
         event = "SubagentStart" if ev.get("hook_event_name") == "SubagentStart" else "SessionStart"
         emit(event, ["[Пантеон: аддоны] Правила этих проектов в контекст не загружены: " + ", ".join(dirs)

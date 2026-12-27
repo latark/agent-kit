@@ -5226,7 +5226,9 @@ def sandbox_build(domains, policy_path, stores=None, leads=None, stop_live=False
             side = (addons or {}).get(name)
             if side:  # правила аддонов — не в старт окна и субагентов, а строкой-указателем (addon_excludes)
                 data["claudeMdExcludes"] = addon_excludes(folders, side)
-                data["env"][ADDONS_ENV] = os.pathsep.join(side)
+                # указатель — только на папки, которые окно подключает (без ~/.claude и пути через ссылку); доверие
+                # меняется между сборками, его проверяет сам хук (ctx.py addon_trusted)
+                data["env"][ADDONS_ENV] = os.pathsep.join(a for a in side if a in window_dirs(folders)[1])
             deny_list = data["permissions"].setdefault("deny", [])
             deny_list += [t for t in WORKTREE_TOOLS if t not in deny_list]
             data["sandbox"]["excludedCommands"] += window_excluded(name)

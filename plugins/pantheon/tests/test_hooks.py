@@ -1126,7 +1126,18 @@ for p, t in ((ta + "/CLAUDE.md", "@AGENTS.md"), (ta + "/AGENTS.md", "r"), (home 
              (home + "/wt/w/.git", "gitdir: " + ta + "/.git/worktrees/w\n")):
     with open(p, "w") as fh:
         fh.write(t)
+ta, tb = os.path.realpath(ta), os.path.realpath(tb)
 ADD = {"PANTHEON_ADDONS": os.pathsep.join([ta, tb])}
+cj = os.path.join(home, ".claude.json")
+cj_was = open(cj, encoding="utf-8").read() if os.path.exists(cj) else None
+
+
+def trust(*ps):
+    with open(cj, "w", encoding="utf-8") as fh:
+        json.dump({"projects": {p: {"hasTrustDialogAccepted": True} for p in ps}}, fh)
+
+
+trust(ta, tb)
 r = run("addons", {"hook_event_name": "SubagentStart", "agent_type": "dev-opus", "agent_id": "a1"}, **ADD)
 got = (json.loads(r.stdout or "{}").get("hookSpecificOutput") or {})
 check("SubagentStart: названы папки аддонов и их CLAUDE.md, AGENTS.md", got.get("hookEventName") == "SubagentStart"
@@ -1166,6 +1177,22 @@ ok2 = not gate(ta + "/src/a.py", None)
 run("start", {"hook_event_name": "SessionStart", "session_id": "s-add", "source": "compact"}, **ADD)
 check("после сжатия главная сессия читает правила заново, после resume — нет, субагент — нет",
       ok and ok2 and gate(ta + "/src/a.py", None) and not gate(ta + "/src/a.py"), (ok, ok2))
+
+trust(tb)   # доверие отозвано: ни указателя, ни отказа с просьбой читать правила этой папки
+r = run("addons", {"hook_event_name": "SubagentStart", "agent_id": "a1"}, **ADD)
+check("аддон без доверия: не назван, другой назван; правка не отсылает к его правилам",
+      "tool-a" not in r.stdout and "tool-b" in r.stdout and not gate(ta + "/src/a.py", "a9"), r.stdout)
+trust(ta, tb)
+os.symlink(ta, home + "/projects/tool-l")
+r = run("addons", {"hook_event_name": "SubagentStart", "agent_id": "a1"}, PANTHEON_ADDONS=home + "/projects/tool-l")
+check("аддон подменён ссылкой — не назван", not r.stdout.strip(), r.stdout)
+os.remove(home + "/projects/tool-l")
+os.remove(cj)
+r = run("addons", {"hook_event_name": "SubagentStart", "agent_id": "a1"}, **ADD)
+check("нет ~/.claude.json — доверия нет, ни слова", r.returncode == 0 and not r.stdout.strip(), (r.stdout, r.stderr))
+if cj_was is not None:
+    with open(cj, "w", encoding="utf-8") as fh:
+        fh.write(cj_was)
 
 # --- /add-dir у штаба (SEC-26) ------------------------------------------------------
 r = run("dir-added", {"hook_event_name": "DirectoryAdded", "agent_type": "hq", "directory": home + "/projects/alpha",
