@@ -7,10 +7,10 @@
 notify-log.jsonl с id = --group (без неё — «notify»). В учёт идёт только доставленное.
 
 Код выхода: 0 — доставлено; 2 — неверный вызов; иначе код osascript (последнего пути), 124 — он завис, 127 — его нет;
-причина по каждому пути — последней строкой stderr. Сбой учёта (замок занят, файл не пишется) — строка stderr и код
+причина по каждому пути — последней строкой stderr. Сбой учёта (блокировка занята, файл не пишется) — строка stderr и код
 0: уведомление владелец уже видел.
 
-Сроки: terminal-notifier 15 с, osascript 10 с, замок учёта 3 с. --within С (секунды) — общий срок: все три сжимаются
+Сроки: terminal-notifier 15 с, osascript 10 с, блокировка учёта 3 с. --within С (секунды) — общий срок: все три сжимаются
 в одной пропорции, чтобы вызвавший с коротким сроком (хук) дождался и запасного пути, и причины сбоя.
 
 Отправка здесь своя: P.notify() зовут проходы, которым код не нужен, и она его не возвращает. Проверку «это тест,
@@ -26,7 +26,7 @@ import sys
 
 __all__ = ["notify_cmd"]
 
-NOTIFIER_WAIT, OSA_WAIT, LOCK_WAIT = 15, 10, 3  # секунд: программа, запасной путь, замок «notify» для учёта
+NOTIFIER_WAIT, OSA_WAIT, LOCK_WAIT = 15, 10, 3  # секунд: программа, запасной путь, блокировка «notify» для учёта
 
 
 def _run(args, timeout):
@@ -75,7 +75,7 @@ def account(text, title, group=None, scale=1.0):
     try:
         with P.lock_wait("notify", LOCK_WAIT * scale) as got:
             if not got:
-                return "замок notify занят"
+                return "блокировка notify занята"
             pol = P.notify_policy()
             pol.critical(text, title, send=False, nid=group or "notify")
             pol.save()

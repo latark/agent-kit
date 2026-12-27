@@ -8,6 +8,9 @@ sync_lines — раздел «Синхронизация ~/.claude» по мет
 host_name — имя Mac в первой строке экрана (metis-1030). Источники по порядку: PANTHEON_HOST, LocalHostName (scutil),
 имя ядра. Ответ «Unknown», пустой или localhost — не имя: берётся следующий источник, а не нашлось ни в одном — причина
 по каждому. Только для показа: сверку с primary_host ведёт P.host(), она прежняя.
+
+sessions — список сессий для раздела «Сессии»: claude нет, не запустился или молчит дольше срока — строка с причиной, а
+не трассировка вместо всего экрана (metis-1247).
 """
 import os
 import socket
@@ -48,6 +51,18 @@ def host_name():
             return name
         why.append(f"{source} — {fail or (f'«{name}»' if name else 'пусто')}")
     return "имя Mac не определить (" + ", ".join(why) + ")"
+
+
+def sessions(agents_all):
+    """P.agents_all() для показа → (список сессий или None, строка причины). Сама agents_all по-прежнему бросает
+    исключение: при запуске окна незапуск claude не должен сойти за «сессий нет» (metis-1175)."""
+    try:
+        data = agents_all()
+    except subprocess.TimeoutExpired as e:
+        return None, f"claude agents не ответил за {e.timeout:g} с"
+    except OSError as e:
+        return None, f"claude agents не запустился: {type(e).__name__}"
+    return data, "" if data is not None else "claude agents не ответил"
 
 
 def held_line(text):
