@@ -205,6 +205,7 @@ def test_gate_ci_full():
         "m.CI_FULL_TESTS = {key: ('metis-1305: проба', ('scripts', '.npmrc', '.pnpmfile.cjs', 'pnpm-workspace.yaml', "
         "'pnpm-lock.yaml'), ('package.json',))}\n"
         "m.code_facts = lambda *a: (set(), set(), [])\n"
+        "real_pr_files, stub_run = m.pr_files, m.subprocess.run\n"
         "def run(concl='SUCCESS', status='COMPLETED', w='tests', j='checks'):\n"
         "    return {'workflowName': w, 'name': j, 'status': status, 'conclusion': concl, 'event': 'pull_request'}\n"
         "def gate(repo, base, runs, tests=False, files=('src/a.ts',)):\n"
@@ -218,6 +219,18 @@ def test_gate_ci_full():
         "    view = {'headRefOid': H, 'state': 'OPEN', 'isDraft': False, 'baseRefName': base,\n"
         "            'statusCheckRollup': rollup, 'title': 'T'}\n"
         "    return list(m.gate(repo, 7, H, view))\n"
+        "def listed(files, count):\n"
+        "    m.gh_path = lambda: 'gh'\n"
+        "    out = ''.join(json.dumps(f) + '\\n' for f in files)\n"
+        "    m.subprocess.run = lambda argv, **kw: subprocess.CompletedProcess(argv, 0, out, '') "
+        "if any('pulls/7/files' in a for a in argv) else stub_run(argv, **kw)\n"
+        "    gate('owner-x/proj', 'develop', [run()])\n"
+        "    m.pr_files = real_pr_files\n"
+        "    view = {'headRefOid': H, 'state': 'OPEN', 'isDraft': False, 'baseRefName': 'develop', 'title': 'T',\n"
+        "            'statusCheckRollup': [{k: v for k, v in run().items() if k != 'event'}], 'changedFiles': count}\n"
+        "    return list(m.gate('owner-x/proj', 7, H, view))\n"
+        "one = [{'filename': 'src/a.ts'}]\n"
+        "moved = [{'filename': 'tools/x.ts', 'status': 'renamed', 'previous_filename': 'scripts/run-checks.ts'}]\n"
         "kit = [run(w=w, j=j) for w, j in m.required_checks('latark/agent-kit', 'main')]\n"
         "print(json.dumps({'ok_dev': gate('owner-x/proj', 'develop', [run()]),\n"
         "    'ok_main': gate('owner-x/proj', 'main', [run()]),\n"
@@ -235,7 +248,8 @@ def test_gate_ci_full():
         "    'lock': gate('owner-x/proj', 'develop', [run()], files=('pnpm-lock.yaml',)),\n"
         "    'wf_tests': gate('owner-x/proj', 'develop', [run()], tests=True, files=('.github/workflows/tests.yml',)),\n"
         "    'pkg_tests': gate('owner-x/proj', 'develop', [run()], tests=True, files=('package.json',)),\n"
-        "    'nofiles': gate('owner-x/proj', 'develop', [run()], files=None)}, ensure_ascii=False))\n"
+        "    'nofiles': gate('owner-x/proj', 'develop', [run()], files=None),\n"
+        "    'full': listed(one, 1), 'short': listed(one, 2), 'moved': listed(moved, 1)}, ensure_ascii=False))\n"
         % os.path.join(LIBDIR, "merge.py"))
     r = subprocess.run([PY311, "-I", "-c", code], capture_output=True, text=True, timeout=60)
     try:
@@ -246,7 +260,9 @@ def test_gate_ci_full():
     want = {"ok_dev": "ok", "ok_main": "ok", "epic": "fail", "red": "fail", "dup": "fail", "pend": "wait",
             "kit": "fail", "epic_tests": "ok", "wf": "fail", "pkg": "fail", "rc": "fail", "apkg": "fail",
             "sfoo": "fail", "lock": "fail", "wf_tests": "ok",
-            "pkg_tests": "ok", "nofiles": "wait"}
+            "pkg_tests": "ok", "nofiles": "wait",
+            # metis-1312: настоящий pr_files — список полный, changedFiles больше списка, переименование из scripts/
+            "full": "ok", "short": "wait", "moved": "fail"}
     check("gate CI_FULL_TESTS без записи tests: обязательные SUCCESS — ok; ветка эпика, красная, дубль с красной — "
           "fail; идёт — wait; agent-kit — fail; запись есть — ok", st == want,
           {k: (want.get(k), got.get(k)) for k in want if st.get(k) != want[k]} or r.stdout + r.stderr)
@@ -256,7 +272,8 @@ def test_gate_ci_full():
     check("gate: agent-kit без записи — прежний отказ «нет записи тестов шлюза»",
           (got.get("kit") or ["", ""])[1] == "нет записи тестов шлюза на " + "a" * 12, got.get("kit"))
     for k, f in (("wf", ".github/workflows/tests.yml"), ("pkg", "package.json"), ("rc", "scripts/run-checks.ts"),
-                 ("apkg", "apps/web/package.json"), ("sfoo", "scripts/foo.ts"), ("lock", "pnpm-lock.yaml")):
+                 ("apkg", "apps/web/package.json"), ("sfoo", "scripts/foo.ts"), ("lock", "pnpm-lock.yaml"),
+                 ("moved", "scripts/run-checks.ts")):
         check(f"gate: CI зелёный, записи нет, PR меняет {f} — отказ «нет записи тестов шлюза» с причиной (metis-1306)",
               (got.get(k) or ["", ""])[1] == f"нет записи тестов шлюза на {'a' * 12} (PR меняет {f} — CI не засчитан)",
               got.get(k))

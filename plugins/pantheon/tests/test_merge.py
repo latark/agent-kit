@@ -648,6 +648,10 @@ def test_request_refusals():
             ("по транскрипту Sonnet, в ran Opus → не засчитан", ["claude-sonnet-4-6"], False),
             ("по транскрипту Opus и Sonnet → не засчитан", ["claude-opus-5-5", "claude-sonnet-4-6"], False),
             ("по транскрипту другой Opus, чем в ran → не засчитан", ["claude-opus-4-1"], False),
+            # metis-0416: после ID из ran годится только дата -ГГГГММДД, а не любое продолжение
+            ("после ID из ran не дата, а ещё цифра → не засчитан", ["claude-opus-5-50"], False),
+            ("после ID из ran короткое число, а не дата → не засчитан", ["claude-opus-5-5-2026"], False),
+            ("после ID из ran хвост с именем → не засчитан", ["claude-opus-5-5-mini"], False),
             ("пустой список моделей → не засчитан", [], False),
             ("модели не списком → не засчитан", {"claude-opus-5-5": 1}, False)):
         b = Box()
