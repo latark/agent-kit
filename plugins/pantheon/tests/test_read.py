@@ -3,7 +3,7 @@
 
 Запуск: python3 -I plugins/pantheon/tests/test_read.py  (код выхода 0 — все прошли)
 Проверяет на временных папках: папка, список чатов, @имя, ссылка и название в любом сочетании находятся проходом до
-вопроса; пустая папка, неизвестное имя, несколько подходящих, больше 100 чатов и больше 10 000 сообщений — честный отказ
+вопроса; несколько подходящих — вопрос о выборе; пустая папка, неизвестное имя, больше 100 чатов и больше 10 000 сообщений — честный отказ
 с числами; хеш согласия покрывает список чатов; без «да» владельца (с тем же хешем, после заявки) выгрузки нет; argv
 выгрузки — только из заявки и списка чатов, без вложений; большая выгрузка — частями (по читателю на часть, этап reading между проходами, свод в один разбор), пункт ссылается на чат своей части; читатель — `claude -p --restricted --agents <tg-reader> --agent tg-reader --tools Read,Grep,Glob
 --no-session-persistence` в папке заявки; SIGTERM прохода останавливает читателя, удаляет выгрузку и не ведёт к новой; сырая выгрузка удаляется и при сбое; в разбор идут только пункты с проверенной цитатой; канарейки из переписки
@@ -1223,12 +1223,12 @@ def test_ambiguous_name():
     b = Box()
     nlog = os.path.join(b.tmp, "notify-amb.log")
     r, rid, q = b.request(specs=(("--chat", "торги"),), extra={"PANTHEON_NOTIFY_LOG": nlog})
-    ok, st = _refused(b, rid)
-    check("несколько подходят: отказ, в причине число, без названий",
-          ok and "«торги» — подходит несколько (2), нужно точнее" in st["reason"] and "Москва" not in st["reason"], st)
+    st = b.st(rid)   # выбор номера и всё после него — test_read_pick.py
+    check("несколько подходят: этап choosing, в вопросе число, без названий",
+          st["phase"] == "choosing" and "«торги» — подходит несколько: 2." in st["pick_question"] and q is None, st)
     cards = b.zeus_cards()
-    check("несколько подходят: в карточке Зевса только число — без пути, названий и id кандидатов",
-          "Подходящих чатов: 2" in cards and "candidates.md" not in cards and "Торги Москва" not in cards
+    check("несколько подходят: в карточке Зевса — число и вопрос, без названий и id кандидатов",
+          "подходит чатов: 2" in cards and st["pick_question"] in cards and "Торги Москва" not in cards
           and "Торги Питер" not in cards and TORGI[0] not in cards and TORGI[1] not in cards
           and "Торги" not in json.dumps(b.st(rid), ensure_ascii=False), cards)
     cp = os.path.join(b.folder(rid), "candidates.md")
@@ -1238,7 +1238,7 @@ def test_ambiguous_name():
     c = b.names(rid, "candidates.md")
     check("несколько подходят: названия и id — в candidates.md 0600 с шапкой выгрузки, между метками",
           os.path.isfile(cp) and stat.S_IMODE(os.stat(cp).st_mode) == 0o600 and re.search(SIG, c)
-          and f"«торги»: {TORGI[1]} «Торги Питер» (канал)" in c and c.index("Торги Питер") > c.index("\n<<<TG-"), c)
+          and f"2. {TORGI[1]} «Торги Питер» (канал)" in c and c.index("Торги Питер") > c.index("\n<<<TG-"), c)
     check("несколько подходят: candidates.md — guard tg-taint помечает прочитавшую сессию",
           taint_flag(b, cp, "owner-cand"))
 

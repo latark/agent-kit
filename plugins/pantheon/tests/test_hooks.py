@@ -1118,6 +1118,16 @@ check("clock после границы → сводка прохода, доск
 os.remove(auto_md)
 shutil.rmtree(os.path.join(home, "tr", "s-hqs"))
 
+# --- аддоны направления: субагенту — где прочитать правила (слово владельца 27.12) ---
+r = run("addons", {"hook_event_name": "SubagentStart", "agent_type": "dev-opus", "agent_id": "a1"},
+        PANTHEON_ADDONS=os.pathsep.join([home + "/projects/tool-a", home + "/projects/tool-b"]))
+got = (json.loads(r.stdout or "{}").get("hookSpecificOutput") or {})
+check("SubagentStart: названы папки аддонов и их CLAUDE.md, AGENTS.md", got.get("hookEventName") == "SubagentStart"
+      and all(x in got.get("additionalContext", "") for x in ("projects/tool-a", "projects/tool-b", "CLAUDE.md",
+                                                               "AGENTS.md")), (r.stdout, r.stderr))
+r = run("addons", {"hook_event_name": "SubagentStart", "agent_type": "dev-opus", "agent_id": "a1"})
+check("SubagentStart: аддонов нет — ни слова", r.returncode == 0 and not r.stdout.strip(), r.stdout)
+
 # --- /add-dir у штаба (SEC-26) ------------------------------------------------------
 r = run("dir-added", {"hook_event_name": "DirectoryAdded", "agent_type": "hq", "directory": home + "/projects/alpha",
                       "source": "slash_command"})
