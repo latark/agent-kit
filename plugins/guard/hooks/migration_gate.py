@@ -24,7 +24,8 @@ ANSWER_HEADS = ("· окно вопросов", "· ответ в чате")   #
 CONSENT_ANSWER = re.compile(r"^ответ:[ \t]*(.*)$", re.M)
 CONSENT_YES = re.compile(r"да(?![\w-])", re.I)
 CONSENT_NO = re.compile(r"(?<![\w-])(?:не|нет|no)(?![\w-])", re.I)
-CONSENT_BUT = re.compile(r"(?<![\w-])(?:кроме|но|если|только|без|частично|except|but|unless|only)(?![\w-])", re.I)
+CONSENT_BUT = re.compile(r"(?<![\w-])(?:кроме|но|если|только|без|частично|исключ\w*|пропус[кт]\w*|пропущ\w*|"
+                         r"except\w*|exclud\w*|but|unless|only|skip\w*)(?![\w-])", re.I)
 CONSENT_LABEL = re.compile(r"(?:\((?:[а-яёa-z]|\d{1,2})\)\s*[—–.:-]?|(?:[а-яёa-z]|\d{1,2})\s*[—–.):-])\s*", re.I)
 
 MIGRATION_FILE = re.compile(r"(?:.*/)?supabase/migrations/.+\.sql", re.I | re.S)
@@ -129,7 +130,7 @@ def consent_is_yes(body):
     """Явное «да» владельца в записи ответа: текст варианта в строке «ответ: …» — без его метки «А — », «1. », «(б) »
     в начале — начинается словом «да», и в строке нет «не», «нет» («Да — отправить», «А — Да, пушить», «Да, по consent»
     — да; «Нет», «Б — Нет», «А — Да, но не сегодня», «Другое», «А — Другое» — нет). Метка снимается одна. «Да» с
-    оговоркой (CONSENT_BUT: «кроме», «только», «если», «без»…) — не «да» (metis-1139)."""
+    оговоркой (CONSENT_BUT: «кроме», «только», «если», «без», «исключая», «пропусти»…) — не «да» (metis-1139)."""
     m = CONSENT_ANSWER.search(body or "")
     ans = m.group(1).strip() if m else ""
     lab = CONSENT_LABEL.match(ans)
