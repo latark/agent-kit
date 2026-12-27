@@ -663,6 +663,17 @@ def test_main_copy_gitdir_link_alert_1027():
     check(before == after != om, ".git-ссылка: копия сдвинута")
 
 
+def test_push_key_reserve_word_0442():
+    """metis-0442: запас — по order или слову «запас» в конце места, а не по подстроке."""
+    from test_watch_infra import _watch_inproc
+    _, w = _watch_inproc()
+    for batch, spare in (("Имя · запас", True), ("запас", True), ("Имя ·Запас", True), ("Запасные · 1", False),
+                         ("Имя · запасные", False), ("Запас · 1", False), ("", False)):
+        got = w.push_key({"batch": batch}, 0)[0]
+        check(got is spare, f"0442: {batch!r} → {got}")
+    check(w.push_key({"order": 1000001}, 0)[0] is True, "0442: запас по order")
+
+
 if __name__ == "__main__":
     sys.path.append(os.path.join(os.path.dirname(ROOT), "guard", "tests"))
     from _par import run_cases  # случаи параллельно, каждый в своём fork (metis-0544)

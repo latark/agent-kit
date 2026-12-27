@@ -3245,10 +3245,13 @@ def owner_elsewhere(h, d):
 
 def push_key(h, pos):
     """Порядок задач в толчке самозапуска (metis-0292): основные раньше запаса, затем priority (меньше — важнее),
-    порядок пачки (поле order), затем отметка владельца. Запас — order от 10**6 (migrate_batches) или место «запас»."""
+    порядок пачки (поле order), затем отметка владельца. Запас — order от 10**6 (migrate_batches) или «запас» последним
+    словом места («Имя · место», BATCH_RE)."""
     T = P.tasks_mod()
     o = T._ord(h)
-    spare = (10 ** 6 <= o < 10 ** 9) or "запас" in str(h.get("batch") or "").lower()
+    place = str(h.get("batch") or "")
+    m = T.BATCH_RE.match(place)
+    spare = (10 ** 6 <= o < 10 ** 9) or (m.group(2) if m else place).lower().split()[-1:] == ["запас"]
     return (spare, T._prio(h), o, pos)
 
 
