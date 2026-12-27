@@ -1,9 +1,11 @@
 """Местные копии журналов, на которых держатся согласие владельца и шлюз слияния (metis-1028).
 
 Что копируется: STATE/owner-log/*.md, *.jsonl, *.log (слова владельца, ответы с доски, журналы Touch ID; подпапка
-unconfirmed/ — не слова владельца, её нет) и STATE/merge-gate/records.jsonl, carry.jsonl. Куда — папка рядом со STATE:
-«<STATE>-backup» (~/.local/state/pantheon-backup), снимки <ГГГГММДД-ЧЧММСС>/ с manifest.json (sha256, размер). Потеря
-папки STATE копии не забирает; потеря диска — забирает: наружу и в git журналы не уходят.
+unconfirmed/ — не слова владельца, её нет) и STATE/merge-gate/records.jsonl, carry.jsonl. Куда —
+STATE/outside/test-env/owner-log-backup, снимки <ГГГГММДД-ЧЧММСС>/ с manifest.json (sha256, размер). Место выбрано по
+правам: test-env окнам ролей уже закрыта на чтение (WINDOW_SECRET_DIRS в pantheon.py: и Bash, и Read с Grep), прогонам
+вне окна — их профилем, так же там лежат raw/ и run/. Остальная STATE окнам на чтение открыта, папка рядом со STATE
+закрыта только Bash. Остаток: удаление всей STATE забирает и копии, потеря диска тоже — наружу и в git они не уходят.
 
 Когда: плановый проход каждого Mac раз в час (EVERY); ничего не изменилось — нового снимка нет. Хранится KEEP снимков.
 
@@ -49,7 +51,7 @@ class Refused(Exception):
 
 
 def root(state):
-    return state.rstrip("/") + "-backup"
+    return os.path.join(state, "outside", "test-env", "owner-log-backup")
 
 
 def show(name):
@@ -62,8 +64,12 @@ def sha(data):
 
 
 def private_dir(p):
-    """Своя папка 0700, не ссылка."""
-    os.makedirs(p, mode=0o700, exist_ok=True)
+    """Своя папка 0700, не ссылка. Недостающие папки над ней — тоже 0700 (makedirs дал бы им права по umask)."""
+    if not os.path.lexists(p):
+        if not os.path.isdir(os.path.dirname(p)):
+            private_dir(os.path.dirname(p))
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(p, 0o700)
     st = os.lstat(p)
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
         raise Refused(f"{p}: ссылка, не папка или чужая")

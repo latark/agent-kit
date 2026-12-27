@@ -91,14 +91,13 @@ class Box:
         return rc, out.getvalue(), err.getvalue()
 
     def tree(self):
-        """Всё под STATE и папкой копий: путь → байты (кроме файла блокировки)."""
+        """Всё под STATE, вместе с папкой копий: путь → байты (кроме файла блокировки)."""
         got = {}
-        for base in (self.state, M.root(self.state)):
-            for d, _, files in os.walk(base):
-                for f in files:
-                    if f != ".lock":
-                        with open(os.path.join(d, f), "rb") as fh:
-                            got[os.path.join(d, f)] = fh.read()
+        for d, _, files in os.walk(self.state):
+            for f in files:
+                if f != ".lock":
+                    with open(os.path.join(d, f), "rb") as fh:
+                        got[os.path.join(d, f)] = fh.read()
         return got
 
 
@@ -122,7 +121,8 @@ b.tick()
 os.umask(0o022)
 check("снимок один, журналы байт в байт", len(b.snaps()) == 1 and all(b.copy(n) == d for n, d in FIRST.items()), b.snaps())
 check("тревоги нет", not b.alerts, b.alerts)
-check("папка копий — рядом со STATE, а не внутри", os.path.dirname(M.root(b.state)) == os.path.dirname(b.state))
+check("папки над копиями, созданные проходом, — 0700", all(
+    stat.S_IMODE(os.stat(b.path(x)).st_mode) == 0o700 for x in ("outside", "outside/test-env")))
 SNAP = os.path.join(M.root(b.state), b.snaps()[0])
 check("unconfirmed и скрытые файлы не копируются",
       sorted(json.load(open(os.path.join(SNAP, "manifest.json")))["files"]) == sorted(FIRST), os.listdir(SNAP))
@@ -184,11 +184,11 @@ for case, spoil, word in (
 
 w = Box("whole")
 w.tick()
-shutil.rmtree(w.state)
-os.makedirs(w.state)
-check("пропала вся STATE: тревога по всем журналам", all(n in w.tick()[M.ALERT_KEY] for n in FIRST), w.alerts)
+shutil.rmtree(w.path("owner-log"))
+shutil.rmtree(w.path("merge-gate"))
+check("пропали обе папки журналов: тревога по всем журналам", all(n in w.tick()[M.ALERT_KEY] for n in FIRST), w.alerts)
 rc, out, err = w.cli("restore", "--apply")
-check("пропала вся STATE: возвращены все журналы", rc == 0 and all(w.get(n) == x for n, x in FIRST.items()), out + err)
+check("пропали обе папки журналов: возвращены все журналы", rc == 0 and all(w.get(n) == x for n, x in FIRST.items()), out + err)
 check("папки журналов — 0700", stat.S_IMODE(os.stat(w.path("owner-log")).st_mode) == 0o700)
 
 # --- отказы -------------------------------------------------------------------
@@ -268,6 +268,7 @@ check("идёт другой проход — код 1", rc == 1 and "друго
 os.close(fd)
 s = Box("rootlink")
 os.makedirs(os.path.join(ROOT, "elsewhere"))
+os.makedirs(os.path.dirname(M.root(s.state)))
 os.symlink(os.path.join(ROOT, "elsewhere"), M.root(s.state))
 check("папка копий — ссылка: тревога, по ссылке не пишет", M.CRASH_KEY in s.tick() and not os.listdir(os.path.join(ROOT, "elsewhere")))
 
@@ -282,10 +283,41 @@ with open(os.path.join(LIB, "pantheon.py"), encoding="utf-8") as fh:
 TICK = SRC.split("\ndef tick():", 1)[1].split("\ndef ", 1)[0]
 check("tick() зовёт копии до условия главного Mac: журналы у каждого Mac свои",
       0 < TICK.find('_plugin_map_mod("logs_backup").tick(t, STATE, alert_once, clear_once)') < TICK.find("me == primary:"))
+GUARD = os.path.join(HERE, "..", "..", "guard", "hooks")  # в копии одного плагина (проверка установки) его нет
 READERS = [os.path.join(os.path.dirname(LIB), "hooks", "ctx.py")] + [
-    os.path.join(d, x) for d in (LIB, os.path.join(HERE, "..", "..", "guard", "hooks")) for x in os.listdir(d) if x.endswith(".py")]
+    os.path.join(d, x) for d in (LIB, GUARD) if os.path.isdir(d) for x in os.listdir(d) if x.endswith(".py")]
 check("копии читает только logs_backup.py: ни согласие, ни шлюз их не знают", not [
-    x for x in READERS if os.path.basename(x) != "logs_backup.py" and "pantheon-backup" in open(x, encoding="utf-8").read()])
+    x for x in READERS if os.path.basename(x) != "logs_backup.py" and "owner-log-backup" in open(x, encoding="utf-8").read()])
+
+# --- папка копий под уже действующими правилами ------------------------------------
+HOME = os.path.join(ROOT, "home")
+STATE = os.path.join(HOME, ".local", "state", "pantheon")
+os.makedirs(STATE)
+COPY = os.path.join(M.root(STATE), "20261227-100000", ZEUS)
+PROBE = """
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("pantheon", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+print(json.dumps([m.STATE, m.WINDOW_SECRET_DIRS, m.secret_read_rules()]))
+"""
+got = subprocess.run([PY311, "-I", "-c", PROBE, os.path.join(LIB, "pantheon.py")], capture_output=True, text=True,
+                     env={"HOME": HOME, "PATH": "/usr/bin:/bin"})
+state, secret, rules = json.loads(got.stdout) if got.returncode == 0 else ("", [], [])
+check("STATE пробы — та же", state == STATE, got.stderr or state)
+check("Bash окна: копия внутри WINDOW_SECRET_DIRS (denyRead)", any(COPY.startswith(x + "/") for x in secret), secret)
+check("Read, Grep, Glob окна: копия под правилом Read(…/**)", any(
+    x.endswith("/**)") and COPY.startswith(x[len("Read("):-len("**)")].replace("~", HOME, 1)) for x in rules), rules)
+if os.path.isdir(GUARD):
+    for tool, args in (("Write", {"file_path": COPY, "content": "x"}), ("Bash", {"command": f"echo x >> {COPY}"})):
+        event = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": args, "cwd": HOME, "agent_type": "argus",
+                 "agent_id": "a1", "session_id": "s"}
+        got = subprocess.run([PY311, "-I", os.path.join(GUARD, "guard.py"), "--strict"], input=json.dumps(event),
+                             env={"HOME": HOME, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+        check(f"guard: {tool} роли в копию — отказ pantheon-acl", "pantheon-acl" in got.stdout + got.stderr
+              and "owner-log" in got.stdout + got.stderr, got.stdout + got.stderr)
+else:
+    print("skip guard: соседнего плагина нет (копия одного плагина)")
 
 print(f"всего {TOTAL[0]}, FAIL {len(FAILS)}")
 sys.exit(1 if FAILS else 0)
