@@ -234,13 +234,21 @@ def test_target_reaches_gate_1547():
     W = P.watch_mod()
     fresh(95.0, CAP90 + allow('"dir-alpha"', runs=3))
     want = {"dir-alpha": "уже поднято этим проходом", "dir-gamma": "не исполняю: недельный потолок"}
-    for name, res in want.items():
-        W.ONESHOT_STARTED.append(name)
-        try:
-            got = W._word_do("запустить", name, "metis-0001", "2026-10-14 12:00:00", f"Да — запустить {name}", [], [])
-        finally:
-            W.ONESHOT_STARTED.remove(name)
-        check(got.startswith(res), f"запуск по ответу, {name}: {got!r}")
+    now = os.environ.get("PANTHEON_NOW")
+    os.environ["PANTHEON_NOW"] = str(T)  # _word_do зовёт шлюз без времени: по часам машины снимок недели давно сброшен
+    try:
+        for name, res in want.items():
+            W.ONESHOT_STARTED.append(name)
+            try:
+                got = W._word_do("запустить", name, "metis-0001", "2026-10-14 12:00:00", f"Да — запустить {name}", [], [])
+            finally:
+                W.ONESHOT_STARTED.remove(name)
+            check(got.startswith(res), f"запуск по ответу, {name}: {got!r}")
+    finally:
+        if now is None:
+            del os.environ["PANTHEON_NOW"]
+        else:
+            os.environ["PANTHEON_NOW"] = now
 
 
 if __name__ == "__main__":
