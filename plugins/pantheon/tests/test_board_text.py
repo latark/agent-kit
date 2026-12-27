@@ -126,7 +126,7 @@ write(os.path.join(d2, "review-7-argus-a.md"), "модель: claude-opus-5-5\nH
 write(os.path.join(d2, "review-7-argus.md"), "модель: claude-opus-5-5\n\n# Ревью PR acme/site#7\n\nВердикт: вернуть\n",
       T0 - 800)
 write(os.path.join(d2, "review-7-argus-a2.md"), "модель: m\nPR acme/site#7\nВердикт: отклонить\n", T0 - 100)
-write(os.path.join(d2, "review-8-argus.md"), "модель: claude-opus-5-5\nHead: 2222222\nВердикт: принять\n"
+write(os.path.join(d2, "review-8-argus.md"), "модель: claude-opus-5-5\nHead: 1111111\nВердикт: принять\n"
       + "\n" * B.REPO_LINES + "см. acme/site#8\n", T0)
 revs2 = B.reviews(pan2)
 pr = lambda repo, n: {"repo": repo, "number": n, "head": "1111111", "ids": [], "core": False}
