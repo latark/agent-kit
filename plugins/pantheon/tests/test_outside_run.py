@@ -140,6 +140,14 @@ check("run --env-pass из окна Claude Code — отказ 2", O.main(["run"
 os.environ.pop("CLAUDECODE")
 check("add: две записи приняты", entries(queue=ENTRY, twice={**ENTRY, "per_hour": 2}) == 0
       and set(R.load_list()) == {"queue", "twice"})
+lst = O.root("run-allow.toml")
+os.rename(lst, lst + ".old")
+check("run-allow list: файла нет — записей 0", owner("list") == (0, "записей: 0\n"))
+os.symlink(lst + ".old", lst)
+check("run-allow: список есть, но не читается — отказ list и add, а не «записей: 0»; прежний цел",
+      owner("list")[0] == 1 and owner("add", toml)[0] == 1 and os.path.islink(lst))
+os.unlink(lst)
+os.rename(lst + ".old", lst)
 for name, bad in (("лишнее поле", {"env": {"A": "1"}}), ("app с ..", {"app": "../x"}), ("узел без порта", {"hosts": ["db"]}),
                   ("служебный ключ", {"keys": ["NODE_OPTIONS"]}), ("ключ PANTHEON_", {"keys": ["PANTHEON_X"]}),
                   ("per_hour 0", {"per_hour": 0}), ("minutes 16", {"minutes": 16}), ("скрипт с пробелом", {"script": "a b"})):

@@ -132,8 +132,18 @@ def parse_list(text):
 
 
 def load_list():
+    """Записи списка; файла нет — пусто. Файл есть, но не читается (окну он закрыт, ссылка, велик) — отказ: пустой
+    список врал бы, а add затёр бы прежние записи."""
     text = O._env_file("run-allow.toml", O.root())
-    return parse_list(text) if text else {}
+    if text is None:
+        try:
+            os.lstat(O.root("run-allow.toml"))
+        except FileNotFoundError:
+            return {}
+        except OSError:
+            pass
+        raise Refused("список run-allow.toml не прочитать (окну роли он закрыт; иначе — ссылка, чужой или велик)")
+    return parse_list(text)
 
 
 def dump_list(entries):
