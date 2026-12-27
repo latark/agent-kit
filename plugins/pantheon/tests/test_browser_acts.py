@@ -1328,32 +1328,37 @@ def sbtn(label, fields, form=PF, x=0.0):
 
 
 D.page(SF, {
-    "#s-post": sbtn("Показать", [QX], x=90.5),
+    "#s-post": sbtn("Подобрать", [QX], x=90.5),
+    "#s-show": sbtn("Показать", [QX], x=90.51),
+    "#s-promo": sbtn("Применить", [field("promo", "SALE", label="Промокод")], x=90.52),
+    "#s-get2": sbtn("Применить", [QX], form={"action": SF, "label": "", "method": "get"}, x=90.53),
+    "#s-role": dict(sbtn("Применить", [QX], x=90.54), srch=True),
+    "#s-type": sbtn("Показать", [field("q", "", type_="search")], x=90.55),
     "#s-get": sbtn("Показать", [QX], form={"action": SF, "label": "", "method": "get"}, x=90.6),
-    "#s-msg": sbtn("Показать", [QX, field("msg", "Здравствуйте", type_="", tag="textarea", label="Сообщение")], x=91.5),
-    "#s-mail": sbtn("Показать", [QX, field("contact", "", type_="email", label="Почта")], x=92.5),
-    "#s-mail2": sbtn("Показать", [QX, field("contact", "", label="Ваша почта")], x=92.6),
-    "#s-tel": sbtn("Показать", [QX, field("phone", "")], x=93.5),
-    "#s-file": sbtn("Показать", [QX, field("f", "", type_="file")], x=93.6),
-    "#s-code": sbtn("Показать", [QX, field("c", "", label="Код из СМС")], x=93.7),
-    "#s-pass": sbtn("Показать", [QX, field("pw", "", type_="password", label="Пароль")], x=93.8),
-    "#s-passp": sbtn("Показать", [QX, field("passport_no", "")], x=94.5),
-    "#s-inn": sbtn("Показать", [QX, field("x1", "770000", label="ИНН")], x=94.6),
-    "#s-snils": sbtn("Показать", [QX, field("x2", "")], x=94.7),
-    "#s-bday": sbtn("Показать", [QX, field("bday", "", type_="date")], x=94.8),
-    "#s-name": sbtn("Показать", [QX, field("x3", "Иван", label="Имя")], x=94.9),
-    "#s-nof": sbtn("Показать", [], x=95.4),
-    "#s-color": sbtn("Показать", [QX, field("c1", "", type_="color")], x=95.45),
-    "#s-ce": sbtn("Показать", [QX, field("c2", "", type_="", tag="div")], x=95.46),
+    "#s-msg": sbtn("Подобрать", [QX, field("msg", "Здравствуйте", type_="", tag="textarea", label="Сообщение")], x=91.5),
+    "#s-mail": sbtn("Подобрать", [QX, field("contact", "", type_="email", label="Почта")], x=92.5),
+    "#s-mail2": sbtn("Подобрать", [QX, field("contact", "", label="Ваша почта")], x=92.6),
+    "#s-tel": sbtn("Подобрать", [QX, field("phone", "")], x=93.5),
+    "#s-file": sbtn("Подобрать", [QX, field("f", "", type_="file")], x=93.6),
+    "#s-code": sbtn("Подобрать", [QX, field("c", "", label="Код из СМС")], x=93.7),
+    "#s-pass": sbtn("Подобрать", [QX, field("pw", "", type_="password", label="Пароль")], x=93.8),
+    "#s-passp": sbtn("Подобрать", [QX, field("passport_no", "")], x=94.5),
+    "#s-inn": sbtn("Подобрать", [QX, field("x1", "770000", label="ИНН")], x=94.6),
+    "#s-snils": sbtn("Подобрать", [QX, field("x2", "")], x=94.7),
+    "#s-bday": sbtn("Подобрать", [QX, field("bday", "", type_="date")], x=94.8),
+    "#s-name": sbtn("Подобрать", [QX, field("x3", "Иван", label="Имя")], x=94.9),
+    "#s-nof": sbtn("Подобрать", [], x=95.4),
+    "#s-color": sbtn("Подобрать", [QX, field("c1", "", type_="color")], x=95.45),
+    "#s-ce": sbtn("Подобрать", [QX, field("c2", "", type_="", tag="div")], x=95.46),
     "#s-send": sbtn("Отправить", [QX], x=95.5),
     "#s-resp": sbtn("Откликнуться", [QX], x=95.6),
     "#s-buy": sbtn("Купить", [QX], x=95.7),
     "#s-pub": sbtn("Опубликовать", [QX], x=95.8)})
 D.els[SF]["#s-snils"]["fields"][1]["auto"] = "snils"
-for sel in ("#s-post", "#s-get"):
+for sel in ("#s-post", "#s-get", "#s-get2", "#s-role", "#s-type"):
     for op in ("submit", "click"):
         res = act(op, sel, SF)
-        check(f"[S6][metis-1447] форма поиска {sel}, {op}: метод не важен — без поручения, нажато один раз",
+        check(f"[S6][metis-1447] форма поиска {sel}, {op}: признак поиска есть — без поручения, нажато один раз",
               res["state"] == "done" and len(D.clicked()) == 1 and not touches() and not mandates(), res)
 for sel, what in (("#s-msg", "заполненная textarea «Сообщение»"), ("#s-mail", "поле почты type=email"),
                   ("#s-mail2", "поле «Ваша почта»"), ("#s-tel", "поле phone"), ("#s-file", "поле файла"),
@@ -1361,7 +1366,8 @@ for sel, what in (("#s-msg", "заполненная textarea «Сообщени
                   ("#s-inn", "ИНН с текстом"), ("#s-snils", "autocomplete snils"), ("#s-bday", "поле bday"),
                   ("#s-name", "«Имя» с текстом"), ("#s-nof", "кнопка без полей"), ("#s-color", "поле type=color"), ("#s-ce", "contenteditable"), ("#s-send", "кнопка «Отправить»"),
                   ("#s-resp", "кнопка «Откликнуться»"), ("#s-buy", "кнопка «Купить»"),
-                  ("#s-pub", "кнопка «Опубликовать»")):
+                  ("#s-pub", "кнопка «Опубликовать»"), ("#s-show", "[metis-1551] «Показать» в POST-форме"),
+                  ("#s-promo", "[metis-1551] «Применить» промокод в POST-форме")):
     for op in ("submit", "click"):
         res = act(op, sel, SF)
         check(f"[S6][metis-1447] {what}, {op} — не поиск: по поручению, нажатия и окна нет",
@@ -1514,6 +1520,94 @@ check("[F3][metis-1447] подпись в aria-label (attrs) при длинно
 got = B.classify(dict(facts(node("div", "", label=LONG), fields=[field("pwd", type_="password")],
                                 form=FORM), url=K), "click")[0]
 check("[F3][metis-1447] форма с полем пароля остаётся важной при длинном тексте цели", got == "important", got)
+
+# metis-1551: слова оплаты, важной формы и удаления в длинной надписи раскрытия — и за 80, и за 200 знаками
+LB = "https://example-reads.ru/long"
+CALM = "Подробнее о доме: кирпичный, двор закрытый, рядом парк и школа, окна на юг. "
+
+
+def long_div(text, tag="div", role="", chain=None, x=0.0):
+    """Блок, как его отдаёт FACTS_JS: label — первые 200 знаков (у div без роли — пустой), full — надпись целиком."""
+    el = dict(node(tag, role=role, label=text[:200] if role else ""), full=text)
+    return dict(facts(el, chain=chain and [el, *chain]), elabel=text[:200], x=x)
+
+
+HIDDEN = ("Купить", "Удалить", "Перевести")
+LONGS = {"#l-calm1": long_div(CALM + "Этаж пятый", x=101.0), "#l-calm3": long_div(CALM * 3 + "Этаж пятый", x=102.0),
+         "#l-role": long_div(CALM * 3 + "Этаж пятый", role="button", x=103.0),
+         "#l-max": long_div(CALM * 300, x=104.0)}
+for k, word in enumerate(HIDDEN):
+    LONGS[f"#l-80-{k}"] = long_div(CALM + word, x=110.0 + k)
+    LONGS[f"#l-200-{k}"] = long_div(CALM * 3 + word, x=120.0 + k)
+    LONGS[f"#l-up-{k}"] = long_div("Подробнее", role="button", x=130.0 + k, chain=[   # слово — у предка с onclick
+        dict(node("div", onclick=True, label=CALM), full=CALM * 3 + word)])
+D.page(LB, LONGS)
+for sel in ("#l-calm1", "#l-calm3", "#l-role"):
+    res = act("click", sel, LB)
+    check(f"[K8][metis-1551] длинный блок без опасных слов {sel} — раскрытие, как раньше: нажато без поручения",
+          res["state"] == "done" and "раскрытие" in res["text"] and len(D.clicked()) == 1 and not mandates(), res)
+for sel in [s for s in LONGS if s[:5] in ("#l-80", "#l-20", "#l-up")] + ["#l-max"]:
+    res = act("click", sel, LB)
+    check(f"[K8][metis-1551] {sel}: «{HIDDEN[int(sel[-1])] if sel[-1].isdigit() else 'надпись длиннее предела'}» в "
+          "длинной надписи — не раскрытие: отказ, нажатия нет", res["state"] == "refused" and not D.clicked(), res)
+for word, want in (("Купить", "pay"), ("Перевести", "important"), ("Удалить", "delete")):
+    got = B.classify(dict(long_div(CALM * 3 + word, tag="button"), url=LB), "submit")[0]
+    check(f"[K8][metis-1551] кнопка: «{word}» за 200-м знаком — {want}", got.startswith(want), got)
+nav = dict(node("a", href="https://example-reads.ru/other", label=CALM), full=CALM * 3 + "Купить")
+check("[K8][metis-1551] ссылка-переход: слово за 200-м знаком вид не меняет — как раньше",
+      B.classify(dict(facts(nav), url=LB), "click")[0] == "ordinary")
+check("[K8][metis-1551] FACTS_JS отдаёт полную надпись цели и интерактивных узлов, предел больше FULL_MAX",
+      "full: inter(n) || n === e ? full(n)" in B.FACTS_JS and f"slice(0, {B.FULL_MAX + 1})" in B.FACTS_JS)
+for sel in ("#s-get", "#s-get2"):
+    got = B.search_submit(D.els[SF][sel], "click")
+    check(f"[S6][metis-1551] GET-форма {sel}: «Показать» и «Применить» — поиск", got == B.SEARCH_SUBMIT, got)
+# тот же блок через submit: поле type=search вне form делало поиском любую надпись (возврат argus, PR #657)
+LS, QS = "https://example-reads.ru/long-search", [field("q", "", type_="search")]
+GETF = {"action": LS, "label": "", "method": "get"}
+WRAP = dict(node("div", onclick=True, label=CALM), full=CALM * 3 + "Купить")
+D.page(LS, {**{s: dict(v, fields=QS) for s, v in LONGS.items()},
+            **{f"#g-{k}": dict(long_div(CALM + w), fields=[QX], form=GETF, x=150.0 + k) for k, w in enumerate(HIDDEN)},
+            "#g-send": dict(long_div(CALM + "Отправить"), fields=QS, x=155.0),
+            "#g-find": dict(long_div("Найти", tag="button", role="button", chain=[WRAP]), fields=QS, x=156.0)})
+for sel in [s for s in LONGS if s[:5] in ("#l-80", "#l-20", "#l-up")] + ["#l-max", "#g-0", "#g-1", "#g-2", "#g-send"]:
+    res = act("submit", sel, LS)
+    check(f"[S6][metis-1551] submit {sel}: опасное слово в длинной надписи рядом с поиском — без поручения отказ, "
+          "нажатия нет", res["state"] == "refused" and "поручения" in res["why"] and not D.clicked()
+          and not touches(), res)
+res = act("submit", "#g-find", LS)
+check("[S6][metis-1551] submit «Найти» внутри обёртки с onclick, где есть «Купить», — поиск, как раньше",
+      res["state"] == "done" and len(D.clicked()) == 1 and not touches() and not mandates(), res)
+
+# metis-1551: смена почты или телефона на странице без тега form — тоже важная
+CT = "https://example-reads.ru/me"
+MAILF = [field("m", "", type_="email", label="Новая почта")]
+TELF = [field("t", "", type_="tel", label="Телефон")]
+D.page(CT, {
+    "#c-mail": dict(facts(node("button", "", label="Привязать"), fields=MAILF), x=140.0),
+    "#c-tel": dict(facts(node("button", "", label="Привязать"), fields=TELF), x=141.0),
+    "#c-name": dict(facts(node("button", "", label="Изменить"), fields=[field("user_email", "")]), x=142.0),
+    "#c-ax": dict(facts(node("div", role="button", label="Привязать", ax=True), fields=MAILF), x=143.0),
+    "#c-long": dict(long_div(CALM * 3 + "Привязать"), fields=MAILF, x=144.0),
+    "#c-more": dict(facts(node("button", "", label="Подробнее"), fields=MAILF), x=145.0),
+    "#c-hist": dict(facts(node("button", "", label="История изменений"), fields=MAILF), x=146.0),
+    "#c-nav": dict(facts(node("a", href="https://example-reads.ru/news", label="Обновить список"), fields=MAILF), x=147.0),
+    "#c-none": dict(facts(node("button", "", label="Привязать", ax=True), fields=[QX]), x=148.0)})
+finger(0)
+for sel in ("#c-mail", "#c-tel", "#c-name", "#c-ax", "#c-long"):
+    for op in ("click", "submit"):
+        res = act(op, sel, CT)
+        check(f"[F2][metis-1551] смена контакта без form {sel}, {op} — «важная форма» и с пальцем, нажатия нет",
+              res["state"] == "refused" and "важная форма" in res["why"] and not D.clicked() and not touches(), res)
+finger(3)
+for sel in ("#c-more", "#c-hist", "#c-nav", "#c-none"):
+    res = act("click", sel, CT)
+    check(f"[F2][metis-1551] {sel}: раскрытие и ссылка рядом с полем почты, «Привязать» без контакта — нажато",
+          res["state"] == "done" and len(D.clicked()) == 1 and not mandates(), res)
+for lab, want in (("Автомобиль", "ordinary"), ("Мобильный", "important"), ("Ваш моб.", "important")):
+    got = B.classify(dict(facts(node("button", "", label="Изменить"), fields=[field("f1", "", label=lab)]), url=CT), "click")[0]
+    check(f"[F2][metis-1551] «Изменить» рядом с полем «{lab}» — {want}", got == want, got)
+got = B.classify(dict(facts(node("input", "text", label="Обновить"), fields=MAILF), url=CT), "type")[0]
+check("[F2][metis-1551] ввод в поле на странице с почтой без form — не важная", got == "ordinary", got)
 
 print(f"\n{sum(results)}/{len(results)} прошли")
 sys.exit(0 if all(results) else 1)

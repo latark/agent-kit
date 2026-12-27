@@ -144,6 +144,34 @@ def tail_cases(mod):
         session(home, "author", 0, "Edit", path, pad)
         who = explained(mod, d)["files"]["x.dat"]["who"]
         yield name, ("author" in who) is want and ("не найден" in who) is not want
+        if not want:
+            yield "отрезано начало — не «не сессия Claude»", "не сессия Claude" not in who
+    mod.SCAN_BYTES = limit
+
+
+def unread_cases(mod):
+    home = fresh_home()
+    path, d = flagged("x.dat", "1\n")
+    session(home, "author", 0, "Edit", path)
+    record = os.path.join(home, ".claude", "projects", "p", "author.jsonl")
+    os.chmod(record, 0)
+    who = explained(mod, d)["files"]["x.dat"]["who"]
+    os.chmod(record, 0o600)
+    yield "нечитаемая запись — не «не сессия Claude»", "не смотрел" in who and "не сессия Claude" not in who
+
+
+def mention_cases(mod):
+    limit, mod.SCAN_BYTES = mod.SCAN_BYTES, 2000
+    for name, tool, pad, want in (("упоминание в Bash при неполном просмотре — с оговоркой", "Bash", 0, True),
+                                  ("упоминание в Bash, просмотрено всё — без оговорки", "Bash", 0, False),
+                                  ("правка инструментом — без оговорки", "Edit", 0, False)):
+        home = fresh_home()
+        path, d = flagged("x.dat", "1\n")
+        session(home, "author", 0, tool, path, pad)
+        if want or tool == "Edit":  # вторая запись длиннее предела — просмотрено не всё
+            session(home, "big", 0, "Edit", "/nowhere", 5000)
+        out = explained(mod, d)
+        yield name, all(("лишь упоминание" in t) is want for t in (out["files"]["x.dat"]["who"], out["card"]["question"]))
     mod.SCAN_BYTES = limit
 
 
@@ -184,7 +212,7 @@ def author_cases():
     mod.open = spy
     saved_home = os.environ.get("HOME")
     try:
-        return [*limit_cases(mod, opened), *tail_cases(mod), *since_cases(mod)]
+        return [*limit_cases(mod, opened), *tail_cases(mod), *unread_cases(mod), *mention_cases(mod), *since_cases(mod)]
     finally:
         if saved_home is None:
             os.environ.pop("HOME", None)

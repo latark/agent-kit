@@ -2824,6 +2824,22 @@ def _empty_field_hint(verdicts):
             "позови argus без поля «вернули».")
 
 
+def _unreported_hint(verdicts, repo, pr):
+    """Текст отказа о «принять» повторного круга без засчитанного отчёта (metis-1204): returned с чужими парами,
+    reported пуст — argus звал `review report` с `cd …&&`, `echo;`, `| head` или в фоне (_report_pair), либо не звал."""
+    out = []
+    for a in (a for a in verdicts if a["kind"] == "accept" and not a.get("reported")):
+        pairs = [p for p in a.get("returned") or [] if not pair_match(p, a)]  # свою пару отчётом не подтверждают
+        if pairs:
+            out.append(f"{_who(a)} на {a['sha'][:12]} (вернули: {', '.join(pairs)})")
+    if not out:
+        return ""
+    return (f" «Принять» {'; '.join(out)} не снимает чужое «вернуть»: ни один `pantheon review report` этого argus не "
+            f"засчитан. Что сделать: тот же argus берёт отчёт каждой пары — `pantheon review report {repo} {pr} <пара>` — "
+            "отдельным вызовом Bash, не в фоне, без `cd`, `&&`, `;`, `|` и `echo`, — и повторяет `pantheon review accept` "
+            "(metis-1204).")
+
+
 def returned_lifts(a, r):
     """Может ли «принять» a другого argus снять «вернуть» r (metis-0497). Без поля «вернули» — да, как раньше:
     свежий argus ведёт полный круг. С полем — повторный круг: снимает, только если a взяло отчёт вернувшего (его
@@ -3447,7 +3463,7 @@ def gate_problem(event, policy, repo_name, cmd_repos, numbers, auto, heads, advi
                 f"{sha[:12]} с другим кодом — `pantheon review accept {repo} {pr} {sha} {CHECKLIST_HINT}`. «Принять» "
                 "другого argus на тот же коммит, на коммит с тем же кодом, что у «вернуть» (и на сливаемый), или с "
                 "другой merge-base «вернуть» не перекрывает; код не посчитан — тоже."
-                + why_fp() + _empty_field_hint(verdicts) + f" {advice}")
+                + why_fp() + _empty_field_hint(verdicts) + _unreported_hint(verdicts, repo, pr) + f" {advice}")
     latest, direct, cut = head_verdicts(verdicts, sha)
     carried = [] if direct else _carried(verdicts, sha, fp, cut, fp.merged)
     # metis-1445: ревью ядра отложено владельцем ([merge_core_review]) — PR ядра без «принять» argus, остальной шлюз

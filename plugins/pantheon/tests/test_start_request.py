@@ -19,7 +19,10 @@ import sys
 import tempfile
 from datetime import datetime
 
-_ROOT = os.path.realpath(tempfile.mkdtemp(prefix="startreq-"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _py311 import mkroot  # noqa: E402 — git init ниже (metis-1426)
+
+_ROOT = os.path.realpath(mkroot("startreq-"))
 tempfile.tempdir = _ROOT
 LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib")
 os.environ.update({"HOME": os.path.join(_ROOT, "home"), "PANTHEON_HOME": os.path.join(_ROOT, "home", "ai", "pantheon"),
@@ -504,7 +507,7 @@ try:
                 got = dict(P.take_start_requests(doms, P.now()))
                 check(f"1409 проход: заявка Гестии из кэша окна, {why} → отклонена с тревогой, файл снят",
                       not calls and "отклонена" in alerts_text()[a0:] and not os.path.exists(wreq_h), (calls, got))
-            # metis-1422: окно направления даёт Гестии только задачи metis-pantheon или hq — по полю и по папке
+            # metis-1422: окно направления даёт Гестии только задачи metis-pantheon — по полю и по папке
             adir = os.path.join(P.PANTHEON, "directions", "athena-x", "tasks")
             os.makedirs(adir, exist_ok=True)
             for tid, dname in (("athe-0001", "athena-x"), ("metis-0002", "metis-pantheon")):
@@ -522,7 +525,7 @@ try:
                 a0 = len(alerts_text())
                 got = dict(P.take_start_requests(doms, P.now()))
                 check(f"1422 проход: заявка Гестии из кэша окна, {why} → отклонена с тревогой, Гестия не зовётся",
-                      not calls and "не из metis-pantheon или hq" in alerts_text()[a0:] and not os.path.exists(wreq_h),
+                      not calls and "не из metis-pantheon (" in alerts_text()[a0:] and not os.path.exists(wreq_h),
                       (calls, got, alerts_text()[a0:]))
             word(60)
             with open(wreq_h, "w") as fh:
@@ -532,6 +535,10 @@ try:
             got = dict(P.take_start_requests(doms, P.now()))
             check("1422 проход: заявка Гестии из кэша окна на задачу metis-pantheon — поднимается, как прежде",
                   calls == ["metis-0001"], (calls, got))
+            # metis-1427: имя, с которым не бывает задач (окно Зевса hq), в списке мертво
+            check("1427 HESTIA_WINDOW_DIRECTIONS: у каждого имени бывают задачи — ни одно не служебное (hq, workshop, hestia)",
+                  G["HESTIA_WINDOW_DIRECTIONS"] and not set(G["HESTIA_WINDOW_DIRECTIONS"]) & set(P.RESERVED_DIRECTIONS),
+                  G["HESTIA_WINDOW_DIRECTIONS"])
         finally:
             G["_hestia_by_request"] = real
 
@@ -574,8 +581,15 @@ try:
         other = os.path.realpath(os.path.join(P.HOME, "projects", "site-b"))  # папка чужого направления hermes-siteb
         incache = os.path.realpath(os.path.join(P.HOME, "Library", "Caches", "pantheon-sandbox", "metis-pantheon", "cfg"))
         deep = os.path.join(proj, "sub")
-        for d in (wt, other, incache, deep):
+        for d in (other, incache, deep):
             os.makedirs(d, exist_ok=True)
+
+        def git(*a):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=proj, check=True,
+                           capture_output=True)
+        git("init", "-q")
+        git("commit", "-q", "--allow-empty", "-m", "a")
+        git("worktree", "add", "-q", "--detach", wt)
         for name, d in (("install-d1.req", wt), ("install-d2.req", other)):
             with open(os.path.join(pdir, name), "w") as fh:
                 json.dump({"dir": d}, fh)
@@ -591,6 +605,57 @@ try:
               and "не папка направления metis-pantheon" in got[1][1] and "pantheon-sandbox" in got[2][1]
               and "не папка направления" in got[3][1] and ran3 == ran2 + [f"|install --dir {wt}"]
               and os.listdir(pdir) == [], (got, ran3))
+
+        def asked(w, d):
+            """Заявка окна w на папку d → (итог, звали ли project-tools)."""
+            box = os.path.join(P.HOME, "Library", "Caches", "pantheon-sandbox", w, "project-tools")
+            os.makedirs(box, exist_ok=True)
+            with open(os.path.join(box, "install-e1.req"), "w") as fh:
+                json.dump({"dir": d}, fh)
+            before = open(fake + ".log").read()
+            res = M.take_install_requests(P.now())
+            return res, open(fake + ".log").read() != before
+
+        # metis-1426: .claude/worktrees/<имя> — только настоящая копия; простую папку с настройками окно создаёт само
+        wts = os.path.join(proj, ".claude", "worktrees")
+        plain, gone = os.path.join(wts, "plain"), os.path.join(wts, "gone")
+        os.makedirs(os.path.join(plain, ".claude"))
+        got, called = asked("metis-pantheon", plain)
+        check("1426 заявка на простую папку .claude/worktrees/<имя>, которой нет в git worktree list → отклонена",
+              len(got) == 1 and got[0][0] is None and "git worktree list" in got[0][1] and not called, got)
+        git("worktree", "add", "-q", "--detach", gone)
+        shutil.rmtree(gone)
+        os.makedirs(gone)
+        got, called = asked("metis-pantheon", gone)
+        check("1426 копию убрали, на её месте простая папка (в списке ещё числится) → отклонена",
+              len(got) == 1 and got[0][0] is None and "не настоящая копия" in got[0][1] and not called, got)
+        check("1426 git worktree list не ответил → причина, а не приём",
+              P.wt_copy_problem(other, os.path.join(other, "x")) is not None)
+        # metis-1427: мастерская — папка <мастерская>/<задача> любой задачи (свою от чужой не отличить),
+        # и только её окну; вложенный проект без git — отказ
+        shop = os.path.join(_ROOT, "shop")
+        task, inner = os.path.join(shop, "task-a"), os.path.join(shop, "task-a", "deep")
+        os.makedirs(inner)
+        P.write_json(P.path("domains.json"), {"domains": {**doms, "metis-pantheon": [proj]}, "workshop": shop})
+        got, called = asked("workshop", task)
+        check("1427 окно мастерской: папка задачи <мастерская>/<задача> → ставится", got == [(task, 0)] and called, got)
+        for label, d in (("сама мастерская", shop), ("подпапка задачи", inner), ("папка направления", proj)):
+            got, called = asked("workshop", d)
+            check(f"1427 окно мастерской: {label} → отклонена",
+                  len(got) == 1 and got[0][0] is None and "не папка задачи мастерской" in got[0][1] and not called, got)
+        got, called = asked("metis-pantheon", task)
+        check("1427 окно направления: папка мастерской → отклонена",
+              len(got) == 1 and got[0][0] is None and "не папка направления" in got[0][1] and not called, got)
+        nested = os.path.join(proj, "app")
+        os.makedirs(nested)
+        with open(os.path.join(nested, ".mcp.json"), "w") as fh:
+            fh.write("{}")
+        got, called = asked("metis-pantheon", nested)
+        check("1427 вложенный проект направления без своего git и без строки в directions.toml → отклонён",
+              len(got) == 1 and got[0][0] is None and "не папка направления" in got[0][1] and not called, got)
+        P.write_json(P.path("domains.json"), {"domains": {**doms, "metis-pantheon": [proj]}})
+        got, called = asked("workshop", task)
+        check("1427 мастерской в domains.json нет → отклонена", len(got) == 1 and got[0][0] is None and not called, got)
     finally:
         P.project_tools_cmd = real_ptc
         P.write_json(P.path("domains.json"), {"domains": doms})
