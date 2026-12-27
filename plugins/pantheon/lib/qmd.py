@@ -3,6 +3,10 @@
 Один HTTP-сервер MCP на 127.0.0.1:8181 — служба планировщика `qmd` (launchd, schedule.toml [[service]]);
 индекс освежают задачи тика qmd-update (лёгкая, раз в час) и qmd-embed (тяжёлая, раз в час, max_delay 3 ч).
 
+После удачного embed раз в сутки идёт `qmd cleanup` (metis-1643): старые версии документов оставляют в индексе свои
+векторы, сам qmd их не убирает, а поиск по смыслу перебирает все. Без уборки за месяцы накопилось 1 025 282 лишних
+куска, 97 % индекса.
+
 Коллекции описаны в ~/ai/pantheon/qmd.toml (правит только штаб: файла нет в карте guard → только hq). Конфиг
 самого qmd (~/.config/qmd/index.yml) pantheon пересобирает из qmd.toml перед каждым запуском qmd и никогда не
 пишет в него ключ `update:` — в глобальном конфиге qmd исполняет его через bash без всякого доверия, а qmd update
@@ -20,6 +24,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 import unicodedata
 import urllib.error
@@ -38,6 +43,11 @@ DEFAULT_MASK = "**/*.md"
 INDEX = ["--index", "index"]
 PLAIN_DIR = re.compile(r"[\w. -]+")
 MD_GLOB = re.compile(r"[^{}()|@+!]*\.md")
+
+
+EMBED_LIMIT = 3500  # с на всю задачу qmd-embed: у неё в schedule.toml timeout 3600
+CLEANUP_EVERY = 20 * 3600  # меньше суток: задача идёт раз в час, и срок не сползает на час каждый день
+CLEANUP_MIN = 1500  # с: осталось меньше — уборку делает следующий запуск, у которого новых кусков мало
 
 
 def set_core(core):
@@ -262,6 +272,41 @@ def run(args, timeout=None):
     return r.returncode
 
 
+def cleanup_stamp():
+    return os.path.join(P.STATE, "qmd-cleanup.stamp")
+
+
+def cleanup_due():
+    try:
+        with open(cleanup_stamp(), encoding="utf-8") as fh:
+            age = P.now() - int(fh.read().strip())
+    except (OSError, ValueError):
+        return True
+    return not 0 <= age < CLEANUP_EVERY  # отметка из будущего (сбились часы) уборку не запирает
+
+
+def embed():
+    """Векторы новых кусков, затем раз в сутки — уборка векторов старых версий (metis-1643)."""
+    end = time.monotonic() + EMBED_LIMIT
+    code = run(["embed"], timeout=EMBED_LIMIT)
+    if code or not cleanup_due():
+        return code
+    left = end - time.monotonic()
+    if left < CLEANUP_MIN:
+        print(f"уборка индекса qmd отложена до следующего запуска: осталось {int(left)} с")
+        return 0
+    # Отметка — до запуска: неудачная уборка повторится завтра, а не займёт тяжёлую задачу каждый час.
+    P.write_atomic(cleanup_stamp(), f"{int(P.now())}\n")
+    try:
+        code = run(["cleanup"], timeout=left)
+    except subprocess.TimeoutExpired:
+        print(f"qmd cleanup не уложился в {int(left)} с и остановлен; повтор — через сутки", file=sys.stderr)
+        return 1
+    if code:
+        print(f"qmd cleanup: код {code}; векторы посчитаны, уборка не прошла, повтор — через сутки", file=sys.stderr)
+    return code
+
+
 def ondemand_mod():
     import importlib.util
     spec = importlib.util.spec_from_file_location("pantheon_ondemand", os.path.join(os.path.dirname(
@@ -442,7 +487,7 @@ def main(rest):
     if sub == "update":
         return run(["update"], timeout=900)
     if sub == "embed":
-        return run(["embed"], timeout=3500)
+        return embed()
     if sub == "serve":
         return serve()
     if sub == "install":

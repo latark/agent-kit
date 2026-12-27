@@ -156,6 +156,70 @@ def fake_qmd(tmp):
     return p
 
 
+def test_embed_cleanup():
+    """metis-1643: векторы старых версий убирает qmd cleanup — после удачного embed, раз в сутки, в пределах срока."""
+    with tempfile.TemporaryDirectory() as tmp:
+        home, pan, state = setup(tmp, qmd_toml=QMD_TOML)
+        flog, binary = os.path.join(tmp, "fake.log"), os.path.join(tmp, "fakeqmd")
+        open(binary, "w").write('#!/bin/sh\necho "$3" >> "$FAKE_LOG"\n[ "$3" = "$FAKE_FAIL" ] && exit 7\nexit 0\n')
+        os.chmod(binary, 0o755)
+
+        def embed(at, fail=""):
+            open(flog, "w").close()
+            r = run(home, pan, state, "qmd", "embed", extra={
+                "PANTHEON_QMD_BIN": binary, "FAKE_LOG": flog, "FAKE_FAIL": fail, "PANTHEON_NOW": str(at)})
+            return r, open(flog).read().split()
+
+        r, calls = embed(T0, fail="embed")
+        check("embed упал — уборки нет, код его", r.returncode == 7 and calls == ["embed"], f"{r.returncode} {calls}")
+        r, calls = embed(T0)
+        check("после удачного embed — cleanup", r.returncode == 0 and calls == ["embed", "cleanup"], f"{r.stderr} {calls}")
+        r, calls = embed(T0 + 3600)
+        check("через час cleanup не повторяется", r.returncode == 0 and calls == ["embed"], str(calls))
+        r, calls = embed(T0 - 3600)
+        check("отметка из будущего уборку не запирает", calls == ["embed", "cleanup"], str(calls))
+        r, calls = embed(T0 + 86400, fail="cleanup")
+        check("сбой cleanup: код не 0 и причина последней строкой", r.returncode == 7 and calls == ["embed", "cleanup"]
+              and "qmd cleanup: код 7" in (r.stderr.strip().splitlines() or [""])[-1], f"{r.returncode} {r.stderr}")
+        r, calls = embed(T0 + 90000)
+        check("после сбоя cleanup не повторяется каждый час", r.returncode == 0 and calls == ["embed"], str(calls))
+
+
+def test_embed_cleanup_time():
+    """Срок задачи общий: долгий embed откладывает уборку, а зависшая уборка — код 1, а не трассировка."""
+    import contextlib
+    import importlib.util
+    import io
+    import types
+    spec = importlib.util.spec_from_file_location("qmd_under_test", os.path.join(HERE, "lib", "qmd.py"))
+    qmd = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(qmd)
+    with tempfile.TemporaryDirectory() as tmp:
+        qmd.set_core(types.SimpleNamespace(STATE=tmp, now=lambda: T0,
+                                           write_atomic=lambda p, text: open(p, "w").write(text)))
+        clock, calls = [0.0], []
+        qmd.time = types.SimpleNamespace(monotonic=lambda: clock[0])
+
+        def fake(args, timeout=None):
+            calls.append((args[0], timeout))
+            if args[0] == "cleanup":
+                raise subprocess.TimeoutExpired(args, timeout)
+            clock[0] += spent
+            return 0
+
+        qmd.run = fake
+        spent = qmd.EMBED_LIMIT - qmd.CLEANUP_MIN + 1
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = qmd.embed()
+        check("долгий embed: уборка отложена, отметки нет", code == 0 and [c[0] for c in calls] == ["embed"]
+              and "отложена" in out.getvalue() and qmd.cleanup_due(), f"{code} {calls}")
+        spent, calls[:] = 100, []
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code = qmd.embed()
+        check("зависшая уборка: остаток срока, код 1 и причина", code == 1 and "не уложился" in err.getvalue()
+              and calls == [("embed", qmd.EMBED_LIMIT), ("cleanup", qmd.EMBED_LIMIT - 100)], f"{code} {calls}")
+
+
 def test_qmd_config():
     with tempfile.TemporaryDirectory() as tmp:
         home, pan, state = setup(tmp, qmd_toml=QMD_TOML)
@@ -631,6 +695,8 @@ def test_pause_drops_only_own_old():
 
 if __name__ == "__main__":
     test_services()
+    test_embed_cleanup()
+    test_embed_cleanup_time()
     test_qmd_config()
     test_hook()
     test_where()
