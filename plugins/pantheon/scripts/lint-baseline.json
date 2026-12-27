@@ -96,7 +96,7 @@
     "check_pantheon": 18,
     "check_push": 25,
     "check_worktree_own": 16,
-    "main": 29,
+    "main": 30,
     "pantheon_allowed": 17
    },
    "PLR0912": {
@@ -121,7 +121,7 @@
     "check_web_private": 15,
     "check_worktree_own": 16,
     "fetch_problem": 13,
-    "main": 29,
+    "main": 30,
     "pantheon_allowed": 16
    },
    "PLR0915": {
@@ -133,12 +133,12 @@
     "_params": 60,
     "check_hestia": 57,
     "check_web_private": 54,
-    "main": 64
+    "main": 66
    },
-   "lines": 6149
+   "lines": 6164
   },
   "plugins/guard/hooks/mcp_gate.py": {
-   "lines": 99
+   "lines": 195
   },
   "plugins/guard/hooks/merge_gate.py": {
    "C901": {
@@ -170,10 +170,10 @@
    "lines": 3890
   },
   "plugins/guard/hooks/owner_copy.py": {
-   "lines": 422
+   "lines": 442
   },
   "plugins/guard/hooks/owner_path.py": {
-   "lines": 379
+   "lines": 394
   },
   "plugins/guard/hooks/protect_config.py": {
    "C901": {
@@ -186,8 +186,11 @@
     "_nested_why": 14,
     "_unpack_dests": 16
    },
-   "backrefs": 100,
-   "lines": 1361
+   "backrefs": 104,
+   "lines": 1392
+  },
+  "plugins/guard/hooks/spend_gate.py": {
+   "lines": 80
   },
   "plugins/guard/hooks/taint.py": {
    "lines": 654
@@ -338,7 +341,7 @@
    "lines": 197
   },
   "plugins/guard/tests/test_mcp_gate.py": {
-   "lines": 157
+   "lines": 242
   },
   "plugins/guard/tests/test_merge_gate_billing.py": {
    "PLR0915": {
@@ -439,21 +442,21 @@
   },
   "plugins/guard/tests/test_owner_copy.py": {
    "C901": {
-    "run_cases": 19
+    "run_cases": 32
    },
    "PLR0912": {
-    "run_cases": 15
+    "run_cases": 24
    },
    "PLR0915": {
-    "run_cases": 200
+    "run_cases": 242
    },
-   "lines": 482
+   "lines": 544
   },
   "plugins/guard/tests/test_owner_path.py": {
    "PLR0915": {
-    "run_cases": 61
+    "run_cases": 65
    },
-   "lines": 345
+   "lines": 377
   },
   "plugins/guard/tests/test_par.py": {
    "lines": 132
@@ -463,15 +466,15 @@
   },
   "plugins/guard/tests/test_protect_config.py": {
    "C901": {
-    "main": 18
+    "main": 20
    },
    "PLR0912": {
-    "main": 16
+    "main": 18
    },
    "PLR0915": {
-    "main": 109
+    "main": 115
    },
-   "lines": 613
+   "lines": 653
   },
   "plugins/guard/tests/test_push_accepted.py": {
    "lines": 588
@@ -487,6 +490,9 @@
   },
   "plugins/guard/tests/test_shell_diff.py": {
    "lines": 255
+  },
+  "plugins/guard/tests/test_spend_gate.py": {
+   "lines": 139
   },
   "plugins/guard/tests/test_supabase_migrate_cmd.py": {
    "lines": 125
@@ -505,7 +511,7 @@
    "lines": 284
   },
   "plugins/guard/tests/test_worktree_cmd.py": {
-   "lines": 144
+   "lines": 158
   },
   "plugins/guard/tests/test_worktree_own.py": {
    "lines": 355
@@ -942,7 +948,7 @@
   },
   "plugins/pantheon/lib/outside_run.py": {
    "backrefs": 9,
-   "lines": 748
+   "lines": 766
   },
   "plugins/pantheon/lib/outside_secret.py": {
    "backrefs": 10,
@@ -1043,7 +1049,7 @@
     "ask": 77
    },
    "backrefs": 50,
-   "lines": 834
+   "lines": 854
   },
   "plugins/pantheon/lib/plancheck.py": {
    "lines": 283
@@ -1259,7 +1265,7 @@
     "oneshots": 18,
     "restart": 32,
     "worktrees": 24,
-    "wt_one": 23
+    "wt_one": 24
    },
    "PLR0912": {
     "_prune_state": 13,
@@ -1274,7 +1280,7 @@
     "sessions": 14,
     "worktrees": 23,
     "wt_cmd": 13,
-    "wt_one": 23
+    "wt_one": 24
    },
    "PLR0915": {
     "autostart": 178,
@@ -1282,12 +1288,12 @@
     "oneshots": 57,
     "owner_logs": 58,
     "restart": 97,
-    "worktrees": 69,
-    "wt_cmd": 53,
-    "wt_one": 64
+    "worktrees": 71,
+    "wt_cmd": 54,
+    "wt_one": 67
    },
-   "backrefs": 744,
-   "lines": 5452
+   "backrefs": 747,
+   "lines": 5473
   },
   "plugins/pantheon/lib/whocanvas.py": {
    "C901": {
@@ -1950,7 +1956,7 @@
    "lines": 622
   },
   "plugins/pantheon/tests/test_outside_run.py": {
-   "lines": 388
+   "lines": 452
   },
   "plugins/pantheon/tests/test_outside_secret.py": {
    "lines": 237
@@ -1986,7 +1992,7 @@
    "lines": 96
   },
   "plugins/pantheon/tests/test_perm.py": {
-   "lines": 861
+   "lines": 897
   },
   "plugins/pantheon/tests/test_plancheck.py": {
    "lines": 324
@@ -2362,7 +2368,7 @@
    "lines": 651
   },
   "plugins/pantheon/tests/test_wt_cleanup.py": {
-   "lines": 851
+   "lines": 1035
   },
   "plugins/project-tools/lib/mcp_probe.py": {
    "C901": {
@@ -2401,7 +2407,8 @@
   "plugins/guard/hooks/guard_rules.py": [
    "plugins/guard/hooks/merge_gate.py",
    "plugins/guard/hooks/owner_path.py",
-   "plugins/guard/hooks/protect_config.py"
+   "plugins/guard/hooks/protect_config.py",
+   "plugins/guard/hooks/spend_gate.py"
   ],
   "plugins/guard/hooks/merge_gate.py": [
    "plugins/guard/hooks/guard_rules.py"
