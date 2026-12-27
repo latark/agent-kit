@@ -681,6 +681,8 @@ def test_askpass_hung_0341():
     check(watch(2, hung) == 1, "0341: тревога повторилась в том же эпизоде")
     watch(3, other)
     check(watch(4, hung) == 2, f"0341: после конца эпизода тревоги нет: {e.alerts()[-300:]}")
+    e.run("watch", t=T0 + 600, extra={"PANTHEON_FAKE_PROCS": "не json"})
+    check("«askpass висит» упала" in e.alerts(), f"0341: нечитаемый ps прошёл молча: {e.alerts()[-300:]}")
 
 
 def test_push_key_reserve_word_0442():
