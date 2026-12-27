@@ -13,6 +13,7 @@ slow() {
     printf '%s\n' "$ev" | /bin/sh "$@"
     exit $?
 }
+[ ${#ev} -gt 1000000 ] && slow "$@"   # поиск имён в большом событии оболочкой — секунды, Python быстрее
 h=${2%/*}
 [ -n "${HOME:-}" ] && [ -s "$2" ] && [ -r "$2" ] && [ -s "$h/taint_rules.py" ] && [ -r "$h/taint_rules.py" ] || slow "$@"
 d=$HOME/.local/state/tg-taint

@@ -74,7 +74,7 @@ PAGE = {"#title": el("input", "text", "title", 1.0, FORM, [TITLE]), "#agree": el
 
 
 class Daemon:
-    tab, dom, did, jump = "about:blank", 0, [], None
+    tab, dom, did, jump, stuck = "about:blank", 0, [], None, False
 
     def transport(self, port, method, path, body=None, token=None, timeout=60):
         if path == "/health":
@@ -88,7 +88,7 @@ class Daemon:
             if body["method"] == "Input.insertText":
                 self.did.append("type " + body["params"]["text"])
             elif kind == "mouseReleased":
-                self.dom += 1
+                self.dom += not (self.stuck and body["params"]["x"] == PAGE["#send"]["x"])
                 self.did.append("click " + next(s for s, e in PAGE.items() if e["x"] == body["params"]["x"]))
             return 200, json.dumps({"result": {}})
         expr = body["expr"]
@@ -166,6 +166,15 @@ res = run()
 answer(res["why"], 20)
 script(FULL[:3])
 refused("файл изменился после «да» — новый вопрос", run(), "сценарий изменился после вопроса")
+
+# --- отправка не изменила страницу
+for steps, at in ((FULL + [["open", SITE + "/items/second"], ["type", "#title", "Стол"]], "шаг 4 из 6"), (FULL, "шаг 4 из 4")):
+    script(steps)
+    D.stuck = True
+    res = run(fingers=[0, 0])
+    D.stuck = False
+    check(f"страница после отправки не изменилась — сценарий стоит, не «выполнен»: {at}", res["state"] == "failed"
+          and res["code"] == 1 and at in res["why"] and "не прошла" in res["why"] and D.did == DONE, (res, D.did))
 
 # --- что в сценарий не проходит
 script([["open", SITE + "/items/new"], ["submit", "#pay"]])

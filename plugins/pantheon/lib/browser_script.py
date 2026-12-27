@@ -151,6 +151,8 @@ def run(req, win, domains):
             if time.monotonic() > end:
                 raise B["Fail"](f"дольше {RUN_MAX} с")
             _, text, _ = B["execute"](step, win, domains)
+            if isinstance(text, B["Unsent"]):   # дальше нельзя: следующие шаги ушли бы с неотправленной формы
+                raise B["Fail"](text)
         except B["Blocked"] as e:
             raise B["Blocked"](f"{at}: {e}", e.card)
         except (B["Refuse"], B["Fail"]) as e:

@@ -711,6 +711,9 @@ def test_grep_debts():
             ("строк больше предела, заявка в первой", "grep -rn x .", "link/list.md:3:x\n" + many, True),
             ("строк больше предела, заметка в первой", "grep -rn x .", "plan-5-a.md:3:x\n" + many, False),
             ("слов больше предела, заявка первым", f"cat link/list.md {words}", "", True),
+            ("длинная команда перед чтением заявки", f"cat {words}; cat link/list.md", "", True),
+            ("длинный heredoc и xargs перед чтением заявки",
+             f"cat <<E\n{words}\nE\nls | xargs grep zz; cat link/list.md", "", True),
             ("слов больше предела, заметка первым", f"cat notes.md {words}", "", False)):
         h = home()
         rc, _, err = bash(h, cmd, stdout=out, cwd=h)

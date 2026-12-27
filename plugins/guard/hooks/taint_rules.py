@@ -1,6 +1,7 @@
 """Правила tg-taint (metis-0083): что считать прочтённым сырым Telegram, какие действия после этого спрашивать и
 чьё сообщение снимает флаг. Шапка с описанием событий — taint.py рядом: это вход хука, он грузит этот модуль из
 __pycache__ (metis-0605, как guard.py и guard_rules.py, metis-0148)."""
+import functools
 import hashlib
 import json
 import os
@@ -387,18 +388,29 @@ def _hit_prefixes(line):
     return folders, names
 
 
-def _grep_hits_read(text, cwds, roots=None):
-    """Строка вывода поиска «путь:текст» или «путь-5-текст» называет файл заявки pantheon read: поиск над родительской
-    папкой, и без filenames в ответе (metis-0623). Настоящее место — по папке, один раз на папку; у имени в той же
-    папке проверяется только, не ссылка ли оно. Разбирается не больше MAX_HIT_PAIRS пар, остаток — по следу Telegram в
-    выводе."""
-    prefixes, names, folders = {}, {}, {}
+@functools.lru_cache(maxsize=1)
+def _hit_paths(text):
+    """Все начала строк вывода (_hit_prefixes) без повторов; разбор один на вывод."""
+    prefixes, names = {}, {}
     for line in text.split("\n"):
         new, same = _hit_prefixes(line[:1000])
         prefixes.update(dict.fromkeys(new))
         names.update(dict.fromkeys(same))
-    room = MAX_HIT_PAIRS // max(1, len(cwds))
-    for prefix in list(prefixes)[:room]:
+    return list(prefixes), list(names)
+
+
+def _grep_hits_read(text, cwds, roots=None, left=None):
+    """Строка вывода поиска «путь:текст» или «путь-5-текст» называет файл заявки pantheon read: поиск над родительской
+    папкой, и без filenames в ответе (metis-0623). Настоящее место — по папке, один раз на папку; у имени в той же
+    папке проверяется только, не ссылка ли оно. Разбирается не больше MAX_HIT_PAIRS пар, остаток — по следу Telegram в
+    выводе. left — остаток предела [папки, имена] на событие, если вывод сверяют с новыми папками не один раз."""
+    prefixes, names = _hit_paths(text)
+    folders = {}
+    left = [MAX_HIT_PAIRS] * 2 if left is None else left
+    room = [n // max(1, len(cwds)) for n in left]
+    for k, found in enumerate((prefixes, names)):
+        left[k] -= min(room[k], len(found)) * len(cwds)
+    for prefix in prefixes[:room[0]]:
         for cwd in cwds:
             path = _abs(prefix, cwd) if prefix else None
             if not path:
@@ -408,12 +420,12 @@ def _grep_hits_read(text, cwds, roots=None):
                 folders[folder] = _in_read(folder, roots)
             if folders[folder] or (os.path.islink(path) and _in_read(path, roots)):
                 return True
-    for name in list(names)[:room]:
+    for name in names[:room[1]]:
         for cwd in cwds:
             path = _abs(name, cwd)
             if path and os.path.islink(path) and _in_read(path, roots):
                 return True
-    return max(len(prefixes), len(names)) > room and bool(re.search(TRACE_RX, text))
+    return (len(prefixes) > room[0] or len(names) > room[1]) and bool(re.search(TRACE_RX, text))
 
 
 def _no_names(name, args):
@@ -497,18 +509,19 @@ def _bash_more(event, sid, cmd):
     tg_vars = _tg_vars(cmd)
     segs = segments(cmd)
     places = _dump_places(event, sid)  # один раз на событие
-    seen = {}  # (слово, папка) → выгрузка ли
+    # (слово, папка) → выгрузка ли; у команд длиннее предела свой счёт, чтобы не отнимать его у остальных
+    seen, far = {}, {}
     over = False
 
-    def dump(word, d):
+    def dump(word, d, pool=seen):
         nonlocal over
         key = (word, d)
-        if key not in seen:
-            if len(seen) >= MAX_PAIRS:
+        if key not in pool:
+            if len(pool) >= MAX_PAIRS:
                 over = True
                 return False
-            seen[key] = in_dump(_abs(_home(word), d), event, sid, places)
-        return seen[key]
+            pool[key] = in_dump(_abs(_home(word), d), event, sid, places)
+        return pool[key]
 
     def read_from(words):
         words = dict.fromkeys(words)
@@ -516,7 +529,8 @@ def _bash_more(event, sid, cmd):
             return True
         # ключи и тексты в несколько строк путём не бывают
         words = [w for w in words if len(w) <= 1024 and not w.startswith("-") and "\n" not in w]
-        return any(dump(w, d) for w in words for d in cwds)  # сверх MAX_PAIRS dump отвечает «нет» и ставит over
+        pool = far if len(words) * len(cwds) > MAX_PAIRS else seen
+        return any(dump(w, d, pool) for w in words for d in cwds)  # сверх MAX_PAIRS dump отвечает «нет» и ставит over
 
     def over_read(words):
         """Среди слов — предок папки заявок. Папка команды — тоже, если место поиска не названо: слово одно (шаблон) или
@@ -526,7 +540,8 @@ def _bash_more(event, sid, cmd):
         paths = {_abs(_home(w), d) for w in (words if named_place else [".", *words]) for d in cwds}
         return any(p and _under(r, p) for p in paths for r in places[2])
 
-    named, named_at = False, 0  # ответ _grep_hits_read: вывод один на команду, заново — когда прибавились папки
+    named, named_at = False, 0  # ответ _grep_hits_read: вывод один на команду, дальше — только прибавившиеся папки
+    hits_left = [MAX_HIT_PAIRS] * 2
     bare = None                 # ответ _lines_of_read, один на событие
     every, every_at = False, 0  # ответ xargs по всем словам команды — заново, только когда прибавились папки
     for seg in segs:
@@ -556,7 +571,7 @@ def _bash_more(event, sid, cmd):
                 or ((xargs or search) and any(dump(".", d) for d in cwds))
             if search and not hit:
                 if named_at != len(cwds):
-                    named, named_at = _grep_hits_read(text, cwds, places[2]), len(cwds)
+                    named, named_at = _grep_hits_read(text, cwds[named_at:], places[2], hits_left), len(cwds)
                 hit = named
                 if not hit and _no_names(name, args) and over_read([w for s in segs for w in s] if xargs else args):
                     bare = _lines_of_read(text, places[2]) if bare is None else bare
