@@ -239,8 +239,9 @@ def hidden(git, wt, env):
 
 
 def clean(text, n=120):
-    """Имя или путь для alerts.md: без управляющих знаков и разметки, не длиннее n."""
-    return re.sub(r"[^\w./~ @+,=-]", "?", str(text))[:n]
+    """Имя или путь для alerts.md: без управляющих знаков и разметки, не длиннее n; обрезанный кончается на «…»."""
+    text = re.sub(r"[^\w./~ @+,=-]", "?", str(text))
+    return text if len(text) <= n else text[:n - 1] + "…"
 
 
 def _heaviest(counts):
