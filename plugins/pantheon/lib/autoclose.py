@@ -12,6 +12,9 @@ metis-0534 и 0535» закрывает все три (metis-0583); упомин
 Слитый PR закрывает такую задачу: status done, closed —
 день слияния, release — «PR #N → коммит» (версия плагина, если PR поднял plugin.json), actual — из учёта по задачам
 (metrics/tasks.jsonl, metis-0294), нет замера — «нет замера»; в журнал задачи — строка с CLOSED_BY_MERGE.
+Номер выпуска (metis-0516): PR version не трогает (metis-0512), поэтому stamp_release дописывает его позже — когда в
+releases.json каталога у всех плагинов PR версия новее той, что была на коммите слияния: release — «pantheon 0.11.5
+(PR #N → коммит)», номер — версия при слиянии плюс один (первый выпуск после него). updated не двигает.
 Пустой actual у уже закрытой по слиянию задачи (сбой второй правки close_done) дописывает backfill_actual (metis-1401).
 В теле PR «часть <id>» или «часть №<номер>» — PR закрывает только часть задачи: его задачи не закрываются (и close_checked,
 metis-0660). Слово «часть» без номера рядом («личная часть карты») не в счёт (metis-1193, PART_RE).
@@ -661,6 +664,7 @@ def run(pantheon, state_file, cache_file, t, repo_dirs, T, actual_for=None, acce
         tick_backlog(pantheon, t, merged, repo_dirs, T, accepted, log, errors, probes, released)
         close_checked(pantheon, t, merged, repo_dirs, T, actual_for, log, errors, open_ids)
         backfill_actual(pantheon, t, T, actual_for, log, errors)
+        stamp_release(pantheon, t, merged, repo_dirs, T, released, log, errors)
         probe_release(pantheon, t, T, released, log, errors)
         finished = True
     finally:  # сбой посреди прохода (не только ValueError): отметки уже обработанных PR не теряем, кэш прочтём заново
@@ -863,6 +867,52 @@ def backfill_actual(pantheon, t, T, actual_for, log, errors):
             log.append(f"{tid}: actual дописан ({val or NO_METRIC})")
         except ValueError as e:  # повторим на следующем проходе
             errors[f"actual {tid}"] = str(e)
+
+
+UNSTAMPED_RE = re.compile(r"PR #(\d+) → [0-9a-f]+")   # release без номера выпуска (release_text без versions)
+
+
+def next_release(version):
+    """Номер следующего выпуска, как bump в .github/scripts/release.py; не числа через точку — None."""
+    parts = str(version or "").split(".")
+    if not all(re.fullmatch(r"[0-9]+", x) for x in parts):
+        return None
+    return ".".join(parts[:-1] + [str(int(parts[-1]) + 1)])
+
+
+def stamp_release(pantheon, t, merged, repo_dirs, T, released, log, errors):
+    """metis-0516: номер выпуска в release закрытой по слиянию задачи. Строка слитого PR кэша несёт plugins и released
+    ({плагин: версия} на коммите слияния); вышел выпуск новее у всех плагинов — первый после слияния это версия + 1
+    (release.py поднимает на единицу одним коммитом всё неизданное). Чего-то не узнать — release остаётся как был."""
+    if not released:
+        return
+    rows = {(repo, r.get("number")): r for repo in repo_dirs for r in merged.get(repo) or [] if isinstance(r, dict)}
+    memo = {}
+    for tid, (_, head, body) in sorted(T.load_tasks(pantheon, T.WORK_TYPES).items()):
+        m = UNSTAMPED_RE.fullmatch(str(head.get("release") or ""))
+        if not m or head.get("status") != "done":
+            continue
+        n = int(m.group(1))
+        repo = next((r for r in sorted(repo_dirs) if f"{T.CLOSED_BY_MERGE} PR #{n} ({r}) →" in (body or "")), None)
+        row = rows.get((repo, n)) or {}
+        plugins, at = row.get("plugins"), row.get("released")
+        if not plugins or not isinstance(at, dict):
+            continue
+        try:
+            if repo not in memo:
+                memo[repo] = released(repo)
+            cur = memo[repo]
+            if not isinstance(cur, dict) or not all(p in at and version_newer(cur.get(p), at[p]) for p in plugins):
+                continue
+            vers = [(p, next_release(at[p])) for p in sorted(plugins)]
+            if not all(v for _, v in vers):
+                continue
+            text = "; ".join(f"{p} {v}" for p, v in vers) + f" ({head['release']})"
+            T.task_set(pantheon, t, tid, {"release": text}, actor="плановый проход", keep_updated=True)
+            log.append(f"{tid}: release — {text}")
+        except Exception as e:  # noqa: BLE001 — сбой одной задачи не роняет проход: повторим, тревога
+            memo.setdefault(repo, None)
+            errors[f"release {tid}"] = f"номер выпуска: {type(e).__name__}: {e}"
 
 
 # PR в журнале задачи (metis-0583): «PR #163», «PR 163», «…/pull/163», «owner/repo#163»

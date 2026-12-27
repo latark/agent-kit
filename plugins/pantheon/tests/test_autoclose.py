@@ -1242,7 +1242,57 @@ def test_run_calls_backfill():
         shutil.rmtree(tmp, True)
 
 
+def test_stamp_release():
+    """metis-0516: номер выпуска дописан в release закрытой задачи, когда в каталоге вышла версия новее той, что при слиянии."""
+    import types
+    mark = f"- {T.CLOSED_BY_MERGE} PR #7 (o/r) → abc, closed 2026-12-01\n"
+    head = {"status": "done", "release": "PR #7 → abc"}
+    rows = {"d-1": ("p1", head, mark),
+            "d-2": ("p2", {"status": "done", "release": "pantheon 0.11.1 (PR #7 → abc)"}, mark),
+            "d-3": ("p3", {"status": "doing", "release": "PR #7 → abc"}, mark),
+            "d-4": ("p4", head, "- закрыта вручную\n")}
+    calls = []
+    Tm = types.SimpleNamespace(load_tasks=lambda p, w: rows, WORK_TYPES=(), CLOSED_BY_MERGE=T.CLOSED_BY_MERGE,
+                               task_set=lambda p, t, tid, ch, **kw: calls.append((tid, ch, kw.get("keep_updated"))))
+    row = {"number": 7, "plugins": ["pantheon", "guard"], "released": {"pantheon": "0.11.9", "guard": "0.5.1"}}
+
+    def stamp(cur, pr=row):
+        calls.clear()
+        errs = {}
+        A.stamp_release("pan", T0, {"o/r": [pr]}, {"o/r": {"d"}}, Tm, lambda repo: cur, [], errs)
+        return list(calls), errs
+    got = stamp({"pantheon": "0.11.12", "guard": "0.5.2"})
+    check("release: первый выпуск после слияния (версия при слиянии + 1), только закрытой задаче без номера (metis-0516)",
+          got == ([("d-1", {"release": "guard 0.5.2; pantheon 0.11.10 (PR #7 → abc)"}, True)], {}), got)
+    check("release: выпуска одного из плагинов ещё нет — не трогаем (metis-0516)",
+          stamp({"pantheon": "0.11.10", "guard": "0.5.1"}) == ([], {}), calls)
+    check("release: каталог не читается или версии при слиянии нет — не трогаем (metis-0516)",
+          stamp(None) == ([], {}) and stamp({"pantheon": "9", "guard": "9"}, {"number": 7, "plugins": ["pantheon"]}) == ([], {}), calls)
+
+    def boom(*a, **kw):
+        raise ValueError("проба")
+    Tm.task_set = boom
+    errs = stamp({"pantheon": "0.11.12", "guard": "0.5.2"})[1]
+    check("release: сбой записи — в errors «release d-1» (metis-0516)", list(errs) == ["release d-1"], errs)
+
+
+def test_run_calls_stamp():
+    """metis-0516: run() зовёт stamp_release. Мутант: вызов удалён."""
+    tmp, home, state, gh, env = make()
+    orig = A.stamp_release
+    got = []
+    try:
+        A.stamp_release = lambda pantheon, *a: got.append(pantheon)
+        run_cache(home, state, T0, {"latark/agent-kit": []})
+        check("run: stamp_release вызван один раз за проход (metis-0516)", got == [home], got)
+    finally:
+        A.stamp_release = orig
+        shutil.rmtree(tmp, True)
+
+
 def main():
+    test_stamp_release()
+    test_run_calls_stamp()
     test_lists_and_checked()
     test_unit()
     test_backfill_actual()

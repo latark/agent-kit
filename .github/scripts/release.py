@@ -5,7 +5,9 @@ PR `version` в plugins/<плагин>/.claude-plugin/plugin.json и файл .c
 такой PR не сливает): иначе после каждого слияния у соседних PR конфликт в version, новый head и новый круг ревью.
 Номер поднимает workflow .github/workflows/release.yml на каждый push в main:
 
-  python3 -I .github/scripts/release.py [--push] [--remote origin] [--branch main]
+  python3 -I .github/scripts/release.py [--push | --dry-run] [--remote origin] [--branch main]
+
+--dry-run (metis-0516) только называет, что поднял бы: те же проверки, но ни файлов, ни коммита; с --push — код 2.
 
 Без состояния: каждый запуск считает «что изменилось с прошлого выпуска», а не «что слито в этом запуске», поэтому
 отменённый или упавший запуск покрывает следующий.
@@ -49,7 +51,7 @@ VERSION_G = '"version"[[:space:]]*:'  # -G git: строка version добав�
 BOT = ("github-actions[bot]", "41898282+github-actions[bot]@users.noreply.github.com")
 ATTEMPTS = 3
 SELF = ".github/scripts/release.py"
-USAGE = "release.py [--push] [--remote <имя>] [--branch <ветка>]"
+USAGE = "release.py [--push | --dry-run] [--remote <имя>] [--branch <ветка>]"
 
 
 class Refuse(Exception):
@@ -178,13 +180,27 @@ def records(root):
                                          for n in plugin_names(root)}}
 
 
-def release_once(root):
-    """Поднять номера и записать releases.json одним коммитом → текст итога или None (поднимать нечего)."""
+def would_release(root, todo):
+    """Что поднял бы выпуск по плану todo, без единой записи → текст или None (поднимать нечего)."""
+    if todo:
+        return ", ".join(f"{n} {new}" for n, _o, new, _f in todo)
+    try:
+        same = json.loads(read(root, RELEASES)) == records(root)
+    except (OSError, ValueError):
+        same = False
+    return None if same else f"запись {RELEASES}"
+
+
+def release_once(root, dry=False):
+    """Поднять номера и записать releases.json одним коммитом → текст итога или None (поднимать нечего).
+    dry — только сосчитать: в репозиторий ничего не пишется."""
     if git(root, "status", "--porcelain", "--untracked-files=all").stdout.strip():
         raise Refuse("дерево не чистое — выпуск делается только с чистого main")
     if not plugin_names(root):
         raise Refuse("в plugins/ нет ни одного plugin.json — не тот репозиторий, выпускать нечего")
     todo = plan(root)
+    if dry:
+        return would_release(root, todo)
     for n, _old, _new, fixed in todo:
         with open(os.path.join(root, manifest(n)), "w", encoding="utf-8") as fh:
             fh.write(fixed)
@@ -223,20 +239,33 @@ def release_once(root):
     return what
 
 
-def main(argv):
-    push, remote, branch = False, "origin", "main"
+def parse_args(argv):
+    """(push, dry, remote, branch); неверный вызов — Refuse."""
+    push, dry, remote, branch = False, False, "origin", "main"
     i = 0
     while i < len(argv):
         a = argv[i]
         if a == "--push":
             push = True
+        elif a == "--dry-run":
+            dry = True
         elif a in ("--remote", "--branch") and i + 1 < len(argv) and re.fullmatch(r"[A-Za-z0-9_.-]+", argv[i + 1]):
             remote, branch = (argv[i + 1], branch) if a == "--remote" else (remote, argv[i + 1])
             i += 1
         else:
-            print(f"release: неверный вызов. {USAGE}", file=sys.stderr)
-            return 2
+            raise Refuse("неверный вызов")
         i += 1
+    if dry and push:
+        raise Refuse("--dry-run и --push вместе нельзя")
+    return push, dry, remote, branch
+
+
+def main(argv):
+    try:
+        push, dry, remote, branch = parse_args(argv)
+    except Refuse as e:
+        print(f"release: {e}. {USAGE}", file=sys.stderr)
+        return 2
     r = git(os.getcwd(), "rev-parse", "--show-toplevel", check=False)
     if r.returncode != 0:
         print("release: не репозиторий git", file=sys.stderr)
@@ -248,9 +277,12 @@ def main(argv):
                 git(root, "fetch", "-q", remote, branch)
                 same_as_main(root)
                 git(root, "checkout", "-q", "--detach", "FETCH_HEAD")
-            what = release_once(root)
+            what = release_once(root, dry)
             if what is None:
                 print("release: поднимать нечего — выпуск совпадает с деревом")
+                return 0
+            if dry:
+                print(f"release: dry-run, ничего не записано: {what}")
                 return 0
             sha = git(root, "rev-parse", "HEAD").stdout.strip()
             if not push:

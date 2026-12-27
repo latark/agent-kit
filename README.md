@@ -1420,7 +1420,10 @@
 - `.github/workflows/release.yml` и `.github/scripts/release.py` — выпуск после слияния (metis-0512): на push в main
   поднимают `version` тронутых с прошлого выпуска плагинов и пишут `.claude-plugin/releases.json` одним коммитом от
   github-actions[bot]. PR номер версии не трогают: шлюз guard такой PR не сливает (AGENTS.md «Выпуск»). `.github` —
-  ядро шлюза: право записи в main есть только у этого workflow.
+  ядро шлюза: право записи в main есть только у этого workflow. `release.py --dry-run` называет, что поднял бы, и
+  ничего не пишет. Номер выпуска в поле release закрытой задачи («pantheon 0.11.5 (PR #N → коммит)») дописывает
+  плановый проход, когда `releases.json` каталога получил версию новее той, что была при слиянии
+  (`autoclose.stamp_release`, metis-0516).
 - `plugins/pantheon/lib/release_tick.py` — выпуск без Actions (metis-0880, решение владельца 06.11): кончились минуты,
   workflow release не запустился — плановый проход основного Mac сам выполняет `python3 -I .github/scripts/release.py
   --push`. Код берётся только из своей копии `STATE/release/agent-kit`, сброшенной на свежий origin/main (fetch,

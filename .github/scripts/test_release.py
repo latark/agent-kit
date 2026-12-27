@@ -147,6 +147,26 @@ def t_first_and_bump():
     check("второе слияние подряд — следующий номер", rc == 0 and version(w, "guard") == "0.5.19", out)
 
 
+def t_dry_run():
+    """metis-0516: --dry-run называет подъём и ничего не пишет."""
+    work, _origin = repo()
+    merge_pr(work, {"plugins/guard/hooks/a.py": "a = 2\n"}, "правка guard")
+
+    def state():
+        return (g(work, "rev-parse", "HEAD"), g(work, "status", "--porcelain", "--untracked-files=all"),
+                version(work, "guard"), os.path.exists(os.path.join(work, REL)))
+    before = state()
+    rc, out = run(work, "--dry-run")
+    check("dry-run: код 0, назван подъём guard", rc == 0 and "dry-run, ничего не записано: guard 0.5.18" in out, out)
+    check("dry-run: HEAD, дерево, version и releases.json не тронуты", state() == before, (before, state()))
+    rc, out = run(work, "--dry-run", "--push")
+    check("dry-run с --push: код 2, ничего не тронуто", rc == 2 and state() == before, (rc, out))
+    rc, out = run(work)
+    check("обычный запуск после dry-run выпускает", rc == 0 and version(work, "guard") == "0.5.18", out)
+    rc, out = run(work, "--dry-run")
+    check("dry-run после выпуска: поднимать нечего", rc == 0 and "поднимать нечего" in out, out)
+
+
 def t_rules():
     w, _o = repo()
     run(w)
@@ -941,7 +961,7 @@ def t_workflows_on_bad_copies():
 
 
 
-for t in (t_first_and_bump, t_rules, t_refuse, t_push_race, t_push_detach, t_push_from_main, t_self_from_main, t_reconcile, t_first_parent, t_tree_hash_matches_pantheon,
+for t in (t_first_and_bump, t_dry_run, t_rules, t_refuse, t_push_race, t_push_detach, t_push_from_main, t_self_from_main, t_reconcile, t_first_parent, t_tree_hash_matches_pantheon,
           t_wf_parse_selftest, t_workflows, t_workflows_on_bad_copies):
     try:
         t()
