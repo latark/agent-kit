@@ -3,7 +3,7 @@
 
 Запуск: python3.14 -I plugins/pantheon/tests/test_browser_download.py  (код выхода 0 — все прошли)
 Всё во временных папках (HOME, PANTHEON_HOME, PANTHEON_STATE подменены). Демон — подделка на месте transport(): /open
-ведёт вкладку, а свой JS прохода (DL_START_JS, DL_CHUNK_JS, DL_DROP_JS) выполняет настоящий node с заглушками
+ведёт вкладку, а свой JS прохода (DL_GET_JS, DL_CHUNK_JS, DL_DROP_JS) выполняет настоящий node с заглушками
 fetch, Cache Storage и FileReader — так проверяется и сам JS, а не только Python. Нет node — строка «пропущено».
 Проверяется:
 - карантин: метка com.apple.quarantine на файле (macOS), не поставилась — сбой и файла нет; расширение не из белого
@@ -17,26 +17,32 @@ fetch, Cache Storage и FileReader — так проверяется и сам J
 - отказы и сбои без мусора: больше предела (по заголовку и по потоку), text/html, 404, ошибка fetch, главная увела на
   другой адрес, обрезанный кусок, неверная sha256, время вышло — в inbox ничего, новая папка убрана, about:blank;
 - имя: Content-Disposition (filename*, UTF-8 в filename), ../, скрытое, длинное; тот же файл — не дублируется, другой
-  с тем же именем — «(2)»; ссылка вместо папки — сбой без записи; --to и --task — проверка вызова.
+  с тем же именем — «(2)»; ссылка вместо папки — сбой без записи; --to и --task — проверка вызова;
+- докачка (metis-0847): сайт с Range отдаёт 300 МБ за много проходов по очереди, целиком в inbox; обрыв — часть
+  остаётся и та же ссылка продолжает с места; смена ETag — с начала; мало места на диске — отказ; чужой сайт после
+  редиректа — тело не читается; разрешённый чужой источник — повтор и файл;
+- долги #317: хост с точкой в начале — отказ, .gitignore без \n в конце, строка до link и для «(2)», гонка имени,
+  другой диск после сбоя без папки, старые кэши pantheon-dl-* убираются, http→https — отказ, --to только у download.
 """
 import atexit
 import base64
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import types
 from urllib.parse import urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _py311 import PY311  # noqa: E402,F401  CLI pantheon — только на Python 3.11+
+from _py311 import PY311, mkroot  # noqa: E402,F401  CLI pantheon — только на Python 3.11+
 
-ROOT = os.path.realpath(tempfile.mkdtemp(prefix="browser-dl-test-"))
+ROOT = os.path.realpath(mkroot("browser-dl-test-"))
 atexit.register(shutil.rmtree, ROOT, True)
 HOME, PAN, STATE = (os.path.join(ROOT, d) for d in ("home", "pantheon", "state"))
 for d in (HOME, PAN, STATE, os.path.join(STATE, "owner-log")):
@@ -85,7 +91,15 @@ INBOX = os.path.join(PAN, "directions", DIR, "inbox")
 DRIVER = r"""
 const readline = require('readline');
 const { resolveObjectURL } = require('buffer');
-const FILES = {}, store = new Map(), fetches = [];
+const FILES = {}, store = new Map(), fetches = [], ranges = [], reads = [];
+const block = (i) => { const b = Buffer.alloc(65536, i % 251); b.writeUInt32BE(i, 0); return b; };
+const slice = (f, a, z) => {          // байты a…z-1 файла: из b64 или из генератора блоками по 64 КБ
+  if (!f.gen) return Buffer.from(f.b64, 'base64').subarray(a, z);
+  const out = [];
+  for (let i = Math.floor(a / 65536); i * 65536 < z; i++)
+    out.push(block(i).subarray(Math.max(0, a - i * 65536), Math.min(65536, z - i * 65536)));
+  return Buffer.concat(out);
+};
 globalThis.self = globalThis;
 globalThis.isSecureContext = true;
 globalThis.location = { origin: 'about:blank' };
@@ -97,6 +111,7 @@ globalThis.FileReader = class {
 };
 let cachesOn = true;
 const cachesApi = {
+  keys: async () => [...new Set([...store.keys()].map(k => k.split('|')[0]))],
   open: async n => ({
     put: async (k, r) => { store.set(n + '|' + k, await r.blob()); },
     match: async k => store.has(n + '|' + k) ? new Response(store.get(n + '|' + k)) : undefined }),
@@ -112,15 +127,26 @@ globalThis.fetch = async (u, o) => {
   fetches.push({ url: u, credentials: o && o.credentials });
   const f = FILES[u];
   if (!f) throw new TypeError('Failed to fetch');
-  const body = Buffer.from(f.b64, 'base64');
-  let i = 0;
+  const size = f.gen ? f.gen : Buffer.from(f.b64, 'base64').length;
+  let from = 0, to = size, status = f.status || 200;
+  const want = o && o.headers && o.headers.Range;
+  const m = f.range && status === 200 && want && /^bytes=(\d+)-(\d+)$/.exec(want);
+  if (m) {
+    ranges.push({ url: u, from: Number(m[1]) });
+    from = Number(m[1]); to = Math.min(size, Number(m[2]) + 1); status = from >= size ? 416 : 206;
+  }
+  let i = from;
   const stream = new ReadableStream({ pull(c) {
-    if (i >= body.length) return c.close();
-    c.enqueue(new Uint8Array(body.subarray(i, i + 65536))); i += 65536; } });
+    if (status === 416 || i >= to) return c.close();
+    reads.push(u);
+    const n = Math.min(65536, to - i);
+    c.enqueue(new Uint8Array(slice(f, i, i + n))); i += n; } }, { highWaterMark: 0 });
   const headers = { 'content-type': f.type || 'application/zip' };
   if (f.disp) headers['content-disposition'] = f.disp;
-  if (f.length !== null) headers['content-length'] = String(f.length === undefined ? body.length : f.length);
-  const r = new Response(stream, { status: f.status || 200, headers });
+  if (f.length !== null) headers['content-length'] = String(f.length === undefined ? to - from : f.length);
+  if (f.etag) headers['etag'] = f.etag;
+  if (status === 206) headers['content-range'] = `bytes ${from}-${to - 1}/${size}`;
+  const r = new Response(stream, { status, headers });
   Object.defineProperty(r, 'url', { value: f.final || u });
   return r;
 };
@@ -132,7 +158,9 @@ rl.on('line', async line => {
     if (m.cmd === 'files') { Object.assign(FILES, m.files); out = { ok: true }; }
     else if (m.cmd === 'origin') { globalThis.location = { origin: m.origin }; out = { ok: true }; }
     else if (m.cmd === 'secure') { globalThis.isSecureContext = m.on; cachesOn = m.on; out = { ok: true }; }
-    else if (m.cmd === 'state') { out = { store: [...store.keys()], blobs: [...blobs], fetches }; }
+    else if (m.cmd === 'state') { out = { store: [...store.keys()], blobs: [...blobs], fetches, ranges, reads }; }
+    else if (m.cmd === 'seed') { for (const k of m.names) store.set(k + '|x', new Blob(['old'])); out = { ok: true }; }
+    else if (m.cmd === 'drop') { for (const k of m.names) store.delete(k + '|x'); out = { ok: true }; }
     else { const v = await (0, eval)(m.expr); out = { value: v === undefined ? null : v }; }
   } catch (e) { out = { error: String(e) }; }
   process.stdout.write(JSON.stringify(out) + '\n');
@@ -271,7 +299,7 @@ check("download: вкладка окна (session hq) переходит на г
       and all(e.get("session") == "hq" and e.get("target") == "work" for e in evals), opens)
 check("download: только /health, /open, /eval — /cmd (setDownloadBehavior) не зовётся",
       set(D.paths()) <= {"/health", "/open", "/eval"}, D.paths())
-chunks = [e for e in evals if "readAsDataURL" in e["expr"]]
+chunks = [e for e in evals if "const S = " in e["expr"] and "readAsDataURL" in e["expr"]]
 check("download: тело кусками (по DL_CHUNK), последний короче", len(chunks) == -(-len(DATA) // B.DL_CHUNK), len(chunks))
 f0 = node({"cmd": "state"})["fetches"]
 check("download: fetch файла — со входами (credentials include)", f0 and f0[-1] == {"url": ZIP, "credentials": "include"}, f0)
@@ -290,6 +318,8 @@ res = run(req(ZIP))
 check("другой файл того же размера с тем же именем — «(2)» (сверка по sha256), первый не перезаписан",
       res["state"] == "done" and os.path.isfile(os.path.join(INBOX, SITE, "Сделки 3 кв (2).zip"))
       and open(want, "rb").read() == DATA, tree(INBOX))
+gi = open(os.path.join(INBOX, SITE, ".gitignore"), encoding="utf-8").read()
+check("имя «(2)» тоже в .gitignore", "/Сделки 3 кв (2).zip\n" in gi, gi)
 
 PDF = f"https://{SITE}/upload/opendata/opisanie.pdf"
 PDF_DATA = b"%PDF-1.7\n" + body(200_000, "pdf")
@@ -388,7 +418,7 @@ clean_fail("метка карантина не поставилась", run(req(
 B.quarantine = real_quarantine
 B.DL_TIME = -1
 clean_fail("время вышло", run(req(ZIP)), "failed", "время вышло")
-B.DL_TIME = 540
+B.DL_TIME = 4 * 3600
 
 # --- http без Cache Storage: адрес blob: ----------------------------------------------------------------------------------
 node({"cmd": "secure", "on": False})
@@ -411,9 +441,9 @@ check("другой диск: недокачанное в самой папке 
 os.makedirs(B.root("dl"), exist_ok=True)
 old = os.path.join(B.root("dl"), ".pantheon-dl-dead.part")
 open(old, "wb").write(b"half")
-os.utime(old, (T0 - 2 * 3600, T0 - 2 * 3600))
+os.utime(old, (T0 - 25 * 3600, T0 - 25 * 3600))
 res = run(req(PDF, to="rosreestr"))
-check("недокачанное старше часа (обрыв прохода) убирается при следующем скачивании", res["state"] == "done"
+check("недокачанное старше суток (обрыв прохода) убирается при следующем скачивании", res["state"] == "done"
       and not os.path.exists(old), stage())
 
 # --- ссылка вместо папки ---------------------------------------------------------------------------------------------------
@@ -467,11 +497,228 @@ for disp, url, want_name in (
         ('attachment; filename="Описание.PDF"', ZIP, "Описание.PDF"),
         ("", "https://a.ru/deals.xlsx", "deals.xlsx"),
         ('attachment; filename="a.7z"', ZIP, "a.7z"),
-        ('attachment; filename="x.download"', ZIP, "x.download.download")):
+        ('attachment; filename="x.download"', ZIP, "x.download.download"),
+        ("", "https://a.ru/a.doc", "a.doc.download"),
+        ("", "https://a.ru/a.xls", "a.xls.download"),
+        ("", "https://a.ru/a.html", "a.html.download"),
+        ("", "https://a.ru/a.docx", "a.docx")):
     got = B.dl_name(disp, url)
     check(f"имя: {disp or url!r:.50} → {want_name!r}", got == want_name, got)
 long = B.dl_safe("я" * 300 + ".zip")
 check("имя: длинное — до 200 байт UTF-8, расширение сохранено", len(long.encode()) <= 200 and long.endswith(".zip"), long)
+
+# --- долги #317 (metis-0847) ----------------------------------------------------------------------------------------------
+B.DL_MAX, B.DL_CHUNK = 6 * 1024 * 1024, 1024 * 1024 + 7
+
+res = run(req(f"https://.{SITE}/x.pdf"))
+check("хост с точкой в начале — отказ, скрытой папки в inbox нет",
+      res["state"] == "refused" and "скрытая" in res["why"] and not os.path.exists(os.path.join(INBOX, "." + SITE))
+      and "/open" not in D.paths(), (res, os.listdir(INBOX)))
+
+res = run({**req(PDF), "op": "open", "to": "x"})
+check("--to у другой операции — отказ", res["state"] == "refused" and "--to только у download" in res["why"], res)
+
+nl = os.path.join(INBOX, "nl")
+os.makedirs(nl)
+open(os.path.join(nl, ".gitignore"), "w").write("/a.zip")
+res = run(req(PDF, to="nl"))
+subprocess.run(["git", "init", "-q", "--template=", nl], check=True)
+ign = subprocess.run(["git", "-C", nl, "-c", "core.excludesFile=/dev/null", "check-ignore", "a.zip", "opisanie.pdf"],
+                     capture_output=True, text=True)
+check(".gitignore без \\n в конце: обе строки работают (git check-ignore)",
+      res["state"] == "done" and ign.stdout.split() == ["a.zip", "opisanie.pdf"], (res, ign.stdout, ign.stderr))
+
+real_link, seen = os.link, []
+
+
+def spy_link(src, dst, **kw):
+    seen.append("/" + dst + "\n" in open(os.path.join(INBOX, "order", ".gitignore"), encoding="utf-8").read())
+    return real_link(src, dst, **kw)
+
+
+os.link = spy_link
+res = run(req(PDF, to="order"))
+os.link = real_link
+check("имя в .gitignore ДО появления файла (link)", res["state"] == "done" and seen == [True], (res, seen))
+
+real_ignore = B.dl_ignore
+
+
+def racer(dfd, names):
+    real_ignore(dfd, names)
+    if names == ["/opisanie.pdf"]:
+        with open(os.path.join(INBOX, "race", "opisanie.pdf"), "xb") as fh:
+            fh.write(b"chuzhoy")
+
+
+B.dl_ignore = racer
+res = run(req(PDF, to="race"))
+B.dl_ignore = real_ignore
+check("файл с тем же именем появился перед link — не перезаписан, наш ложится «(2)»",
+      res["state"] == "done" and open(os.path.join(INBOX, "race", "opisanie.pdf"), "rb").read() == b"chuzhoy"
+      and open(os.path.join(INBOX, "race", "opisanie (2).pdf"), "rb").read() == PDF_DATA, (res, tree(INBOX)))
+
+B.same_dev = lambda a, b: False
+D.hook = cut
+res = run(req(ZIP, to="otherfail"))
+D.hook = None
+B.same_dev = lambda a, b: os.fstat(a).st_dev == os.fstat(b).st_dev
+check("другой диск: после сбоя папки в inbox не остаётся",
+      res["state"] == "failed" and not os.path.exists(os.path.join(INBOX, "otherfail")), (res, tree(INBOX)))
+
+node({"cmd": "seed", "names": ["pantheon-dl-stale", "site-cache"]})
+res = run(req(PDF, to="caches"))
+left = node({"cmd": "state"})["store"]
+check("START удаляет старые pantheon-dl-* кэши, чужие не трогает",
+      res["state"] == "done" and left == ["site-cache|x"], (res, left))
+node({"cmd": "drop", "names": ["site-cache"]})
+
+HTTP = f"http://{SITE}/a.zip"
+D.redirect[f"http://{SITE}/"] = f"https://{SITE}/"
+res = run(req(HTTP, to="scheme"))
+D.redirect.clear()
+check("главная ушла с http на https того же хоста — отказ «увела»",
+      res["state"] == "failed" and "увела" in res["why"] and not os.path.exists(os.path.join(INBOX, "scheme")), res)
+
+# --- редирект: чужой сайт — до чтения тела; разрешённый другой источник — повтор -------------------------------------------
+EVIL = f"https://{SITE}/go2.zip"
+serve(EVIL, b"y" * 100, final="https://evil.example.net/y.zip")
+res = run(req(EVIL, to="redir"))
+check("редирект на закрытый сайт: отказ, тело не читалось", res["state"] == "refused"
+      and EVIL not in node({"cmd": "state"})["reads"], (res, node({"cmd": "state"})["reads"][-3:]))
+CDN = f"https://{SITE}/cdn.zip"
+CDN_DATA = body(5000, "cdn")
+serve(CDN, CDN_DATA, final="https://files.other-cdn.ru/cdn.zip")
+res = run(req(CDN, to="redir"))
+check("редирект на открытый другой источник — скачано", res["state"] == "done"
+      and open(os.path.join(INBOX, "redir", "cdn.zip"), "rb").read() == CDN_DATA, res)
+
+# --- докачка Range ---------------------------------------------------------------------------------------------------------
+QDIR = B.root("queue")
+os.makedirs(QDIR, exist_ok=True)
+
+
+def submit(rid, url, **kw):
+    r = dict(req(url, **kw), id=rid)
+    with open(os.path.join(QDIR, rid + ".req.json"), "w", encoding="utf-8") as fh:
+        json.dump(r, fh)
+
+
+def result(rid):
+    with open(os.path.join(QDIR, rid + ".result.json"), encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def ranges(url):
+    return [x["from"] for x in node({"cmd": "state"})["ranges"] if x["url"] == url]
+
+
+def gen_sha(size):
+    h = hashlib.sha256()
+    for i in range((size + 65535) // 65536):
+        b = bytearray([i % 251]) * 65536
+        b[:4] = i.to_bytes(4, "big")
+        h.update(bytes(b[:size - i * 65536]))
+    return h.hexdigest()
+
+
+def file_sha(path):
+    with open(path, "rb") as fh:
+        return hashlib.file_digest(fh, "sha256").hexdigest()
+
+
+B.DL_MAX, B.DL_CHUNK, B.DL_SLICE = 200 * 1024 * 1024, 2 * 1024 * 1024, 0   # пределы настоящие; кусок на проход
+HUGE, SIZE = f"https://{SITE}/huge.zip", 300 * 1024 * 1024
+node({"cmd": "files", "files": {HUGE: {"gen": SIZE, "range": True, "etag": '"v1"'}}})
+RID = "20261227-000000-aaaaaa"
+submit(RID, HUGE, to="huge")
+B.run_once()
+first = result(RID)
+check("докачка: после одного прохода — partial, заявка снова в ящике, в inbox файла нет",
+      first["state"] == "partial" and os.path.isfile(os.path.join(QDIR, RID + ".req.json"))
+      and not os.path.exists(os.path.join(INBOX, "huge", "huge.zip")), (first, tree(INBOX)))
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    code = B.cmd_status([RID])
+check("status незаконченной докачки — 75 и ход", code == 75 and "докачивается" in out.getvalue(), (code, out.getvalue()))
+os.environ["PANTHEON_NOW"] = str(T0 + B.REQ_TTL_READ + 100)    # старше срока заявки, но она уже качается
+passes = 1
+while os.path.isfile(os.path.join(QDIR, RID + ".req.json")) and passes < 400:
+    B.run_once()
+    passes += 1
+os.environ["PANTHEON_NOW"] = str(T0)
+done = result(RID)
+huge = os.path.join(INBOX, "huge", "huge.zip")
+check("докачка: 300 МБ за много проходов, целиком и байт в байт",
+      done["state"] == "done" and passes == 150 and os.path.getsize(huge) == SIZE and file_sha(huge) == gen_sha(SIZE),
+      (done, passes, tree(INBOX)))
+check("докачка: ни частей, ни записей в STATE, отметка заявки убрана", stage() == [], stage())
+
+old_req = dict(req(HUGE, to="late"), id="20261227-000000-bbbbbb", t=T0 - B.REQ_TTL_READ - 100)
+res = B.handle(json.dumps(old_req), None, CFG)
+check("старая заявка без начатой докачки — «старше»", res["state"] == "failed" and "старше" in res["why"], res)
+
+B.DL_SLICE = 60
+MID, MID_DATA = f"https://{SITE}/mid.zip", body(5 * 1024 * 1024 + 11, "mid")
+serve(MID, MID_DATA, range=True, etag='"a"')
+calls = []
+
+
+def second_cut(expr, v):
+    if isinstance(v, dict) and v.get("part"):
+        calls.append(1)
+        if len(calls) == 2:
+            v = dict(v, b64=v["b64"][:-8])
+    return v
+
+
+mid = os.path.join(INBOX, "mid", "mid.zip")
+D.hook = second_cut
+res = run(req(MID, to="mid"))
+D.hook = None
+check("обрыв на втором куске: сбой, в inbox ничего, часть с первым куском цела",
+      res["state"] == "failed" and "обрыв" in res["why"] and not os.path.exists(mid)
+      and [os.path.getsize(os.path.join(B.root("dl"), n)) for n in stage() if n.endswith(".part")] == [B.DL_CHUNK],
+      (res, stage()))
+before_n = len(ranges(MID))
+res = run(req(MID, to="mid"))
+check("та же ссылка ещё раз — докачка с места, файл целый",
+      res["state"] == "done" and ranges(MID)[before_n:][0] == B.DL_CHUNK and open(mid, "rb").read() == MID_DATA
+      and stage() == [], (res, ranges(MID)[before_n:], stage()))
+
+calls.clear()
+serve(MID, MID_DATA, range=True, etag='"a"')
+D.hook = second_cut
+run(req(MID, to="mid2"))
+D.hook = None
+NEW_DATA = body(len(MID_DATA), "mid-new")
+serve(MID, NEW_DATA, range=True, etag='"b"')
+res = run(req(MID, to="mid2"))
+check("файл на сайте сменился (ETag) — с начала, старые байты не склеены",
+      res["state"] == "done" and open(os.path.join(INBOX, "mid2", "mid.zip"), "rb").read() == NEW_DATA, res)
+
+calls.clear()
+D.hook = second_cut
+run(req(MID, to="mid3"))
+D.hook = None
+serve(MID, NEW_DATA)                          # сайт перестал понимать Range
+res = run(req(MID, to="mid3"))
+check("сайт больше не отдаёт куски — файл целиком заново, частей не осталось",
+      res["state"] == "done" and open(os.path.join(INBOX, "mid3", "mid.zip"), "rb").read() == NEW_DATA
+      and stage() == [], (res, stage()))
+
+serve(MID, MID_DATA, range=True)
+real_free, B.free_space = B.free_space, lambda fd: B.DL_RESERVE + 1000
+res = run(req(MID, to="nodisk"))
+B.free_space = real_free
+check("не влезает на диск — отказ, частей и папки нет", res["state"] == "refused" and "не влезает" in res["why"]
+      and stage() == [] and not os.path.exists(os.path.join(INBOX, "nodisk")), (res, stage()))
+
+EMPTY = f"https://{SITE}/empty.txt"
+serve(EMPTY, b"", range=True)
+res = run(req(EMPTY, to="empty"))
+check("пустой файл (416 на Range) — скачан целиком",
+      res["state"] == "done" and os.path.getsize(os.path.join(INBOX, "empty", "empty.txt")) == 0, res)
 
 print(f"\n{sum(results)}/{len(results)} прошли")
 sys.exit(0 if all(results) else 1)
