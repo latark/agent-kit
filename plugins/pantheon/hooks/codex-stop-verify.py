@@ -17,12 +17,14 @@ Codex-dev — обёртка на Haiku: 30.11 она дважды сделал�
 
 Границы: защита от ошибки модели, а не от подделки журнала. Транскрипта нет — пункт 3 и вызов обёртки проверить нечем,
 остаётся журнал. Нет и текста отчёта — хук отпускает. Python 3.11+: хуки запускает hooks/python.sh (metis-0571).
-Счётчик возвратов — STATE/ctx/codex-stop/<agent_id>. PANTHEON_CODEX_STOP_OFF=1 — выключить.
+Счётчик возвратов — STATE/ctx/codex-stop/<agent_id>. PANTHEON_CODEX_STOP_OFF=1 — выключить; каждое такое
+выключение — строка «off» в runs.jsonl (metis-1550).
 """
 import json
 import os
 import re
 import sys
+import time
 
 HOME = os.path.expanduser("~")
 STATE = os.path.realpath(os.environ.get("PANTHEON_STATE") or os.path.join(HOME, ".local", "state", "pantheon"))
@@ -30,8 +32,9 @@ RUNS = os.path.join(STATE, "codex-dev", "runs.jsonl")
 MAX_RETURNS = 3
 HANDBACK = "SubagentHandback"
 SESSION = re.compile(r"сессия\s+Codex\W{0,4}:\W{0,4}([A-Za-z0-9][A-Za-z0-9_-]{5,})", re.I)
-# строка статуса; жирный шрифт допустим, цитата «> Статус: …» и упоминание внутри строки — не статус
-STATUS = re.compile(r"^[ \t*]*Статус[ \t*]*:[ \t*]*(\w*)", re.I | re.M)
+# строка статуса; жирный шрифт, пункт списка «- » и тире вместо двоеточия допустимы (metis-1554), цитата
+# «> Статус: …» и упоминание внутри строки — не статус
+STATUS = re.compile(r"^[ \t*]*(?:[-•][ \t]+)?[ \t*]*Статус[ \t*]*[:—–][ \t*]*(\w*)", re.I | re.M)
 WAITING = re.compile(r"\W*жду итога\b", re.I)
 CALL = re.compile(r"\bpantheon\s+exec\s+codex\b")
 
@@ -150,12 +153,29 @@ def counter(agent_id, value=None):
     return value
 
 
+def note_off(ev):
+    """Выключатель оставляет след в журнале запусков (metis-1550). Поля session нет: запуском это не считается.
+    Не записалось — предупреждение: выключенный хук никого не держит."""
+    rec = {"off": "PANTHEON_CODEX_STOP_OFF", "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+           "agent": str(ev.get("agent_id") or ev.get("session_id") or "")}
+    try:
+        os.makedirs(os.path.dirname(RUNS), exist_ok=True)
+        fd = os.open(RUNS, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError as e:
+        print(f"предупреждение: выключение хука не записано в {RUNS}: {e}", file=sys.stderr)
+
+
 def main():
     try:
         ev = json.load(sys.stdin)
     except ValueError:
         return 0
-    if os.environ.get("PANTHEON_CODEX_STOP_OFF") == "1" or not isinstance(ev, dict):
+    if not isinstance(ev, dict):
+        return 0
+    if os.environ.get("PANTHEON_CODEX_STOP_OFF") == "1":
+        note_off(ev)
         return 0
     tr = transcript(ev)
     if ev.get("tool_name") == HANDBACK:
@@ -164,7 +184,7 @@ def main():
         report = (tr.handed if tr else None) or ev.get("last_assistant_message") or (tr.last if tr else None)
         if not isinstance(report, str) or not report.strip():
             return 0  # ни поля, ни транскрипта — проверить нечем, не держим
-        if WAITING.match(report) and "Статус:" not in report:
+        if WAITING.match(report) and "Статус:" not in report and not STATUS.search(report):
             return 0
     agent = str(ev.get("agent_id") or ev.get("session_id") or "")
     blocked = is_blocked(report)
