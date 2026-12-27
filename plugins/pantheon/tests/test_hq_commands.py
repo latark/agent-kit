@@ -89,6 +89,9 @@ CMDS = [
     ["night", "status"],
     ["usage"],
     ["executors"],
+    # packs hashes|diff (metis-1019): в тестовом HOME пакета у направления нет — код 2, строка «внимание — … нет пакета»
+    ["packs", "hashes", DIRECTION],
+    ["packs", "diff", DIRECTION],
     ["task", "show", "metis-0001"],
     ["consent", "metis-0001"],
     ["handoff", "route", "--", "команда не найдена"],
