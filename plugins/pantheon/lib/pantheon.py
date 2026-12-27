@@ -3263,7 +3263,11 @@ def write_window(out_dir, name, data, folders=()):
     перечитывает их на ходу, и выданное или истёкшее разрешение доходит без перезапуска.
     Каждому окну bypass закрыт (metis-1253): класс режима у всех окон один, и письма между ними не держатся."""
     data.setdefault("permissions", {})["disableBypassPermissionsMode"] = WINDOW_NO_BYPASS
-    grants_apply(name, data, grants_load()[0], folders)
+    grants = grants_load()[0]
+    if nested_over(name, [*folders, *(os.path.realpath(os.path.expanduser(x)) for g in grants
+                                      if g["window"] in (name, "*") for x in g.get("write", []))]):
+        return False
+    grants_apply(name, data, grants, folders)
     size, key = sandbox_size(data), f"sandbox-size-{name}"
     if size > SANDBOX_SIZE_LIMIT:
         print(f"песочница {name}: {size} байт путей > {SANDBOX_SIZE_LIMIT} — окно не пересобрано", file=sys.stderr)
@@ -3544,7 +3548,19 @@ ROOT_ITEMS = ("/.claude/skills", "/.claude/commands")
 ROOT_EXEC = ("/.husky",)
 
 
-NESTED_PINS_MAX = 200  # подпапок с литералами на папку окна: ~700 давали ~700 mkdir и вешали пересборку (metis-1224)
+NESTED_PINS_MAX = 200  # помеченных подпапок на папку окна: ~700 давали ~700 mkdir и вешали пересборку (metis-1224)
+
+
+def nested_marked(root):
+    """Подпапки первого уровня, которым nested_pins ставит литералы: с .claude или .git и вложенные проекты. Скрытые,
+    ссылки и файлы — нет."""
+    proj = {os.path.basename(x) for x in nested_projects(root)}
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return []
+    return [n for n in names if not n.startswith(".") and not os.path.islink(d := os.path.join(root, n))
+            and os.path.isdir(d) and (n in proj or any(os.path.lexists(os.path.join(d, m)) for m in (".claude", ".git")))]
 
 
 def nested_pins(root):
@@ -3553,30 +3569,35 @@ def nested_pins(root):
     его обходят (проба 15.11 под песочницей Claude Code 2.1.325). Литерал sandbox-runtime закрывает и удаление,
     переименование и создание каждого его предка — app/.claude и app; запись внутри них остаётся. Подпапки — с .claude
     или .git и вложенные проекты (nested_projects: их .claude — и при отсутствии, ссылкой на её место); .git — только
-    существующая (git init во вложенной папке работает). Глубже первого уровня — остаток README guard. Больше
-    NESTED_PINS_MAX подпапок — сначала вложенные проекты, затем по имени; остальным — только шаблоны, и тревога."""
+    существующая (git init во вложенной папке работает). Глубже первого уровня — остаток README guard. Список не режется:
+    сверх NESTED_PINS_MAX окно не собирается (write_window)."""
     proj = {os.path.basename(x) for x in nested_projects(root)}
-    try:
-        names = sorted(os.listdir(root))
-    except OSError:
-        return []
-    marked = [n for n in names if not n.startswith(".") and not os.path.islink(d := os.path.join(root, n))
-              and os.path.isdir(d) and (n in proj or any(os.path.lexists(os.path.join(d, m)) for m in (".claude", ".git")))]
-    out, over = [], max(0, len(marked) - NESTED_PINS_MAX)
-    for n in sorted(sorted(marked, key=lambda x: x not in proj)[:NESTED_PINS_MAX]):
+    out = []
+    for n in nested_marked(root):
         d = os.path.join(root, n)
         if n in proj or os.path.lexists(os.path.join(d, ".claude")):
             out.append(d + "/.claude/settings.json")
         if os.path.lexists(os.path.join(d, ".git")):
             # и .git/config: по нему supabase migrate узнаёт закреплённый репозиторий (record_origins, metis-1295)
             out += [d + "/.git/hooks", d + "/.git/config"]
-    key = "nested-pins-" + re.sub(r"[^A-Za-z0-9]+", "-", root)[-80:]
-    if over:
-        alert_once(key, str(over), f"сборка окон: в {tilde(root)} подпапок с .claude или .git больше {NESTED_PINS_MAX} — "
-                   f"у {over} переименование .claude и .git не закрыто литералом (metis-1224); разберите папку", "pantheon")
-    else:
-        clear_once(key)
     return out
+
+
+def nested_over(name, roots):
+    """metis-1224: папка окна или выданной ему записи с помеченными подпапками сверх NESTED_PINS_MAX — окно не
+    пересобирается: прежний файл с его закреплениями остаётся. Отрезать лишние нельзя: окно само заводит подпапки и
+    вытеснило бы нужные. → True (не собирать) и тревога."""
+    over = [f"{tilde(r)} — {n}" for r in dict.fromkeys(roots) if (n := len(nested_marked(r))) > NESTED_PINS_MAX]
+    key = f"nested-pins-{name}"
+    if not over:
+        clear_once(key)
+        return False
+    why = f"подпапок с .claude, .git или проектом больше {NESTED_PINS_MAX}: {', '.join(over)}"
+    print(f"песочница {name}: {why} — окно не пересобрано", file=sys.stderr)
+    alert_once(key, "over", f"песочница окна {name}: {why} — окно не пересобрано, оставлен прежний файл (нет его — окно "
+               "не запустится). Разберите папку или уберите её из реестра", "pantheon",
+               note=f"Песочница окна {name} не собрана: слишком много подпапок")
+    return True
 
 
 def role_settings(folders, own_dir, extra_write, cache, ssh, deny_read, compact=None, guard=None, auto_allow=None,
@@ -6201,6 +6222,7 @@ def _resume_session(name, a, text, origin):
         if bad:
             return bad, None
     run = run_settings(name, got[1], got[3], origin) if not isinstance(got, str) else None
+    cwd = a.get("cwd") or HOME  # одно значение: его проверяет launch_swapped, в нём же стартует --resume
     if not run:  # ни respawn (прежние флаги с прежним файлом запуска), ни --resume без --settings
         return window_missing(name, origin, got if isinstance(got, str) else no_window_reason(got[3]), "resume"), None
     clear_once("no-window-" + name)
@@ -6216,6 +6238,8 @@ def _resume_session(name, a, text, origin):
                    "не бужу, повтор следующим проходом, когда сессия заберёт очередь", "pantheon")
         return skipped("очередь передач полна — повтор следующим проходом"), None
     clear_once("push-full-" + name)
+    if pushed and launch_swapped(got[1], cwd):  # не respawn: ниже --resume откажет с причиной
+        pushed = push_drop(pushed, text)
     if pushed:  # без текста respawn поднял бы сессию молча — тогда сразу запасной путь, он текст передаёт
         r = subprocess.run([claude_bin(), "respawn", a["id"]], env=claude_env(), capture_output=True, text=True, timeout=180)
         start_log(f"respawn\t{name}\t{a['id']}\t{origin}\t{r.returncode}")
@@ -6232,11 +6256,11 @@ def _resume_session(name, a, text, origin):
     if why:
         start_log(f"resume-skip\t{name}\t{a.get('id')}\t{origin}\t{why}")
         return skipped(why), None
-    moved = launch_swapped(got[1], got[2])
+    moved = launch_swapped(got[1], cwd)
     if moved:
         start_log(f"resume-skip\t{name}\t{a.get('id')}\t{origin}\t{moved}")
         return skipped(moved), None
-    r = subprocess.run(argv, cwd=a.get("cwd") or HOME, env=claude_env(), capture_output=True, text=True, timeout=180)
+    r = subprocess.run(argv, cwd=cwd, env=claude_env(), capture_output=True, text=True, timeout=180)
     m = COPY_NOTE.search((r.stdout or "") + (r.stderr or ""))
     start_log(f"resume\t{name}\t{a.get('id')}\t{origin}\t{r.returncode}" + (f"\tcopy {m.group(1)}" if m else ""))
     if m:  # метка копии (metis-0081 п. 4): копию сразу убираем (stop + rm без --discard-unpushed), исходная остаётся
@@ -6441,7 +6465,8 @@ def launch_symlink(folders, folder):
 
 def launch_swapped(role, folder):
     """metis-0997: между проверкой папки запуска и subprocess.run проходит до десятков секунд (ожидание имени), а окно
-    пишет папку-родителя. Перед запуском: папка направления всё ещё настоящая и на своём пути → "", иначе причина."""
+    пишет папку-родителя. Перед запуском: папка, в которой сейчас стартует сессия координатора, всё ещё настоящая и на
+    своём пути → "", иначе причина. Остаток: миллисекунды между этой проверкой и запуском."""
     if role != "domain-coordinator" or os.path.realpath(folder) == folder and os.path.isdir(folder):
         return ""
     return f"папка запуска {folder} изменилась после проверки (символьная ссылка или её нет) — окно не запускаю (metis-0997)"
@@ -9783,6 +9808,23 @@ def check_coordinators(quiet):
     return len(errs)
 
 
+def check_excluded():
+    """metis-1084: mailkeeper окна metis-pantheon стоял в коде; выпуск без записи [excluded] запустил бы его в песочнице —
+    строка с командой вместо тихой поломки. Временное: убрать, когда запись есть у всех установок."""
+    name, prog = "metis-pantheon", "~/.local/bin/mailkeeper"
+    if name not in (read_json(path("domains.json"), {}).get("domains") or {}) \
+            or not os.path.exists(os.path.join(HOME, prog[2:])):
+        return
+    try:
+        with open(os.path.join(HOME, ".claude", "pantheon", "policy.toml"), "rb") as fh:
+            policy = tomllib.load(fh)
+    except (OSError, ValueError):
+        policy = {}
+    if not window_excluded(name, policy):
+        print(f"предупреждение · {prog} окна {name} идёт в песочнице: нет [excluded] в policy.toml. Добавить: pantheon "
+              f"policy set excluded {name} {prog} --list --task metis-1084")
+
+
 def check_private_cover(quiet):
     """Личное: расхождение копий [private_extract] (metis-0889) и непокрытые личные папки (metis-0894),
     lib/private_extract.py. Тревоги о копиях ставит тик, здесь — только печать. → список непокрытых папок."""
@@ -10048,6 +10090,7 @@ def check(paths=None, quiet=False):
         check_moved(quiet)   # предупреждение, на код выхода check не влияет
         check_layout(quiet)  # папка вне карты «что где» — предупреждение (metis-0899)
         check_private_cover(quiet)  # личная папка вне [private] paths — предупреждение (metis-0894)
+        check_excluded()
         coord_errs = check_coordinators(quiet)
         coord_errs += check_task_projects(T, quiet)
         check_no_parent(T, quiet)  # без пачки старше суток: предупреждение, код выхода не меняет (metis-0940)

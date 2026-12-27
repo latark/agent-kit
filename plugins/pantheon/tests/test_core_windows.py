@@ -61,6 +61,21 @@ try:
     check("just_listed: без startedAt — не свежая", not P.just_listed({}) and not P.just_listed({"startedAt": "?"}))
     check("just_listed: без startedAt, но реестр снят только что — свежая", P.just_listed({}, since=time.time()))
 
+    # живое окно без startedAt не призрак: pid записи, pid в реестре демона, процесс в реестре имён; контроль — без них
+    def ghost(rec, workers, reg=()):
+        keep = P.sessions_registry, P.reg_same_process, P.roster_changed_at
+        P.sessions_registry, P.reg_same_process, P.roster_changed_at = lambda: list(reg), lambda r: True, lambda: None
+        a = dict({"id": "cccccccc", "sessionId": "cccccccc-1", "state": "working", "kind": "background"}, **rec)
+        try:
+            P.reconcile_agents([a], workers=workers)
+        finally:
+            P.sessions_registry, P.reg_same_process, P.roster_changed_at = keep
+        return bool(a.get("ghost"))
+    me = os.getpid()
+    check("без startedAt: живой pid записи, воркер демона, процесс в реестре имён — не призрак; ничего из этого — призрак",
+          not ghost({"pid": me}, {}) and not ghost({}, {"cccccccc": me}) and not ghost({}, {}, [{"jobId": "cccccccc"}])
+          and ghost({}, {}))
+
     # metis-0193 п.2 и metis-0997: папка прежней сессии
     task = os.path.join(HOME, "ai", "workshop", "task")
     put(os.path.join(task, ".claude", "settings.json"), json.dumps({"permissions": {"allow": ["Bash(gh pr merge:*)"]}}))
@@ -125,16 +140,29 @@ try:
     check("folder_trusted: файл закрыт окну — папка не объявляется недоверенной; открыт и пуст — недоверенная",
           closed and not P.folder_trusted(real))
 
-    # metis-1224: предел nested_pins
-    many = os.path.join(_ROOT, "many")
-    for i in range(1000):
-        os.makedirs(os.path.join(many, f"d{i:04}", ".claude"))
-    put(os.path.join(many, "zz-proj", "CLAUDE.md"))
+    # пересборка при переполнении: файл окна с прежними закреплениями остаётся, новые подпапки нужную не вытесняют
+    root = os.path.join(_ROOT, "over")
+    os.makedirs(os.path.join(root, "zz-keep", ".claude"))
+    out = os.path.join(_ROOT, "out")
+    os.makedirs(out)
+    build = lambda: quiet(P.write_window, out, "dir-o", P.role_settings(  # noqa: E731
+        [root], None, [], os.path.join(_ROOT, "cache"), False, []), [root])
+    target = os.path.join(out, "dir-o.json")
     alerts.clear()
-    pins = P.nested_pins(many)
-    check("nested_pins: 1000 подпапок — не больше предела, вложенный проект первым, тревога",
-          len(pins) == P.NESTED_PINS_MAX and any("/zz-proj/" in x for x in pins)
-          and any(k.startswith("nested-pins-") for k in alerts), (len(pins), alerts))
+    first = build()
+    old = open(target, encoding="utf-8").read()
+    check("в пределе — окно собрано, нужная подпапка закреплена", first and "/zz-keep/.claude/settings.json" in old)
+    for i in range(P.NESTED_PINS_MAX):
+        os.makedirs(os.path.join(root, f"a{i:04}", ".claude"))
+    check("сверх предела — отказ с тревогой, прежний файл цел (нужная подпапка не вытеснена)",
+          build() is False and open(target, encoding="utf-8").read() == old and "nested-pins-dir-o" in alerts, alerts)
+    check("nested_pins список не режет", sum("/.claude/settings.json" in x for x in P.nested_pins(root))
+          == P.NESTED_PINS_MAX + 1)
+    load_grants = P.grants_load
+    P.grants_load = lambda *a, **k: ([{"window": "dir-g", "write": [root]}], [], [], [])
+    refused = quiet(P.write_window, out, "dir-g", {}, [])
+    P.grants_load = load_grants
+    check("сверх предела в выданной записи (grants) — тоже отказ", refused is False and "nested-pins-dir-g" in alerts)
 
     # metis-1084: [excluded] policy.toml
     ok = "~/.local/bin/mailkeeper"
@@ -145,6 +173,19 @@ try:
              "~/.local/bin/claude", "~/.local/bin/uvx", "~/bin/x", "mailkeeper", "~/.local/bin/..", 7]
     got = quiet(P.window_excluded, "m", {"excluded": {"m": worse}})
     check("window_excluded: шаблон, аргументы, интерпретатор, чужая папка — не берутся", got == [], got)
+
+    # выпуск встал без [excluded] — строка в pantheon check
+    put(exe, "x")
+    P.write_json(P.path("domains.json"), {"domains": {"metis-pantheon": [real]}})
+
+    def checked(policy):
+        put(os.path.join(P.HOME, ".claude", "pantheon", "policy.toml"), policy)
+        with contextlib.redirect_stdout(io.StringIO()) as buf, contextlib.redirect_stderr(io.StringIO()):
+            P.check_excluded()
+        return buf.getvalue()
+    check("check: программа есть, а в [excluded] её нет — строка с командой; есть — тихо",
+          "policy set excluded metis-pantheon" in checked("") and "policy set" in checked(
+              f'[excluded]\nmetis-pantheon = "{ok}"\n') and checked(f'[excluded]\nmetis-pantheon = ["{ok}"]\n') == "")
 
     # metis-1126: перенос пакетов без права записи — не тревога
     res = {"from": "/x", "copied": [], "kept": [], "map": [], "failed": ["dir-x"]}
