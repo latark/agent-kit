@@ -430,7 +430,7 @@ def main():
     reg2 = os.path.join(env["PANTHEON_HOME"], "directions.toml")
     lead_reg = REG.replace('examples', 'leads = ["hephaestus", "apollo"]\nexamples')
     tmpls = sorted(f[:-5] for f in os.listdir(real) if f.endswith(".tmpl"))
-    owner_lines = ("Браузер владельца у этого Пантеона:", "Коллекции направлений:")
+    owner_lines = ("Коллекции направлений:",)
     for label, extra in (("без [person]", ""), ("с [person]", '[person]\nqmd_collections = ["legal", "docs (справка)"]\n'
                                                              'browser = "Nova — демон CDP 127.0.0.1:9400"\n')):
         write(reg2, lead_reg + extra)
@@ -451,9 +451,10 @@ def main():
               and not any("{{" in t for t in texts.values()))
         has = {ln for t in texts.values() for ln in owner_lines if ln in t}
         check(f"общие шаблоны плагина {label}: строки о браузере и коллекциях "
-              + ("выпали" if not extra else "подставлены"),
-              not has if not extra else (has == set(owner_lines)
-                                         and "Коллекции направлений: legal, docs (справка)." in texts["argus.md"]))
+              + ("выпали" if not extra else "подставлены") + ", разработчикам браузер владельца не назван (metis-0486)",
+              not any("Браузер владельца у этого Пантеона" in t for t in texts.values())
+              and (not has if not extra else (has == set(owner_lines)
+                                         and "Коллекции направлений: legal, docs (справка)." in texts["argus.md"])))
     check("координатор: в приёмке ночи есть шаг pantheon task set <id> --acceptance принято|вернуть|к владельцу",
           "pantheon task set <id> --acceptance принято|вернуть|к владельцу" in texts.get("domain-coordinator.md", ""))
     check("координатор: acceptance с --note-вердиктом и для своих/ядра/спорных только после «принять» Зевса",
