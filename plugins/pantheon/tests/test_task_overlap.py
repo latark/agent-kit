@@ -158,6 +158,15 @@ def pure():
     cp = T.overlap_prs("metis-0001", head, prs)
     check("overlap_prs: PR с общими файлами — с их списком; свой PR, PR без файлов и без пересечения — нет",
           [(p["number"], c) for p, c in cp] == [(248, sorted([GATE, MERGE]))], cp)
+    # metis-1664: голый номер «часть №1» — только задаче направления самого PR
+    bare = [dict(prs[0], number=n, branch=br, closes=cl, parts=["1", *pt]) for n, br, cl, pt in (
+        (1, "a", ["metis-0655"], []), (2, "b", [], ["metis-0655"]), (3, "batch/metis-0100", [], []), (4, "c", [], []),
+        (5, "d", ["metis-0655", "athena-0002"], []), (6, "e", [], ["athena-0001"]))]
+    seen = {t: [p["number"] for p, _ in T.overlap_prs(t, head, bare)] for t in ("athena-0001", "metis-0001")}
+    check("1664: задача с тем же номером в другом направлении видит PR направления metis (Closes, «часть <id>», batch)",
+          seen["athena-0001"] == [1, 2, 3, 4, 5], seen)
+    check("1664: своему направлению голый номер прячет PR; направление не определить или их два — PR виден",
+          seen["metis-0001"] == [4, 5, 6], seen)
     text = "\n".join(T.overlap_text("metis-0001", head, got + [("metis-0655", "doing", "", [GATE])], cp))
     check("overlap_text: названы задачи и PR с файлами",
           "задача metis-0002 (doing, dev-a, открытого PR нет): " + GATE in text
@@ -453,7 +462,7 @@ def own_or_mention():
         {"number": 2, "headRefName": "b", "body": "Closes metis-0123", "files": f},
         {"number": 3, "headRefName": "metis-0123-x", "body": "", "files": f},
         {"number": 4, "headRefName": "d", "body": "часть metis-0123", "files": f},
-        {"number": 5, "headRefName": "e", "body": "часть №123", "files": f},
+        {"number": 5, "headRefName": "e", "body": "Closes metis-0456\n\nчасть №123", "files": f},
         {"number": 6, "headRefName": "g", "body": "Closes metis-0456\n\nчасть №1230", "files": f}])
     c = os.path.join(tmp, "c.json")
     A.fetch(c, os.path.join(tmp, "s.json"), T0, ["latark/agent-kit"], env=env)
