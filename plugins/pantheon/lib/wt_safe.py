@@ -1,7 +1,8 @@
 """Уборка копий .claude/worktrees: что нельзя сохранить — нельзя и убирать (metis-1629). Модуль без ядра: git ему передают
 функцией (watch._git_bytes), решает и удаляет lib/watch.py (wt_one, wt_save). Любое «не знаю» — отказ с причиной. Здесь
 же тексты уборки: где в копии слишком много записей и чья заявка снята неисполненной (metis-0912); состав архива копии
-(metis-1654) и срок его хранения (metis-1649)."""
+(metis-1654), срок его хранения (metis-1649) и предел места (metis-1583)."""
+import contextlib
 import functools
 import os
 import re
@@ -9,6 +10,7 @@ import shlex
 import stat
 import subprocess
 import sys
+import time
 from collections import Counter
 
 # --ignore-submodules=dirty: внутрь подмодуля git не заходит (его фильтры и хуки не наши), но сдвиг коммита и снятие
@@ -106,27 +108,52 @@ def untracked(git, wt, env, deps, junk, max_files):
     return out
 
 
+def over_limits(files, max_files, max_mb):
+    """Список untracked → причина, почему его не архивировать, или None: не прочитан, файлов или мегабайт больше предела."""
+    if files is None:
+        return "список неотслеживаемого не прочитан"
+    if len(files) > max_files:
+        return f"неотслеживаемых и игнорируемых файлов больше {max_files} — архив не собираю"
+    total = 0
+    for p, _ in files:
+        with contextlib.suppress(OSError):
+            total += os.lstat(p).st_size
+    if total > max_mb * 1024 * 1024:
+        return f"неотслеживаемого и игнорируемого {total / 1048576:.0f} МБ — больше предела {max_mb} МБ"
+    return None
+
+
+def free_stem(base, name):
+    """Имя архива копии: <имя>, <имя>-2, …: прежний патч и архив той же копии не затираем."""
+    for i in range(1, 100):
+        stem = name if i == 1 else f"{name}-{i}"
+        if not (os.path.lexists(os.path.join(base, "patches", stem + ".patch"))
+                or os.path.lexists(os.path.join(base, "untracked", stem + ".tar.gz"))):
+            return stem
+    return f"{name}-{int(time.time())}"
+
+
 CLOCK_FILE = "wt-archive-clock.json"   # STATE: {last — прошлый проход, since — с какого времени часы идут ровно}
 CLOCK_WAIT = 3 * 86400   # с: столько ровного хода часов нужно до удаления; прыжок дольше — отсчёт заново
 ARCHIVE_DAYS = 90    # срок хранения архива копий; назван в README — менять вместе
+ARCHIVE_MAX_MB = 10240   # предел патчей и tar.gz вместе (metis-1583): две самые большие копии `wt done` (watch.CMD_MAX_MB)
+ARCHIVE_MIN_AGE = 86400  # с: моложе предел не трогает — это единственная копия только что убранной работы
 # свои имена в wt-archive и двух его папках: их пишут watch.wt_save и wt_journal, прочее не наше
 ARCHIVE_FILES = (("", re.compile(r"removed-\d{4}-\d\d-\d\d\.txt")), ("patches", re.compile(r".+\.patch", re.S)),
                  ("untracked", re.compile(r".+\.tar\.gz", re.S)))
 
 
-def expire(base, t, days=ARCHIVE_DAYS):
-    """Удалить из архива копий base файлы старше days (metis-1649) → (сколько удалено, [что не вышло]). Удаление
-    необратимо, поэтому сомнение — оставить: только обычные файлы со своими именами в самом base, patches и untracked,
-    через fd папки без перехода по ссылке. Возраст — от позднейшего из mtime и ctime (вернули из копии с прежним mtime —
-    срок заново); время нулевое или из будущего — неясно, остаётся."""
-    gone, bad = 0, []
+def _each_dir(base, act):
+    """act(fd, sub, names) → (итог, [что не вышло]) для base, patches и untracked, через fd папки без перехода по ссылке.
+    → ([итоги], [что не вышло]); папки нет — не сбой."""
+    out, bad = [], []
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
         top = os.open(base, flags)
     except FileNotFoundError:
-        return 0, []
+        return [], []
     except OSError as e:
-        return 0, [f"папка архива: {e.strerror}"]
+        return [], [f"папка архива: {e.strerror}"]
     try:
         for sub, names in ARCHIVE_FILES:
             try:
@@ -137,13 +164,79 @@ def expire(base, t, days=ARCHIVE_DAYS):
                 bad.append(f"{sub}: {e.strerror}")
                 continue
             try:
-                n, more = _expire_dir(fd, sub, names, t - days * 86400)
+                got, more = act(fd, sub, names)
             finally:
                 os.close(fd)
-            gone, bad = gone + n, bad + more
+            out.append(got)
+            bad += more
     finally:
         os.close(top)
-    return gone, bad
+    return out, bad
+
+
+def _old(st, limit):
+    """Обычный файл не новее limit. Возраст — от позднейшего из mtime и ctime (вернули из копии с прежним mtime — срок
+    заново); время нулевое или из будущего — неясно, не старый."""
+    return stat.S_ISREG(st.st_mode) and min(st.st_mtime, st.st_ctime) > 0 and max(st.st_mtime, st.st_ctime) < limit
+
+
+def expire(base, t, days=ARCHIVE_DAYS):
+    """Удалить из архива копий base файлы старше days (metis-1649) → (сколько удалено, [что не вышло]). Удаление
+    необратимо, поэтому сомнение — оставить: только обычные файлы со своими именами в самом base, patches и untracked
+    (_each_dir), возраст ясен (_old)."""
+    gone, bad = _each_dir(base, lambda fd, sub, names: _expire_dir(fd, sub, names, t - days * 86400))
+    return sum(gone), bad
+
+
+def _sizes(fd, sub, names):
+    """Одна папка архива: ([(папка, имя, stat)] своих обычных файлов, [что не вышло]); журналы дней в предел не входят."""
+    rows, bad = [], []
+    try:
+        for name in filter(names.fullmatch, sorted(os.listdir(fd)) if sub else ()):
+            try:
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(st.st_mode):
+                rows.append((sub, name, st))
+    except OSError as e:
+        bad.append(f"{sub}: {e.strerror}")
+    return rows, bad
+
+
+def shrink(base, t, remove=True, cap=ARCHIVE_MAX_MB * 1024 * 1024):
+    """Архив копий больше cap байт — удалить самые старые, пока не войдёт (metis-1583); моложе ARCHIVE_MIN_AGE и с неясным
+    возрастом (_old) остаются. remove=False — только посчитать. → (сколько удалено, байт удалено, байт осталось,
+    [что не вышло])."""
+    parts, bad = _each_dir(base, _sizes)
+    rows = sorted((r for part in parts for r in part), key=lambda r: max(r[2].st_mtime, r[2].st_ctime))
+    total = left = sum(st.st_size for _, _, st in rows)
+    pick = {}
+    for sub, name, st in rows if remove else ():
+        if left <= cap:
+            break
+        if _old(st, t - ARCHIVE_MIN_AGE):
+            pick[sub, name] = st
+            left -= st.st_size
+    if not pick:
+        return 0, 0, total, bad
+
+    def cut(fd, sub, _names):
+        gone, more = [], []
+        for name, st in ((n, st) for (s, n), st in pick.items() if s == sub):
+            try:
+                now = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if (now.st_ino, now.st_ctime_ns, now.st_size) == (st.st_ino, st.st_ctime_ns, st.st_size):
+                    os.unlink(name, dir_fd=fd)
+                    gone.append(st.st_size)
+            except FileNotFoundError:
+                continue
+            except OSError as e:
+                more.append(f"{clean(os.path.join(sub, name))}: {e.strerror}")
+        return gone, more
+    parts, more = _each_dir(base, cut)
+    sizes = [n for part in parts for n in part]
+    return len(sizes), sum(sizes), total - sum(sizes), list(dict.fromkeys(bad + more))
 
 
 def _expire_dir(fd, sub, names, limit):
@@ -156,7 +249,7 @@ def _expire_dir(fd, sub, names, limit):
     for name in filter(names.fullmatch, found):
         try:
             st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-            if stat.S_ISREG(st.st_mode) and min(st.st_mtime, st.st_ctime) > 0 and max(st.st_mtime, st.st_ctime) < limit:
+            if _old(st, limit):
                 os.unlink(name, dir_fd=fd)
                 gone += 1
         except FileNotFoundError:
@@ -179,20 +272,34 @@ def clock_steady(t, core):
 
 
 def expire_told(base, t, core):
-    """expire прохода, если часам можно верить (clock_steady): итог — в вывод, сбой — тревогой. core — ядро (path,
-    read_json, write_json, tilde, alert_once, clear_once)."""
+    """Срок (expire) и предел места (shrink) архива за проход. Удаляют оба, только если часам можно верить (clock_steady);
+    выход за предел называется и без этого. Удалённое по сроку — в вывод, по пределу — строкой журнала, сбой и лишнее, что
+    убрать нельзя, — тревогой. core — ядро (path, read_json, write_json, tilde, alert_once, clear_once)."""
+    gone, bad = 0, []
     try:
-        if not clock_steady(t, core):
-            return
-        gone, bad = expire(base, t)
+        steady = clock_steady(t, core)
     except OSError as e:   # время прохода не записалось: сверить часы нечем
-        gone, bad = 0, [f"{CLOCK_FILE}: {e.strerror}"]
+        steady, bad = False, [f"{CLOCK_FILE}: {e.strerror}"]
+    if steady:
+        gone, bad = expire(base, t)
+    cut, freed, left, more = shrink(base, t, steady)
+    bad = list(dict.fromkeys(bad + more))
     if gone:
         print(f"архив копий: удалено файлов старше {ARCHIVE_DAYS} дн. — {gone}")
+    if cut:
+        core.alert_once("watch-wt-archive-cap", f"{t}", f"архив копий: сверх предела {ARCHIVE_MAX_MB} МБ убрано — {cut} "
+                        f"({freed // 1048576} МБ): {core.tilde(base)}", "watch")
+    if left > ARCHIVE_MAX_MB * 1024 * 1024:
+        why = "моложе суток, возраст неясен или не удаляется" if steady else "часы Mac идут ровно меньше 3 дней"
+        core.alert_once("watch-wt-archive-over", time.strftime("%Y-%m-%d", time.localtime(t)),
+                        f"архив копий {left // 1048576} МБ при пределе {ARCHIVE_MAX_MB} МБ, лишнее не убрано ({why}) — "
+                        f"координатору: посмотреть {core.tilde(base)}", "watch")
+    else:
+        core.clear_once("watch-wt-archive-over")
     if bad:
         core.alert_once("watch-wt-archive", "; ".join(bad), f"архив копий {core.tilde(base)}: старое не убрано — "
                         + "; ".join(bad[:3]), "watch")
-    else:
+    elif steady:
         core.clear_once("watch-wt-archive")
 
 

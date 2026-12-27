@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Архив уборки копий STATE/wt-archive: что в него попадает, сколько хранится и что бывает, когда git молчит
-(metis-1654, metis-1649).
+"""Архив уборки копий STATE/wt-archive: что в него попадает, сколько хранится, предел места и что бывает, когда git
+молчит (metis-1654, metis-1649, metis-1583).
 
 Запуск: python3.14 -I plugins/pantheon/tests/test_wt_archive.py  (код выхода 0 — все прошли)
 Обвязка (репозиторий, копия, возраст) — из test_wt_cleanup.py: всё во временных папках. Значения .env* — подставные.
@@ -17,7 +17,11 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_wt_cleanup as C  # noqa: E402  — repo, copy, age, in_process; Env и check — из test_watch
 
+sys.path.insert(0, os.path.join(C.W.ROOT, "lib"))
+import notify  # noqa: E402
+
 W, T0, check = C.W, C.T0, C.check
+GB = 1024 ** 3
 H4, DAY = 4 * 3600, 86400
 
 
@@ -272,6 +276,77 @@ def test_archive_doubt_keeps_1649():
         finally:
             os.chmod(os.path.join(base, "patches"), 0o700)
         check(gone == 0 and bad and "w-locked.patch" in bad[0], f"1649: сбой удаления не назван: {gone} {bad}")
+
+
+def big(e, rel, days, now, gb):
+    """Файл архива в gb ГБ (разреженный: места на диске не берёт) возрастом days дней."""
+    aged(e, rel, days, now)
+    p = os.path.join(e.st("wt-archive"), rel)
+    os.truncate(p, int(gb * GB))
+    os.utime(p, (now - days * DAY, now - days * DAY))
+    return p
+
+
+def told(e, now, ok=True):
+    """expire_told прохода now → [(ключ, строка тревоги)]; ok — часы идут ровно."""
+    said = []
+    if ok:
+        steady(e, now)
+    with C.in_process(e) as watch:
+        P = watch.P
+        P.clear_once, P.write_json = lambda key: None, lambda p, data: None
+        P.alert_once = lambda key, value, text, who="": said.append((key, text))
+        watch.WS.expire_told(e.st("wt-archive"), now, P)
+    return said
+
+
+def test_cap_removes_oldest_1583():
+    """Сверх 10 ГБ уходят самые старые до предела, из обеих папок; журнал дня и чужое имя целы. Убранное — строкой в
+    журнал. Часам верить нельзя — ничего не удаляется, а выход за предел назван."""
+    e, _, _ = C.repo()
+    now = time.time() + 400 * DAY
+    a, b = big(e, "untracked/a.tar.gz", 5, now, 4), big(e, "patches/b.patch", 4, now, 4)
+    c, d = big(e, "untracked/c.tar.gz", 3, now, 4), big(e, "untracked/d.tar.gz", 2, now, 4)
+    keep = [big(e, "removed-2026-01-01.txt", 80, now, 9), big(e, "patches/notes.txt", 80, now, 9)]
+    said = told(e, now, ok=False)
+    check(all(map(os.path.exists, (a, b, c, d, *keep))), "1583: часы неясны, а архив удалён")
+    check([k for k, _ in said] == ["watch-wt-archive-over"] and "16384 МБ при пределе 10240 МБ" in said[0][1],
+          f"1583: часы неясны — выход за предел не назван: {said}")
+    said = told(e, now)
+    check(not os.path.exists(a) and not os.path.exists(b), "1583: старое сверх предела цело")
+    check(all(map(os.path.exists, (c, d, *keep))), "1583: удалено лишнее")
+    check(len(said) == 1 and "сверх предела 10240 МБ убрано — 2 (8192 МБ)" in said[0][1], f"1583: нет строки: {said}")
+    check(said and notify.alert_route(said[0][1])[0] == "journal", f"1583: строка не в журнал: {said}")
+    check(told(e, now) == [], "1583: архив в пределе, а строка есть")
+
+
+def test_cap_keeps_doubt_1583():
+    """Моложе суток, нулевое время, время из будущего и ссылка — целы и сверх предела; строка — Зевсу."""
+    e, _, _ = C.repo()
+    now = time.time() + 400 * DAY
+    files = [big(e, "untracked/fresh.tar.gz", 0.5, now, 6), big(e, "untracked/future.tar.gz", -2, now, 6),
+             big(e, "patches/zero.patch", 5, now, 6)]
+    os.utime(files[2], (0, 0))
+    victim = big(e, "../victim", 50, now, 6)
+    os.symlink(victim, os.path.join(e.st("wt-archive"), "patches", "link.patch"))
+    said = told(e, now)
+    check(all(map(os.path.lexists, (*files, victim))), "1583: удалён файл с неясным возрастом или моложе суток")
+    check([k for k, _ in said] == ["watch-wt-archive-over"] and "18432 МБ" in said[0][1], f"1583: нет строки: {said}")
+    check(said and notify.alert_route(said[0][1])[0] == "zeus", f"1583: превышение не Зевсу: {said}")
+
+
+def test_cap_undeletable_1583():
+    """Файл не удаляется — остаётся в счёте: названы и сбой, и выход за предел, а удаление не названо."""
+    e, _, _ = C.repo()
+    now = time.time() + 400 * DAY
+    p = big(e, "untracked/a.tar.gz", 5, now, 11)
+    os.chmod(os.path.dirname(p), 0o500)
+    try:
+        said = told(e, now)
+    finally:
+        os.chmod(os.path.dirname(p), 0o700)
+    check([k for k, _ in said] == ["watch-wt-archive-over", "watch-wt-archive"] and "a.tar.gz" in said[1][1]
+          and os.path.exists(p), f"1583: сбой удаления не назван: {said}")
 
 
 @contextlib.contextmanager
