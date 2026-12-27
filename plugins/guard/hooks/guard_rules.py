@@ -5073,7 +5073,7 @@ WORKTREE_LINE = re.compile(r"[ \t]*pantheon[ \t]+worktree[ \t]+(?:list|remove[ \
 # в кавычках или без) и следующее — worktree, обязана целиком совпасть с WORKTREE_LINE. Строки — после нормализации
 # (_wt_norm: склеены продолжения `\`+перевод строки, убраны кавычки и обратные слэши), иначе `pantheon \<перевод>
 # worktree …` и `pan\theon worktree …` обходили бы проверку по физическим строкам. Разбор упал целиком — отказ, если в
-# нормализованном тексте на одной строке есть слова pantheon и worktree (metis-1608)
+# нормализованном тексте есть слова pantheon и worktree
 WORKTREE_RAW = re.compile(r"""\s*["']?(?:[^\s"']*/)?pantheon(?:\.py)?["']?\s+["']?worktree(?![A-Za-z0-9_-])""")
 WORKTREE_WORDS = re.compile(r"(?<![\w-])pantheon(?:\.py)?(?![\w-])")
 
@@ -5104,11 +5104,6 @@ def _wt_drop_text(cmd, cwd):
     return WT_TEXT_HEREDOC.sub(lambda m: m.group("line"), cmd)
 
 
-# Строка, которую разбор не понял: bash выполнит всё до ошибки, поэтому `w=worktree⏎pantheon $w add x⏎echo (x` — вызов.
-# Безвредны только папка pantheon внутри пути и строка «pantheon <другая подкоманда> …» без раскрытий и второй команды
-WT_SAFE = re.compile(r"/pantheon(?=/)|^[ \t]*pantheon[ \t]+(?!worktree(?![\w-]))[a-z][a-z-]*(?=[ \t]|$)[^$`*?\[\]{}~;&|<>()=]*$")
-
-
 def check_worktree_cmd(event, tool, tool_input):
     if tool != "Bash":
         return None
@@ -5121,9 +5116,9 @@ def check_worktree_cmd(event, tool, tool_input):
     if not raw:
         targets, cmds = bash_analysis(cmd, os.path.realpath(event.get("cwd") or os.getcwd()))
         failed = not cmds and targets == [UNRESOLVED]
-        # исключение (metis-1608): каждое упоминание pantheon — заведомо не вызов worktree (WT_SAFE), остальное — отказ
-        words = re.search(r"(?<![\w-])worktree(?![\w-])", norm) and any(
-            WORKTREE_WORDS.search(WT_SAFE.sub("", ln)) for ln in norm.split("\n"))
+        # слова — где угодно в тексте: bash выполнит строки до ошибки разбора, и имя пульта из «безвредной» строки
+        # (heredoc, массив, basename пути) дошло бы до вызова через переменную — исключений здесь нет (metis-1608)
+        words = WORKTREE_WORDS.search(norm) and re.search(r"(?<![\w-])worktree(?![\w-])", norm)
         if not (failed and words) and not any(_wt_named(n, t) for n, t in cmds):
             return None
     if WORKTREE_LINE.match(cmd) and ".." not in cmd:

@@ -72,9 +72,6 @@ try:
           # metis-1530 (часть metis-1572): --repo с путём от / или ~/, все четыре флага
           "pantheon worktree add x --repo /srv/repo", "pantheon worktree add x --repo ~/ai/agent-kit",
           "pantheon worktree add x --branch b --base origin/main --repo ~/r --detach",
-          # metis-1608: разбор упал (лишняя скобка), но pantheon и worktree — на разных строках, вызова пульта нет
-          "for w in a b; do git worktree remove $w; done\ncat > n.md <<'EOF'\npantheon merge request 5\nEOF\necho (x",
-          "git worktree remove a\ncat ~/ai/pantheon/handoff/x.md\necho (x",
           "git worktree list", "echo worktree", "pantheon merge request 5 -R o/r",
           "pantheon task set metis-1 --note 'pantheon worktree add x — сделано'")
     for cmd in OK:
@@ -108,6 +105,11 @@ try:
            # разбор упал, слова на разных строках, но bash успеет выполнить вызов
            "w=worktree\npantheon $w add /tmp/x\necho (x", "p=pantheon\n$p worktree add /tmp/x\necho (x",
            "read p <<< pantheon\n$p worktree add x\necho (x", "set -- worktree\npantheon $1 add x\necho (x",
+           "p=$(basename /tmp/pantheon/)\n$p worktree remove x\necho (x",
+           "read p _ <<E\npantheon board\nE\n$p worktree remove x\necho (x",
+           "cd /tmp/pantheon/\n\"${PWD##*/}\" worktree remove x\necho (x",
+           "a=(\npantheon board\n)\n${a[0]} worktree remove x\necho (x",
+           "p=\"\npantheon board\"\nset -- $p\n$1 worktree remove x\necho (x",
            "echo pantheon |\nxargs -I% % worktree add x\necho (x", "alias q=pantheon\nq worktree add x\necho (x",
            "pantheon {worktre,}e add x\necho worktree\necho (x", "~/x/pantheon/bin/pantheon $w add x\n: worktree\necho (x",
            "echo $(pantheon worktree add x", "echo `pantheon worktree add x", "echo ok (pantheon worktree add x",
@@ -153,11 +155,11 @@ try:
     m = load(fn_replace(src, "check_worktree_cmd", fl, "        failed = False\n"))
     check("мутант: без отказа при сбое разбора — `echo $(pantheon worktree add x` проходит",
           run("echo $(pantheon worktree add x", m) is None)
-    same = 'WT_SAFE.sub("", ln)'
-    check("самопроверка мутантов: исключение WT_SAFE — одно место", fn_count(src, "check_worktree_cmd", same) == 1)
-    m = load(fn_replace(src, "check_worktree_cmd", same, "ln"))
-    check("мутант: без WT_SAFE — прежний ложный отказ",
-          bool(run("git worktree list\ncat <<'EOF'\npantheon merge request 5\nEOF\necho (x", m)))
+    same = "words = WORKTREE_WORDS.search(norm) and "
+    check("самопроверка мутантов: слова где угодно в тексте — одно место", fn_count(src, "check_worktree_cmd", same) == 1)
+    m = load(fn_replace(src, "check_worktree_cmd", same, "words = 'pantheon worktree' in norm and "))
+    check("мутант: слова только рядом — вызов через переменную проходит",
+          run("w=worktree\npantheon $w add /tmp/x\necho (x", m) is None)
     m = load(src.replace("|--detach)){0,4})", "|--detach)){0,5})"))
     check("мутант Д2: пять флагов вместо четырёх — образец пропускает",
           run("pantheon worktree add x --detach --base a --branch b --repo ~/r --detach", m) is None)
