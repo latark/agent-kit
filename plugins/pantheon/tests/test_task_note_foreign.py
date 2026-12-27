@@ -358,12 +358,70 @@ def recover_tail(res, sys_tid, sys_p):
         any(r.get("file") == "_ad__ame.req.json" for r in jlog()) and not any("$" in str(r.get("file")) for r in jlog()),
         [r.get("file") for r in jlog()])
     shutil.rmtree(QDIR)
+    return alert_tail(res, sys_tid)
+
+
+def to_taking():
+    for n in reqs():
+        os.rename(os.path.join(QDIR, n), os.path.join(QDIR, n[:-len(".req.json")] + ".taking"))
+
+
+def alerts():
+    p = os.path.join(PH, "alerts.md")
+    return read(p).split("\n") if os.path.exists(p) else []
+
+
+def alert_tail(res, sys_tid):
+    """metis-1201: нет задачи — без тревоги; ключ срока — по окну; сбой прохода — без имени файла и без круга."""
+    shutil.rmtree(os.path.join(STATE, "once"), ignore_errors=True)
+    before = len(alerts())
+    forge("athena-shop-9999", "в никуда", created=0)
+    to_taking()
+    run_pass()
+    res["проход: старый .taking на несуществующую задачу — снят без тревоги"] = (
+        len(alerts()) == before and not os.listdir(QDIR) and jlog()[-1]["state"] == "dropped",
+        (alerts()[before:], os.listdir(QDIR), jlog()[-1:]))
+    forge(sys_tid, "давно прерванная", created=0)
+    to_taking()
+    run_pass()
+    res["тревога срока: ключ — по окну"] = (
+        os.path.exists(P.once_path("task-note-ttl-athena-shop")), alerts()[before:])
+
+    real_set = T.task_set
+
+    def denied(*a, **k):
+        raise PermissionError(13, "denied", "/x/SecretName.md")
+    T.task_set = denied
+    before = len(alerts())
+    try:
+        forge(sys_tid, "не пишется")
+        run_pass()
+        first = alerts()[before:]
+        forge(sys_tid, "не пишется тоже")
+        run_pass()
+        again = alerts()[before:]
+    finally:
+        T.task_set = real_set
+    text = "\n".join(first)
+    res["сбой прохода: в тревоге тип и errno, без имени файла и id заявки"] = (
+        "PermissionError, errno 13" in text and "SecretName" not in text and "tn-2026" not in text, first)
+    res["сбой прохода: тот же вид сбоя — тревога не повторяется"] = (
+        len([ln for ln in again if "PermissionError" in ln]) == 1, again)
+    run_pass()
+    res["сбой прохода: очередь прошла — отметка тревоги снята"] = (
+        not os.path.exists(P.once_path("task-note-run-athena-shop")), os.listdir(QDIR))
+    shutil.rmtree(QDIR, ignore_errors=True)
     return res
 
 
 # Мутант → случай, который обязан быть убит тестом.
 JUNK = "очередь: папка *.req.json — не заявка: пустая убрана, с содержимым — одна тревога, код 0"
 MUTANTS = [
+    ("    if card is None:", "    if False:", "проход: старый .taking на несуществующую задачу — снят без тревоги"),
+    ('f"task-note-ttl-{win}"', 'f"task-note-ttl-{win}-{req[\'task\']}"', "тревога срока: ключ — по окну"),
+    ('bad.add(type(e).__name__ + (', 'bad.add(str(e) + (',
+     "сбой прохода: в тревоге тип и errno, без имени файла и id заявки"),
+    ('P.clear_once(f"task-note-run-{win}")', "None", "сбой прохода: очередь прошла — отметка тревоги снята"),
     ("if extra or not (note or \"\").strip():", "if not (note or \"\").strip():",
      "поля: status=review из чужого окна — отказ, код 1, ничего не записано"),
     ('s.replace("#", "＃")', 's.replace("#", "#")',
