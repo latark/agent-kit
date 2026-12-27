@@ -6,13 +6,19 @@
 Источник — транскрипты ~/.claude/projects/**/*.jsonl, вместе с субагентами: поля usage, модель, время, ветка, папка, id
 задач из поручения и команды `pantheon task set|claim` (id и статус). Текст переписки не выводится и не сохраняется.
 Одно сообщение пишется в транскрипт несколькими строками, а при продолжении сессии копируется в новый файл — по
-message.id оно считается один раз.
+message.id оно считается один раз, расход — по последней записи (первая неполная).
+
+«Сессия → задача» (metis-0325): `task set status=…` и `task claim` сами пишут «время, сессия, задача, статус» из
+CLAUDE_CODE_SESSION_ID в STATE/task-sessions.jsonl (log_session). Окну роли STATE закрыт песочницей — оно пишет тот же
+файл в свою папку кэша, читаются все. Задачи без записи — по командам из транскрипта; команда, у которой есть запись,
+второй раз не считается. Без переменной записи нет.
 
 Связь задачи с расходом:
-- точно — субагент, в поручении которого назван id (названо несколько — поровну), и записи с id в ветке или папке;
+- точно — субагент, в поручении которого назван id (названо несколько — поровну), и записи с id в ветке или папке,
+  кроме времени, когда окно вело другую задачу, а эту — нет;
 - оценка — окно, которое взяло задачу (`pantheon task set ID status=doing`, `task claim ID`): его сообщения от взятия до
-  следующей смены статуса — командой любого окна или записью журнала карточки (review и закрытие чаще ставит плановый
-  проход) — и его субагенты без id в поручении. Несколько задач в работе сразу — поровну между ними.
+  следующей смены статуса — командой любого окна или записью планового прохода в журнале карточки («→ review»,
+  закрытие по слиянию) — и его субагенты без id в поручении. Несколько задач в работе сразу — поровну между ними.
   Сообщения с id другой задачи в ветке или папке сюда не идут.
 Ни той ни другой связи нет — числа нет: «связь не найдена».
 
@@ -24,10 +30,13 @@ message.id оно считается один раз.
 Строку в журнал закрытой задачи пишет плановый проход (taskcli.cost_pass); deadline — его предел времени: TooLate.
 M (metrics.py) ставит загрузчик taskcli.cost_mod.
 """
+import errno
 import json
 import mmap
 import os
 import re
+import stat
+import sys
 import time
 from collections import Counter, defaultdict
 
@@ -39,7 +48,14 @@ WHERE_ID_RE = re.compile(r"(?<![a-z0-9])[a-z][a-z0-9]{1,11}-\d{3,}(?!\d)")  # id
 SET_RE = re.compile(r"\s*set\s+([a-z][a-z0-9]{1,11}-\d{3,})\s[^\n]*?\bstatus=[\"']?([a-z]+)")
 CLAIM_RE = re.compile(r"\s*claim\s+([a-z][a-z0-9]{1,11}-\d{3,})\b")
 
-STATUS_RE = re.compile(r"(?:→|\bстатус\w*[\s:=—]+|\bstatus[\s:=]+)\s*(inbox|todo|doing|waiting|review|done|dropped)\b")
+STATUSES = ("inbox", "todo", "doing", "waiting", "review", "done", "dropped")
+ARROW_RE = re.compile(rf"→\s*({'|'.join(STATUSES)})\b")
+PASS = "плановый проход: "  # чья запись журнала — смена статуса: чужое «inbox 1248 → done» в заметке агента не в счёт
+SESSIONS = "task-sessions.jsonl"
+SESSIONS_LIMIT = 8 << 20
+SID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+CACHES = ("Library", "Caches", "pantheon-sandbox")  # там же, где lib/tasknote.py
+WINDOW_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 
 
 class TooLate(Exception):
@@ -166,19 +182,90 @@ class Sum:
         return sorted(set(self.models) - set(self.usd))
 
 
+# --- запись «сессия → задача» -------------------------------------------------------------------------------------
+
+def _window_log(home, tmp):
+    """Файл записи в кэше своего окна роли (PANTHEON_TMP=<кэш>/tmp) или None."""
+    cache = os.path.dirname(os.path.realpath(tmp)) if tmp else ""
+    ours = os.path.dirname(cache) == os.path.realpath(os.path.join(home, *CACHES))
+    return os.path.join(cache, SESSIONS) if ours and WINDOW_RE.fullmatch(os.path.basename(cache)) else None
+
+
+def log_session(state, home, tid, status, env=None):
+    """Строка «время, сессия, задача, статус» после смены статуса командой. Без CLAUDE_CODE_SESSION_ID — ничего;
+    не записалось — предупреждение в stderr, команда не падает."""
+    env = os.environ if env is None else env
+    sid = env.get("CLAUDE_CODE_SESSION_ID") or ""
+    if not SID_RE.fullmatch(sid) or status not in STATUSES:
+        return
+    line = json.dumps({"t": round(time.time(), 3), "session": sid, "task": tid, "status": status}) + "\n"
+    why = None
+    for p in filter(None, (os.path.join(state, SESSIONS), _window_log(home, env.get("PANTHEON_TMP")))):
+        try:
+            fd = os.open(p, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+            try:
+                os.write(fd, line.encode())
+            finally:
+                os.close(fd)
+            return
+        except OSError as e:
+            why = e
+    print(f"предупреждение · запись «сессия → задача» не сделана: {why}", file=sys.stderr)
+
+
+def _log_bytes(path, error):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as e:
+        if e.errno not in (errno.ELOOP, errno.ENOTDIR):  # ссылка и не-папка окна — не запись
+            error(e)
+        return b""
+    try:
+        return os.read(fd, SESSIONS_LIMIT) if stat.S_ISREG(os.fstat(fd).st_mode) else b""
+    except OSError as e:
+        error(e)
+        return b""
+    finally:
+        os.close(fd)
+
+
+def _log_row(raw):
+    """Строка записи → (время, сессия, id, статус) или None: файл окна — данные, чужая форма не берётся."""
+    try:
+        d = json.loads(raw)
+        t, sid, tid, st = float(d["t"]), str(d["session"]), str(d["task"]), d["status"]
+    except (ValueError, TypeError, KeyError):
+        return None
+    return (t, sid, tid, st) if SID_RE.fullmatch(sid) and WHERE_ID_RE.fullmatch(tid) and st in STATUSES else None
+
+
+def session_log(state, home, error):
+    """Записи из STATE и кэшей окон → [(время, сессия, id, статус)]; не открылось — error(исключение)."""
+    caches = os.path.join(home, *CACHES)
+    try:
+        wins = sorted(os.listdir(caches))
+    except OSError as e:
+        error(e)
+        wins = []
+    paths = [os.path.join(state, SESSIONS)] + [os.path.join(caches, w, SESSIONS) for w in wins if WINDOW_RE.fullmatch(w)]
+    return [row for p in paths for row in map(_log_row, _log_bytes(p, error).splitlines()) if row]
+
+
 # --- окно, которое вело задачу -------------------------------------------------------------------------------------
 
-def read(files, path):
+def read(files, path, last):
     """Один проход по транскрипту → (смены статуса командами Bash [(время, id, статус)], сообщения модели
-    [(время, id задач в ветке и папке, message, usage, запись)] — только числа и имена, без текста).
-    Команда с ошибкой не считается."""
+    [(время, id задач в ветке и папке, ключ)]); last[ключ] = (message, usage, запись) последней записи сообщения —
+    только числа и имена, без текста. Команда с ошибкой не считается."""
     found, failed, used, seen = [], set(), [], set()
     for d in files.lines(path, some=(b'"usage"', b"pantheon task ", b'"is_error":true')):
         t, (m, u) = M.epoch(d.get("timestamp")), _usage(d)
-        key = (m.get("id") or d.get("requestId")) if m else None
-        if m and key not in seen:
-            seen.add(key)
-            used.append((t, _where(d), {"id": m.get("id"), "model": m.get("model")}, u, {"requestId": d.get("requestId")}))
+        if m:
+            key = m.get("id") or d.get("requestId")
+            last[key] = ({"id": m.get("id"), "model": m.get("model")}, u, {"requestId": d.get("requestId")})
+            if key not in seen:
+                seen.add(key)
+                used.append((t, _where(d), key))
         content = d["message"].get("content") if isinstance(d.get("message"), dict) else None
         for x in content if isinstance(content, list) else []:
             if not isinstance(x, dict):
@@ -194,11 +281,13 @@ def read(files, path):
 
 
 def journal_events(tasks, tid):
-    """Смены статуса из журнала карточки, кроме «doing» (окна в записи нет): [(время, None, статус)]. Время в журнале —
-    с точностью до минуты, берём её конец: взятие в ту же минуту не должно остаться открытым."""
+    """Смены статуса из записей планового прохода в журнале карточки, кроме «doing» (окна в записи нет):
+    [(время, None, статус)]. Время в журнале — с точностью до минуты, берём её конец: взятие в ту же минуту не должно остаться открытым."""
     out = []
     for t, text in M.journal(tasks[tid][2]) if tid in tasks else []:
-        st = "done" if "закрыта по слиянию" in text else (STATUS_RE.findall(text) or ["doing"])[-1]
+        if not text.startswith(PASS):
+            continue
+        st = "done" if "закрыта по слиянию" in text else (ARROW_RE.findall(text) or ["doing"])[-1]
         if st != "doing":
             out.append((t + 59, None, st))
     return out
@@ -232,51 +321,83 @@ def _where(d):
     return set(WHERE_ID_RE.findall(f"{d.get('gitBranch') or ''} {d.get('cwd') or ''}"))
 
 
+def _events(ctx, files, tids, words, last):
+    """→ ({id: [(время, сессия, статус)]}, {сессия: сообщения окна}): записи «сессия → задача» и команды транскриптов."""
+    events, used, logged, asked = defaultdict(list), defaultdict(list), defaultdict(list), set()
+    for t, sid, i, st in session_log(ctx.state, ctx.home, files._error):
+        events[i].append((t, sid, st))
+        logged[sid, i, st].append(t)
+        if i in tids:  # команда в цикле или с переносом строки: id в транскрипте может не быть
+            asked.add(sid)
+    for sid, paths in files.mains.items():
+        if sid in asked or any([files.has(p, words) for p in paths]):
+            for p in paths:
+                ev, rows = read(files, p, last)
+                used[sid] += rows
+                for t, i, st in ev:  # запись той же команды ставится чуть позже вызова — одно событие один раз
+                    if not any(t - 60 <= x <= t + 600 for x in logged.get((sid, i, st), ())):
+                        events[i].append((t, sid, st))
+    return events, used
+
+
+def _at(here, t):
+    """Задачи, которые окно вело в минуту t; here — его [(начало, конец, id)]."""
+    return [i for a, b, i in here if t and a <= t < b]
+
+
+def _by_where(sums, rows, last, here):
+    """Точная связь по ветке и папке. Окно вело в эту минуту другую задачу, а эту нет — связь не точная."""
+    for t, ids, key in rows:
+        hit = ids & sums.keys()
+        now = _at(here, t) if hit else []
+        for i in hit:
+            if not now or i in now:
+                sums[i].add(*last[key], 1.0, "ветка/папка")
+
+
+def _subs(files, tasks, sums, words, last, led, here, used):
+    """Субагенты: id в поручении — «поручение»; без id — сообщения своего окна (в used)."""
+    for sid, paths in files.subs.items():
+        for p in paths:
+            if not files.has(p, words) and sid not in led:
+                continue
+            ids, rows = M._prompt_ids(p, tasks), read(files, p, last)[1]
+            for i in [i for i in ids if i in sums]:
+                for _, _, key in rows:
+                    sums[i].add(*last[key], 1 / len(ids), "поручение")
+            _by_where(sums, rows, last, here.get(sid, ()))
+            if not ids:
+                used[sid] += rows
+
+
 def task_costs(ctx, tasks, tids, limit=None):
     """→ {id: {"sum": Sum, "denied": N, "windows": сколько окон в оценке, "shared": окно вело несколько задач сразу}}.
     Транскрипты читаются один раз на все tids. Сначала точные связи, потом окна: message.id уходит первой."""
     starts = [M.task_times(tasks[i][1], tasks[i][2])[0] or ctx.t - 30 * DAY for i in tids]
     files = Files(ctx.projects, min(starts, default=ctx.t) - DAY, None if limit is None else time.monotonic() + limit)
-    words, sums = [i.encode() for i in tids], {i: Sum() for i in tids}
-    events, used = defaultdict(list), defaultdict(list)  # id → [(время, сессия, статус)]; сессия → сообщения окна
-
-    def by_where(rows):
-        for _, ids, m, u, d in rows:
-            for i in ids & sums.keys():
-                sums[i].add(m, u, d, 1.0, "ветка/папка")
-
-    for sid, paths in files.mains.items():
-        if any([files.has(p, words) for p in paths]):
-            for p in paths:
-                ev, rows = read(files, p)
-                used[sid] += rows
-                for t, i, st in ev:
-                    events[i].append((t, sid, st))
-            by_where(used[sid])
-    spans = {i: intervals(ev + journal_events(tasks, i), _end(tasks, i, ctx.t)) for i, ev in list(events.items())}
-    led = {s for i in tids for s, _, _ in spans.get(i, ())}
-    for sid, paths in files.subs.items():
-        for p in paths:
-            if not files.has(p, words) and sid not in led:
-                continue
-            ids, rows = M._prompt_ids(p, tasks), read(files, p)[1]
-            for i in [i for i in ids if i in sums]:
-                for _, _, m, u, d in rows:
-                    sums[i].add(m, u, d, 1 / len(ids), "поручение")
-            by_where(rows)
-            if not ids:
-                used[sid] += rows
+    words, sums, last = [i.encode() for i in tids], {i: Sum() for i in tids}, {}
+    events, used = _events(ctx, files, sums.keys(), words, last)
+    spans = {i: intervals(ev + journal_events(tasks, i), _end(tasks, i, ctx.t)) for i, ev in events.items()}
+    here, windows = defaultdict(list), defaultdict(set)
+    for i, sp in spans.items():
+        for s, a, b in sp:
+            here[s].append((a, b, i))
+            windows[i].add(s)
+    led = {s for i in tids for s in windows.get(i, ())}
+    for sid, rows in used.items():
+        _by_where(sums, rows, last, here.get(sid, ()))
+    _subs(files, tasks, sums, words, last, led, here, used)
     shared, known = set(), set(tasks)
     for sid in led:
-        here = {i: [(a, b) for s, a, b in sp if s == sid] for i, sp in spans.items()}
-        for t, ids, m, u, d in used[sid]:
-            now = [i for i, sp in here.items() if any(a <= t < b for a, b in sp)] if t and not ids & known else []
+        for t, ids, key in used.get(sid, ()):
+            now = [] if ids & known else _at(here[sid], t)
+            now = list(dict.fromkeys(now))
             for i in [i for i in now if i in sums]:
-                sums[i].add(m, u, d, 1 / len(now), "окно")
+                sums[i].add(*last[key], 1 / len(now), "окно")
                 if len(now) > 1:
                     shared.add(i)
-    return {i: {"sum": sums[i], "denied": files.denied, "windows": len({s for s, _, _ in spans.get(i, ())}),
-                "shared": i in shared} for i in tids}
+    return {i: {"sum": sums[i], "denied": files.denied, "windows": len(windows.get(i, ())), "shared": i in shared}
+            for i in tids}
 
 
 def task_cost(ctx, tasks, tid, limit=None):
@@ -361,7 +482,7 @@ def week_cost(ctx, tasks, dirs, days=7):
     """→ ({направление: Sum}, сколько не открылось): весь расход за days дней. Направление сообщения — по id задачи в
     ветке или папке, затем по папке реестра, затем по имени окна (координатор носит имя направления)."""
     since = ctx.t - days * DAY
-    files, out, seen = Files(ctx.projects, since), defaultdict(Sum), set()
+    files, out, seen = Files(ctx.projects, since), defaultdict(Sum), {}  # ключ → [направление, message, usage, запись]
     folders, names, cache = _folders(dirs or []), {d.get("name") for d in dirs or []}, {}
 
     def by_cwd(cwd):
@@ -376,11 +497,14 @@ def week_cost(ctx, tasks, dirs, days=7):
         for p in files.mains[sid] + files.subs[sid]:
             for d, m, u in files.usage(p):
                 t, key = M.epoch(d.get("timestamp")), m.get("id") or d.get("requestId")
-                if t is None or not since <= t <= ctx.t or key in seen:
+                if t is None or not since <= t <= ctx.t:
                     continue
-                seen.add(key)
-                task = next((tasks[i][1].get("direction") for i in sorted(_where(d)) if i in tasks), None)
-                out[task or by_cwd(d.get("cwd")) or window or OUTSIDE].add(m, u, d)
+                if key not in seen:
+                    task = next((tasks[i][1].get("direction") for i in sorted(_where(d)) if i in tasks), None)
+                    seen[key] = [task or by_cwd(d.get("cwd")) or window or OUTSIDE]
+                seen[key][1:] = ({"id": m.get("id"), "model": m.get("model")}, u, {"requestId": d.get("requestId")})
+    for name, m, u, d in seen.values():
+        out[name].add(m, u, d)
     return {k: s for k, s in out.items() if s.models}, files.denied
 
 

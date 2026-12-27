@@ -14,7 +14,7 @@ import time
 __all__ = [
     "TASK_NEW_VALUE_FLAGS", "TASK_NEW_BOOL_FLAGS", "TASK_SPLIT_VALUE_FLAGS", "TASK_SET_VALUE_FLAGS",
     "TASK_REPEATABLE_FLAGS", "TASK_FLAG_ALIASES", "task_repeat_error", "task_flag_error", "task_body_arg",
-    "_read_or_empty", "READ_SUBS", "_cards_fp", "_task_cmd", "cost_mod", "cost_cmd", "cost_pass", "task_new_notify", "goal_line", "overlap_open_prs", "no_parent_hint", "ready_overlap_lines", "overlap_lines", "batch_suggest_cmd", "task_cmd",
+    "_read_or_empty", "READ_SUBS", "_cards_fp", "_task_cmd", "cost_mod", "session_noted", "cost_cmd", "cost_pass", "task_new_notify", "goal_line", "overlap_open_prs", "no_parent_hint", "ready_overlap_lines", "overlap_lines", "batch_suggest_cmd", "task_cmd",
 ]
 
 
@@ -333,6 +333,17 @@ def cost_mod():
     return _COST
 
 
+def session_noted(res, tid, changed=True):
+    """(путь, шапка) от task_set|task_claim → они же; статус сменён командой — запись «сессия → задача» (metis-0325)."""
+    if changed:
+        try:
+            ctx = P.metrics_ctx()
+            cost_mod().log_session(ctx.state, ctx.home, tid, res[1].get("status"))
+        except Exception as e:  # noqa: BLE001 — статус уже записан: сбой учёта команду не роняет
+            print(f"предупреждение · запись «сессия → задача» не сделана: {type(e).__name__}: {e}", file=sys.stderr)
+    return res
+
+
 def cost_cmd(T, args):
     """pantheon task cost ID | --week: только чтение."""
     if len(args) != 1 or (args[0].startswith("-") and args[0] != "--week"):
@@ -355,19 +366,24 @@ def cost_cmd(T, args):
 def cost_pass(T, limit=600, days=2):
     """Плановый проход учёта: строка стоимости в журнал задач, закрытых за последние days дней, кем бы они ни были закрыты
     (при самом закрытии стоимость не считается: окну транскрипты закрыты, а чтение идёт около минуты). Транскрипты
-    читаются один раз на всю пачку. Попытка у закрытия одна — STATE/cost-tried.json; нет связи или не успели за limit
-    секунд — строки нет, полный подсчёт — pantheon task cost ID."""
+    читаются один раз на всю пачку. Не успели за limit секунд или расчёт упал — ещё одна попытка следующим проходом,
+    всего две (STATE/cost-tried.json: {id: [closed, попыток]}; после расчёта — {id: closed}). Связи нет — строки нет и
+    повтора нет, полный подсчёт — pantheon task cost ID."""
     if os.environ.get("PANTHEON_METRICS") == "0":
         return
     C, tasks, ctx = cost_mod(), T.load_tasks(P.PANTHEON, T.WORK_TYPES), P.metrics_ctx()
     edge = time.strftime("%Y-%m-%d", time.localtime(ctx.t - days * 86400))
     closed = {i: str(h["closed"]) for i, (_, h, _) in tasks.items()
               if h.get("status") == "done" and str(h.get("closed") or "") >= edge}
-    tried = P.read_json(P.path("cost-tried.json"), {})
-    tids = [i for i, d in closed.items() if tried.get(i) != d and " — учёт: стоимость: " not in tasks[i][2]]
+    write, path = P.write_json, P.path("cost-tried.json")
+    tried = P.read_json(path, {})
+    failed = {i: v[1] for i, v in tried.items() if isinstance(v, list) and v[0] == closed.get(i)}  # расчётов не удалось
+    tids = [i for i, d in closed.items()
+            if tried.get(i) != d and failed.get(i, 0) < 2 and " — учёт: стоимость: " not in tasks[i][2]]
     if not tids:
         return
-    P.write_json(P.path("cost-tried.json"), closed)
+    done = {i: [d, failed[i]] if i in failed else d for i, d in closed.items()}
+    write(path, {**done, **{i: [closed[i], failed.get(i, 0) + 1] for i in tids}})
     try:
         res = C.task_costs(ctx, tasks, tids, limit)
     except C.TooLate:
@@ -376,6 +392,7 @@ def cost_pass(T, limit=600, days=2):
         line = C.journal_line(r)
         if line:
             T.task_set(P.PANTHEON, P.card_now(), tid, {}, note=line, actor="учёт", keep_updated=True)
+    write(path, {**done, **{i: closed[i] for i in tids}})
 
 
 def batch_suggest_cmd(T, args, opt):
@@ -612,7 +629,8 @@ def _task_cmd(rest):
                 park, note = note, None
             if park is None or changes or new_body is not None:
                 try:
-                    p, head = T.task_set(P.PANTHEON, P.card_now(), tid, changes, note=note, body=new_body, force=force)
+                    p, head = session_noted(T.task_set(P.PANTHEON, P.card_now(), tid, changes, note=note, body=new_body,
+                                                       force=force), tid, "status" in changes)
                 except PermissionError as e:  # папка чужого направления из окна роли — только заметка, заявкой (metis-1187)
                     return P.task_note_foreign(T, tid, changes, note, new_body, force, e)
             if park:  # журнал — только после удачной правки остальных полей: отказ task_set строки не оставляет
@@ -736,7 +754,8 @@ def _task_cmd(rest):
             for ln in warns:
                 print(f"предупреждение · {ln}", file=sys.stderr)
         elif sub == "claim" and args and opt("--by"):
-            p, head = T.task_claim(P.PANTHEON, P.card_now(), args[0], opt("--by"), float(opt("--hours") or 1))
+            p, head = session_noted(T.task_claim(P.PANTHEON, P.card_now(), args[0], opt("--by"),
+                                                 float(opt("--hours") or 1)), args[0])
             print(f"{args[0]}: взята {opt('--by')} до {head.get('claimed_until')}")
             if head.get("status") == "doing":
                 _warn_overlap(T, args[0])
