@@ -714,7 +714,54 @@ def limit():
     check("merged_index: «PR слит» да, «не слит» и без PR — нет", M.merged_index(t) == {"a-1", "a-3"}, M.merged_index(t))
 
 
+def speed():
+    """metis-1610: четыре числа скорости из поддельных журналов; пусто — «нет данных»; чужая неделя не в счёт."""
+    tmp = tempfile.mkdtemp()
+    atexit.register(shutil.rmtree, tmp, True)
+    state = os.path.join(tmp, "state")
+    ctx = M.Ctx(os.path.join(tmp, "p"), state, tmp, T0 + 3600, None, None)
+
+    def md():
+        return M.week_md(M.weekly(ctx, {}), ctx.t)
+
+    empty = md()
+    check("скорость: журналов нет — все «нет данных», а не 0",
+          all(f"- {n}: нет данных" in empty for n in ("Длительность задач планового прохода",
+              "Длительность прогонов тестов (run-tests на Mac)", "Доля флаки-файлов", "PR от открытия до слияния"))
+          and "целиком: нет данных" in empty, empty[:1200])
+
+    def put(name, text):
+        path = os.path.join(state, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    put("logs/a.log", "--- 2026-10-11 10:00 rc=0 900.0 с\n--- 2026-10-19 15:10 rc=0 2.0 с\nвывод\n"
+        "--- 2026-10-19 15:20 rc=1 4.0 с\n")
+    put("logs/b.log", "--- 2026-10-19 15:30 rc=0 9.0 с\n")
+    total = "итого: файлов 2, ok 2, FAIL 0; проверок 5; {} с, воркеров 3\n"
+    put("outside/runs/20261019-151000-aaaaaa.log", total.format(100))
+    put("outside/runs/20261019-152000-bbbbbb.log", total.format(300))
+    put("outside/runs/20261011-152000-cccccc.log", total.format(9000))
+    run = lambda tree, failed, **kw: json.dumps({"time": "2026-10-19T15:30:00", "repo": ["r"], "tree": tree,
+                                                 "env": "e", "failed": failed, **kw}) + "\n"
+    # x прошёл на том же дереве (дозапуск его гонял) — флаки; y в дозапуске не гонялся, z — другое дерево
+    put("outside/full.jsonl", run("t1", ["p/x.py", "p/y.py"]) + run("t1", [], files=["p/x.py"])
+        + run("t2", ["p/z.py"]) + run("t3", []))
+    pr = lambda a, b: {"createdAt": a, "mergedAt": b}
+    put("autoclose-prs.json", json.dumps({"merged": {"r": [
+        pr("2026-10-19T12:00:00", "2026-10-19T15:00:00"), pr("2026-10-19T10:00:00", "2026-10-19T15:00:00"),
+        pr("2026-10-01T10:00:00", "2026-10-11T10:00:00"), {"mergedAt": "2026-10-19T15:00:00"}]}}))
+    out = md()
+    for name, want in (("Длительность задач планового прохода", "медиана 4.0 с (замеров 3)"),
+                       ("Длительность прогонов тестов (run-tests на Mac)", "медиана 200.0 с (замеров 2)"),
+                       ("Доля флаки-файлов", "33% (1 из 3 упавших)"),
+                       ("PR от открытия до слияния", "медиана 4.0 ч (замеров 2)")):
+        check(f"скорость: {name} — {want}", f"- {name}: {want}\n" in out, out[out.find("## Скорость"):][:600])
+
+
 unit()
+speed()
 limit()
 digest()
 argus_repo()

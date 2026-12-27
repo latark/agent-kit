@@ -539,9 +539,20 @@ def close_cards():
         with contextlib.suppress(Exception):
             with open(os.path.join(d, tid), encoding="utf-8") as fh:
                 result = fh.read()
-            R.P.tasks_mod().task_set(R.P.PANTHEON, R.P.now(), tid, {"status": "done", "result": result},
-                                     note=result, actor="плановый проход")
+            finish_card(tid, result, result)
             os.remove(os.path.join(d, tid))
+
+
+def finish_card(tid, result, note):
+    """Карточка → done. Её уже нет или её закрыли (Зевс: done или dropped) — не трогать: итог и статус чужие.
+    Файл есть, а шапка не читается — ValueError из task_set, повторит следующий проход."""
+    T = R.P.tasks_mod()
+    got = T.load_tasks(R.P.PANTHEON, T.WORK_TYPES).get(tid)
+    if got is None and not any(os.path.basename(f) == tid + ".md" for f in T.task_files(R.P.PANTHEON)):
+        return
+    if got is not None and got[1].get("status") in ("done", "dropped"):
+        return
+    T.task_set(R.P.PANTHEON, R.P.now(), tid, {"status": "done", "result": result}, note=note, actor="плановый проход")
 
 
 def parse_pick(a, n):

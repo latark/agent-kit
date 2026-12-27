@@ -736,7 +736,7 @@ def test_blocked_reason_fallbacks_0277():
     e = _blocked_env(None, waiting="permission prompt")
     e.run("watch", t=T0)
     text = _pushed(e)
-    check("ждёт вас: причина неизвестна — claude attach b10c0001" in text and "permission prompt" not in text,
+    check("ждёт вас: «причина неизвестна» — claude attach b10c0001" in text and "permission prompt" not in text,
           f"0277: нет «причина неизвестна»: {text!r}")
 
 
