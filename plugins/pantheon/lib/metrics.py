@@ -693,8 +693,9 @@ def latest(rows):
     return list(by.values())
 
 
+# «#N влит main» — main влит в ветку PR #N, а не слияние (metis-1624)
 MERGED_RE = re.compile(r"\bPR\b.*\bслит[аоы]?\b|\bслит[аоы]?\b.*\bPR\b|\bPR\b.*\bmerged\b"
-                       r"|#\d+\s+(?:уже\s+)?(?:слит|влит)[аоы]?\b|\b(?:слит|влит)[аоы]?\s+(?:через\s+)?#\d+", re.I)
+                       r"|#\d+\s+(?:уже\s+)?(?:слит|влит)[аоы]?\b(?!\s+(?:origin/)?main\b)|\b(?:слит|влит)[аоы]?\s+(?:через\s+)?#\d+", re.I)
 NOT_MERGED_RE = re.compile(r"\bне\s+(?:слит|влит)|\bnot\s+merged", re.I)
 FEW = 20  # меньше принятых задач в ячейке — «мало данных» (решение владельца [metis-0389] «А», 23.10)
 

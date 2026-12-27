@@ -24,7 +24,8 @@ fetch, Cache Storage и FileReader — так проверяется и сам J
 - долги #317: хост с точкой в начале — отказ, .gitignore без \n в конце, строка до link и для «(2)», гонка имени,
   другой диск после сбоя без папки, старые кэши pantheon-dl-* убираются, http→https — отказ, --to только у download;
 - долги #699 (metis-1621): .doc, .xls, .html — с хвостом; без ETag и Last-Modified после сбоя — с начала, свои проходы
-  продолжают; файл без Range не успел за DL_WHOLE — отказ называет причину.
+  продолжают; файл без Range не успел за DL_WHOLE или кусок с
+  Range за HTTP_TIMEOUT — отказ называет причину (metis-1624).
 """
 import atexit
 import base64
@@ -780,6 +781,23 @@ D.hook = None
 check("файл без Range не успел за DL_WHOLE — отказ называет причину, а не «демон не отвечает»",
       res["state"] == "failed" and "время вышло" in res["why"] and "Range" in res["why"]
       and "не отвечает" not in res["why"] and not os.path.exists(os.path.join(INBOX, "slow")), res)
+
+def slow_second(expr, v):
+    if "const lim" in expr:
+        asks.append(expr)
+        if len(asks) > 1:
+            raise ConnectionError("timed out")
+    return v
+
+
+asks = []
+serve(MID, MID_DATA, range=True, etag='"slow"')
+D.hook = slow_second
+res = run(req(MID, to="slowchunk"))
+D.hook = None
+check("кусок с Range не успел за HTTP_TIMEOUT — тоже причина, а не «демон не отвечает»",
+      res["state"] == "failed" and f"({B.HTTP_TIMEOUT} с): кусок" in res["why"] and "не отвечает" not in res["why"],
+      (len(asks), res))
 D.hook = slow("Connection refused")
 res = run(req(SLOW_URL, to="slow"))
 D.hook = None
