@@ -217,8 +217,10 @@ def test_chat_number_over_999():
 if __name__ == "__main__":
     sys.path.append(os.path.join(os.path.dirname(os.path.dirname(HERE)), "guard", "tests"))
     from _par import run_cases  # случаи параллельно, каждый в своём fork (metis-0544)
-    run_cases([(k, v) for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)
-               and (len(sys.argv) == 1 or k in sys.argv[1:])], FAILS, lambda name, err: FAILS.append(name))
-    print(f"\n{'ПРОВАЛ: ' + ', '.join(FAILS) if FAILS else 'все прошли'}")
+    n = run_cases([(k, v) for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)
+                   and (len(sys.argv) == 1 or k in sys.argv[1:])], FAILS, lambda name, err: FAILS.append(name))
+    if FAILS:
+        print("ПРОВАЛ: " + ", ".join(FAILS))
+    print(f"тестов: {n}, не прошло: {len(FAILS)}")   # строка итога для verdict раннера
     sys.stdout.flush()
-    os._exit(1 if FAILS else 0)
+    os._exit(1 if FAILS or not n else 0)
