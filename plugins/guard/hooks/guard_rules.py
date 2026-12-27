@@ -1746,6 +1746,8 @@ def _dyn():
 _LEAD = {"!", "{", "}", "then", "do", "else", "elif", "if", "while", "until", "fi", "done", "esac", "]]"}
 _SPLIT = {"{", "}", "then", "do", "else", "elif", "]]", "fi", "done", "esac"}
 _SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "mksh", "yash", "fish", "tcsh", "csh"}
+# опция оболочки со значением отдельным словом, и в связке: -o, +O, -eo pipefail (metis-1594)
+SHELL_VALUE = re.compile(r"[-+][A-Za-z]*[oO][A-Za-z]*|--rcfile|--init-file")
 _WRAPPERS = {"sudo", "doas", "env", "command", "builtin", "exec", "nohup", "time", "nice", "timeout", "gtimeout",
              "caffeinate", "arch", "stdbuf", "unbuffer", "chroot", "flock", "ionice", "taskpolicy", "sandbox-exec",
              "xcrun", "watch", "noglob", "nocorrect", "-", "coproc", "npx", "bunx", "pnpx", "uv", "uvx", "poetry",
@@ -1965,13 +1967,10 @@ def _dispatch(name, a, t, st, stdin, piped, depth):
                 k += 1
                 break
             if x[:1] in "-+" and len(x) > 1:
-                if x in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"):
-                    k += 2
-                    continue
                 if x[0] == "-" and not x.startswith("--"):
                     want_c = want_c or "c" in x[1:]
                     from_stdin = from_stdin or "s" in x[1:]
-                k += 1
+                k += 2 if SHELL_VALUE.fullmatch(x) else 1   # bash -eo pipefail: pipefail — значение, а не скрипт
                 continue
             break
         if want_c:

@@ -971,7 +971,7 @@ answer и плановый проход, это скрипты, guard их не 
     `FLUSHALL`…), `EVAL`, `CONFIG`, запуск агента в box. Точные списки — `UPSTASH_OK`, `UPSTASH_OPS`, `REDIS_OK`,
     `VAST_OK`; сверены с @upstash/mcp-server 0.3.0 и `tools/list` сервера Vast 27.12.2026.
 - Bash — `hooks/spend_gate.py`: `vastai`, `vast.py`, `python -m vastai`, `uvx vastai`. Без вопроса — `show`, `search`,
-  `logs`, `copy`, `execute` с `ls` и `du`, запуск, остановка и перезагрузка уже арендованного сервера, ключи ssh,
+  `logs`, `copy`, `execute` с любой командой без `rm`, запуск, остановка и перезагрузка уже арендованного сервера, ключи ssh,
   шаблоны, `--help`. С вопросом — `create instance`, `launch`, `destroy`, `delete`, `prepay`, `change bid`,
   `transfer credit`, `execute` с `rm` или невычисленной командой и прочее.
   - Запускатель (metis-1582). `env`, `nohup`, `bash -c`, `xargs`, цикл, `uv run` разбирает сам guard. У незнакомой
@@ -979,7 +979,8 @@ answer и плановый проход, это скрипты, guard их не 
     подстановке (`$(which vastai) destroy …`) судится по словам после него. Команды оболочке не видны (`… | bash`,
     `bash -c "$(…)"`), а строка называет `vastai`, — вопрос.
   - Имя пакета, окружения или сеанса (`uvx --from vastai`, `uv run --with vastai`, `conda run -n vastai`,
-    `tmux new -s vastai`) — не команда. Слова `grep`, `echo`, `git` и других команд из `QUIET` не проверяются.
+    `tmux new -s vastai`) — не команда. Слова `grep`, `echo`, `git` и других команд из `QUIET` не проверяются, и
+    под обёрткой тоже: `timeout 60 grep -r vastai src`, `sudo grep …` (metis-1594).
 - Неизвестный инструмент этих серверов, подкоманда `vastai` или невычислимое слово — вопрос. Списки пополняют здесь.
 - Выключить для Bash — `GUARD_OFF=spend`; у MCP выключателя нет.
 - Остатки. Запуск остановленного сервера снова включает почасовую оплату: аренда уже одобрена, вопроса нет. Прямой
@@ -988,9 +989,11 @@ answer и плановый проход, это скрипты, guard их не 
   - `box_exec` у Upstash идёт без вопроса и с `rm`: это команды внутри уже оплаченного box, как ssh на свой сервер;
     удаление самого box — с вопросом;
   - консольная программа Upstash (`upstash redis delete …`) правилом не закрыта, удаление через неё идёт без вопроса;
+  - команды оболочке пришли не из конвейера самой `bash`: heredoc и конвейер в `ssh host bash` и `conda run bash`,
+    `bash <(…)` и `source <(…)`, — проходят молча (metis-1594): разбор Bash ради новых форм не наращиваем;
   - скрипт из файла, `alias` и имя программы, собранное из переменных, — намеренный обход или свой код;
   - лишний вопрос возможен у `xargs -I{} sh -c 'vastai show … {}'` и у незнакомой команды с папкой `vastai` среди слов
-    (`pytest vastai tests`).
+    (`pytest vastai tests`), и у обёртки, где перед командой стоит опция (`sudo -n grep vastai x`).
 
 ## Сессия читала сырой Telegram — действия наружу с вопросом (tg-taint, metis-0083, guard 0.5.6)
 
