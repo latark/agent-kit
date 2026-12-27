@@ -242,8 +242,9 @@ def main():
     check("gh auth setup-git НЕ вызван при ответе «нет»", not any("gh auth setup-git" in x for x in lg), lg)
     check("--no-codex: Codex не вызывался, строка «Codex: пропуск»",
           "[пропуск] Codex" in out and not any("codex" in x for x in lg), out[-600:])
-    check("terminal-notifier: brew install и инструкция уведомлений",
-          "brew install terminal-notifier" in lg and "Системные настройки" in out, lg)
+    check("terminal-notifier нет в PATH: команда установки и инструкция, сам установщик ничего не ставит",
+          "[пропуск] terminal-notifier: не найден; поставьте сами: `brew install terminal-notifier`" in out
+          and "Системные настройки" in out and not any(x.startswith("brew") for x in lg), (out[-1500:], lg))
     check("проверка личных следов без файла маркеров — пропуск", "[пропуск] проверка личных следов: нет файла маркеров" in out, out[-800:])
     check("у каждого шага строка итога (нет «не вышло»)", "[не вышло]" not in out, out)
     check("резервная копия: конец ввода — «нет», строка «копии нет», GitHub и git-crypt не тронуты",
@@ -265,8 +266,9 @@ def main():
     root, env, _ = new_root(with_uv=True, with_notifier=True)
     r = setup(env, "да\n", "--no-codex")
     lg = log_of(env)
-    check("terminal-notifier уже стоит — brew не вызывался", not any(x.startswith("brew") for x in lg)
-          and "[ок] terminal-notifier: уже стоит" in r.stdout, lg)
+    check("terminal-notifier уже стоит — «ок», без команды установки, сам он не запускался и brew не вызывался",
+          "[ок] terminal-notifier: уже стоит" in r.stdout and "brew install terminal-notifier" not in r.stdout
+          and not any(x.startswith(("brew", "terminal-notifier")) for x in lg), (r.stdout[-800:], lg))
     check("ответ «да»: gh auth setup-git вызван", r.returncode == 0 and "gh auth setup-git" in lg,
           (r.returncode, r.stdout[-800:] + r.stderr[-400:]))
     check("uv уже есть — curl не вызывался", not any(x.startswith("curl") for x in lg), lg)
