@@ -11,6 +11,9 @@ from collections import Counter
 from statistics import mean, median
 
 NO_DATA = "нет данных"
+# Строка учёта знает только доску: 100 % без этой оговорки читались бы как «владельца не дёргали вовсе»
+BOARD_ONLY = ("Вмешательства — только с доски (ответ, заметка, перенос карточки); слова владельца в чате и Touch ID "
+              f"по задачам — {NO_DATA}: с задачей не связаны.")
 REASONS = (("owner_answers", "ответ на вопрос"), ("owner_notes", "заметка"), ("owner_moves", "перенос карточки"),
            ("owner_returns", "из них возврат назад"))
 
@@ -60,7 +63,7 @@ def section(rows, known, owner, few):
     """rows — принятые задачи недели, known — owner_known, few — порог «мало данных» учёта."""
     note = f" Принятых меньше {few} — мало данных, доли случайны." if len(rows) < few else ""
     return ["## Исходы задач за неделю (metis-0112)", "",
-            "По принятым задачам. Попытка — круг argus: один проверенный head." + note, "",
+            "По принятым задачам. Попытка — круг argus: один проверенный head." + note, BOARD_ONLY, "",
             f"- Без вмешательства владельца: {alone(rows, known)}",
             f"- Причины эскалаций (задач): {reasons(rows, known, owner)}",
             f"- Попыток на задачу: {attempts(rows)}",
