@@ -123,7 +123,6 @@ AUTOSTART_FAILS_MAX = 3      # три сбоя подряд — самозапу
 AUTOSTART_HEALTHY = 1800     # сессия проработала столько — сбои забыты
 OWNER_SANCTION_DAYS = 30     # решение владельца по задаче старше — не основание будить
 MAINT_HOURS = 2              # метка технического перезапуска живёт столько, потом снимается с тревогой
-REVISIT_REPEAT_DAYS = 3      # открытый пересмотр напоминает снова через столько дней, пока его не закрыли или не перенесли
 OWNER_LOG_DAYS = 30          # журналы ваших слов (COMM-10)
 HOOK_LOG_MAX = 400_000       # журнал сбоев хуков ctx-hooks.log, байт
 WAKE_PUSH = ("[Пантеон: передача задания] Посмотри входящие: inbox/ и задачи направления, STATUS.md. Продолжай со своего "
@@ -4984,7 +4983,18 @@ def event_fired(ev, t):
     return None, f"событие «{ev}» дежурный пока не видит — сверяет Пританей"
 
 
+def _revisit_told(last, cur):
+    """Уже напоминали: сроки и события строки те же, а среди сработавшего (cur[3]) нет нового (metis-0231)."""
+    try:
+        old = json.loads(last["cfg"])
+        return old[:3] == cur[:3] and set(cur[3]) <= set(old[3])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return False
+
+
 def revisits():
+    """Пересмотры из revisits.toml. На каждый срок и каждое срабатывание события — одно напоминание (metis-0231):
+    отметка в revisits-sent.json живёт, пока строка открыта; снова — только по новому сроку, месяцу или событию."""
     t = P.now()
     p = os.path.join(P.PANTHEON, "revisits.toml")
     try:
@@ -5010,8 +5020,8 @@ def revisits():
             keys.append(d0[:7])
         past = sorted(x for x in dates if x <= d0)
         if past:
-            why.append(f"срок {past[0]}")
-            keys.append(past[0])
+            why.append(f"срок {past[-1]}")
+            keys.append(past[-1])
         for ev in _dates(r.get("event")):
             ok, key = event_fired(str(ev), t)
             if ok is None:
@@ -5019,17 +5029,12 @@ def revisits():
             elif ok:
                 why.append(f"событие {ev}")
                 keys.append(key)
-        if not why:
-            sent.pop(rid, None)
-            continue
         cfg = json.dumps([r.get("due"), r.get("due_after"), r.get("event"), keys], ensure_ascii=False, default=str)
-        last = sent.get(rid) or {}
-        if last.get("cfg") == cfg and t - float(last.get("t") or 0) < REVISIT_REPEAT_DAYS * 86400:
+        if not why or _revisit_told(sent.get(rid), json.loads(cfg)):
             continue
-        again = last.get("cfg") == cfg
-        P.alert(f"{'снова: ' if again else ''}пора пересмотреть {rid} ({', '.join(why)}): {r.get('what', '')} — "
-                f"мерить: {r.get('measure', '—')}; итог готовит: {r.get('owner', 'Пританей')}"
-                + ("; закрыть строку или перенести срок в revisits.toml" if again else ""), "watch")
+        P.alert(f"пора пересмотреть {rid} ({', '.join(why)}): {r.get('what', '')} — "
+                f"мерить: {r.get('measure', '—')}; итог готовит: {r.get('owner', 'Пританей')}; "
+                "закрыть строку или перенести срок в revisits.toml", "watch")
         sent[rid] = {"cfg": cfg, "t": t}
         fired += 1
     P.write_json(P.path("revisits-sent.json"), sent)

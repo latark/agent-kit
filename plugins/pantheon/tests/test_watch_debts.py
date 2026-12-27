@@ -368,6 +368,43 @@ def test_wt_index_only_is_clean_1244():
     check(os.path.exists(made["w-mm-new"]) and os.path.exists(made["w-mm-edit"]), "1244: грязная убрана раньше срока")
 
 
+def test_revisit_reminds_once_0231():
+    """Срок наступил: два прохода и ещё один через 10 дней — одно напоминание. Новый срок — второе; второй срок в
+    списке — ещё одно. Событие пропало и вернулось — молчим. Ежемесячный — раз в месяц."""
+    e = Env()
+    day = lambda n: datetime.fromtimestamp(T0 + n * 86400).strftime("%Y-%m-%d")
+
+    def toml(due, rest=""):
+        with open(os.path.join(e.pantheon, "revisits.toml"), "w", encoding="utf-8") as fh:
+            fh.write(f'[[revisit]]\nid = "R-a"\ndue = {due}\nwhat = "проба"\n\n{rest}')
+
+    def count(rid, n):
+        e.run("revisits", t=T0 + n * 86400)
+        return e.alerts().count(f"пора пересмотреть {rid}")
+
+    toml(f'"{day(-1)}"')
+    got = [count("R-a", n) for n in (0, 0.01, 10)]
+    check(got == [1, 1, 1], f"0231: напоминаний по проходам {got}, а не по одному")
+    toml(f'["{day(-1)}", "{day(12)}"]')
+    got = [count("R-a", n) for n in (11, 11.1, 12, 13)]
+    check(got == [2, 2, 3, 3], f"0231: новый срок: {got}")
+    e.direction("aa-dir")
+    status = os.path.join(e.pantheon, "directions", "aa-dir", "STATUS.md")
+    os.makedirs(os.path.dirname(status), exist_ok=True)
+    month = datetime.fromtimestamp(T0).strftime("%Y-%m-01")
+    toml(f'"{day(300)}"', '[[revisit]]\nid = "R-e"\nevent = "epic_closed:aa-dir:эпик-1"\nwhat = "э"\n\n'
+         f'[[revisit]]\nid = "R-m"\ndue = "{month}"\nrepeat = "monthly"\nwhat = "м"\n')
+    got = []
+    for n, text in ((14, "эпик-1 закрыт\n"), (14.1, "пусто\n"), (14.2, "эпик-1 закрыт\n")):
+        with open(status, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        got.append(count("R-e", n))
+    check(got == [1, 1, 1], f"0231: событие мигнуло: {got}")
+    was = e.alerts().count("пора пересмотреть R-m")
+    got = [count("R-m", n) - was for n in (14.3, 46, 46.1)]
+    check(was == 1 and got == [0, 1, 1], f"0231: ежемесячный: {was}, {got}")
+
+
 if __name__ == "__main__":
     sys.path.append(os.path.join(os.path.dirname(ROOT), "guard", "tests"))
     from _par import run_cases  # случаи параллельно, каждый в своём fork (metis-0544)
