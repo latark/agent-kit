@@ -706,8 +706,8 @@ def owner_yes(task, match):
     for t, head, body in found:
         final[body.split("\nответ:")[0].strip().casefold()] = (t, head, body)  # регистр id — тот же вопрос
     best = None
-    for q, (t, head, body) in final.items():
-        q = re.sub(r"^вопрос:\s*", "", q)
+    for t, head, body in final.values():
+        q = re.sub(r"^вопрос:\s*", "", body.split("\nответ:")[0].strip())   # match сверяет исходный текст, не ключ
         if head.endswith(" у Зевса") and P.consent_is_yes(body) and match(q):
             best = max(best or t, t)
     return best

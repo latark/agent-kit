@@ -480,6 +480,17 @@ al9 = open(os.path.join(env9["PANTHEON_HOME"], "alerts.md"), encoding="utf-8").r
 check("две опечатки [window.zz1] и [window.zz2], три сборки: по одной строке тревоги на запись",
       len([x for x in al9 if "[window.zz1]" in x]) == 1 and len([x for x in al9 if "[window.zz2]" in x]) == 1, al9)
 
+# ошибка внутри пропущенной записи: одна тревога после трёх сборок, исправлена — метка снята (metis-0611)
+for text, want in (('\n[window.zz1]\nplugin = []\n', 1), ('\n[window.zz1]\nplugins = []\nmcp = []\n', 0)):
+    write(os.path.join(plug, "plugins-by-role.toml"), real_map + text)
+    envb = env_for(os.path.join(ROOT, f"bad{want}"))
+    write(os.path.join(envb["PANTHEON_HOME"], "directions.toml"), MNEMO)
+    for _ in range(3):
+        build_plug(envb)
+    alb = open(os.path.join(envb["PANTHEON_HOME"], "alerts.md"), encoding="utf-8").read().splitlines()
+    check(f"[window.zz1] {'с опечаткой ключа' if want else 'без ошибки'}, три сборки: тревог об ошибке в записи — {want}",
+          len([x for x in alb if "пропущенная запись с ошибкой" in x]) == want, alb)
+
 # роль только из личного слоя (~/.claude/agents) и из --src: запись [role.X] карты применяется, а не пропускается
 write(os.path.join(plug, "plugins-by-role.toml"), real_map + '\n[role.mine]\nmcp = []\n[role.fromsrc]\nmcp = ["qmd"]\n')
 tmp10 = os.path.join(ROOT, "mine")
