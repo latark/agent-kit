@@ -3,8 +3,9 @@
 `pantheon batch start <story>` — ветка batch/<story> от origin/main и worktree .claude/worktrees/batch-<story> в
 репозитории текущей папки — общей командой `pantheon worktree add` (metis-1226). fetch без сети — предупреждение и
 имеющийся origin/main; в песочнице окна — подсказка `pantheon worktree add …` и повтор start, который запомнит ветку. `pantheon batch pr <story>` — один PR этой ветки в main (уже открыт — обновляет его тело).
-Closes в теле — только задачам пачки, чей номер есть в коммитах ветки от origin/main (сообщение коммита или имя влитой
-ветки): по Closes плановый проход (lib/autoclose.py) ставит задаче review при открытом PR и done при слиянии, и
+Closes в теле — только задачам пачки, чей номер коммиты ветки от origin/main называют явно (branch_ids): имя влитой
+ветки, «<id>: …» в начале или «(<id>)» в конце заголовка коммита, «Closes <id>» и «часть <id>» в сообщении; простое
+упоминание номера не в счёт (metis-0761): по Closes плановый проход (lib/autoclose.py) ставит задаче review при открытом PR и done при слиянии, и
 недоделанная задача не должна закрыться вместе с пачкой. Остальные открытые — списком «не вошли», без Closes.
 Задача с неотмеченным пунктом «Готово, когда» или заглушкой (metis-0767) тоже без Closes: слитый PR оставил бы её в
 review, а не в done; в stderr — «<id>: неотмечено N», строка тела «Не целиком, остаются открытыми».
@@ -23,6 +24,7 @@ GIT_* окна; репозиторий origin — из [merge_repos] policy.toml
 
 P — модуль pantheon: его ставит загрузчик pantheon._attach до выполнения этого файла.
 """
+import json
 import os
 import re
 import subprocess
@@ -57,22 +59,44 @@ def _story(sid):
 ID_IN = re.compile(r"(?<![\w-])[a-z][a-z0-9]{1,11}-\d{3,}(?![\w])")  # номер задачи, как ID_RE в autoclose.py
 
 
-PART_ID = re.compile(r"(?<!\w)часть\s+(" + ID_IN.pattern + ")", re.I)
+_IDS = ID_IN.pattern + r"(?:\s*(?:,|и)\s*" + ID_IN.pattern + r")*"
+HEAD_IDS = re.compile(r"^(" + _IDS + r")\s*(?::|—|–|\s-\s)")  # «metis-0901: …» в начале заголовка коммита
+TAIL_IDS = re.compile(r"\((" + _IDS + r")(?:[,;][^()]*)?\)\.?$")  # «… (metis-0901)», «(metis-0901, ядро)» в конце
+MERGED = re.compile(r"Merge (?:remote-tracking )?branch(?:es)? ('.*)")
+MERGED_PR = re.compile(r"Merge pull request #\d+ from [^/\s]+/(\S+)")
 # «часть <id>» в теле PR autoclose читает как «PR делает часть» и не закрывает НИ ОДНОЙ его задачи (PART_RE): слово
 # «часть» в тело не кладём вовсе (ни из заголовка задачи, ни из нашего текста) — с запасом, хоть с metis-1193 без номера
 # рядом оно и не в счёт
 PART_WORD = re.compile(r"(?<!\w)часть(?!\w)", re.I)
 
 
+def _subject_ids(subject):
+    """Номера из заголовка коммита: имя влитой ветки (не той, в которую вливали), «<id>: …» или «… (<id>)»."""
+    pr = MERGED_PR.match(subject)
+    if pr:
+        return ID_IN.findall(pr.group(1))
+    merged = MERGED.match(subject)
+    if merged:
+        return [i for name in re.findall(r"'([^']+)'", merged.group(1).split(" into ")[0]) for i in ID_IN.findall(name)]
+    return [i for m in (HEAD_IDS.search(subject), TAIL_IDS.search(subject)) if m for i in ID_IN.findall(m.group(1))]
+
+
 def branch_ids(cwd, git=None):
-    """(номера задач в коммитах ветки от origin/main — сообщения и «Merge branch '<id>-…'»; номера, которые хоть один
-    коммит называет «часть <id>» — задача сделана не вся, Closes ей не ставим). None — git не ответил.
+    """(номера задач, которые называют коммиты ветки от origin/main; номера, которые хоть один коммит называет
+    «часть <id>» — задача сделана не вся, Closes ей не ставим). Номер берётся только из имени влитой ветки, заголовка
+    коммита («<id>: …», «… (<id>)») и явной метки «Closes <id>» или «часть <id>»: «ревью к <id>» или «после <id>»
+    чужую задачу не закрывают (metis-0761). None — git не ответил.
     git — run из git_window (проверенный git мимо песочницы); без него — git папки cwd."""
-    argv = ["log", "--format=%B", "origin/" + BASE + "..HEAD"]
+    argv = ["log", "--format=%B%x00", "origin/" + BASE + "..HEAD"]
     r = git(argv) if git else _git(argv, cwd)
     if r.returncode != 0:
         return None
-    return set(ID_IN.findall(r.stdout)), set(PART_ID.findall(r.stdout))
+    AC = P.autoclose_mod()  # разбор Closes и «часть» — тот же, что у планового прохода
+    done, part = set(), set()
+    for msg in filter(None, (m.strip() for m in r.stdout.split("\0"))):
+        done.update(_subject_ids(msg.splitlines()[0]), AC.closing_ids("", msg))
+        part.update(got.group(0) for got in (AC.ID_RE.search(m.group(0)) for m in AC.PART_RE.finditer(msg)) if got)
+    return done | part, part
 
 
 PR_URL = re.compile(r"github\.com/([A-Za-z0-9][\w.-]{0,99}/[\w.-]{1,100})/pull/(\d{1,6})\b")
@@ -92,6 +116,14 @@ def _remember(sid, changes, what):
 
 def _plain(text):
     return PART_WORD.sub("ч.", text)
+
+
+def _unclose(text):
+    """Глагол закрытия перед номером в тексте тела («исправляет metis-0555» из заголовка задачи) закрыл бы чужую задачу
+    (CLOSE_RE autoclose): номер берём в кавычки. По всему тексту разом — глагол в конце заголовка цепляет и номер
+    следующей строки списка."""
+    close = P.autoclose_mod()._rules.CLOSE_RE
+    return close.sub(lambda m: m.group(0)[:m.start(1) - m.start()] + "«" + m.group(1) + "»", text)
 
 
 def unchecked(tasks, tid):
@@ -125,12 +157,13 @@ def batch_body(sid, tasks, done_ids, part_ids=()):
     if not ids:
         lines.append("- (задач нет)")
     if out:
-        lines += ["", "Не вошли в ветку (коммитов с их номером нет), после слияния остаются открытыми: " + "; ".join(out)]
+        lines += ["", "Не вошли в ветку (коммиты ветки их явно не называют), после слияния остаются открытыми: " + "; ".join(out)]
     if half:
         lines += ["", "Не целиком, остаются открытыми: " + "; ".join(half)]
+    body = _unclose("\n".join(lines))  # наша строка Closes — после: её обезвреживать нельзя
     if shut:
-        lines += ["", "Closes " + ", ".join(shut)]
-    return f"Пачка {sid}: {T.one_line(head.get('title'))}"[:200], "\n".join(lines) + "\n"
+        body += "\n\nCloses " + ", ".join(shut)
+    return f"Пачка {sid}: {T.one_line(head.get('title'))}"[:200], body + "\n"
 
 
 def _root(cwd):
@@ -228,12 +261,18 @@ def _pr(sid, tasks, cwd, dry):
     if dry:
         print(title + "\n\n" + body, end="")
         return 0
-    have = P.gh_read(["pr", "list", "--head", br, "--state", "open", "--json", "number", "--jq", ".[0].number",
+    have = P.gh_read(["pr", "list", "--head", br, "--state", "open", "--json", "number,isCrossRepository",
                       "-R", repo], cwd)
     if have.returncode != 0:
         print(f"pantheon batch pr: gh pr list не прошёл: {have.stderr.strip()[:300]}", file=sys.stderr)
         return 1
-    num = have.stdout.strip()
+    # --head у gh не принимает владельца: PR из форка с тем же именем ветки — чужой, его не правим
+    try:
+        own = [p["number"] for p in json.loads(have.stdout or "[]") if p["isCrossRepository"] is False]
+    except (ValueError, TypeError, KeyError):
+        print(f"pantheon batch pr: ответ gh pr list не разобран: {have.stdout.strip()[:200]}", file=sys.stderr)
+        return 1
+    num = str(own[0]) if own else ""
     try:  # запись — через проверки pantheon pr (pr_out.py, metis-1334): -R, ветка, окно с личным
         if num.isdigit():
             r = P.pr_write("edit", [num, "-R", repo, "--title", title, "--body", body], cwd, capture=True)

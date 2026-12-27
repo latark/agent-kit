@@ -44,7 +44,7 @@ def main():
             with open(p, "w", encoding="utf-8") as fh:
                 fh.write(text)
 
-        P = types.SimpleNamespace(HOME=home, path=lambda *a: os.path.join(state, *a), write_atomic=write_atomic,
+        P = types.SimpleNamespace(HOME=home, tilde=str, path=lambda *a: os.path.join(state, *a), write_atomic=write_atomic,
                                   alert=lambda *a, **k: log.append(("alert", a)),
                                   alert_once=lambda *a, **k: log.append(("once", a)),
                                   clear_once=lambda *a, **k: log.append(("clear", a)))

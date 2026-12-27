@@ -8,6 +8,7 @@ COST-04, TOOL-04 на временных папках. Claude Code подмен�
 Файл разрезан на части для параллельного прогона (общее — tests/_watch_common.py): здесь самозапуск; остальное — test_watch_zeus.py, _stop, _oneshot, _sandbox, _infra, _nudge, _respawn, _ghost.
 """
 # ruff: noqa: F403, F405
+import json
 import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -547,7 +548,7 @@ def test_autostart_backoff_and_give_up():
           f"снова встал через 3 дня при неснятой отметке — нет второй macOS: {st}")
 
 
-def _main_copy_case(setup, old=True):
+def _main_copy_case(setup, old=True, link=False):
     """Основная копия <AI_HOME>/agent-kit во временной папке: main с коммитом c1, origin/main на один коммит впереди
     (старый, если old). setup(g, root) готовит состояние. → (тревоги, голова до, голова после, origin/main)."""
     import types
@@ -573,12 +574,21 @@ def _main_copy_case(setup, old=True):
     before = g("rev-parse", "HEAD")
     alerts = []
     saved = watch.P
-    watch.set_core(types.SimpleNamespace(AI_HOME=os.path.join(home, "ai"), HOME=home, clear_once=lambda k: None,
+    shown, core = str, None
+    if link:   # HOME — ссылка на home: сокращает настоящий pantheon.tilde
+        import pantheon
+        core, core_home = pantheon, pantheon.HOME
+        pantheon.HOME, shown = home + "-link", pantheon.tilde
+        os.symlink(home, pantheon.HOME)
+    watch.set_core(types.SimpleNamespace(AI_HOME=os.path.join(os.path.realpath(home), "ai"),
+                                         HOME=home + "-link" if link else home, tilde=shown, clear_once=lambda k: None,
                                          alert_once=lambda k, v, text, who="pantheon", **kw: alerts.append((k, v, text))))
     try:
         watch.main_copy(time.time())
     finally:
         watch.set_core(saved)
+        if core:
+            core.HOME = core_home
     return alerts, before, g("rev-parse", "HEAD"), g("rev-parse", "origin/main")
 
 
@@ -587,6 +597,12 @@ def test_main_copy_detached_alert_1027():
     alerts, before, after, _ = _main_copy_case(lambda g, root: g("checkout", "-q", "--detach", "HEAD"))
     check(len(alerts) == 1 and "без ветки" in alerts[0][2], f"detached: нет тревоги: {alerts}")
     check(before == after, "detached: копию сдвинули")
+
+
+def test_main_copy_path_home_link_1624():
+    """metis-1624: HOME — ссылка, AI_HOME — настоящий путь: в тревоге копия всё равно от «~»."""
+    alerts, *_ = _main_copy_case(lambda g, root: g("checkout", "-q", "--detach", "HEAD"), link=True)
+    check(len(alerts) == 1 and "основная копия ~/ai/agent-kit без ветки" in alerts[0][2], f"путь не от «~»: {alerts}")
 
 
 def test_main_copy_clean_main_fast_forward_1027():
@@ -661,6 +677,38 @@ def test_main_copy_gitdir_link_alert_1027():
     alerts, before, after, om = _main_copy_case(link)
     check([a[1] for a in alerts] == ["gitdir"], f".git-ссылка: нет тревоги gitdir: {alerts}")
     check(before == after != om, ".git-ссылка: копия сдвинута")
+
+
+def test_askpass_hung_0341():
+    """metis-0341: askpass дольше 10 минут — одна тревога за эпизод; молодой и чужие команды — без неё."""
+    def proc(pid, args, age):
+        return {"pid": pid, "ppid": 1, "age": age, "rss": 1024, "args": args, "cwd": "/x", "mem": None}
+    e = Env()
+    other = [proc(2, "sh /v/My Vault/obsidian_askpass.sh Password", 60), proc(3, "grep askpass log", 3600),
+             proc(4, "/usr/bin/vim /p/askpass.sh", 3600)]
+    hung = [proc(5, "/bin/sh /v/My Vault/obsidian_askpass.sh Password for x", 3600)]
+
+    def watch(k, procs):
+        e.run("watch", t=T0 + k * 60, extra={"PANTHEON_FAKE_PROCS": json.dumps(procs)})
+        return e.alerts().count("git askpass висит")
+    check(watch(0, other) == 0, f"0341: ложная тревога: {e.alerts()[-300:]}")
+    check(watch(1, hung) == 1 and "pid 5" in e.alerts(), f"0341: нет тревоги: {e.alerts()[-300:]}")
+    check(watch(2, hung) == 1, "0341: тревога повторилась в том же эпизоде")
+    watch(3, other)
+    check(watch(4, hung) == 2, f"0341: после конца эпизода тревоги нет: {e.alerts()[-300:]}")
+    e.run("watch", t=T0 + 600, extra={"PANTHEON_FAKE_PROCS": "не json"})
+    check("«askpass висит» упала" in e.alerts(), f"0341: нечитаемый ps прошёл молча: {e.alerts()[-300:]}")
+
+
+def test_push_key_reserve_word_0442():
+    """metis-0442: запас — по order или слову «запас» в конце места, а не по подстроке."""
+    from test_watch_infra import _watch_inproc
+    _, w = _watch_inproc()
+    for batch, spare in (("Имя · запас", True), ("запас", True), ("Имя ·Запас", True), ("Запасные · 1", False),
+                         ("Имя · запасные", False), ("Запас · 1", False), ("", False)):
+        got = w.push_key({"batch": batch}, 0)[0]
+        check(got is spare, f"0442: {batch!r} → {got}")
+    check(w.push_key({"order": 1000001}, 0)[0] is True, "0442: запас по order")
 
 
 if __name__ == "__main__":

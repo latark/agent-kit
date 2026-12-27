@@ -50,6 +50,14 @@ REG = ('[[direction]]\nname = "iris-demo"\nproject = "demo"\nfolders = ["~/proje
        'does = "Демо"\ndoes_not = "Чужое — соседям"\nexamples = ["раз", "два", "три"]\n')
 
 
+def check_skill_path(flat):
+    """metis-1528: у dev-opus нет Skill — путь к SKILL.md называет тот, кто даёт поручение (brief.part)."""
+    miss = [f for f in ("hephaestus-demo.md", "apollo-demo.md", "domain-coordinator.md")
+            if "Нужен навык — поручение dev-opus называет путь к его `SKILL.md`." not in flat.get(f, "")]
+    check("лиды и координатор: поручение dev-opus называет путь к SKILL.md, если нужен навык (metis-1528)"
+          + (f" (нет у: {miss})" if miss else ""), not miss)
+
+
 def check_marks(out_real, devs):
     """Пункты «Готово, когда» у argus и в самопроверке исполнителей (selfcheck.part): metis-1237 — пункт после слияния
     argus принимает на head слияния (догон metis-1235 отметит); metis-1260 — три отметки на каждом пункте."""
@@ -457,6 +465,8 @@ def main():
     check("координатор: порядок приёмки ночи — в _ref/night-accept.md, в роли только ссылка",
           "Итог по каждой задаче ночной пачки" not in raw_texts["domain-coordinator.md"]
           and "roles/_ref/night-accept.md" in raw_texts["domain-coordinator.md"])
+    check("координатор: черновик PR — сначала gh pr ready (metis-0345)",
+          "Черновик PR шлюз не сольёт: сначала `gh pr ready <N>`." in raw_texts["domain-coordinator.md"])
     check("apollo: навык frontend-design не предзагружается шапкой (skills:), вызывается по требованию",
           re.search(r"^skills:", raw_texts["apollo-demo.md"].split("---")[1], re.M) is None
           and "frontend-design:frontend-design` (Skill)" in raw_texts["apollo-demo.md"])
@@ -603,6 +613,12 @@ def main():
     check("codex-dev.md: пункты — в поручение Codex, сам 1, 5 и 6 на временном слиянии, 2–4 «по отчёту Codex» при ответе"
           + (f" (нет: {miss})" if miss else ""),
           not miss and "Пункты сверяешь сам по итогу Codex" not in flat.get("codex-dev.md", ""))
+    # metis-0211: текст роли совпадает с dev-stop-verify — запуск Codex хук считает правкой (BASH_WRITES)
+    check("codex-dev.md: запуск Codex Stop-хук считает правкой, при строке `ci:` — только её команда (metis-0211)",
+          "Stop-хук считает запуск Codex правкой — без проверки после него не отпустит." in flat.get("codex-dev.md", "")
+          and "есть строка `ci:` — только её команда" in flat.get("codex-dev.md", "")
+          and "правкой не считает" not in flat.get("codex-dev.md", "")
+          and "pantheon\\s+exec\\s+codex" in read(os.path.join(os.path.dirname(os.path.dirname(LIB)), "hooks", "dev-stop-verify.py")))
     # сколько argus звать (metis-0393): правило по риску (владелец 24.10 02:22, metis-0401) и узкий повтор (#118 круг 3)
     # по одной проверке на правило: мутанта любой строки убивает ровно своя проверка
     lead_rules = (
@@ -906,6 +922,14 @@ def main():
         check(f"{f}: раздел признаков Б есть, в нём пункты: " + ", ".join(anchors),
               bool(sect) and all(x in sect for x in anchors))
 
+    for f in ("hephaestus-demo.md", "apollo-demo.md", "domain-coordinator.md"):
+        check(f"{f}: argus остановлен пределом ходов — продолжить тот же вызов (metis-0517)",
+              all(x in flat.get(f, "") for x in ("argus остановлен пределом ходов (maxTurns, metis-0517)",
+                                                 "продолжи тот же вызов через SendMessage («доведи до вердикта»)")))
+    for f in ("hephaestus-demo.md", "apollo-demo.md", "domain-coordinator.md"):
+        check(f"{f}: долг из ревью — настоящие поля task new и кто собирает пачку долгов (metis-0458)",
+              all(x in flat.get(f, "") for x in ("pantheon task new --from ревью --source <owner/repo>#<N> --touches",
+                                                 "Пачку собирает координатор направления: `pantheon task batch-suggest")))
     check("argus.md: нет старого узкого списка ядра, range-diff и «<новая база>» без источника",
           not any(x in a for x in ("или песочницу окон (`sandbox_build`, `window_rules.py`)", "остальное ядро; вне ядра",
                                    "Ядро защит — PR задевает", "`git range-diff <старая база>", "<новая база>",
@@ -921,6 +945,7 @@ def main():
           all("Самопроверка: разработчику — «в отчёте строка по шести пунктам самопроверки роли: сделано "
               "(доказательство), не применимо (почему) или по отчёту Codex: путь»" in texts.get(f, "")
               for f in ("hephaestus-demo.md", "apollo-demo.md", "domain-coordinator.md", "hq.md")))
+    check_skill_path(flat)
     # metis-0583: автозакрытие закрывает задачу по «Closes <id>» в теле PR — правило у тех, кто открывает и сливает PR
     closes_rule = ("Тело PR называет каждую задачу, которую он закрывает: `Closes <id>` или списком `Closes metis-0522, "
                    "metis-0534 и 0535`. Это правило — для PR в любом репозитории направления (agent-kit, BA, сайт): автозакрытие читает тела PR всех репозиториев из [merge_repos]. По этой строке плановый проход ставит задаче done при слиянии, и под общей веткой "

@@ -302,6 +302,18 @@ check("итог пишется — та же заявка снимается: к
 
 # --- 5. установка зависимостей не считает ожидание места heavy в свой срок (metis-0862) ---------------------------------
 FAKE_HEAVY = os.path.join(_ROOT, "fake-heavy")
+# metis-1603: run --env и supabase migrate в очереди снимаются сразу, а не одной меткой «стоп»
+for _n, _kind in enumerate(("run-env", "supabase-migrate")):
+    rid_k = f"20261227-12000{_n}-eeeeee"
+    with open(os.path.join(q_state, rid_k + ".req.json"), "w") as fh:
+        json.dump({"v": 1, "id": rid_k, "kind": _kind, "time": time.strftime("%Y-%m-%dT%H:%M:%S%z")}, fh)
+    rc, out, errtext = say({}, "stop", rid_k, "--wait", "0")
+    res_k = O.load_result(q_state, rid_k) or {}
+    check(f"stop {_kind} в очереди: заявка снята, итог stopped этого вида, метки «стоп» нет",
+          rc == 0 and res_k.get("state") == "stopped" and res_k.get("kind") == _kind
+          and not os.path.exists(os.path.join(q_state, rid_k + ".req.json"))
+          and not os.path.exists(os.path.join(q_state, rid_k + ".stop")), (rc, out, errtext, res_k))
+
 with open(FAKE_HEAVY, "w") as fh:   # «места заняты»: 3 с ни одного потомка, потом команда — потомком
     fh.write(f"#!{sys.executable}\nimport subprocess, sys, time\ntime.sleep(3)\n"
              "sys.exit(subprocess.run(sys.argv[1:]).returncode)\n")

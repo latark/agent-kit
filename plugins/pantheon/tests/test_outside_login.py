@@ -282,6 +282,28 @@ try:
 finally:
     ssl.create_default_context, ssl.get_default_verify_paths, L.SYSTEM_CA = real_ctx, real_vp, real_ca
 check("TLS: контекст без CA получает cafile из SYSTEM_CA", NoCaCtx.loaded == [FAKE_CA], NoCaCtx.loaded)
+# metis-1160: настоящий контекст проверяет сертификат и имя; capath в счёт, только если в нём что-то есть
+real = L.ssl_context()
+check("TLS: проверка сертификата и имени хоста включена",
+      real.verify_mode == ssl.CERT_REQUIRED and real.check_hostname is True, (real.verify_mode, real.check_hostname))
+CAPATH_EMPTY, CAPATH_FULL = os.path.join(_ROOT, "capath-empty"), os.path.join(_ROOT, "capath-full")
+os.mkdir(CAPATH_EMPTY)
+os.mkdir(CAPATH_FULL)
+with open(os.path.join(CAPATH_FULL, "0a1b2c3d.0"), "w") as fh:
+    fh.write("x")
+for name, cafile, capath, want in (("пустой capath — CA из SYSTEM_CA", None, CAPATH_EMPTY, [FAKE_CA]),
+                                   ("capath с файлом — SYSTEM_CA не нужен", None, CAPATH_FULL, []),
+                                   ("есть cafile — SYSTEM_CA не нужен", FAKE_CA, CAPATH_EMPTY, []),
+                                   ("путей нет вовсе — CA из SYSTEM_CA", None, None, [FAKE_CA])):
+    NoCaCtx.loaded = []
+    ssl.create_default_context = lambda *a, **k: NoCaCtx()
+    ssl.get_default_verify_paths = lambda c=cafile, d=capath: type("VP", (), {"cafile": c, "capath": d})()
+    L.SYSTEM_CA = FAKE_CA
+    try:
+        L.ssl_context()
+    finally:
+        ssl.create_default_context, ssl.get_default_verify_paths, L.SYSTEM_CA = real_ctx, real_vp, real_ca
+    check("TLS: " + name, NoCaCtx.loaded == want, NoCaCtx.loaded)
 seen = {}
 
 
