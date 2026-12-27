@@ -78,4 +78,14 @@ builtins = [
     "week_rows",
     "worktree_cmd",
     "zeus_log_text",
+    # имена открытых PR #753 и #754 — заранее, чтобы после их слияния ruff не покраснел
+    "load_wait",
+    "tick_len",
+    "_hookd_settled",
+    "_hookd_install",
+    "_hookd_pin_id",
+    "background",
+    "svc_forget",
+    "svc_unknown",
+    "tail_hold",
 ]
