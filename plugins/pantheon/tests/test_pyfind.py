@@ -135,6 +135,25 @@ lines = [x for x in open(alerts, encoding="utf-8").read().splitlines() if "ну�
 check("на следующие сутки — снова строка", len(lines) == 2, lines)
 check("в alerts.md нет абсолютного пути пользователя", "/Users/" not in open(alerts, encoding="utf-8").read())
 
+# metis-0344: функции BASH_FUNC_* из окружения (его задаёт launchd) тик не исполняет — первая строка с -p. /bin/sh macOS
+# — bash, он их импортирует; dash на Linux — нет, поэтому там только первая строка. Мутант — тот же тик без -p
+with open(TICK, encoding="utf-8") as fh:
+    tick_src = fh.read()
+check("тик: первая строка — /bin/sh -p", tick_src.splitlines()[0] == "#!/bin/sh -p", tick_src[:40])
+if sys.platform == "darwin":
+    func_mark = os.path.join(tmp, "bash-func-ran")
+    evil = env_for(**{"BASH_FUNC_dirname%%": f'() {{ : > "{func_mark}"; command dirname "$@"; }}'})
+    run([TICK], evil)
+    check("тик: BASH_FUNC_dirname из окружения не исполняется", not os.path.exists(func_mark))
+    no_p = os.path.join(tick_plug, "bin", "tick-no-p")
+    with open(no_p, "w", encoding="utf-8") as fh:
+        fh.write(tick_src.replace("#!/bin/sh -p\n", "#!/bin/sh\n", 1))
+    os.chmod(no_p, 0o755)
+    run([no_p], evil)
+    check("мутант (тик без -p): функция из окружения исполнилась — проверка его ловит", os.path.exists(func_mark))
+else:
+    print("пропущено: нужен macOS — BASH_FUNC_* в тике")
+
 # lib/pantheon.py на системном python < 3.11 — одна строка, без трассы
 old = "/usr/bin/python3"
 if os.path.exists(old) and subprocess.run([old, "-c", "import sys; sys.exit(sys.version_info < (3, 11))"]).returncode:
