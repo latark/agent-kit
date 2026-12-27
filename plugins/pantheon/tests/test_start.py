@@ -32,7 +32,7 @@ HEAVY = os.path.join(ROOT, "bin", "heavy")
 DEV_STOP = os.path.join(ROOT, "hooks", "dev-stop-verify.py")
 
 FAKE = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 af, seq = os.environ["FAKE_AGENTS"], os.environ.get("FAKE_SEQ") or ""
 def pending():
     try:
@@ -83,7 +83,8 @@ if not pending():  # без сценария: stop делает сессию sto
         save(af, agents)
     elif isinstance(agents, list) and "--bg" in args and "--name" in args and not os.environ.get("FAKE_BG_SKIP"):
         name = os.environ.get("FAKE_BG_NAME") or args[args.index("--name") + 1]
-        agents.append({"id": "n" + os.urandom(3).hex(), "name": name, "state": "working", "kind": "background"})
+        agents.append({"id": "n" + os.urandom(3).hex(), "name": name, "state": "working", "kind": "background",
+                       "pid": 1, "startedAt": int(time.time() * 1000)})  # как у Claude Code; pid 1 жив всегда (metis-0661)
         save(af, agents)
 '''
 
@@ -804,9 +805,7 @@ def main():
     check("start --restart: пока ждали, появилась чужая живая копия — отказ, её не трогает",
           r.returncode == 1 and argvs() == [["stop", "a8"]] and "athena-shop (2) t1" in r.stderr)
 
-    open(log, "w").close()
-    scenario()
-    open(agents_file, "w").write("[]")
+    open(log, "w").close(), scenario(), open(agents_file, "w").write("[]")
     al0 = open(alerts_md).read() if os.path.exists(alerts_md) else ""
     r = run("start", "athena-shop", "дальше", extra={"FAKE_BG_NAME": "athena-shop-sparkling-cat"})
     al1 = open(alerts_md).read()[len(al0):] if os.path.exists(alerts_md) else ""
@@ -814,15 +813,16 @@ def main():
     check("start: новая сессия получила чужое имя («имя-два-слова») — тревога с id и что делать, код не 0, её не трогает",
           r.returncode != 0 and "чужое имя" in al1 and new_id in al1 and "athena-shop-sparkling-cat" in al1
           and "--restart" in al1 and ["stop", new_id] not in argvs() and "name-mismatch\tathena-shop" in slog())
-    open(log, "w").close()
-    open(agents_file, "w").write("[]")
+    open(log, "w").close(), open(agents_file, "w").write("[]")
     r = run("start", "athena-shop", "дальше", extra={"FAKE_BG_NAME": "athena-shop (2)"})
     check("start: новая сессия «имя (2)» — тоже тревога, код не 0", r.returncode != 0 and "«athena-shop (2)»" in r.stderr)
     open(agents_file, "w").write("[]")
     r = run("start", "athena-shop", "дальше")
-    check("start: новая сессия со своим именем — код 0, без тревоги", r.returncode == 0 and "чужое имя" not in r.stderr)
-    open(log, "w").close()
-    open(agents_file, "w").write("[]")
+    new = json.load(open(agents_file))[-1]  # без pid и startedAt тесты держались бы на защите «без даты — свежая»
+    check("start: новая сессия со своим именем — код 0, без тревоги; запись working с pid и startedAt (metis-0661)",
+          r.returncode == 0 and "чужое имя" not in r.stderr and new["state"] == "working" and new.get("pid") == 1
+          and 0 <= time.time() - (new.get("startedAt") or 0) / 1000 < 60)
+    open(log, "w").close(), open(agents_file, "w").write("[]")
     al0 = open(alerts_md).read() if os.path.exists(alerts_md) else ""
     r = run("start", "athena-shop", "дальше", extra={"FAKE_BG_SKIP": "1", "PANTHEON_NAME_WAIT": "0.3"})
     al1 = open(alerts_md).read()[len(al0):] if os.path.exists(alerts_md) else ""
