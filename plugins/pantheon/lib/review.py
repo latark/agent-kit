@@ -31,7 +31,8 @@ __all__ = [
 REVIEW_SHA = re.compile(r"[0-9a-f]{40}")
 REVIEW_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 REVIEW_PR = re.compile(r"[1-9][0-9]{0,8}")
-REVIEW_USAGE = ("pantheon review test -- <команда…> | accept <owner/repo> <PR> <SHA 40 знаков> --opened \"<что "
+REVIEW_USAGE = ("pantheon review test -- <команда…> (запись делает хук guard только на эту простую команду не в "
+                "фоне: без cd, &&, |, перенаправлений) | accept <owner/repo> <PR> <SHA 40 знаков> --opened \"<что "
                 "открыл>\" --ran \"<что запустил>\" --unchecked \"<что не проверял>\" | reject <owner/repo> <PR> <SHA> "
                 "[те же флаги] (у accept и reject ещё --criteria \"<id>#<N> <хеш> да|нет|проба <опора>\" на пункт «Готово, "
                 "когда»; у accept — на каждый неотмеченный пункт задач из Closes и пунктов «пункт N <id>» тела PR) | talos <owner/repo> <PR> <SHA> | begin <owner/repo> <PR> <SHA> | miss "
@@ -466,7 +467,9 @@ def _outside_test(base=None):
 def review_ready(repo, pr, sha, M, recs, view=False):
     """Можно ли argus «принять» head sha PR repo#pr (metis-0669) → None или почему нет: на sha есть запись tests шлюза
     (любая — узкая, полная; recs — записи журнала этого репозитория) или CI на head PR зелёный (gh pr view, если view
-    не передан; M.ci_state по всем проверкам rollup). Сбой gh, PR на другом head, CI идёт или красный — причина."""
+    не передан). CI судится как в шлюзе слияния (metis-1194): обязательные (M.required_checks) — по запускам Actions
+    на head, красная из M.optional_checks — строка предупреждения, идущая необязательная не мешает. Сбой gh, PR на
+    другом head, обязательная проверка идёт или красная — причина."""
     if any(r.get("kind") == "tests" and r.get("sha") == sha for r in recs):
         return None
     view = M.pr_view(repo, pr) if view is False else view
@@ -475,8 +478,12 @@ def review_ready(repo, pr, sha, M, recs, view=False):
     head = str(view.get("headRefOid") or "").lower()
     if head != sha:
         return f"у PR head {head[:12] or '?'}, а не {sha[:12]} — ревью на старом коммите"
-    state, why, _ = M.ci_state(view.get("statusCheckRollup"))
+    required = M.required_checks(repo, view.get("baseRefName"))
+    runs = M.ci_runs_fetch(repo, pr, sha, M.ci_fork(view)) if required else None
+    state, why, notes = M.ci_state(view.get("statusCheckRollup"), required, runs, M.optional_checks(repo))
     if state == "ok":
+        for note in notes:
+            print(f"pantheon review: {note} — «принять» она не мешает, как и слиянию")
         return None
     return (f"на {sha[:12]} нет записи тестов шлюза, а CI не зелёный ({why}). argus — только после зелёного CI или "
             f"записи: `{_outside_test()}` из чистой копии на этом коммите (metis-0669)")
@@ -726,6 +733,12 @@ def _review_test_run(cmd, M=None):
         return 75, True
 
 
+# metis-0644: свою форму вызова команда не видит (запись делает хук guard по всей строке Bash) — говорит это всегда
+REVIEW_TEST_FORM = ("pantheon review test: форму вызова команда не видит — хук guard пишет запись только на отдельную "
+                    "простую команду не в фоне: `pantheon review test -- <команда>`, без `cd … &&`, `;`, `|`, "
+                    "перенаправлений и run_in_background, timeout до 600000 мс")
+
+
 def _review_test_cmd(rest):
     if len(rest) < 3 or rest[1] != "--":
         print(f"pantheon review: {REVIEW_USAGE}", file=sys.stderr)
@@ -747,8 +760,9 @@ def _review_test_cmd(rest):
               f"чистое: {'да' if clean2 else 'нет'}) — запись не делается", file=sys.stderr)
         return 3
     print(head)
-    print(f"pantheon review test: код {rc} на {head}" + (" — запись тестов сделает хук guard" if rc == 0 else
+    print(f"pantheon review test: код {rc} на {head}" + (" — запись тестов делает хук guard" if rc == 0 else
                                                          " — тесты не прошли, записи не будет"))
+    print(REVIEW_TEST_FORM)
     return rc
 
 

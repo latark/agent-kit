@@ -91,6 +91,15 @@ def budget_checks(pantheon, git, repo):
     r = pantheon("review", "test", "--", "true", cwd=repo, extra={"PANTHEON_REVIEW_TEST_BUDGET": "1"})
     head = git("rev-parse", "HEAD", cwd=repo).stdout.strip()  # прежние проверки сдвигали HEAD
     check("test — команда в бюджете: код 0 и SHA, как раньше", r.returncode == 0 and head in r.stdout, r.stderr)
+    # metis-0644: форму вызова команда не видит — одной строкой на каждом прогоне, и зелёном, и красном
+    for cmd, rc in (("true", 0), ("false", 1)):
+        r = pantheon("review", "test", "--", cmd, cwd=repo)
+        line = [ln for ln in r.stdout.splitlines() if "форму вызова команда не видит" in ln]
+        check(f"test ({cmd}): строка о верной форме вызова — простой командой не в фоне, без cd, && и |",
+              r.returncode == rc and len(line) == 1 and all(x in line[0] for x in (
+                  "`pantheon review test -- <команда>`", "не в фоне", "`cd … &&`", "`|`")), r.stdout + r.stderr)
+    r = pantheon("review", cwd=repo)
+    check("review без аргументов: справка называет форму записи тестов", "не в фоне" in r.stderr, r.stderr)
 
 
 FAKE_GH = """#!/bin/sh
@@ -100,13 +109,35 @@ if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
   exit 1
 fi
 if [ "$1" = "api" ]; then
+  case "$2" in
+    *"/actions/runs?"*) [ -f "$d/runs.json" ] && exec cat "$d/runs.json"; exit 1;;
+    *"/check-runs?"*) [ -f "$d/checks.json" ] && exec cat "$d/checks.json"; exit 1;;
+  esac
   [ -f "$d/behind" ] && exec cat "$d/behind"
   exit 1
 fi
 exit 1
 """
-GREEN = [{"name": "affected", "workflowName": "tests", "status": "COMPLETED", "conclusion": "SUCCESS"}]
-RED = [dict(GREEN[0], conclusion="FAILURE")]
+# обязательные проверки agent-kit (metis-0633): tests/affected и check-traces/traces
+GREEN = [{"name": n, "workflowName": w, "status": "COMPLETED", "conclusion": "SUCCESS"}
+         for w, n in (("tests", "affected"), ("check-traces", "traces"))]
+RED = [dict(GREEN[0], conclusion="FAILURE"), GREEN[1]]
+
+
+def _opt(name, conclusion="FAILURE", status="COMPLETED"):
+    return {"name": name, "workflowName": "tests", "status": status, "conclusion": conclusion}
+
+
+def _gh_runs(fake, head, rollup):
+    """Ответы CI_RUNS_API по тому же rollup: запуск Actions от pull_request на head этого PR (metis-1194)."""
+    runs = [{"name": c["workflowName"], "event": "pull_request", "head_sha": head, "check_suite_id": i,
+             "pull_requests": [{"number": 17}]} for i, c in enumerate(rollup)]
+    checks = [{"name": c["name"], "status": c["status"].lower(), "conclusion": c["conclusion"].lower() or None,
+               "head_sha": head, "check_suite": {"id": i}, "id": 100 + i, "output": {"annotations_count": 0}}
+              for i, c in enumerate(rollup)]
+    for name, key, got in (("runs.json", "workflow_runs", runs), ("checks.json", "check_runs", checks)):
+        with open(os.path.join(fake, name), "w") as fh:
+            json.dump({"total_count": len(got), key: got}, fh)
 
 
 def _rec(kind, sha, repo="latark/agent-kit", pr=17, aid="ag000001", sid="se000001", who="argus"):
@@ -118,6 +149,7 @@ def _rec(kind, sha, repo="latark/agent-kit", pr=17, aid="ag000001", sid="se00000
 def _gh_state(fake, journal, head, recs, rollup=GREEN, behind=None):
     with open(os.path.join(fake, "view.json"), "w") as fh:
         json.dump({"headRefOid": head, "baseRefName": "main", "statusCheckRollup": rollup}, fh)
+    _gh_runs(fake, head, rollup)
     with open(journal, "w") as fh:
         fh.writelines(json.dumps(r) + "\n" for r in recs)
     path = os.path.join(fake, "behind")
@@ -166,7 +198,24 @@ def ready_checks(pantheon, journal, raw, fake, cl):
     _gh_state(fake, journal, S2, seeded)
     r = acc()
     check("accept: записи нет, CI на head зелёный — код 0", r.returncode == 0 and "хуком guard" in r.stdout, r.stderr)
-    for rollup, why in ((RED, "красный"), ([dict(GREEN[0], status="IN_PROGRESS", conclusion="")], "идёт"),
+    # metis-1194: необязательные (tests/full, её части matrix, revert-check) не мешают — судим как шлюз слияния
+    for extra, warn, why in (
+            (_opt("full"), True, "tests/full красная"), (_opt("revert-check"), True, "revert-check красная"),
+            (_opt("full-shard (1/3)"), True, "часть matrix красная"),
+            (_opt("full", "", "IN_PROGRESS"), False, "tests/full идёт")):
+        _gh_state(fake, journal, S2, seeded, rollup=GREEN + [extra])
+        r = acc()
+        check(f"accept: записи нет, обязательные зелёные, {why} — код 0" + (", предупреждение" if warn else ""),
+              r.returncode == 0 and "хуком guard" in r.stdout
+              and (f"необязательная проверка GitHub tests/{extra['name']} красная" in r.stdout) is warn,
+              r.stdout + r.stderr)
+    _gh_state(fake, journal, S2, seeded)
+    os.remove(os.path.join(fake, "runs.json"))
+    r = acc()
+    check("accept: rollup зелёный, а запуски Actions не получены — код 1", r.returncode == 1
+          and "запуски Actions на head PR не получены" in r.stderr, r.stderr)
+    for rollup, why in ((RED, "красный"), ([dict(GREEN[0], status="IN_PROGRESS", conclusion=""), GREEN[1]], "идёт"),
+                        (GREEN[:1], "без одной обязательной"), ([*GREEN, _opt("lint")], "с красной вне списков"),
                         ([], "проверок нет")):
         _gh_state(fake, journal, S2, seeded, rollup=rollup)
         r = acc()
