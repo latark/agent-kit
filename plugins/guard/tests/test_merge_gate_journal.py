@@ -562,8 +562,69 @@ def t_criteria(h):
     h.post(f'{base} --criteria "  "', "argus")
     check("1004: пустой --criteria не сохраняется", "criteria" not in h.read()[0], h.read())
 
+def t_not_recorded(h):
+    """metis-0682: `pantheon review test|accept|reject|talos` без записи — причина словами; запись сделана и прочие
+    команды — молча. Репозиторий без remote записи не получает и это называет."""
+    sha = h.sha["tg-read"]
 
-CASES = [t_pass_internal, t_returned_empty, t_old_sha, t_no_tests, t_author_is_reviewer, t_argus_commit, t_admin_auto, t_no_head, t_not_listed, t_core, t_verdict_role, t_reject_after_accept, t_product, t_not_simple, t_review_format, t_failure, t_dirty, t_managed, t_broken_journal, t_bg_flag, t_bg_task_id, t_bg_task_id_value, t_bad_response, t_fg_records, t_pre_background, t_pre_not_simple, t_checklist, t_criteria]
+    def note(r):
+        if not r.stdout.strip():
+            return ""
+        got = json.loads(r.stdout)
+        out = got["hookSpecificOutput"]
+        assert out["hookEventName"] == "PostToolUse" and out["additionalContext"] == got["systemMessage"], got
+        return got["systemMessage"]
+
+    def silent(name, cmd, role="dev-opus", **kw):
+        r = h.post(cmd, role, **kw)
+        check(f"0682: {name} — молча", note(r) == "", (r.stdout, r.stderr))
+
+    def told(name, why, cmd, role="dev-opus", **kw):
+        before = len(h.read())
+        r = h.post(cmd, role, **kw)
+        check(f"0682: {name} — записи нет и причина названа",
+              len(h.read()) == before and "не сделана" in note(r) and why in note(r), (r.stdout, r.stderr))
+
+    ok = "pantheon review test -- python3 -I tests/run.py"
+    silent("тесты записаны", ok)
+    check("0682: запись есть", [r["kind"] for r in h.read()] == ["tests"], h.read())
+    silent("status", "pantheon review status latark/tg-read 3")
+    silent("посторонняя команда", "ls -la")
+    silent("поиск строки", 'grep "pantheon review test" README.md')
+    told("цепочка", "не простая", "cd . && " + ok)
+    told("«;» внутри кавычек", "не простая", f'pantheon review reject latark/tg-read 3 {sha} --why "a; b"', "argus")
+    told("фон", "в фон", ok, background=True)
+    told("ненулевой код", "с кодом 1", ok, response={"exit_code": 1})
+    told("чужая роль", "пишет только argus", f"pantheon review accept latark/tg-read 3 {sha}{CL}")
+    told("аргументы", "не разобраны", "pantheon review accept latark/tg-read 3", "argus")
+    told("пустая команда тестов", "ничего не проверяет", "pantheon review test -- true")
+    repo = h.j("projects/tg-read")
+    open(os.path.join(repo, "dirty.txt"), "w").write("x")
+    told("грязное дерево", "не чистое", ok)
+    os.remove(os.path.join(repo, "dirty.txt"))
+    git(repo, "remote", "remove", "origin")
+    told("репозиторий без remote", "нет remote", ok)
+    silent("команда с .claude в тексте (блок ролей проекта не затирать)", "cd .claude && " + ok)
+
+
+def t_broken_merge_gate(h):
+    """metis-0797: merge_gate.py есть, но не импортируется — gh pr merge получает код 2, ls проходит."""
+    lone = h.j("lone-hooks")
+    os.makedirs(lone)
+    for f in ("guard.py", "guard_rules.py", "protect_config.py"):
+        shutil.copy(os.path.join(os.path.dirname(GUARD), f), lone)
+    with open(os.path.join(lone, "merge_gate.py"), "w") as fh:
+        fh.write("raise RuntimeError('проба')\n")
+    for cmd, code in (("ls", 0), (f"gh pr merge 3 --match-head-commit {h.sha['tg-read']}", 2)):
+        event = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": cmd},
+                 "cwd": h.j("projects/tg-read"), "session_id": "s-coord", "agent_type": "domain-coordinator"}
+        r = subprocess.run([sys.executable, "-I", os.path.join(lone, "guard.py")], input=json.dumps(event),
+                           capture_output=True, text=True, env=h.env("projects/tg-read"), timeout=SUB_TIMEOUT)
+        check(f"0797: merge_gate не импортируется, {cmd.split()[0]} — код {code}", r.returncode == code,
+              (r.returncode, r.stdout, r.stderr))
+
+
+CASES = [t_not_recorded, t_broken_merge_gate, t_pass_internal, t_returned_empty, t_old_sha, t_no_tests, t_author_is_reviewer, t_argus_commit, t_admin_auto, t_no_head, t_not_listed, t_core, t_verdict_role, t_reject_after_accept, t_product, t_not_simple, t_review_format, t_failure, t_dirty, t_managed, t_broken_journal, t_bg_flag, t_bg_task_id, t_bg_task_id_value, t_bad_response, t_fg_records, t_pre_background, t_pre_not_simple, t_checklist, t_criteria]
 
 
 if __name__ == "__main__":

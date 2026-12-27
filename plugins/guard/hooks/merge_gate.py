@@ -5,8 +5,9 @@ PR защит, который правит version в plugins/*/.claude-plugin/p
 проходит совсем (metis-0512, _version_problem): номер поднимает workflow release на main после слияния.
 
 Модуль без своего состояния: общие помощники guard_rules.py (load_policy, privileged, private_conf, _inside, _norm, _key,
-STATE_DIR, PANTHEON, HOME, DOMAINS_FILE…) берутся через G — его присваивает guard_rules.py при загрузке
-(`merge_gate.G = <модуль guard>`). Пути считаются при вызове, а не при импорте: тесты подменяют HOME.
+STATE_DIR, PANTHEON, HOME, DOMAINS_FILE…) берутся через G — модуль guard_rules: при импорте — из sys.modules, а
+guard_rules._mg() присваивает его при первом обращении (`merge_gate.G = <модуль guard>`). Пути считаются при вызове, а не
+при импорте: тесты подменяют HOME.
 
 Две части.
 1. Журнал проверок STATE_DIR/merge-gate/records.jsonl. Пишет только хук guard на PostToolUse (record): команда
@@ -834,45 +835,78 @@ def _bg_id(resp):
     return (isinstance(v, str) and bool(v.strip())) or (isinstance(v, (int, float)) and not isinstance(v, bool))
 
 
+# `pantheon review <вид с записью>` на месте команды в непростой строке (цепочка, конвейер, `cd …&&`) — запись по ней не
+# делается, и хук это говорит (metis-0682)
+REVIEW_WRITE = re.compile(r"(?:^|[;&|\n(])[ \t]*(?:\S*/)?pantheon[ \t]+review[ \t]+(test|accept|reject|talos)(?![\w-])")
+
+
+def _not_recorded(kind, why, cmd):
+    """Видимая строка «записи нет» вместо молчаливого None (metis-0682): JSON в stdout хука PostToolUse → None. Команда с
+    «.claude» в тексте — молча: guard после record может напечатать свой decision block (роли проекта, metis-0883), а два
+    JSON в stdout Claude Code не разберёт, и блокировка потерялась бы."""
+    if ".claude" not in cmd.casefold():
+        text = f"guard: по `pantheon review {kind}` запись в журнал проверок не сделана — {why}."
+        print(json.dumps({"systemMessage": text, "hookSpecificOutput": {"hookEventName": "PostToolUse",
+                                                                       "additionalContext": text}}, ensure_ascii=False))
+    return None
+
+
 def record(event):
-    """PostToolUse (только успешная команда): запись в журнал проверок или ничего."""
+    """PostToolUse (только успешная команда): запись в журнал проверок или ничего. Команда `pantheon review
+    test|accept|reject|talos` без записи — причина словами (_not_recorded, metis-0682); прочие команды — молча."""
     if event.get("tool_name") != "Bash":
         return None
     tool_input, resp = event.get("tool_input") or {}, event.get("tool_response")
-    # фоновая команда: Claude Code шлёт PostToolUse при запуске, а не по итогу, и PostToolUseFailure не будет
-    # (ревью argus PR #18) — по ней ничего не пишем; уведённую в фон (Ctrl+B) выдаёт backgroundTaskId в ответе
-    if not isinstance(tool_input, dict) or tool_input.get("run_in_background") \
-            or not isinstance(resp, dict) or _bg_id(resp):
-        return None
-    # упавшая команда приходит PostToolUseFailure; если код выхода всё же есть в ответе и он не 0 — тоже не пишем
-    if any(resp.get(k) not in (0, None) for k in ("exit_code", "exitCode", "returnCode")):
-        return None
-    cmd = tool_input.get("command") or ""
+    cmd = (tool_input.get("command") or "") if isinstance(tool_input, dict) else ""
     words = simple_review(cmd)
     if not words:
-        return None
+        m = REVIEW_WRITE.search(cmd)
+        return _not_recorded(m.group(1), "команда не простая (есть ; | & < > ` $( или перевод строки, в том числе внутри "
+                                         "кавычек): повтори `pantheon review …` отдельным вызовом Bash, без `cd`, цепочек "
+                                         "и перенаправлений", cmd) if m else None
     kind, args = words[1], words[2:]
+    if kind != "test" and kind not in REVIEW_KINDS:
+        return None
+
+    def skip(why):
+        return _not_recorded(kind, why, cmd)
+
+    # фоновая команда: Claude Code шлёт PostToolUse при запуске, а не по итогу, и PostToolUseFailure не будет
+    # (ревью argus PR #18) — по ней ничего не пишем; уведённую в фон (Ctrl+B) выдаёт backgroundTaskId в ответе
+    if tool_input.get("run_in_background") or (isinstance(resp, dict) and _bg_id(resp)):
+        return skip("команда ушла в фон, итога хук не видит: запусти на переднем плане")
+    if not isinstance(resp, dict):
+        return skip("в событии хука нет ответа команды")
+    # упавшая команда приходит PostToolUseFailure; если код выхода всё же есть в ответе и он не 0 — тоже не пишем
+    code = next((resp[k] for k in ("exit_code", "exitCode", "returnCode") if resp.get(k) not in (0, None)), None)
+    if code is not None:
+        return skip(f"команда завершилась с кодом {code}")
     role = event.get("agent_type") or ""
     cwd = os.path.realpath(event.get("cwd") or "")
     if kind == "test":
-        if len(args) < 2 or args[0] != "--" or empty_test_problem(args[1:]) or vanishing_test_problem(cmd):
-            return None
+        if len(args) < 2 or args[0] != "--":
+            return skip("нет команды тестов после `--`")
+        empty = empty_test_problem(args[1:]) or vanishing_test_problem(cmd)
+        if empty:
+            return skip(empty)
         sha = (_git(cwd, "rev-parse", "HEAD") or "").strip().lower()
         status = _git(cwd, "status", "--porcelain")
         remotes = _git_remotes(cwd)
-        if not SHA_RE.fullmatch(sha) or status is None or status.strip() or not remotes:
-            return None
+        if not SHA_RE.fullmatch(sha) or status is None:
+            return skip(f"git в {cwd} не отдал HEAD или состояние дерева")
+        if status.strip():
+            return skip(f"дерево в {cwd} не чистое (git status): закоммить и повтори")
+        if not remotes:
+            return skip(f"у репозитория {cwd} нет remote: запись привязана к репозиторию GitHub")
         rec_kind, repos, pr = "tests", sorted({_repo_tail(r) for r in remotes}), None
-    elif kind in REVIEW_KINDS:
+    else:
         if role != REVIEW_KINDS[kind]:
-            return None
-        parsed, checklist, _ = verdict_parse(kind, args)
+            return skip(f"этот вид пишет только {REVIEW_KINDS[kind]}, а роль вызова — «{role or 'главная сессия'}»")
+        parsed, checklist, error = verdict_parse(kind, args)
         if not parsed:
-            return None
+            return skip(f"аргументы не разобраны: {error}")
         repo, pr, sha = parsed
         rec_kind, repos = kind, [repo]
-    else:
-        return None
     rec = {"v": RECORD_V, "kind": rec_kind, "repo": repos, "pr": pr, "sha": sha,
            "by": {"agent_type": role, "agent_id": event.get("agent_id") or "",
                   "session_id": event.get("session_id") or ""},
@@ -1814,8 +1848,9 @@ NARROW_TESTS = {"agent-kit": ("python3.14 -I plugins/pantheon/scripts/run-tests.
 def narrow_hint(repo):
     """Строка отказа «нет записи тестов» с узкой командой репозитория из NARROW_TESTS; нет строки — пусто."""
     cmd = repo_entry(NARROW_TESTS, repo)
-    return (f" Узкая запись (затронутые тесты, своя worktree, без heavy): `pantheon review test -- {cmd}`." if cmd
-            else "")
+    return (f" Узкая запись (затронутые тесты, своя worktree, без heavy): `pantheon review test -- {cmd}` — она в счёт "
+            "только вместе с зелёным CI на этом коммите. CI не запустился из-за лимита минут GitHub — узкая не годится, "
+            "нужен полный набор: `pantheon outside test --wait 590`." if cmd else "")
 
 
 def repo_entry(table, repo, default=None):
