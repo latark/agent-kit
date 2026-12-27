@@ -19,6 +19,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 import atexit as _atexit
 import shutil as _shutil
@@ -515,9 +516,35 @@ def main():
             ("cp -R в навык-ссылку проекта", True, "Bash", {"command": f"cp -R p/. {H('ext/skill')}"}, APP),
             ("cp -R в ~/.claude/skills", True, "Bash", {"command": "cp -R p ~/.claude/skills/"}, "."),
             ("cp -R мимо навыков", False, "Bash", {"command": "cp -R p ext/copy"}, "."),
-            ("cp одного файла в навык-ссылку", False, "Bash", {"command": "cp a.md src/linked/SKILL.md"}, ".")):
+            ("cp одного файла в навык-ссылку", False, "Bash", {"command": "cp a.md src/linked/SKILL.md"}, "."),
+            # metis-1530: cd в другой проект в той же команде — его .claude/skills тоже в счёт
+            ("cd в другой проект, cp через ссылку навыка", True, "Bash",
+             {"command": f"cd {H(APP)} && cp a.json .claude/skills/out{MOD}"}, "src"),
+            ("cd в другой проект, cp по настоящему пути", True, "Bash",
+             {"command": f"cd {H(APP)} && cp a.json {H('ext/skill')}{MOD}"}, "src"),
+            ("два относительных cd", True, "Bash",
+             {"command": f"cd .. && cd {APP} && cp a.json .claude/skills/out{MOD}"}, "src"),
+            ("pushd с флагом", True, "Bash",
+             {"command": f"pushd -q {H(APP)} && cp a.json .claude/skills/out{MOD}"}, "src"),
+            ("cd в другой проект, обычный файл навыка", False, "Bash",
+             {"command": f"cd {H(APP)} && cp a.md .claude/skills/out/notes.md"}, "src"),
+            ("cd в другой проект, плагин вне навыков", False, "Bash",
+             {"command": f"cd {H(APP)} && cp a.json {H('p')}{MOD}"}, "src")):
         got = judged(tool, ti, cwd)
         check(f"навык ссылкой: {what} — {'отказ' if want else 'можно'}", got is want, got)
+    # metis-1530: срок хука 8 с, а слово без пробелов разбиралось квадратично
+    for what, dirs, text in (("буквы", [H(APP)], "a" * 50000), ("слэши", [H(APP)], "/" * 50000),
+                             ("путь", [H(APP)], "a/" * 25000), (".claude/skill", [H(APP)], ".claude/skill" * 4000),
+                             ("папка", ["/a" * 25000], "")):
+        t0 = time.monotonic()
+        pc._skill_roots(dirs, text)
+        spent = time.monotonic() - t0
+        check(f"папки навыков: 50 000 знаков без пробелов ({what}) — быстрее 1 с", spent < 1, f"{spent:.2f} с")
+    for text, want in (("cp a ~/p/.claude/skills/x", ["~/p/.claude/skills"]), ("cp --dest=/p/.claude/skills", ["/p/.claude/skills"]),
+                       ("echo >'/p/.claude/skills/x'", ["/p/.claude/skills"]), ("ls .claude/skills-old", []),
+                       ("cp a " + "d/" * 1500 + ".claude/skills/x", ["d/" * 1500 + ".claude/skills"])):
+        got = pc.SKILLS_DIR.findall(text)
+        check(f"папка навыков в тексте: {text[:40]!r}", got == want, repr(got)[:200])
     check("~/.claude/dev-mods — в списке защит", H(".claude/dev-mods") in pc.protected(), pc.protected())
     pc.ROLES_DIR = "roles-built"
     os.makedirs(os.path.join(home, "roles-built"), exist_ok=True)
