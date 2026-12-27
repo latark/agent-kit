@@ -926,6 +926,49 @@ def test_window_request_nested_repo_1562():
     check(not os.path.exists(wt), f"1562: заявка на копию вложенного репозитория снята без уборки: {e.alerts()[-300:]}")
 
 
+def test_req_alert_cleared_1562():
+    """metis-1562: копия убрана после отказа по заявке — метка тревоги заявки (watch-wt-req-) снята и проходом
+    (заявка из окна), и прямым `wt done`; иначе тот же отказ на новой копии по этому пути промолчал бы."""
+    e, folder, g = repo()
+    by_pass, direct = (copy(folder, g, n) for n in ("w-pass", "w-direct"))
+    for w in (by_pass, direct):
+        age(w, 3600)
+    cache = os.path.join(e.home, "Library", "Caches", "pantheon-sandbox", "g-dir", "tmp")
+    os.makedirs(cache)
+
+    def marks():
+        d = e.st("once")
+        return [n for n in os.listdir(d) if n.startswith("watch-wt-req-")] if os.path.isdir(d) else []
+
+    for wt, extra in ((by_pass, {"PANTHEON_TMP": cache}), (direct, {})):
+        g("config", "lfs.url", "x")
+        e.run("wt", "done", wt, t=T0, extra={"PANTHEON_TMP": cache})
+        e.run("watch", t=T0)
+        check(len(marks()) == 1 and os.path.isdir(wt), f"1562: нет метки отказа по заявке: {marks()}")
+        g("config", "--unset", "lfs.url")
+        e.run("wt", "done", wt, t=T0, extra=extra)
+        if extra:
+            e.run("watch", t=T0)
+        check(not os.path.exists(wt) and not marks(), f"1562: {os.path.basename(wt)}: метка не снята: {marks()}")
+
+
+def test_alert_command_quotes_space_1562():
+    """metis-1562: путь копии с пробелом в команде тревоги — в кавычках, одним аргументом."""
+    e, folder, g = repo()
+    wt = os.path.join(os.path.realpath(folder), ".claude", "worktrees", "w sp")
+    g("worktree", "add", "-q", "-b", "w-sp", wt)
+    age(wt, 4 * DAY)
+    g("config", "lfs.url", "x")
+    e.run("watch", t=T0)
+    line = [ln for ln in e.alerts().splitlines() if "w sp (g-dir) не убрана" in ln]
+    check(len(line) == 1, f"1562: нет тревоги о копии с пробелом: {e.alerts()[-300:]}")
+    args = shlex.split(line[0].split("координатору: pantheon wt done ", 1)[1]) if line else []
+    check(args[:1] == [wt], f"1562: путь с пробелом не одним аргументом: {args}")
+    g("config", "--unset", "lfs.url")
+    r = e.run("wt", "done", *args[:1], t=T0)
+    check(r.returncode == 0 and not os.path.exists(wt), f"1562: копия с пробелом не убрана: {r.stdout!r} {r.stderr!r}")
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in tests:
