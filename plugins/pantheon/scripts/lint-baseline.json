@@ -933,12 +933,10 @@
   },
   "plugins/pantheon/scripts/config-check.py": {
    "C901": {
-    "check_settings": 19,
-    "who_changed": 16
+    "check_settings": 19
    },
    "PLR0912": {
-    "check_settings": 18,
-    "who_changed": 15
+    "check_settings": 18
    },
    "lines": 660
   },

@@ -5,10 +5,14 @@
 Сценарии sync.sh целиком (отправка, откат, копия в quarantine/<Mac>, правки с другого Mac) проверяются отдельно,
 на временном HOME — см. README плагина.
 """
+import contextlib
+import importlib.util
+import io
 import json
 import os
 import subprocess
 import sys
+import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _py311 import PY311  # CLI pantheon — только на Python 3.11+
 import tempfile
@@ -74,6 +78,120 @@ def settings(**patch):
     return json.dumps(s, ensure_ascii=False)
 
 
+def session(home, name, age, tool, path, pad=0):
+    """Запись сессии: один вызов инструмента про path; age — секунд назад; pad — байт после него."""
+    f = os.path.join(home, ".claude", "projects", "p", name + ".jsonl")
+    os.makedirs(os.path.dirname(f), exist_ok=True)
+    inp = {"command": "cat " + path} if tool == "Bash" else {"file_path": path}
+    rec = {"type": "assistant", "sessionId": name, "cwd": home, "timestamp": "2026-01-01T00:00:00Z",
+           "message": {"content": [{"type": "tool_use", "name": tool, "input": inp}]}}
+    with open(f, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(rec) + "\n" + ("x" * pad + "\n" if pad else ""))
+    os.utime(f, (time.time() - age,) * 2)
+
+
+def fresh_home():
+    home = os.path.realpath(tempfile.mkdtemp(prefix="home-"))
+    os.environ["HOME"] = home
+    return home
+
+
+def flagged(rel, text):
+    """Репозиторий с правкой в индексе → (настоящий путь файла, папка репозитория)."""
+    d = repo()
+    with open(os.path.join(d, rel), "w", encoding="utf-8") as fh:
+        fh.write(text)
+    subprocess.run(["git", "-C", d, "add", "-A"], check=True)
+    return os.path.join(os.path.realpath(d), rel), d
+
+
+def explained(mod, d):
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        mod.main(["--repo", d, "--staged", "--explain"])
+    return json.loads(buf.getvalue())
+
+
+def limit_cases(mod, opened):
+    home = fresh_home()
+    path, d = flagged("CLAUDE.md", "# Правила\n- писать коротко\n")
+    session(home, "aaa", 0, "Edit", path)
+    opened.clear()
+    out = explained(mod, d)
+    yield "без флагов сессии не открываются", not opened and "card" not in out
+
+    home = fresh_home()
+    path, d = flagged("x.dat", "1\n")
+    session(home, "author", 30, "Edit", path)
+    for i in range(mod.SCAN_SESSIONS):
+        session(home, f"other{i}", 10, "Edit", "/nowhere")
+    opened.clear()
+    out = explained(mod, d)
+    who, question = out["files"]["x.dat"]["who"], out["card"]["question"]
+    yield "читается не больше SCAN_SESSIONS", len(opened) == mod.SCAN_SESSIONS
+    yield ("автор за пределом: честно «не найден», чужой не назван",
+           f"автор не найден в последних {mod.SCAN_SESSIONS} сессиях" in who
+           and "не сессия Claude" not in who and "author" not in who)
+    yield ("автор за пределом: совет не утверждает «не сессия Claude»",
+           "Автор правки не найден" in question and "изменила не сессия" not in question)
+
+
+def tail_cases(mod):
+    limit, mod.SCAN_BYTES = mod.SCAN_BYTES, 2000
+    for name, pad, want in (("начало большой записи не читается", 5000, False), ("конец записи читается", 0, True)):
+        home = fresh_home()
+        path, d = flagged("x.dat", "1\n")
+        session(home, "author", 0, "Edit", path, pad)
+        who = explained(mod, d)["files"]["x.dat"]["who"]
+        yield name, ("author" in who) is want and ("не найден" in who) is not want
+    mod.SCAN_BYTES = limit
+
+
+def since_cases(mod):
+    fresh_home()
+    _, d = flagged("x.dat", "1\n")
+    out = explained(mod, d)
+    yield ("всё просмотрено, автора нет — «не сессия Claude»",
+           "не сессия Claude: автор не найден в последних 0 сессиях" in out["files"]["x.dat"]["who"]
+           and "изменила не сессия" in out["card"]["question"])
+
+    home = fresh_home()
+    old, new = os.path.join(home, "old"), os.path.join(home, "new")
+    for p, age in ((old, 1000), (new, 0)):
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write("1")
+        os.utime(p, (time.time() - age,) * 2)
+    session(home, "between", 500, "Bash", old + " " + new)
+    got = mod.who_changed([old, new])
+    yield ("сессия старше правки файла — не его автор",
+           (got[old][0] or {}).get("sid") == "between" and got[new][0] is None)
+    session(home, "strong", 600, "Write", old)
+    yield "Edit/Write важнее Bash", mod.who_changed([old])[old][0]["sid"] == "strong"
+
+
+def author_cases():
+    """who_changed (metis-1113): без флагов записи сессий не открываются, с флагом читается не больше предела."""
+    spec = importlib.util.spec_from_file_location("config_check", CHECK)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    opened = []
+
+    def spy(file, *a, **kw):
+        if str(file).endswith(".jsonl"):
+            opened.append(str(file))
+        return open(file, *a, **kw)
+
+    mod.open = spy
+    saved_home = os.environ.get("HOME")
+    try:
+        return [*limit_cases(mod, opened), *tail_cases(mod), *since_cases(mod)]
+    finally:
+        if saved_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = saved_home
+
+
 def main():
     hooks_with = lambda cmd: {"SessionStart": [{"hooks": [{"type": "command", "command": "~/.claude/sync.sh --background"}]}],
                               "UserPromptSubmit": [{"hooks": [{"type": "command", "command": cmd}]}]}
@@ -119,7 +237,12 @@ def main():
         ok = code == 0 and got == want
         failed += not ok
         print(f"{'ok  ' if ok else 'FAIL'} {name}: {sorted(got) or 'без флагов'}" + ("" if ok else f" (ждали {sorted(want)})"))
-    print(f"\n{len(cases) - failed} из {len(cases)} прошли")
+    authors = author_cases()
+    for name, ok in authors:
+        failed += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} автор: {name}")
+    total = len(cases) + len(authors)
+    print(f"\n{total - failed} из {total} прошли")
     sys.exit(1 if failed else 0)
 
 

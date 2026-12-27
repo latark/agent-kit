@@ -34,9 +34,12 @@ plugins/*/.claude-plugin/plugin.json и .claude-plugin/releases.json (объек
          config-check.py --repo ~/.claude --range A B [--explain]   правки между коммитами A и B
 Вывод — JSON {"flags": [{"file", "kind", "reason"}], "files": {...}, "card": {...}}; код 0. С --explain для каждого
 файла с флагом — что он делает, сколько строк, кто его изменил (сессия Claude по её записи в ~/.claude/projects:
-папка, время, инструмент; «не сессия Claude» — главный признак атаки, как у Cisco: правку сделала программа), и
+папка, время, инструмент; «не сессия Claude» — главный признак атаки, как у Cisco: правку сделала программа;
+читаются только SCAN_SESSIONS свежих записей по SCAN_BYTES с конца — не всё просмотрено, так и сказано: «автор не
+найден в последних N сессиях»), и
 текст карточки для доски с советом. Сбой самой проверки — код 3 (вызывающий держит всё).
 """
+import contextlib
 import difflib
 import hashlib
 import json
@@ -44,8 +47,11 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 MD_GROWTH = 50_000
+SCAN_SESSIONS = 64  # сколько самых свежих записей сессий читает who_changed
+SCAN_BYTES = 2 * 1024 * 1024  # сколько байт с конца каждой
 OWNER_REPO = "latark/agent-kit"  # репозиторий, слияния которого владелец записывает в журналы
 URL_HOSTS = ("github.com", "githubusercontent.com", "api.github.com", "anthropic.com", "claude.ai", "claude.com",
              "localhost", "127.0.0.1", "brew.sh", "githubassets.com", "npmjs.org", "pypi.org", "pythonhosted.org")
@@ -505,65 +511,114 @@ def numstat(repo, staged, a=None, b=None):
     return out
 
 
-def who_changed(abs_path, days=14):
-    """Кто последним правил файл — по записям сессий в ~/.claude/projects.
-    Смотрятся только записи, которые менялись не раньше самого файла: если после сессии файл правил кто-то
-    ещё (программа, скрипт), сессия уже не последний автор — и ответ «не сессия Claude» верный.
-    Правка инструментом (Edit, Write, MultiEdit, NotebookEdit) важнее упоминания файла в команде Bash.
-    → {"sid", "title", "cwd", "ts", "tool", "sub", "strong"} или None."""
+def session_files(since):
+    """Записи сессий в ~/.claude/projects, менявшиеся не раньше since, свежие первыми → [(mtime, путь)]."""
     import glob
-    import time
     root = os.path.join(os.path.expanduser("~"), ".claude", "projects")
-    tilde = abs_path.replace(os.path.expanduser("~"), "~", 1)
-    try:
-        since = max(time.time() - days * 86400, os.path.getmtime(abs_path) - 60)
-    except OSError:
-        since = time.time() - days * 86400  # файл удалён — ищем за весь срок
-    best = {True: None, False: None}
+    found = []
     for f in glob.glob(os.path.join(root, "**", "*.jsonl"), recursive=True):
-        try:
-            if os.path.getmtime(f) < since:
-                continue
-            fh = open(f, encoding="utf-8", errors="replace")
-        except OSError:
+        with contextlib.suppress(OSError):
+            mtime = os.path.getmtime(f)
+            if mtime >= since:
+                found.append((mtime, f))
+    return sorted(found, reverse=True)
+
+
+def tail_lines(path):
+    """Последние SCAN_BYTES записи сессии → (строки, отрезано ли начало)."""
+    with open(path, "rb") as fh:
+        size = fh.seek(0, os.SEEK_END)
+        fh.seek(max(0, size - SCAN_BYTES))
+        data = fh.read(SCAN_BYTES)
+    return data.decode("utf-8", "replace").split("\n"), size > SCAN_BYTES
+
+
+def tool_hits(line, abs_path):
+    """Вызовы инструментов в строке записи, которые правят или называют файл."""
+    tilde = abs_path.replace(os.path.expanduser("~"), "~", 1)
+    if abs_path not in line and tilde not in line:
+        return []
+    try:
+        d = json.loads(line)
+    except ValueError:
+        return []
+    content = (d.get("message") or {}).get("content")
+    if d.get("type") != "assistant" or not isinstance(content, list):
+        return []
+    hits = []
+    for c in content:
+        if not isinstance(c, dict) or c.get("type") != "tool_use":
             continue
-        custom, ai, hits = "", "", []
-        with fh:
-            for line in fh:
-                if '"custom-title"' in line or '"ai-title"' in line:
-                    try:
-                        d = json.loads(line)
-                    except ValueError:
-                        continue
-                    custom = d.get("customTitle") or custom   # название, которое дали вы, главнее
-                    ai = d.get("aiTitle") or ai
-                    continue
-                if abs_path not in line and tilde not in line:
-                    continue
-                try:
-                    d = json.loads(line)
-                except ValueError:
-                    continue
-                content = (d.get("message") or {}).get("content")
-                if d.get("type") != "assistant" or not isinstance(content, list):
-                    continue
-                for c in content:
-                    if not isinstance(c, dict) or c.get("type") != "tool_use":
-                        continue
-                    inp, name = c.get("input") or {}, c.get("name")
-                    strong = name in ("Edit", "Write", "MultiEdit", "NotebookEdit") and abs_path in (
-                        inp.get("file_path"), inp.get("notebook_path"))
-                    weak = name == "Bash" and (abs_path in str(inp.get("command")) or tilde in str(inp.get("command")))
-                    if strong or weak:
-                        hits.append({"sid": str(d.get("sessionId") or "")[:8], "cwd": d.get("cwd") or "",
-                                     "ts": str(d.get("timestamp") or ""), "tool": name, "sub": bool(d.get("agentId")),
-                                     "strong": strong})
-        for h in hits:
-            h["title"] = custom or ai
-            cur = best[h["strong"]]
-            if cur is None or h["ts"] > cur["ts"]:
-                best[h["strong"]] = h
-    return best[True] or best[False]
+        inp, name = c.get("input") or {}, c.get("name")
+        strong = name in ("Edit", "Write", "MultiEdit", "NotebookEdit") and abs_path in (
+            inp.get("file_path"), inp.get("notebook_path"))
+        weak = name == "Bash" and (abs_path in str(inp.get("command")) or tilde in str(inp.get("command")))
+        if strong or weak:
+            hits.append({"sid": str(d.get("sessionId") or "")[:8], "cwd": d.get("cwd") or "",
+                         "ts": str(d.get("timestamp") or ""), "tool": name, "sub": bool(d.get("agentId")),
+                         "strong": strong})
+    return hits
+
+
+def scan_session(lines, abs_paths):
+    """Название сессии и вызовы по каждому файлу → (title, {путь: [hit]})."""
+    custom, ai, hits = "", "", {p: [] for p in abs_paths}
+    for line in lines:
+        if '"custom-title"' in line or '"ai-title"' in line:
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            custom = d.get("customTitle") or custom   # название, которое дали вы, главнее
+            ai = d.get("aiTitle") or ai
+            continue
+        for p in abs_paths:
+            hits[p] += tool_hits(line, p)
+    return custom or ai, hits
+
+
+def changed_since(abs_path, days):
+    """С какого времени сессия могла быть последним автором файла."""
+    floor = time.time() - days * 86400
+    try:
+        return max(floor, os.path.getmtime(abs_path) - 60)
+    except OSError:
+        return floor  # файл удалён — ищем за весь срок
+
+
+def who_changed(abs_paths, days=14):
+    """Кто последним правил файлы — по записям сессий в ~/.claude/projects.
+    Смотрятся только записи, которые менялись не раньше самого файла: если после сессии файл правил кто-то
+    ещё (программа, скрипт), сессия уже не последний автор. Правка инструментом (Edit, Write, MultiEdit,
+    NotebookEdit) важнее упоминания файла в команде Bash. Читается не всё (metis-1113: записей 12 ГБ):
+    SCAN_SESSIONS самых свежих сессий и SCAN_BYTES с конца каждой, один проход на все файлы.
+    → {путь: (hit или None, сколько сессий смотрели, осталось ли непросмотренное)};
+    hit — {"sid", "title", "cwd", "ts", "tool", "sub", "strong"}."""
+    if not abs_paths:
+        return {}
+    since = {p: changed_since(p, days) for p in abs_paths}
+    files = session_files(min(since.values()))
+    best = {p: {True: None, False: None} for p in abs_paths}
+    seen = dict.fromkeys(abs_paths, 0)
+    cut = {p: any(m >= since[p] for m, _ in files[SCAN_SESSIONS:]) for p in abs_paths}
+    for mtime, f in files[:SCAN_SESSIONS]:
+        wanted = [p for p in abs_paths if mtime >= since[p]]
+        try:
+            lines, truncated = tail_lines(f)
+        except OSError:
+            for p in wanted:
+                cut[p] = True
+            continue
+        title, hits = scan_session(lines, wanted)
+        for p in wanted:
+            seen[p] += 1
+            cut[p] = cut[p] or truncated
+            for h in hits[p]:
+                h["title"] = title
+                cur = best[p][h["strong"]]
+                if cur is None or h["ts"] > cur["ts"]:
+                    best[p][h["strong"]] = h
+    return {p: (best[p][True] or best[p][False], seen[p], cut[p]) for p in abs_paths}
 
 
 def local_time(ts):
@@ -574,6 +629,25 @@ def local_time(ts):
         return ts
 
 
+def not_found(exists, seen, cut):
+    """«Кто» для файла без автора: «не сессия Claude» — только когда просмотрено всё, что могло его менять."""
+    miss = f"автор не найден в последних {seen} сессиях"
+    if cut:
+        return f"{miss} (более старые сессии и начало больших не смотрел)"
+    if exists:
+        return f"не сессия Claude: {miss} — после последней правки сессией файл менял кто-то другой (программа или скрипт)"
+    return f"не сессия Claude: {miss} — правку сделала программа или скрипт"
+
+
+def unknown_advice(unknown):
+    """unknown — по файлу без автора: осталось ли непросмотренное."""
+    if not unknown:
+        return ""
+    if not all(unknown):
+        return "Файл изменила не сессия Claude — так выглядела атака Cisco (правку внёс установочный скрипт пакета). "
+    return "Автор правки не найден — проверьте разницу: правку могла внести программа, как в атаке Cisco. "
+
+
 def explain(repo, flags, stats):
     files = {}
     for fl in flags:
@@ -582,8 +656,9 @@ def explain(repo, flags, stats):
         files[fl["file"]]["reasons"].append(fl["reason"])
     home = os.path.expanduser("~")
     unknown, rows, sessions = [], [], {}
+    authors = who_changed([os.path.join(repo, path) for path in files])
     for path, info in files.items():
-        w = who_changed(os.path.join(repo, path))
+        w, seen, cut = authors[os.path.join(repo, path)]
         add, rem = stats.get(path, ("?", "?"))
         info.update(role=file_role(path), added=add, removed=rem)
         if w:
@@ -593,10 +668,8 @@ def explain(repo, flags, stats):
                            f"{local_time(w['ts'])}, {how}")
             sessions[path] = (name, f"{local_time(w['ts'])}, {how}")
         else:
-            info["who"] = "не сессия Claude: за 14 дней ни одна сессия этот файл не правила — правку сделала программа или скрипт"
-            info["who"] = ("не сессия Claude: после последней правки сессией этот файл менял кто-то другой "
-                           "(программа или скрипт)") if os.path.exists(os.path.join(repo, path)) else info["who"]
-            unknown.append(path)
+            info["who"] = not_found(os.path.exists(os.path.join(repo, path)), seen, cut)
+            unknown.append(cut)
         rows.append((path, info, "; ".join(dict.fromkeys(info["reasons"]))[:300]))
     # одна сессия на все файлы — «кто» один раз сверху, а не в каждой строке
     names = {n for n, _ in sessions.values()}
@@ -610,7 +683,7 @@ def explain(repo, flags, stats):
     if bad or unknown:
         advice = ("**Совет: НЕ отправлять**, пока не разберётесь. "
                   + ("Есть признаки опасного кода или внедрения. " if bad else "")
-                  + ("Файл изменила не сессия Claude — так выглядела атака Cisco (правку внёс установочный скрипт пакета). " if unknown else "")
+                  + unknown_advice(unknown)
                   + "Сомневаетесь — «Откатить»: копия правки останется в ветке quarantine на GitHub.")
         recommend = "Откатить правку"
     else:
