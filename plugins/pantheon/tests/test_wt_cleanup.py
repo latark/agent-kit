@@ -1194,11 +1194,11 @@ def test_long_walk_says_where_0912():
 
 
 def test_reports_not_archived_0912():
-    """metis-0912, Д7: игнорируемые playwright-report, test-results и .idea не идут в архив и не держат копию числом
+    """metis-0912, Д7: игнорируемые playwright-report и test-results не идут в архив и не держат копию числом
     файлов; прочее игнорируемое (.env.local) — идёт."""
     e, folder, g = repo()
     wt = copy(folder, g, "w-reports")
-    names = ("playwright-report", "test-results", ".idea")
+    names = ("playwright-report", "test-results")
     open(os.path.join(wt, ".gitignore"), "w").write("".join(n + "/\n" for n in names) + ".env.local\n")
     for n in names:
         os.makedirs(os.path.join(wt, n))
@@ -1207,6 +1207,26 @@ def test_reports_not_archived_0912():
     with in_process(e) as watch:
         got = sorted(os.path.basename(p) for p, _ in watch._untracked(wt, watch.wt_env(os.path.realpath(folder), wt)))
     check(got == [".env.local", ".gitignore"], f"0912: в архив идёт: {got}")
+
+
+def test_idea_shelf_archived_0912():
+    """metis-0912: игнорируемая .idea/shelf (отложенные правки JetBrains) — единственная копия работы: до удаления копии
+    патч лежит в архиве с тем же содержимым."""
+    e, folder, g = repo()
+    wt = copy(folder, g, "w-shelf")
+    commit(g, wt, ".gitignore", ".idea/\n")
+    os.makedirs(os.path.join(wt, ".idea", "shelf"))
+    open(os.path.join(wt, ".idea", "shelf", "x.patch"), "w").write("отложенная правка\n")
+    check(g("status", "--porcelain", cwd=wt).stdout.strip() == "", "0912: .idea не игнорируется — проба не о том")
+    age(wt, 3600)
+    r = e.run("wt", "done", wt, t=T0)
+    check(r.returncode == 0 and not os.path.exists(wt), f"0912: копия с .idea не убрана: {r.stdout!r} {r.stderr[-300:]!r}")
+    tar, got = e.st("wt-archive", "untracked", "w-shelf.tar.gz"), None
+    if os.path.isfile(tar):
+        with tarfile.open(tar) as tf:
+            if ".idea/shelf/x.patch" in tf.getnames():
+                got = tf.extractfile(".idea/shelf/x.patch").read().decode()
+    check(got == "отложенная правка\n", f"0912: отложенная правка .idea/shelf не в архиве: {got!r}")
 
 
 def test_hidden_edits_keep_copy_0912():

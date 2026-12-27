@@ -1445,10 +1445,11 @@ SAVE_MAX_FILES = 2000       # файлов в архив копии больше
 CMD_MAX_MB = 5120           # пределы для `pantheon wt done` (metis-1562): тревога называет эту команду, поэтому она
 CMD_MAX_FILES = 50000       # убирает и то, что проход сам не берёт; сверх — отказ с причиной, копия цела
 # игнорируемое (.gitignore), которое при уборке не сохраняем: зависимости, сборка, кэши; остальное (.env.local и т. п.)
-# идёт в архив копии вместе с неотслеживаемым (metis-0835, D2)
+# идёт в архив копии вместе с неотслеживаемым (metis-0835, D2). Сюда — только то, что инструмент соберёт заново: .idea
+# нельзя, в .idea/shelf лежат отложенные правки JetBrains, единственная копия (metis-0912)
 IGNORED_SKIP = LINK_SKIP + ("dist", "build", "out", ".output", "coverage", "target", "__pycache__", ".pytest_cache",
                             ".mypy_cache", ".ruff_cache", ".parcel-cache", ".svelte-kit", ".nuxt", ".vercel", ".tox",
-                            ".gradle", ".DS_Store", "playwright-report", "test-results", ".idea")   # три — metis-0912
+                            ".gradle", ".DS_Store", "playwright-report", "test-results")
 WT_BUDGET = 120.0           # с на уборку копий за проход (metis-1236): срок прохода 600 с, после копий ещё ~20 проверок
 WT_DEFERRED = "wt-deferred.json"   # STATE: копии, до которых проход не дошёл по сроку, — следующий начинает с них
 
