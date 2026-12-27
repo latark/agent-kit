@@ -4,7 +4,8 @@
 Запуск: python3 -I plugins/pantheon/tests/test_outside_browser.py  (код выхода 0 — все прошли)
 Проверяет: прогон, чья настройка Playwright поднимет установленный браузер (channel), — отказ до запуска с советом:
 прямо, через вложенный скрипт, --config, --app и путь браузера в команде; channel в комментарии, свой Chromium,
---project, `cd …`, ссылка наружу копии и channel по условию — не отказ; профиль закрывает запуск установленных браузеров.
+--project, `cd …`, ссылка наружу копии и channel по условию — не отказ; полный Chromium (channel "chromium",
+headless: false, metis-1665) — отказ; профиль закрывает запуск установленных браузеров.
 sandbox-exec подменён заглушкой, которая команду не исполняет: ни Playwright, ни браузер тест не запускает.
 """
 import atexit
@@ -130,8 +131,25 @@ refused("путь браузера в команде", "/Applications/Google Chr
 
 passes("свой Chromium Playwright", {CFG: OWN})
 passes("channel только в комментариях", {CFG: '// channel: "chrome"\n/* channel:\n "chrome", channel: "chrome" */\n' + OWN})
-passes("channel chromium — свой браузер Playwright", {CFG: 'x({ channel: "chromium" })'})
 passes("channel по условию", {CFG: 'x({ channel: process.env.CI ? undefined : "chrome" })'})
+for _name, _text in (
+        ("спред тернарного", 'x({ use: { ...(process.env.CI ? { channel: "chrome" } : {}) } })'),
+        ("ветка «иначе»", 'x({ use: process.env.CI ? {} : { headless: true, channel: "chrome" } })'),
+        ("&&", 'x({ use: { ...(process.env.CI && { channel: "chrome" }) } })'),
+        ("массив projects", 'x({ projects: [...(process.env.CI ? [{ use: { channel: "chrome" } }] : [])] })'),
+        ("блок if", 'if (process.env.CI) {\n  a();\n  c.use = { channel: "chrome" };\n}'),
+        ("headless: false по условию", 'x({ use: process.env.CI ? {} : { headless: false } })')):
+    passes(f"под условием: {_name}", {CFG: _text})
+refused("условие у соседнего поля", CFG, {CFG: 'x({ retries: process.env.CI ? 2 : 0, use: { channel: "chrome" } })'})
+refused("условие в выражении выше, без точки с запятой", CFG,
+        {CFG: 'const port = process.env.PORT || 3000\nexport default x({ use: { channel: "chrome" } })'})
+refused("?. и знак условия в строке — не условие", CFG, {CFG: 'x(a?.b + "?" + f({ channel: "chrome" }))'})
+refused("условие внутри соседних скобок — не наше", CFG, {CFG: 'x(f(a || b)({ channel: "chrome" }))'})
+refused("второй channel без условия", CFG,
+        {CFG: 'x({ a: process.env.CI ? { channel: "msedge" } : {}, use: { channel: "chrome" } })'})
+for _text, _says in (('x({ channel: "chromium" })', 'channel: "chromium"'),
+                     ("x({ use: { headless: false } })", "headless: false")):
+    refused(f"полный Chromium: {_says}", f"{CFG} — {_says}, Playwright поднимет полный Chromium", {CFG: _text})
 passes("--project решает браузер", {CFG: CHROME}, {"e2e": "playwright test --project=own"})
 passes("cd: папка настройки неизвестна", {CFG: CHROME, f"web/{CFG}": OWN}, {"e2e": "cd web && playwright test"})
 passes("cd: вложенный скрипт — другой папки", {CFG: CHROME}, {"e2e": "cd web && pnpm run pw", "pw": "playwright test"})

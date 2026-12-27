@@ -91,7 +91,8 @@
   выкладка без пальца — строка в alerts.md с коммитом, итогом и откатом; журнал выкладок — STATE/handoff/deploys.jsonl:
   строка started — до запуска (PIN_RATE считает попытки), итог — после; итог роли, тревога и журнал пишутся каждый под
   своей защитой, сбой одного не отменяет других.
-  Снять: `pantheon handoff unpin OWNER/REPO` в вашем терминале.
+  Снять: `pantheon handoff unpin OWNER/REPO` в вашем терминале. Код 1 — идёт уборка или доска дольше LOG_LOCK_WAIT,
+  не снято.
 
 Журнал отказов — STATE/logs/handoff.jsonl: время, источник, вид, кому передано, итог (передано | ждёт Touch ID |
 сделано | не вышло | отклонено | только владелец | только «да»), окно, роль, задача, id заявки. Хуки пишут туда сами
@@ -813,6 +814,7 @@ def sha(text):
 # --- закрепление выкладки за окном направления (metis-0861) ----------------------------------------------------------
 
 PIN_FILE = "deploy-pins.jsonl"   # в owner-log: пишет только проход после пальца, сессии Claude туда не пишут (guard)
+LOG_LOCK_WAIT = 60   # с: сколько дописывание .jsonl в owner-log ждёт уборку и доску
 PIN_RATE = 6                     # выкладок без пальца на репозиторий за час; сверх — снова окно Touch ID
 PIN_KEYS = ("window", "repo", "path", "script", "exec")
 
@@ -883,9 +885,29 @@ def owner_append(name, line):
     if os.path.islink(d):
         raise OSError("owner-log — ссылка")
     os.makedirs(d, mode=0o700, exist_ok=True)
-    fd = os.open(os.path.join(d, name), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "a", encoding="utf-8") as fh:
-        fh.write(line)
+    with _trim_lock(name):
+        fd = os.open(os.path.join(d, name), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as fh:
+            fh.write(line)
+
+
+@contextlib.contextmanager
+def _trim_lock(name):
+    """owner-log/*.jsonl уборка (watch.owner_logs) переписывает под P.lock("board") — дописываем под ней же, иначе
+    строка, дописанная во время перезаписи, пропадёт (metis-1663). Прочие журналы уборка не переписывает. Занята
+    дольше LOG_LOCK_WAIT (её держит и проход доски) — OSError, строка не записана."""
+    if not name.endswith(".jsonl"):
+        yield
+        return
+    end = time.monotonic() + LOG_LOCK_WAIT
+    while True:
+        with P.lock("board", block=False) as got:
+            if got:
+                yield
+                return
+        if time.monotonic() >= end:
+            raise OSError(f"блокировка board занята дольше {LOG_LOCK_WAIT:g} с — в owner-log/{name} не записано")
+        time.sleep(0.1)
 
 
 def write_pin(req, facts, digest):
@@ -1445,7 +1467,10 @@ def cmd_unpin(args):
         return err("pantheon handoff unpin: только в вашем терминале, не из окна Claude Code")
     if len(args) != 1 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", args[0]):
         return err("вызов: pantheon handoff unpin OWNER/REPO")
-    owner_append(PIN_FILE, json.dumps({"op": "unpin", "repo": args[0].lower(), "time": now()}) + "\n")
+    try:
+        owner_append(PIN_FILE, json.dumps({"op": "unpin", "repo": args[0].lower(), "time": now()}) + "\n")
+    except OSError as e:
+        return err(f"pantheon handoff unpin: закрепления НЕ сняты, повторите — {e}", 1)
     print(f"закрепления выкладки {args[0]} сняты: следующая выкладка — снова с окном Touch ID")
     return 0
 

@@ -1497,8 +1497,7 @@ def _common(xs, ys):
 
 
 def overlap_tasks(tasks, tid):
-    """Живые (doing, review) задачи направления tid с пересечением touches → [(id, статус, owner, [общие области])].
-    У задачи без touches — []: пересечение не проверить, об этом скажет overlap_text."""
+    """Живые (doing, review) задачи направления tid с общими touches → [(id, статус, owner, [области])]; без touches — []."""
     head = tasks[tid][1]
     mine, out = head.get("touches") or [], []
     for oid, (_, h, _) in sorted(tasks.items()):
@@ -1512,9 +1511,8 @@ def overlap_tasks(tasks, tid):
     return out
 
 
-# Ветка, репозиторий и пути PR приходят из gh или кэша — чужой текст (автор PR): в готовые команды и строки вывода
-# идут только по строгому шаблону. Ветка не по шаблону → «<ветка PR>» и строка «отклонено»; путь с управляющим
-# знаком, переводом строки или длиннее OVERLAP_PATH_MAX — отброшен, число отброшенных — в строке PR.
+# Ветка, репозиторий и пути PR из gh или кэша — чужой текст (автор PR): в команды и вывод — только по строгому шаблону.
+# Ветка не по шаблону → «<ветка PR>», путь с управляющим знаком или длиннее OVERLAP_PATH_MAX — отброшен и сосчитан.
 OVERLAP_BRANCH_RE = re.compile(r"[A-Za-z0-9._/-]{1,200}")
 OVERLAP_REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9._-]{1,100}")
 OVERLAP_PATH_MAX = 400
@@ -1533,12 +1531,14 @@ def overlap_path_ok(path):
 
 
 def overlap_prs(tid, head, prs):
-    """Открытые PR с файлами в областях задачи → [(pr, [общие файлы])]. prs — [{repo, number, branch, files, ids,
-    closes, parts}]; свой PR (closes — id в ветке или Closes; parts — «часть <id>»), PR без файлов и с номером не числом
-    пропускаются; id просто в теле — mentions. pr — копия: чужие branch и repo → None, files — годные, dropped — нет."""
-    mine, out = head.get("touches") or [], []
+    """Открытые PR с файлами в областях задачи → [(pr, [общие файлы])]; prs — строки taskcli._pr_row. Свой PR, PR без
+    файлов и с номером не числом пропущены. Голый номер «часть №N» — свой, только если направление PR (префиксы closes,
+    parts, ветки batch/<id>) одно и это направление tid (metis-1664). pr — копия: чужие branch и repo → None."""
+    mine, out, pre = head.get("touches") or [], [], tid.rsplit("-", 1)[0]
     for pr in prs or []:
-        own = {tid, tid.rsplit("-", 1)[-1].lstrip("0")} & {*(pr.get("closes") or []), *(pr.get("parts") or [])}
+        named = [*(pr.get("closes") or []), *(pr.get("parts") or [])]
+        dirs = {i.rsplit("-", 1)[0] for i in named + re.findall(r"^batch/(.+-\d+)$", str(pr.get("branch"))) if "-" in i}
+        own = tid in named or (dirs == {pre} and tid.rsplit("-", 1)[-1].lstrip("0") in named)
         if own or not isinstance(pr.get("files"), list) or type(pr.get("number")) is not int:
             continue
         files = [f for f in pr["files"] if overlap_path_ok(f)]
