@@ -358,9 +358,50 @@ def case_daily(run):
     return bad + _bad((count() == (2, 2, 1), f"через сутки: {count()}, а не (2, 2, 1)"))
 
 
+def _journal(e, *messages):
+    """Переписать журнал окна: оно оживало и умерло заново."""
+    with open(os.path.join(e.home, ".claude", "projects", "-tmp", SID + ".jsonl"), "w", encoding="utf-8") as fh:
+        fh.writelines(json.dumps(m, ensure_ascii=False) + "\n" for m in messages)
+
+
+def case_new_question_same_why(run):
+    """Окно ожило и умерло с новым вопросом при том же waitingFor: виден новый вопрос, прежняя карточка закрыта."""
+    e = _env(_window_question())
+    bad = _watch(e, run, T0)
+    _journal(e, _said({"type": "text", "text": "[zz-0010] Куда класть отчёт?\nА — в проект\nБ — в базу"}))
+    bad += _watch(e, run, T0 + 60) + _watch(e, run, T0 + 120)
+    cards = sorted((str(c.get("status")), str(c.get("question"))) for c in _cards(e))
+    return bad + _bad(([s for s, _ in cards] == ["done", "waiting"] and cards[1][1].startswith("[zz-0010]"),
+                       f"карточки не те: {cards}"),
+                      ("[zz-0010] Куда класть отчёт?" in _pushed(e), f"Зевсу не ушёл новый вопрос: {_pushed(e)!r}"),
+                      (len(_store(e)) == 1, f"прежняя запись осталась: {_store(e)}"))
+
+
+def case_journal_gone(run):
+    """Журнал пропал после первого прохода: вопрос не подменяется текстом claude agents."""
+    e = _env(_window_question())
+    bad = _watch(e, run, T0)
+    _journal(e)
+    bad += _watch(e, run, T0 + 60)
+    return bad + _bad(([(c.get("status"), str(c.get("question"))[-len(QUESTION):]) for c in _cards(e)]
+                       == [("waiting", QUESTION)], f"вопрос подменён: {_cards(e)}"))
+
+
+def case_answer_note_lines(run):
+    """Заметка владельца в несколько строк: ответ засчитан, окно получает заметку одной строкой."""
+    e = _env(_window_question())
+    bad = _watch(e, run, T0)
+    _zeus_answer(e, T0 + 30, _ask(e), "SQLite\nзаметка: сначала копия\n\nпотом миграция")
+    return bad + _watch(e, run, T0 + 60) + _lifted(e, ["«SQLite (заметка: сначала копия потом миграция)»"])
+
+
 # --- мутанты -----------------------------------------------------------------------------------------------------------
 G, W = "ghost_ask.py", "watch.py"
 MUTANTS = {   # что откатили: (файл, было, стало, случай, который краснеет)
+    "многострочная заметка не засчитана": (G, "if len(body) < 2 or", "if len(body) not in (2, 3) or",
+                                           case_answer_note_lines),
+    "журнал не сверяется": (G, 'if k == key or not q["found"]:', "if True:", case_new_question_same_why),
+    "пропавший журнал меняет вопрос": (G, 'if k == key or not q["found"]:', "if k == key:", case_journal_gone),
     "карточки нет": (G, 'rec["card"] = _card(rec, t)', 'rec["card"] = None', case_window_question),
     "Зевсу — claude attach": (W, 'GA.how(name, sid) if sid in ghosts else f"claude attach {sid}"',
                               'f"claude attach {sid}"', case_window_question),
@@ -397,8 +438,7 @@ MUTANTS = {   # что откатили: (файл, было, стало, слу
     "«остановлено вами» обойдено": (G, "why = HOLD(name) or (", "why = None or (", case_hold),
     "тревога каждый проход": (G, 'P.alert_daily(f"ghost-{key}", text', 'P.alert_daily(f"ghost-{key}-{int(t)}", text',
                               case_daily),
-    "вопрос — на сессию": (G, '[name, q["question"], *q["options"]]', '[name, sid, q["question"], *q["options"]]',
-                           case_daily),
+    "вопрос — на сессию": (G, "    key = _key(name, q)\n", "    key = _key(name + sid, q)\n", case_daily),
     "Зевсу каждый раз": (G, 'if t - (rec.get("relayed") or 0) < DAY:', "if False:", case_daily),
 }
 
