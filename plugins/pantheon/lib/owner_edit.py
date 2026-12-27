@@ -477,13 +477,17 @@ def _ru_word(w):
     return len(w) > 1 and all(RU.fullmatch(c) for c in w) and not all(c in LOOKALIKE for c in w)
 
 
+# конец слова: пробел, кавычка, край или знаки препинания, за которыми то же самое («рау.com» — не конец)
+WORD_END = re.compile(r"[,.;:!?)\]]*(?:[ \"'»]|$)")
+
+
 def _lone_ru(s, i, j):
     """s[i:j] — отдельное слово русской фразы («доступ к папке», «С отчётами», «как есть»): вокруг пробел, знак
     препинания, скобка, кавычка или край, и в той же фразе (между кавычками) есть заведомо русское слово — раньше где
     угодно («GitHub с паролем») или следом, когда впереди и между только кириллица («а с отчётом»). Иначе («~/с», «-с»,
     «cat а файл», элемент списка из одного слова) — не фраза."""
     before, after = s[:i], s[j:]
-    if not re.search(r"(?:^|[ \"'«(\[])$", before) or after[:1] not in tuple(" ,.;:!?)]\"'»") + ("",):
+    if not re.search(r"(?:^|[ \"'«(\[])$", before) or not WORD_END.match(after):
         return False
     head, tail = re.split(r"[\"'«]", before)[-1], re.split(r"[\"'»]", after)[0]
     if any(map(_ru_word, re.findall(r"\w+", head))):
@@ -768,6 +772,7 @@ def array_keys(lines):
     return out
 
 
+LIST_WORDS = ("Можно", "Нельзя")   # заголовок списка и без двоеточия (п. 4б metis-1624)
 ITEM_RE = re.compile(r"([ \t]*)(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)")
 
 
@@ -790,10 +795,10 @@ def part_lists(text):
             fence, stack, intro, para = f[1], [], None, None
         elif ATX_RE.match(ln) or BREAK_RE.match(ln) or SETEXT_RE.match(ln):
             stack, intro, para = [], None, None
-        # пункт или его продолжение; строка левее текста пункта с большой буквы или «…:» — заголовок следующего списка
-        elif m or (stack and (indent >= stack[0][0] + 2 or not (ln.lstrip(" \t*_«")[:1].isupper()
-                                                               or ln.rstrip(" \t*_").endswith(":")
-                                                               or blank and not indent))):
+        # пункт или его продолжение; строка левее текста пункта — заголовок, только если «…:», после пустой или LIST_WORDS
+        elif m or (stack and (indent >= stack[0][0] + 2 or not (ln.rstrip(" \t*_").endswith(":")
+                                                               or blank and ln[:1] != "\t"
+                                                               or ln.strip(" \t*_«»") in LIST_WORDS))):
             if m:
                 intro = intro if stack else para
                 stack = [x for x in stack if x[0] < indent]
