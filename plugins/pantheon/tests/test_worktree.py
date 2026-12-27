@@ -22,6 +22,9 @@
   направлений (PANTHEON_WINDOW из domains.json);
 - git без хуков окна: post-checkout из core.hooksPath (.husky в папке окна) не исполняется; GIT_DIR окна не уводит в
   другой репозиторий;
+- add --repo (metis-1572): копия в названном репозитории, а не в папке оболочки; свои папки окна проверяются и для
+  него; относительный путь, не-репозиторий, подпапка и worktree — отказ 2 с причиной последней строкой; вывод add
+  называет репозиторий;
 - мутанты встроены: копия lib с откатом проверки (.., ссылка, своё направление, hooksPath) — тот же случай проходит,
   то есть тест краснеет на откате.
 
@@ -579,6 +582,59 @@ check("самопроверка мутанта: проверка дерева о
 r = cli(wide, "add", "w7", "--branch", "wide-1", lib=mutant(TREE, "    found = []\n"))
 check("мутант: без проверки настроек дерева — копия с hooks заведена", r.returncode == 0
       and os.path.isdir(wt(wide, "w7")), r.stderr)
+# metis-1572: --repo — явный репозиторий; вывод add называет репозиторий
+def last(r):
+    return (r.stderr.strip().splitlines() or [""])[-1]
+
+
+far = mkrepo(os.path.join(home, "projects", "mine", "far"))
+near = mkrepo(os.path.join(home, "projects", "mine", "near"))
+r = cli(near, "add", "n1")
+check("add без --repo: вывод называет репозиторий", r.returncode == 0
+      and "репозиторий ~/projects/mine/near" in r.stdout, r.stdout + r.stderr)
+r = cli(near, "add", "n2", "--detach")
+check("add --detach без --repo: вывод называет репозиторий", r.returncode == 0
+      and "репозиторий ~/projects/mine/near" in r.stdout, r.stdout + r.stderr)
+r = cli(near, "add", "f1", "--repo", far)
+check("add --repo: копия в названном репозитории, а не в папке оболочки", r.returncode == 0
+      and os.path.isdir(wt(far, "f1")) and not os.path.exists(wt(near, "f1"))
+      and "репозиторий ~/projects/mine/far" in r.stdout, r.stdout + r.stderr)
+r = cli(ROOT, "add", "f2", "--repo", "~/projects/mine/far", "--detach")
+check("add --repo ~/… из папки вне git", r.returncode == 0 and os.path.isdir(wt(far, "f2")), r.stderr)
+themis = {"PANTHEON_WINDOW": "themis-x"}
+r = cli(other, "add", "f3", "--repo", far, extra=themis)
+check("add --repo своего репозитория окна — код 0", r.returncode == 0 and os.path.isdir(wt(far, "f3")), r.stderr)
+for bad, why in ((other, "направления athena-y"), (stray, "вне папок направлений")):
+    r = cli(mine, "add", "f4", "--repo", bad, extra=themis)
+    check(f"add --repo: {why} — отказ 2, причина последней строкой, копии нет", r.returncode == 2
+          and why in last(r) and not os.path.exists(wt(bad, "f4")) and not os.path.exists(wt(mine, "f4")), r.stderr)
+os.makedirs(os.path.join(far, "sub"))
+for path, why in (("../far", "абсолютный путь"), ("", "абсолютный путь"), (ROOT, "не в git"),
+                  (os.path.join(far, "sub"), "не корень"), (os.path.join(far, "nope"), "не корень"),
+                  (wt(far, "f1"), "не корень")):
+    r = cli(near, "add", "f5", "--repo", path)
+    check(f"add --repo «{path}» — отказ 2 «{why}», копии нет", r.returncode == 2 and why in last(r)
+          and not os.path.exists(wt(far, "f5")) and not os.path.exists(wt(near, "f5")), r.stderr)
+for bad in (["--repo"], ["--repo", far, "--repo", far]):
+    r = cli(near, "add", "f5", *bad)
+    check(f"add f5 {' '.join(bad)} — отказ 2", r.returncode == 2 and not os.path.exists(wt(near, "f5")), r.stderr)
+m = mutant("            repo = _repo(cwd) if path is None else _named_repo(path)\n",
+           "            repo = _repo(cwd)\n")
+r = cli(near, "add", "m1", "--repo", far, lib=m)
+check("мутант: --repo не учтён — копия в папке оболочки", os.path.isdir(wt(near, "m1")), r.stderr)
+r = cli(far, "add", "m2", "--repo", "../near", lib=mutant("    if not os.path.isabs(p):\n", "    if False:\n"))
+check("мутант: без проверки абсолютного пути — отказа «абсолютный путь» нет", "абсолютный путь" not in r.stderr,
+      r.stderr)
+r = cli(near, "add", "m3", "--repo", os.path.join(far, "sub"),
+        lib=mutant("    if repo != os.path.realpath(p):\n", "    if False:\n"))
+check("мутант: без сверки корня — подпапка уводит в репозиторий выше", r.returncode == 0
+      and os.path.isdir(wt(far, "m3")), r.stderr)
+r = cli(mine, "add", "m4", "--repo", other, extra=themis, lib=mutant("    if owner != win:\n", "    if False:\n"))
+check("мутант: без проверки своего направления --repo заводит копию в чужом", r.returncode == 0
+      and os.path.isdir(wt(other, "m4")), r.stderr)
+r = cli(near, "add", "m5", lib=mutant('          + f"; репозиторий {P.tilde(repo)}")\n', "          )\n"))
+check("мутант: без хвоста вывода репозиторий не назван", r.returncode == 0 and "репозиторий" not in r.stdout, r.stdout)
+
 grules = open(os.path.join(os.path.dirname(os.path.dirname(LIB)), "guard", "hooks", "guard_rules.py"),
               encoding="utf-8").read()
 
