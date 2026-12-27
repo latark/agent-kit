@@ -619,6 +619,13 @@ D.on_facts = None
 check("[T2][C12] палец, но форма изменилась, пока окно ждало, — отказ без нажатия",
       res["state"] == "refused" and "Touch ID" in res["why"] and not D.clicked(), res)
 D.els[NEW]["#send"]["fields"][0]["value"] = "Диван"
+finger(0)
+D.on_facts = lambda n: D.els[NEW]["#send"].update(captcha="hcaptcha") if n == 2 else None
+res = act("submit", "#send", NEW)
+D.on_facts = None
+check("[metis-0077] капча появилась, пока ждало окно Touch ID, — отказ без нажатия",
+      res["state"] == "refused" and "капча" in res["why"] and not D.clicked(), res)
+D.els[NEW]["#send"].pop("captcha", None)
 finger(3)
 os.environ["PANTHEON_FAKE_IDLE"] = "900"
 
