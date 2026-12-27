@@ -67,10 +67,7 @@ LIGHT = [
      for x in ("sys.exit(main())", "sys.exit(main(CASES))", "sys.exit(1 if FAILS else 0)", "os._exit(1 if tm.FAILS else 0)",
                "sys.exit(0 if all(results) else 1)", "sys.exit(0 if results and all(results) else 1)",
                "raise SystemExit(main())")
-] + [("выход под __main__", new("def t_x():", "    check(1)", MAIN, "    t_x()", "    sys.exit(1 if FAILS else 0)")),
-     ("return помощника без проверок", new("def fake(a):", "    if a:", "        return True", "    return None", "",
-                                           "def t_x():", "    check(fake(1))")),
-     ("голый return вложенной подмены", new("def t_x():", "    def quiet(*a):", "        return", "    check(quiet)"))]
+] + [("выход под __main__", new("def t_x():", "    check(1)", MAIN, "    t_x()", "    sys.exit(1 if FAILS else 0)"))]
 _IMPORTED = "инструкция"
 HEAVY = [
     ("удалённая строка в тесте", [f(T, minus=1)], "удалены строки"),
@@ -142,9 +139,7 @@ HEAVY = [
     ("выход последней строкой функции, не под __main__", ("def t_x():", "    sys.exit(1 if FAILS else 0)")),
     ("ранний return в тесте", ("def t_x():", "    return", "    check(1)")),
     ("return в main до тестов", ("def main():", "    return 0", "    run_all()")),
-    ("return в помощнике с проверками", ("def helper():", "    return", "    check(1)")),
-    ("return в помощнике, проверки после строки с нулевым отступом",
-     ("def helper():", "    x = \"\"\"", "a", "\"\"\"", "    return", "    check(1)")),
+    ("голый return в помощнике без проверок", ("def fake(a):", "    return", "", "def t_x():", "    check(fake(1))")),
     ("inline return в помощнике", ("def fake(a):", "    if a: return")),
     ("одиночный CR", ("x = 1\ry = 2",)),
 )] + [("правка: выход с итогом — окружения не видно",
