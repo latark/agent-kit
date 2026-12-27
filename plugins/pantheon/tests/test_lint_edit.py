@@ -92,6 +92,11 @@ def python_cases(tmp):
     check("ruff: из корня, без исправлений, с --force-exclude, файл после --",
           args[:2] == [repo, "check"] and {"--no-fix", "--force-exclude"} <= set(args) and args[-2:] == ["--", bad], args)
     check("относительный путь — от cwd события", run(tmp, "bad.py", cwd=os.path.join(repo, "pkg"))[0] == 2)
+    sub = write(os.path.join(repo, "svc", ".venv", "bin", "ruff"), FAKE_LINTER, 0o755)
+    os.remove(ruff + ".args")
+    rc = run(tmp, write(os.path.join(repo, "svc", "src", "a.py"), "BAD\n"))[0]
+    check("ruff: .venv подпапки ближе корневой", rc == 2 and os.path.exists(sub + ".args")
+          and not os.path.exists(ruff + ".args"), rc)
     odd = write(os.path.join(repo, "-x y.py"), "BAD\n")
     rc, err, _ = run(tmp, "-x y.py", cwd=repo)
     check("имя с пробелом и дефисом в начале", rc == 2 and "-x y.py" in err

@@ -14,7 +14,7 @@
 Ссылки: запускается realpath линтера (resolve). Линтер из проекта обязан и после realpath лежать в проекте и чтения
 не расширяет; папку добавляет только найденный вне проекта (uvx, node) и никогда — HOME или выше.
 
-ruff — только версии проекта: `.venv` или закреплённая в `ci:` (через uvx); ruff из PATH другой версии находил бы
+ruff — только версии проекта: ближайшая к файлу `.venv` или закреплённая в `ci:` (через uvx); ruff из PATH другой версии находил бы
 ошибки там, где у проекта чисто. Линтер не уложился в TIMEOUT — в этом проекте до конца сессии он больше не
 запускается (отметка slow_mark): eslint с типами на большом проекте не успевает никогда и только задерживал бы правки.
 
@@ -138,10 +138,17 @@ def has_ruff_config(path, root):
     return False
 
 
-def ruff_command(root):
-    """→ (начало команды, папки на чтение, это uvx) или None. Сети нет: uvx только --offline с версией из строки `ci:`."""
-    local = os.path.join(root, ".venv", "bin", "ruff")
-    if os.path.lexists(local):
+def nearest(path, root, *name):
+    """Ближайший к файлу name (части пути) в папках от него до root или None; битая ссылка тоже находка."""
+    found = (os.path.join(d, *name) for d in upwards(os.path.dirname(path), root))
+    return next((f for f in found if os.path.lexists(f)), None)
+
+
+def ruff_command(path, root):
+    """→ (начало команды, папки на чтение, это uvx) или None. Сети нет: uvx только --offline с версией из строки `ci:`.
+    .venv — ближайшая к файлу: у подпроекта своя версия ruff."""
+    local = nearest(path, root, ".venv", "bin", "ruff")
+    if local:
         got = resolve(local, root)
         return ([got[0]], got[1], False) if got else None
     pin = re.search(r"^ci:.*?\b(ruff@\d[\w.]*)", read_text(os.path.join(root, ".pantheon-verify")), re.M)
@@ -157,7 +164,7 @@ def plan_python(path, root):
     """→ (имя линтера, команда, cwd, папки на чтение, это uvx) или None."""
     if not has_ruff_config(path, root):
         return None
-    got = ruff_command(root)
+    got = ruff_command(path, root)
     if not got:
         return None
     cmd, read, uvx = got
