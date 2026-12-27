@@ -913,6 +913,18 @@ def _expand(word, cwd, shell=True):
     return os.path.realpath(w if os.path.isabs(w) else os.path.join(cwd, w))
 
 
+def _readings(value, empty=None):
+    """Поле-путь инструмента с пробелами по краям (metis-1534): как инструмент его поймёт, неизвестно, поэтому судятся
+    оба прочтения — как дано и strip(); отказ, если закрыто хоть одно. empty — что читать вместо пустого после strip."""
+    return list(dict.fromkeys(x for x in (value, value.strip() or empty) if x))
+
+
+def _glob_fulls(tool_input, pattern, cwd):
+    """Шаблон Glob от его path — во всех прочтениях обоих полей."""
+    bases = _readings(tool_input.get("path") or cwd, cwd)
+    return [_expand(p, _expand(b, cwd)) for p in _readings(pattern) for b in bases]
+
+
 def _inside(path, roots):
     k = _key(path)
     return any(k == _key(r) or k.startswith(_key(r).rstrip("/") + "/") for r in roots)
@@ -2622,7 +2634,7 @@ def write_targets(event, tool, tool_input):
         raw = bash_targets(tool_input.get("command") or "", cwd)
     else:
         p = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
-        raw = [_expand(p, cwd, shell=False)] if p else []
+        raw = [_expand(x, cwd, shell=False) for x in _readings(p)]
     return cwd, sorted(set(raw))
 
 
@@ -3079,15 +3091,13 @@ def read_paths(event, tool, tool_input):
     cwd = os.path.realpath(event.get("cwd") or os.getcwd())
     if tool in ("Read", "NotebookRead"):
         p = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
-        return [(_expand(p, cwd, shell=False), False)] if p else []
+        return [(_expand(x, cwd, shell=False), False) for x in _readings(p)]
     if tool in ("Grep", "Glob"):
-        # $HOME в поле инструмента — буквальное имя папки (metis-0495). Пробел в начале пути (metis-1534): как
-        # инструмент его поймёт, неизвестно, поэтому судятся оба прочтения
-        given = tool_input.get("path") or cwd
-        out = [(_expand(x, cwd, shell=False), True) for x in dict.fromkeys((given, given.lstrip() or cwd))]
+        # $HOME в поле инструмента — буквальное имя папки (metis-0495)
+        out = [(_expand(x, cwd, shell=False), True) for x in _readings(tool_input.get("path") or cwd, cwd)]
         pat = (tool_input.get("pattern") or "") if tool == "Glob" else ""
-        if pat[:1] in ("/", "~"):
-            out.append((_expand(pat.split("*", 1)[0] or "/", cwd, shell=False), True))
+        out += [(_expand(x.split("*", 1)[0] or "/", cwd, shell=False), True)
+                for x in _readings(pat) if x[:1] in ("/", "~")]
         return out
     return []
 
@@ -3137,38 +3147,51 @@ def _private_content(priv):
 
 def _walk_excludes(name, texts):
     """Исключения обхода в аргументах поиска → [(шаблон, смотрит ли папки)]. У rg — только -g с «!»."""
-    out, nxt = [], None
+    out, nxt = [], None  # nxt — флаг глоба, чьё значение в следующем слове
+
+    def take(flag, val):
+        nonlocal out
+        if name != "rg" or val.startswith("!"):
+            out.append((val, PRIVATE_EXCLUDE[flag]))
+        elif flag == "-g" or flag == "--glob":
+            # rg: положительный глоб после исключения может снова открыть личное. Порядок его глобов не повторяем:
+            # переживает исключения только простое расширение, и то не те, что сами ловят файлы (`!me/**`, `!a.md`)
+            ext = re.fullmatch(r"\*(\.[A-Za-z0-9]+)", val)
+            out = [(g, d) for g, d in out if not g.lower().endswith((ext[1].lower(), "*", "?", "]", "}"))] if ext else []
+
     for x in texts:
-        if x is None:
-            nxt = None
-            continue
         if nxt is not None:
-            out.append((x, nxt))
-            nxt = None
+            flag, nxt = nxt, None
+            if x is not None:
+                if flag == "--iglob" and not x.startswith("!"):
+                    return []
+                take(flag, x)
+            elif name == "rg":  # значение глоба не вычислить
+                if flag == "--iglob":
+                    return []
+                out = []
+            continue
+        if x is None:
             continue
         if x == "--":
             break
         flag, eq, val = x.partition("=")
-        if flag in PRIVATE_EXCLUDE:
-            if eq:
-                out.append((val, PRIVATE_EXCLUDE[flag]))
+        # rg: глоб слитно (`-g*.md`) и в связке коротких флагов без значения (`-ig`)
+        short = name == "rg" and re.fullmatch(r"-[.0abcFHiIlLnNoPpqsSUuvwxz]*g(.*)", x, re.S)
+        if short:
+            if short[1]:
+                take("-g", short[1].removeprefix("="))
             else:
-                nxt = PRIVATE_EXCLUDE[flag]
-        elif x.startswith("-g") and len(x) > 2 and name == "rg":
-            out.append((x[2:], True))
-    if name == "rg":
-        # rg: поздний глоб сильнее раннего. -g '!me' -g '**' снова обходит me/ (metis-1534) — такое исключение не в счёт
-        import fnmatch
-        last = []
-        for g, d in out:
-            if g.startswith("!"):
-                last.append((g[1:], d))
+                nxt = "-g"
+        elif flag in PRIVATE_EXCLUDE:
+            if not eq:
+                nxt = flag
+            elif flag == "--iglob" and not val.startswith("!"):
+                return []
             else:
-                pos = re.sub(r"^(?:\*\*/)+|(?:/\*\*?)+$", "", g.strip()).strip("/") or "*"
-                last = [(x, k) for x, k in last
-                        if not fnmatch.fnmatchcase(re.sub(r"^(?:\*\*/)+|(?:/\*\*?)+$", "", x).strip("/"), pos)]
-        out = last
-    return out
+                take(flag, val)
+    # у rg исключение — только с «!», снимает вызывающий; здесь остаются они
+    return [(g[1:], d) if name == "rg" else (g, d) for g, d in out]
 
 
 def _walk_excluded(x, root, excl):
@@ -3317,16 +3340,15 @@ def check_private(event, tool, tool_input):
         pat = (tool_input.get("pattern") or "") if tool == "Glob" else ""
         if pat and not keys_only:
             # Glob от папки выше — список имён, но шаблон, чья буквальная часть идёт в личное (me/*.md), — отказ
-            words = _expand(pat, _expand(tool_input.get("path") or cwd, cwd)).split("/")
-            k = next((i for i, c in enumerate(words) if set(c) & set("*?[{")), len(words))
-            lit = "/".join(words[:k]) or "/"
-            if _inside(lit, priv):
-                hits.append(lit)
+            for full in _glob_fulls(tool_input, pat, cwd):
+                words = full.split("/")
+                k = next((i for i, c in enumerate(words) if set(c) & set("*?[{")), len(words))
+                lit = "/".join(words[:k]) or "/"
+                if _inside(lit, priv):
+                    hits.append(lit)
         if keys_only and pat:
             # шаблон Glob — от path («.git/git-crypt/**» из ~/ai/pantheon) или абсолютный: раскрывается ли в ключ
-            full = _expand(pat, _expand(tool_input.get("path") or cwd, cwd))
-            if reaches(full):
-                hits.append(full)
+            hits += [full for full in _glob_fulls(tool_input, pat, cwd) if reaches(full)]
     if not hits:
         return None
     if keys_only:
@@ -5261,6 +5283,13 @@ GIT_OUT_BARE = ("Правило git-out: окно отправляет и пол
                 "хуки и конфиг копии. pull — это fetch, затем `git merge origin/<ветка>` в своей копии.")
 
 
+GIT_C_QUOTED = re.compile(r"""((?<=[ \t])-C[ \t]+")\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})"(?=[ \t\n;&|)<>]|$)""")
+
+
+# `-C` со словом, где `$` или обратная кавычка стоят вне кавычек: bash разобьёт значение на слова
+GIT_C_UNQUOTED = re.compile(r"""(?<=[ \t])-C[ \t]+(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s;&|<>()"'$`\\])*[$`]""")
+
+
 def _git_out_named(n, t):
     w = _pantheon_words(n, t)
     return w is not None and w[:1] == ["git"]
@@ -5284,6 +5313,12 @@ def check_git_out(event, tool, tool_input):
         return None
     if failed and GIT_WORD.search(norm) and GIT_NET_WORDS.search(norm):
         return GIT_OUT_BARE.format(sub="push|fetch|pull")
+    # папка `git -C "$d"` не вычислена, а подкоманду видно (metis-0152: цикл по репозиториям с log). Подстановка —
+    # только одно слово: ровно "$имя" или "${имя}". Без кавычек `d=". push"` разбилось бы в отправку, "$@" и
+    # "${a[@]}" — несколько слов: они остаются невычисленными. Такие слова заменяются в строке, и она разбирается заново
+    fixed = GIT_C_QUOTED.sub(r'\1_DIR_"', cmd)
+    if fixed != cmd:
+        cmds = bash_analysis(fixed, os.path.realpath(event.get("cwd") or os.getcwd()))[1] or cmds
     for n, t in cmds:
         base = os.path.basename((n or "").rstrip("/"))
         if base == "?" or n == "?":
@@ -5292,12 +5327,14 @@ def check_git_out(event, tool, tool_input):
             continue
         if base != "git":
             continue
-        # папка `git -C "$d"` не вычислена — подкоманду всё равно видно (metis-0152: цикл по репозиториям с log)
-        p = _git_sub(["." if x is None and i and t[i - 1] == "-C" else x for i, x in enumerate(t)])
+        p = _git_sub(t)
         if p is None:
             if None in t or any(x in GIT_NET for x in t if x):
                 return GIT_OUT_BARE.format(sub="push|fetch|pull")
             continue
+        # значение переменной разбору известно, но слово без кавычек: `d=". push"; git -C $d log` — отправка
+        if p[0] and re.search(r"\s", p[0]) and GIT_C_UNQUOTED.search(fixed):
+            return GIT_OUT_BARE.format(sub="push|fetch|pull")
         if p[1] is None and None in t:  # git -C "$d" $sub
             return GIT_OUT_BARE.format(sub="push|fetch|pull")
         if p[1] in GIT_NET:
@@ -5925,13 +5962,15 @@ def check_web_private(event, tool, tool_input):
                 hits.append(p)
         pat = (tool_input.get("pattern") or "") if tool == "Glob" else ""
         if pat:  # Glob от папки выше — список имён; шаблон, который идёт внутрь личного (life/**), — отказ
-            words = _expand(pat, _expand(tool_input.get("path") or cwd, cwd)).split("/")
-            k = next((i for i, c in enumerate(words) if set(c) & set("*?[{")), len(words))
-            lit = "/".join(words[:k]) or "/"
-            if _inside(lit, web):
-                hits.append(lit)
+            for full in _glob_fulls(tool_input, pat, cwd):
+                words = full.split("/")
+                k = next((i for i, c in enumerate(words) if set(c) & set("*?[{")), len(words))
+                lit = "/".join(words[:k]) or "/"
+                if _inside(lit, web):
+                    hits.append(lit)
         raw = [tool_input.get(k) for k in ("file_path", "notebook_path", "path")] + [pat]
-        special = [x for x in raw if isinstance(x, str) and x and (
+        raw = [y for x in raw if isinstance(x, str) for y in _readings(x)]
+        special = [x for x in raw if (
             SPECIAL_PATH.match(x) or SPECIAL_PATH.match(os.path.normpath(x)))]
     if not (hits or special or browser):
         return None

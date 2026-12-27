@@ -98,6 +98,19 @@ try:
     for tail in ("push", "pull", "$x", "fetch origin"):
         expect(f"0152: git -C \"$d\" {tail} — отказ", "deny", bash(f'for d in */; do git -C "$d" {tail}; done', **kw),
                "Правило")
+    expect("0152: \"${d}\" — можно", "allow", bash('for d in */; do git -C "${d}" status; done', **kw))
+    expect("0152: два git с \"$d\" — можно", "allow",
+           bash('for d in */; do git -C "$d" status; git -C "$d" log; done', **kw))
+    for cmd in ('d=". push"; git -C $d log', 'for d in */; do git -C $d log; done', 'git -C ${d} log', 'git -C "$@" log',
+                'git -C "${a[@]}" log', 'git -C "$(cat f)" log', 'git -C "$d"$x log', 'git -C $x"$d" log',
+                'git -C "${d:-.}" log', 'for d in */; do git -C "$d" status; git -C $d log; done',
+                'echo \'git -C "$d"\'; git -C $d log'):
+        expect(f"0152: {cmd} — отказ", "deny", bash(cmd, **kw), "git-out")
+    for cmd in ('d=". push"; git -C "$d" log', 'git -C $HOME/projects/shopKeeperApp log'):
+        expect(f"0152: {cmd} — можно", "allow", bash(cmd, **kw))
+    for cmd in ('for d in ". push"; do git -C $d log; done', 'd=". push"; git -C x/$d log',
+                'd=". push"; git -C "$d" status; git -C $d log'):
+        expect(f"0152: {cmd} — отказ", "deny", bash(cmd, **kw), "git-out")
     expect("0152: git -c $x log — по-прежнему отказ", "deny", bash('git -c "$x" log', **kw), "git-out")
 
     # долг #730 и metis-1534
@@ -118,6 +131,31 @@ try:
     for pos in ("'**'", "'*'", "me"):
         expect(f"1534: rg: -g {pos} после исключений снимает их — отказ", "deny",
                bash(f"rg {ex} -g {pos} x ~/ai/knowledge"), "private")
+
+    # metis-1534: оба прочтения пути с пробелами по краям
+    for name, tool, ti in (
+            ("Read с пробелом впереди", "Read", {"file_path": " " + me}),
+            ("Read с пробелом в конце", "Read", {"file_path": me + " "}),
+            ("NotebookRead с пробелом впереди", "NotebookRead", {"notebook_path": " " + me}),
+            ("Grep path с пробелом в конце", "Grep", {"pattern": "x", "path": me + " "}),
+            ("Glob path с пробелом в конце", "Glob", {"pattern": "*", "path": j(f"{KN}/me") + " "}),
+            ("Glob pattern с пробелом впереди", "Glob", {"pattern": " " + j(f"{KN}/me/*.md")}),
+            ("Write с пробелом впереди", "Write", {"file_path": " " + me, "content": "x"})):
+        expect(f"1534: {name} — отказ", "deny", ask(tool, ti), "private")
+
+    # metis-1534: rg — исключение не в счёт, если дальше положительный глоб, кроме простого расширения
+    for tail in ("-g '!me' -g 'm*'", "-g '!me' -g 'me/**'", "-g '!me' -g '{me,x}'", "-g '!me' --glob='m?'",
+                 "-g '!me' -ig 'm*'", "-g '!me' -g \"$G\"", "--iglob 'ME' -g '!me'", "-g '!me' --iglob '*.md'",
+                 "-g '!**/me/**' -g '*.md'"):
+        expect(f"1534: rg {tail} — отказ", "deny",
+               bash(f"rg -g '!Self' -g '!Areas' -g '!People' {tail} x ~/ai/knowledge"), "private")
+    for tail in ("-g '!me' -g '*.md'", "-g '*.md' -g '!me'", "-g='!me' -g'*.py'",
+                 "-g '!**/me/**'"):
+        expect(f"1534: rg {tail} — можно", "allow",
+               bash(f"rg -g '!Self' -g '!Areas' -g '!People' {tail} x ~/ai/knowledge"))
+
+    expect("1534: rg: -g 'm*' до исключений — можно", "allow",
+           bash("rg -g 'm*' -g '!me' -g '!Self' -g '!Areas' -g '!People' x ~/ai/knowledge"))
 
     # metis-1245: хвостовой перевод строки и heredoc
     for cmd in ("pantheon worktree add x\n", "cat > \"$TMPDIR/n.md\" <<'EOF'\npantheon worktree add x\nEOF\n"):
