@@ -491,7 +491,8 @@ def ignore_repo():
     """Репозиторий, где .gitignore закоммичен: .env.local, сборка и зависимости игнорируются."""
     e, folder, g = repo()
     open(os.path.join(folder, ".gitignore"), "w").write(".env.local\nconfig/\ndist/\nnode_modules/\n*.bin\nlogs/\n")
-    g("add", ".gitignore")
+    open(os.path.join(folder, "package.json"), "w").write("{}\n")  # без него dist/ — работа и идёт в архив (metis-1654)
+    g("add", ".gitignore", "package.json")
     g("commit", "-q", "-m", "gitignore")
     return e, folder, g
 

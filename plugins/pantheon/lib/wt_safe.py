@@ -1,9 +1,11 @@
 """Уборка копий .claude/worktrees: что нельзя сохранить — нельзя и убирать (metis-1629). Модуль без ядра: git ему передают
 функцией (watch._git_bytes), решает и удаляет lib/watch.py (wt_one, wt_save). Любое «не знаю» — отказ с причиной. Здесь
-же тексты уборки: где в копии слишком много записей и чья заявка снята неисполненной (metis-0912)."""
+же тексты уборки: где в копии слишком много записей и чья заявка снята неисполненной (metis-0912); состав архива копии
+(metis-1654)."""
 import os
 import re
 import shlex
+import stat
 from collections import Counter
 
 # --ignore-submodules=dirty: внутрь подмодуля git не заходит (его фильтры и хуки не наши), но сдвиг коммита и снятие
@@ -11,6 +13,90 @@ from collections import Counter
 DIFF_HEAD = ("HEAD", "--binary", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty")
 # строки заголовка патча о подмодуле; строки содержимого начинаются с «+», «-» или пробела и сюда не попадают
 GITLINK = re.compile(rb"^(?:index [0-9a-f.]+ 160000|(?:new file|deleted file|old|new) mode 160000)$", re.M)
+
+NEVER = ("node_modules", ".venv")   # чужие пакеты: внутрь не заходим даже за .env*
+# папка с таким именем — сборка, только если рядом с ней обычный файл сборщика; иначе это чья-то работа (metis-1654)
+BUILT = {
+    "target": ("Cargo.toml", "pom.xml", "build.sbt", "dbt_project.yml"),
+    "build": ("package.json", "build.gradle", "build.gradle.kts", "CMakeLists.txt", "meson.build", "setup.py",
+              "pyproject.toml", "pubspec.yaml"),
+    "dist": ("package.json", "tsconfig.json", "setup.py", "pyproject.toml", ".goreleaser.yml", ".goreleaser.yaml"),
+    "out": ("package.json", "tsconfig.json", "foundry.toml"),
+}
+TAKE, SKIPPED, ENVS = "take", "skipped", "envs"   # где мы: обычное место, внутри пропускаемой папки, внутри её .env*
+
+
+def _built(parent, name):
+    """Рядом с папкой name есть признак сборки (обычный файл, не ссылка)."""
+    for sign in BUILT[name]:
+        try:
+            if stat.S_ISREG(os.lstat(os.path.join(parent, sign)).st_mode):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _step(place, parent, name, folder, skip):
+    """Запись name папки parent при place → её место или None (в архив не идёт). folder — это папка."""
+    if name in NEVER:
+        return None
+    if place == SKIPPED and name.lower().startswith(".env"):
+        return ENVS
+    if place == TAKE and name in skip and (name not in BUILT or (folder and _built(parent, name))):
+        place = SKIPPED
+    return None if place == SKIPPED and not folder else place
+
+
+def _collect(wt, rel, skip):
+    """Запись rel списка git («x/» — папка: вложенный репозиторий или целиком игнорируемая) → имена файлов для архива.
+    Обход без перехода по ссылкам; папка не прочиталась — OSError."""
+    parts = rel.rstrip("/").split("/")
+    top = os.path.join(wt, *parts)
+    folder = rel.endswith("/") and os.path.isdir(top) and not os.path.islink(top)
+    place, parent = TAKE, wt
+    for i, name in enumerate(parts):
+        place = _step(place, parent, name, folder or i < len(parts) - 1, skip)
+        if place is None:
+            return
+        parent = os.path.join(parent, name)
+    if not folder:
+        yield "/".join(parts)
+        return
+    stack = [("/".join(parts), place)]
+    while stack:
+        cur, place = stack.pop()
+        base = os.path.join(wt, cur)
+        with os.scandir(base) as it:
+            for e in it:
+                sub = e.is_dir(follow_symlinks=False)
+                got = _step(place, base, e.name, sub, skip)
+                if got and sub:
+                    stack.append((f"{cur}/{e.name}", got))
+                elif got:
+                    yield f"{cur}/{e.name}"
+
+
+def untracked(git, wt, env, deps, junk, max_files):
+    """Файлы копии, которых нет в git, для архива → [(путь, имя в архиве)] или None: git не ответил или папка не
+    прочиталась — тогда копия остаётся. Неотслеживаемое — без папок deps, игнорируемое (.gitignore) — без junk
+    (metis-0835 D2). Имя папки не решает само (metis-1654): .env* берём и из пропускаемых (.vercel/.env.development.local
+    — единственная копия), кроме NEVER, а out, build, dist и target пропускаем только с признаком сборки рядом (BUILT).
+    Список длиннее max_files обрывается: вызывающий видит превышение и копию не трогает."""
+    out = []
+    for extra, skip in (((), deps), (("--ignored", "--directory"), junk)):
+        r = git("-C", wt, "ls-files", "-o", *extra, "--exclude-standard", "-z", env=env)
+        if r.returncode != 0:
+            return None
+        try:
+            for raw in filter(None, r.stdout.split(b"\0")):
+                for name in _collect(wt, os.fsdecode(raw), skip):
+                    out.append((os.path.join(wt, name), name))
+                    if len(out) > max_files:
+                        return out
+        except OSError:
+            return None
+    return out
 
 
 def hidden(git, wt, env):

@@ -1446,7 +1446,8 @@ CMD_MAX_MB = 5120           # пределы для `pantheon wt done` (metis-15
 CMD_MAX_FILES = 50000       # убирает и то, что проход сам не берёт; сверх — отказ с причиной, копия цела
 # игнорируемое (.gitignore), которое при уборке не сохраняем: зависимости, сборка, кэши; остальное (.env.local и т. п.)
 # идёт в архив копии вместе с неотслеживаемым (metis-0835, D2). Сюда — только то, что инструмент соберёт заново: .idea
-# нельзя, в .idea/shelf лежат отложенные правки JetBrains, единственная копия (metis-0912)
+# нельзя, в .idea/shelf лежат отложенные правки JetBrains, единственная копия (metis-0912). Имя — не доказательство: .env*
+# из этих папок архивируются, а out, build, dist и target пропускаются только рядом с файлом сборки (WS.BUILT, metis-1654)
 IGNORED_SKIP = LINK_SKIP + ("dist", "build", "out", ".output", "coverage", "target", "__pycache__", ".pytest_cache",
                             ".mypy_cache", ".ruff_cache", ".parcel-cache", ".svelte-kit", ".nuxt", ".vercel", ".tox",
                             ".gradle", ".DS_Store", "playwright-report", "test-results")
@@ -1616,35 +1617,9 @@ def _git_bytes(*args, env=None, timeout=120):
 
 
 def _untracked(wt, env, max_files=SAVE_MAX_FILES):
-    """Неотслеживаемые файлы копии без зависимостей и кэшей (LINK_SKIP) и игнорируемые (.gitignore: .env.local и т. п.)
-    без зависимостей, сборки и кэшей (IGNORED_SKIP, metis-0835 D2) → [(путь, имя в архиве)] или None (git не ответил).
-    Вложенный репозиторий и целиком игнорируемую папку git выдаёт папкой «x/» — её файлы берём обходом без перехода по
-    ссылкам. Список длиннее max_files обрывается (вызывающий видит превышение и копию не трогает). Ссылки,
-    устройства и каналы отсеивает _tar_regular при записи архива (O_NOFOLLOW и fstat — без гонки проверки и чтения)."""
-    out = []
-    for extra, skip in (((), LINK_SKIP), (("--ignored", "--directory"), IGNORED_SKIP)):
-        r = _git_bytes("-C", wt, "ls-files", "-o", *extra, "--exclude-standard", "-z", env=env)
-        if r.returncode != 0:
-            return None
-        for raw in r.stdout.split(b"\0"):
-            rel = os.fsdecode(raw)
-            if not rel or any(part in skip for part in rel.split("/")):
-                continue
-            p = os.path.join(wt, rel)
-            if rel.endswith("/") and os.path.isdir(p) and not os.path.islink(p.rstrip("/")):
-                for d, dirs, files in os.walk(p, followlinks=False):
-                    dirs[:] = [x for x in dirs if x not in skip]
-                    for f in files:
-                        if f not in skip:
-                            q = os.path.join(d, f)
-                            out.append((q, os.path.relpath(q, wt)))
-                    if len(out) > max_files:
-                        return out
-            else:
-                out.append((p.rstrip("/"), rel.rstrip("/")))
-            if len(out) > max_files:
-                return out
-    return out
+    """Что из копии идёт в архив (WS.untracked, metis-1654): неотслеживаемое без LINK_SKIP и игнорируемое без IGNORED_SKIP,
+    но .env* — и из них; [(путь, имя в архиве)] или None. Ссылки и каналы отсеет _tar_regular (O_NOFOLLOW и fstat)."""
+    return WS.untracked(_git_bytes, wt, env, LINK_SKIP, IGNORED_SKIP, max_files)
 
 
 def _free_stem(name):
@@ -1810,7 +1785,7 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     (сессия сделала cd в копию, субагент без worktreePath), выдают свежие правки (metis-0835, D1). Lock «claude agent …»
     без живого субагента не держит; lock с другой причиной — держит. Ветку не удаляем (кроме `branch -d` пустой: git
     сам откажет, если она не слита); detached со своими коммитами — сначала ветка archive/wt-<имя>; правки и
-    неотслеживаемое, а у любой копии игнорируемое вне IGNORED_SKIP (.env.local) — сначала в патч и архив (wt_save).
+    неотслеживаемое, а у любой копии игнорируемое (.env.local; состав — WS.untracked) — сначала в патч и архив (wt_save).
     Прямо перед `git worktree remove` — перепроверка (_busy_now: процесс, субагент, правки); копия ожила — цела.
     requested ещё и поднимает пределы (metis-1562): обход — QUIET_LIMIT записей, архив — CMD_MAX_FILES и CMD_MAX_MB.
     deadline (time.monotonic, metis-1236) — срок обходов до первой правки (свежие правки, ссылки наружу): вышел —

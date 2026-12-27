@@ -533,7 +533,10 @@
   `STATE/wt-archive/patches/<имя>.patch`. Файлы совпали с HEAD, а отличается только индекс (статус MM, metis-1244) —
   копия чистая, проиндексированное — в тот же патч. Неотслеживаемое без зависимостей и кэшей и игнорируемое (`.env.local` и т. п.,
   без зависимостей, сборки и кэшей; у чистой копии тоже) — в `untracked/<имя>.tar.gz` (только обычные файлы, без ссылок
-  и каналов; предел — по прочитанным байтам). Архив не собрался, больше 200 МБ или 2000 файлов, или сохранить нечего —
+  и каналов; предел — по прочитанным байтам). Имя папки не решает само (metis-1654, `lib/wt_safe.py`): файлы `.env*` берутся
+  и из пропускаемых папок (`.vercel`, `.next` …), кроме `node_modules` и `.venv`; `out`, `build`, `dist` и `target`
+  пропускаются, только если рядом лежит файл сборщика (`package.json`, `Cargo.toml` и т. п.), иначе идут в архив; права
+  файла в архиве — как у исходного, сам архив 0600. Архив не собрался, больше 200 МБ или 2000 файлов, или сохранить нечего —
   копия цела, тревога. git не ответил или в копии правка подмодуля (патч её не сохранит, `lib/wt_safe.py`, metis-1629) или
   файл с пометкой skip-worktree либо assume-unchanged (правок в нём git не показывает, metis-0912) —
   тоже цела. Прямо перед удалением — перепроверка: процесс, субагент или правка появились за время архива —
@@ -1736,6 +1739,7 @@
     python3 -I plugins/pantheon/tests/test_watch.py   # дежурный: самозапуск, сбои, паузы, стоп, техперезапуск, журналы, пересмотры; разрезан на части (план 1.0, Т2): test_watch_{zeus,stop,oneshot,sandbox,infra,nudge,respawn,ghost,debts}.py, общее — tests/_watch_common.py
     python3 -I plugins/pantheon/tests/test_merge.py   # слияние по Touch ID (lib/merge.py): палец, шлюз, заявки; части — test_merge_{window,ci,env,batch}.py, общее — tests/_merge_common.py
     python3 -I plugins/pantheon/tests/test_wt_cleanup.py   # уборка копий .claude/worktrees: слитые, lock субагента, патч и архив, pantheon wt done, разрастание копий
+    python3 -I plugins/pantheon/tests/test_wt_archive.py   # архив уборки копий: .env* и папки сборки, срок хранения, git не ответил
     python3 -I plugins/pantheon/tests/test_culprits.py   # виновники памяти: тревога на эпизод и повтор, чей процесс, reap и reap --auto
     python3 -I plugins/pantheon/tests/test_probes.py  # замеры вне окна: плановый проход пишет probes.json, окно читает свежий, старый/битый — как раньше
     python3 -I plugins/pantheon/tests/test_tick.py    # планировщик: сон, пробуждение, питание, простой, лимит, главный Mac
