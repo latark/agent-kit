@@ -42,7 +42,7 @@
                                          full.jsonl нет. Чужую заявку — нет: код 1 «не из этого окна» (metis-0873)
   pantheon outside run [--quick|--serve] проход по заявкам — только плановый проход (из окна Claude Code — отказ):
                                          без флага — тесты дорожки полного набора, --quick — быстрая дорожка тестов
-                                         (metis-1081), --serve — серверы и сторож
+                                         (metis-1081), --serve — серверы и их сторож, --watch — сторож заявок test (metis-1093)
   pantheon outside run --env ИМЯ [--pr N] [--approve] [-- арг…] | run-allow   скрипт с ключом из списка владельца (lib/outside_run.py)
   pantheon outside key OWNER/REPO ИМЯ    ключ тестов проекта (metis-1016) — только владелец в своём терминале: значение
                                          скрытым вводом, пусто — убрать; из окна Claude Code — отказ (ниже, «исключение»)
@@ -169,7 +169,7 @@ STATE/outside/queue. Имя окна проход берёт из места п�
   дорожке. Запись в runs/ несёт lane: «заход прерван», сторож и уборка копий test --sha берут только свою дорожку
   (запись без lane — full); взятая заявка перед снятием получает новое время итога — проход другой дорожки не сочтёт
   её потерянной. Сторож (-1), тревоги «принять» (2) и уборка (3) — только у full. Каждый проход:
-  -1. Сторож (watchdog, до замка, metis-0723; тик будит и его): running дольше WATCH_RUNNING (TEST_TIMEOUT + 30 мин)
+  -1. Сторож (watchdog, до блокировки, metis-0723; тик зовёт его и отдельно, `outside run --watch`, metis-1093): running дольше WATCH_RUNNING (TEST_TIMEOUT + 30 мин)
      при живом заходе — заход (SIGKILL) и его группы процессов гаснут, итог failed «сторож: дольше N мин — снято»,
      тревога; держателя замка не определить — только тревога. queued с лежащей .req.json дольше WATCH_QUEUED (4 ч) —
      одна тревога на заявку (метка runs/<ID>.alerted), без снятия. outside status показывает итог.
@@ -188,10 +188,10 @@ STATE/outside/queue. Имя окна проход берёт из места п�
      head открытого PR по кэшу autoclose-prs.json (нет кэша, он старше часа или gh не ответил по репозиторию — тревоги нет),
      а записи tests на этот SHA в журнале шлюза (STATE/merge-gate/records.jsonl) нет → P.alert с repo@sha12 и номером PR.
      Одна тревога на (repo, SHA): метка в STATE/outside/auto.json alerted. Тик будится, пока есть неотправленная тревога.
-     У репозитория с обязательными проверками CI (agent-kit, metis-1115: тесты идут в GitHub Actions) — сначала CI на
-     head (ci_head_state): зелёный — метка без тревоги; красный — тревога «CI красный, чинить код»; идёт, не встал или
-     gh не ответил — ни метки, ни тревоги, но не дольше CI_WAIT_MAX (3 ч, начало ожидания — auto.json ci_wait), потом
-     тревога «CI не встал».
+     У репозитория с обязательными проверками CI (agent-kit, metis-1115) текст — по CI на head (outside_overdue.py):
+     зелёный — «нет записи tests» с командой `pantheon review test`; красный — «чинить код»; лимит минут Actions —
+     «подать outside test»; идёт, не встал или gh не ответил — ни метки, ни тревоги, но не дольше CI_WAIT_MAX (3 ч,
+     начало — auto.json ci_wait; gh — раз в 10 мин), потом тревога «CI не встал» (metis-1121).
   3. Уборка: итоги <ID>.result.json и брошенные <ID>.stop в папках заявок (кэш окна, STATE/outside/queue) старше
      суток (RESULT_TTL, по mtime) удаляются; файлы живого сервера — нет. Журналы в STATE/outside/runs не трогаются.
      Профили песочницы старше суток тоже (prune_profiles), кроме названных у живого сервера и занятых дорожкой (flock).
@@ -396,7 +396,7 @@ API_PORT = 443                      # HTTPS API тестового проект�
 LIBPQ_BINS = ("/opt/homebrew/opt/libpq/bin", "/usr/local/opt/libpq/bin")
 USAGE = ("pantheon outside test [--sha SHA] [--script ИМЯ [--app ИМЯ]] [--affected [--base REF]] [--wait С] | "
          "serve [--sha SHA] [--app ИМЯ] [--script ИМЯ] [--minutes N] [--env ИМЯ=значение]... [--wait С] | "
-         "status [ID] | stop ID [--wait С] | run [--quick|--serve] | key OWNER/REPO ИМЯ | "
+         "status [ID] | stop ID [--wait С] | run [--quick|--serve|--watch] | key OWNER/REPO ИМЯ | "
          "login ID [--app ИМЯ] [--wait С] | auth URL [--wait С] | claude-sync [--merge] [--wait С] | run --env ИМЯ [--pr N] [-- арг…] | run-allow")
 
 
@@ -412,7 +412,7 @@ def sub_mod(name):
     """lib/outside_<name>.py: login — вход тестовой учётной записью без показа пароля роли (metis-1134), auth — ссылка
     входа MCP из окна роли в браузер владельца (metis-1127), secret — ключ проекта направления скрытым вводом владельца
     (`pantheon secret put`, metis-1135), data — копии данных проекта серверу (metis-1443), env — разбор и проверка пар
-    ИМЯ=значение `outside serve --env` (metis-1489), watchdog — сторож заявок test (metis-1504), run — скрипты с ключами из списка владельца (metis-1287), migrate — миграции Supabase (metis-1133); claude-sync — lib/claude_sync.py (metis-1327). Грузит только pantheon.outside_mod (не в sys.modules)."""
+    ИМЯ=значение `outside serve --env` (metis-1489), watchdog — сторож заявок test (metis-1504), load — ожидание спада до копии (metis-1086), overdue — тревога о «принять» без tests (metis-1121), run — скрипты с ключами из списка владельца (metis-1287), migrate — миграции Supabase (metis-1133); claude-sync — lib/claude_sync.py (metis-1327). Грузит только pantheon.outside_mod (не в sys.modules)."""
     if name not in _SUBS:
         import importlib.util
         spec = importlib.util.spec_from_file_location(
@@ -1884,7 +1884,8 @@ def narrow_plan(d, sha, argv, line, base):
 def save_result(qdir, rid, res, private=None):
     """Итог — в STATE/outside/runs/<ID>.json и, если заявка из папки, в <ID>.result.json рядом с ней. Запись в runs/
     несёт ещё qdir и дорожку прохода (lane, metis-1081): recover_results, сторож и уборка копий берут только свою.
-    private — поля только для <ID>.result.json папки заявок (runs/ читают окна; код адреса входа, argus #453 Д)."""
+    private — поля только для <ID>.result.json папки заявок (runs/ читают окна; код адреса входа, argus #453 Д;
+    срез процессов прогона, metis-0925)."""
     res = {"id": rid, "updated": P.stamp(), **res}
     text = json.dumps({**res, **(private or {})}, ensure_ascii=False, indent=1)
     os.makedirs(root("runs"), mode=0o700, exist_ok=True)
@@ -1985,10 +1986,14 @@ def new_raw(name):
 
 
 def _drop_raw_file(p):
+    """→ True — файл удалил этот вызов; его уже нет — False (журнал перенёс сам прогон, metis-1106)."""
+    done = False
     with contextlib.suppress(FileNotFoundError):
         os.unlink(p)
+        done = True
     with contextlib.suppress(OSError):
         os.rmdir(os.path.dirname(p))   # пустая папка не остаётся рядом с файлами ключей
+    return done
 
 
 def flush_raw(raw, fd, keys):
@@ -2022,7 +2027,8 @@ def drop_raw(rid=None, keep=None):
         own = base.removesuffix("-retry")
         if not ID_RE.fullmatch(own) or (rid and own != rid) or (keep and keep(own)):
             continue
-        _drop_raw_file(os.path.join(d, name))
+        if not _drop_raw_file(os.path.join(d, name)):
+            continue   # между listdir и unlink прогон кончился и перенёс журнал сам — не «прерван» (metis-1106)
         with contextlib.suppress(OSError):
             log, fd = new_log(base)
             try:
@@ -2062,16 +2068,16 @@ def procs_of(pid, keys=None):
 class TestWatch:
     """Сторож идущего теста rid (metis-0873), tick для wait_proc и prepare. Снимает прогон, если (1) лежит «стоп» своего
     окна (own_stop: папка заявки или очередь терминала владельца; метка из чужой папки — stop-foreign, не снимает) или
-    (2) раз в SUPERSEDE_EVERY с head ушёл: обычная заявка — HEAD папки d не sha прогона (грязное дерево без нового
-    коммита — не повод); test --sha — stale_head по свежему кэшу или более новая заявка --sha из того же qdir на тот же
+    (2) раз в SUPERSEDE_EVERY с head ушёл: обычная заявка — HEAD папки d не sha прогона две сверки подряд (ушёл и
+    вернулся — checkout, rebase — прогон идёт дальше, metis-0925; грязное дерево без нового коммита — не повод); test --sha — stale_head по свежему кэшу или более новая заявка --sha из того же qdir на тот же
     клон, где sha — предок нового. Причина (why) ставится до того, как tick вернёт True и wait_proc погасит группу:
-    снятый прогон записи для шлюза и строки full.jsonl не даёт. Раз в PROCS_EVERY с — срез процессов в итог running."""
+    снятый прогон записи для шлюза и строки full.jsonl не даёт. Раз в PROCS_EVERY с — срез процессов в итог running своей папки заявок."""
 
     def __init__(self, rid, qdir, window, d, sha=None, pin=False, src=None, script=None, base=None, app=None):
         self.rid, self.qdir, self.window, self.d, self.sha = rid, qdir, window, d, sha
         self.pin, self.src, self.script, self.base, self.app = pin, src, script, base, app
         self.why, self.by, self.where = None, [], []
-        self.running, self.pid = None, None
+        self.running, self.pid, self.moved = None, None, False   # moved — прошлая сверка видела чужой HEAD
         self.keys = {}   # ключи тестов прогона (metis-1016): их значения вырезаются из среза процессов
         now = time.monotonic()
         self.next_head, self.next_procs = now + SUPERSEDE_EVERY, now + PROCS_EVERY
@@ -2089,7 +2095,8 @@ class TestWatch:
             return None
         if not self.pin:
             cur = head_state(self.d)[0]
-            return f"superseded: HEAD ушёл {self.sha[:12]}→{cur[:12]}" if cur and cur != self.sha else None
+            was, self.moved = self.moved, bool(cur and cur != self.sha)
+            return f"superseded: HEAD ушёл {self.sha[:12]}→{cur[:12]}" if was and self.moved else None
         why = stale_head(self.src, self.sha) if self.src and not self.script else None
         if why:
             return f"superseded: {why}"
@@ -2120,7 +2127,7 @@ class TestWatch:
                 return True
         if self.running and self.pid and now >= self.next_procs:
             self.next_procs = now + PROCS_EVERY
-            save_result(self.qdir, self.rid, {**self.running, "procs": procs_of(self.pid, self.keys)})
+            save_result(self.qdir, self.rid, self.running, private={"procs": procs_of(self.pid, self.keys)})
         return False
 
     def clean_why(self):
@@ -2451,7 +2458,7 @@ def run_test(rid, d, script, window, qdir, roots, record=True, src=None, expect=
         res["note"] = (res.get("note", "") + "; " if res.get("note") else "") + (
             f"повтор после «таймаут под нагрузкой» (первый прогон: {retried['log']}, файлов {len(retried['files'])})")
     if watch.why:   # снят (metis-0873): записи tests нет, даже если команда вышла с 0 по TERM
-        res["why"] = f"снят: {watch.why}"
+        res["why"] = f"снят: {watch.clean_why()}"
     elif hang:
         res["why"] = (f"таймаут под нагрузкой и у прошлой заявки {hang} на этом коммите, те же файлы — считаю "
                       "зависанием: красный, а не «повторить»")
@@ -2525,7 +2532,8 @@ def run_test_at(rid, d, req, window, qdir, roots, defer=None):
     """Проверка проекта на коммите заявки (test --sha, metis-0779) → итог. Окно роли не переключит свою worktree на
     ветку PR, если в ней другой .claude/ проекта (запись туда закрыта), поэтому прогон идёт в своей копии: `git worktree
     add --detach` клона d (проверен в resolve_dir) в work_root()/test-<ID>, зависимости (prepare), run_test в копии —
-    запись tests на полный SHA. Копия снимается всегда; бывший head открытого PR — отказ, как у test без --sha."""
+    запись tests на полный SHA. Полный набор под нагрузкой ждёт спада до копии (lib/outside_load.py, metis-1086): уступив
+    очередь, он не ставит зависимости заново при каждом заходе. Копия снимается всегда; бывший head открытого PR — отказ, как у test без --sha."""
     script, common, app = req.get("script"), d.common, req.get("app")
     ref = req.get("sha")
     base = {"kind": "test", "src": d, "pin": True, **({"script": script} if script else {}),
@@ -2544,6 +2552,10 @@ def run_test_at(rid, d, req, window, qdir, roots, defer=None):
     why = None if script else stale_head(d, sha)
     if why:
         return fail(why, sha=sha)
+    if not script and not req.get("base"):   # metis-1086 Д4: полный набор ждёт спада до копии и установки зависимостей
+        res = sub_mod("load").wait_before_copy(rid, d, sha, base, watch, window, qdir, defer)
+        if res:
+            return res
     work = os.path.join(work_root(), TEST_WORK + rid)
     save_result(qdir, rid, {"state": "running", **base, "sha": sha, "dir": work, "started": time.strftime("%Y-%m-%d %H:%M:%S")})
     try:
@@ -2573,12 +2585,18 @@ def run_lane(rid):
     """Дорожка идущего теста rid (запись прохода runs/<ID>.json: test в running или preparing) или None — не идёт.
     Запись без lane (до metis-1081) — full: тогда был один проход под замком outside-run. Итог queued с lane — заявка
     у прохода этой дорожки, ждёт спада нагрузки (wait_load) на готовой копии test --sha: тоже идёт, копию и метку «стоп»
-    чужой проход не снимает (ревью argus #427). queued без lane пишет окно или проход без дорожки — не идёт."""
-    res = P.read_json(root("runs", rid + ".json"), None)
+    чужой проход не снимает (ревью argus #427). queued без lane пишет окно или проход без дорожки — не идёт; не идёт и
+    queued старше LOAD_WAIT_MAX + LOST_AFTER: проход убит, ждать дольше он не мог (metis-1086)."""
+    fp = root("runs", rid + ".json")
+    res = P.read_json(fp, None)
     if not (isinstance(res, dict) and res.get("kind") == "test"):
         return None
     if res.get("state") == "queued":
-        return res.get("lane") if res.get("lane") in LANES else None
+        try:
+            old = time.time() - os.lstat(fp).st_mtime > LOAD_WAIT_MAX + LOST_AFTER
+        except OSError:
+            return None
+        return res.get("lane") if res.get("lane") in LANES and not old else None
     if res.get("state") not in ("running", "preparing"):
         return None
     return res.get("lane") if res.get("lane") in LANES else "full"
@@ -2862,12 +2880,16 @@ def test_keys(repo):
 
 
 def db_ports(keys):
-    """Порты баз из строк подключения ключей тестов (postgres://…, host=… port=…); порта нет — DB_PORT."""
+    """Порты баз из строк подключения ключей тестов (postgres://…, host=… port=…); порта нет — DB_PORT. port= в
+    параметрах адреса (?port=…, списком через запятую) перекрывает порт хоста, как у libpq (metis-1086)."""
     ports = set()
     for v in keys.values():
         if DB_URL_RE.match(v):
             hosts = v.split("://", 1)[1].split("/", 1)[0].split("?", 1)[0].rpartition("@")[2]
-            ports |= {int(m) for m in re.findall(r":(\d{1,5})(?=,|$)", hosts) if 0 < int(m) < 65536} or {DB_PORT}
+            query = re.sub(r"^[^/@]*@", "", v.split("://", 1)[1]).partition("?")[2]
+            asked = (urllib.parse.parse_qs(query).get("port") or [""])[-1]
+            ports |= {int(m) for m in re.findall(r"(?:^|,)(\d{1,5})(?=,|$)", asked) if 0 < int(m) < 65536} or \
+                {int(m) for m in re.findall(r":(\d{1,5})(?=,|$)", hosts) if 0 < int(m) < 65536} or {DB_PORT}
         else:
             ports |= {int(m) for m in re.findall(r"\bport\s*=\s*(\d{1,5})\b", v) if 0 < int(m) < 65536}
     ports = ports or {DB_PORT}
@@ -3344,8 +3366,11 @@ def lane_of(req, window, rid):
         d, _roots = resolve_dir(req["dir"], window)
         if d is None:
             return "quick"          # не запоминается: папка может появиться в реестре позже (ревью argus #427)
+        repos = remotes(d)
+        if not repos:
+            return "quick"          # тоже не запоминается: git мог не ответить под нагрузкой (metis-1086)
         M = P.merge_mod()
-        full = any(M.repo_entry(M.FULL_TESTS, r) for r in remotes(d))
+        full = any(M.repo_entry(M.FULL_TESTS, r) for r in repos)
         _LANE_MEMO[key] = "full" if full else "quick"
     return _LANE_MEMO[key]
 
@@ -3775,71 +3800,13 @@ def pr_watch_rows(recs=None, t=None):
 
 
 def ci_head_state(repo, pr, sha):
-    """metis-1115: проверки CI на head PR у репозитория с обязательными проверками шлюза (REQUIRED_CHECKS: agent-kit —
-    affected и traces) → "ok" (зелёные: тесты прошли в Actions), "fail" (красные), "wait" (идут, ещё не встали, запуски
-    не получены, gh pr view не ответил) или None — у репозитория обязательных проверок нет (gh не спрашивается), номер
-    PR не известен, PR уже на другом head. Судит merge.ci_state, как шлюз Touch ID."""
-    M = P.merge_mod()
-    if not pr or not M.required_checks(repo, None):
-        return None
-    view = M.pr_view(repo, pr)
-    if not isinstance(view, dict):
-        return "wait"
-    if str(view.get("headRefOid") or "").lower() != str(sha).lower():
-        return None
-    runs = M.ci_runs_fetch(repo, pr, sha, M.ci_fork(view))
-    state, _, _ = M.ci_state(view.get("statusCheckRollup"), M.required_checks(repo, view.get("baseRefName")), runs,
-                             M.optional_checks(repo))
-    return state if state in ("ok", "wait", "fail") else None
-
-
-def _overdue_text(repo, sha, pr, ci, waited):
-    """Текст тревоги alert_overdue по состоянию CI на head (ci_head_state)."""
-    head = f"«принять» argus {repo}@{sha[:12]}" + (f" (PR #{pr})" if pr else "")
-    checks = f"`gh pr checks {pr} -R {repo}`" if pr else "проверки PR"
-    if ci == "fail":
-        return (f"{head}: CI красный на head — тесты упали в GitHub Actions, чинить код ({checks}); запись tests "
-                "тут не поможет")
-    if ci == "wait":
-        return (f"{head}: CI на head не встал или gh не отвечает {int(waited // 3600)} ч — проверь Actions ({checks}); "
-                "не запустились (лимит минут, сбой) — роль подаёт `pantheon outside test` на итоговый head")
-    return (f"{head} без записи tests дольше {ALERT_AFTER // 3600} ч, head ещё открыт: тесты сами не идут — роль подаёт "
-            "`pantheon outside test` на итоговый head")
+    """CI на head PR: "ok" | "fail" | "billing" | "wait" | None — outside_overdue.py."""
+    return sub_mod("overdue").ci_head_state(repo, pr, sha)
 
 
 def alert_overdue(t=None):
-    """Тревога дежурному про каждый просроченный «принять» без tests (overdue_accepts), одна на (repo, sha): метка пишется
-    до тревоги, повтор не шлётся. CI на head (ci_head_state, metis-1115: тесты agent-kit идут в Actions): зелёный —
-    метка без тревоги; красный — тревога «CI красный, чинить код»; ждёт ("wait") — ни метки, ни тревоги, пока ожидание
-    (начало — auto.json ci_wait) не дольше CI_WAIT_MAX, потом тревога «CI не встал» (Д3 argus #430). → число тревог."""
-    t = P.now() if t is None else t
-    todo = overdue_accepts(t=t)
-    if not todo:
-        return 0
-    ci = {(repo, sha): ci_head_state(repo, pr, sha) for repo, sha, pr in todo}
-    a = P.read_json(root("auto.json"), {})
-
-    def fresh(d):
-        return {k: v for k, v in (d or {}).items() if isinstance(v, (int, float)) and 0 <= t - v <= 2 * AUTO_TTL}
-
-    al, waits = fresh(a.get("alerted")), fresh(a.get("ci_wait"))
-    fire = []
-    for repo, sha, pr in todo:
-        key, state, waited = f"{repo}@{sha}", ci[(repo, sha)], 0
-        if state == "wait":
-            waited = t - waits.setdefault(key, t)
-            if waited <= CI_WAIT_MAX:
-                continue
-        al[key] = t
-        waits.pop(key, None)
-        if state != "ok":
-            fire.append((repo, sha, pr, state, waited))
-    a["alerted"], a["ci_wait"] = al, waits
-    os.makedirs(root(), mode=0o700, exist_ok=True)
-    P.write_json(root("auto.json"), a)
-    for repo, sha, pr, state, waited in fire:
-        P.alert(_overdue_text(repo, sha, pr, state, waited), "pantheon-outside")
-    return len(fire)
+    """Тревоги о просроченных «принять» без tests → их число — outside_overdue.py (metis-1121)."""
+    return sub_mod("overdue").alert_overdue(t)
 
 
 # --- доля красных полных прогонов за сутки: тревога (metis-0696) ----------------------------------------------------
@@ -3991,6 +3958,7 @@ def pending_serve():
 
 def pending_env(kind="run-env"):   # заявки `run --env` (metis-1287) и `supabase migrate` (metis-1133)
     return bool(_queued_ids((kind,)))
+def pending_watch(): return bool(_watch_due())   # сторожу, пока блокировка дорожки занята (metis-1093)
 def pending_migrate(): return sub_mod("migrate").pending()   # заявка, прерванная или потерянная (metis-1596)
 
 
@@ -4013,11 +3981,15 @@ def run_test_queue(lane=None):
     каждого дела очередь читается заново (поданная за время прогона идёт следующей). Автопрогонов нет (решение владельца
     03.11): тесты идут только по заявке роли. Заход конечен: не больше MAX_ROUNDS кругов, взятая заявка не берётся
     второй раз. Исключение — полный набор, уступивший очередь под нагрузкой (Defer, metis-1057): он снова на диске, его
-    берут, когда других заявок нет, и тогда он ждёт спада, уступая только новым. lane — дорожка (metis-1081): заход
+    берут, когда других заявок нет, и тогда он ждёт спада, уступая только новым; прождавшего LOAD_WAIT_MAX берут первым,
+    сколько бы новых заявок ни пришло (metis-1086 Д1). lane — дорожка (metis-1081): заход
     берёт только её заявки, заявки другой дорожки идут параллельно своим проходом; None — все (одна очередь)."""
     seen, taken, deferred = set(), {}, {}
     for _ in range(MAX_ROUNDS):
-        reqs = requests(("test",), limit=1, taken=taken, skip=seen, lane=lane)   # deferred ⊂ seen
+        due = {k for k, since in deferred.items() if time.time() - since >= LOAD_WAIT_MAX}
+        reqs = requests(("test",), limit=1, taken=taken, lane=lane,
+                        skip={(q, i) for q, _w, i, _r in _queued_tests(lane)} - due) if due else []
+        reqs = reqs or requests(("test",), limit=1, taken=taken, skip=seen, lane=lane)   # deferred ⊂ seen
         if not reqs and deferred:
             reqs = requests(("test",), limit=1, taken=taken, skip=seen - set(deferred), lane=lane)
         if not reqs:
@@ -4151,10 +4123,7 @@ def cmd_run(lane="full"):
     if _in_claude():
         return 2
     if lane == "full":
-        try:
-            watchdog()      # до замка: живой заход с зависшим running виден только отсюда (metis-0723)
-        except Exception as e:   # сбой сторожа (битая запись runs/) не роняет проход: recover_results и очередь идут (metis-0736)
-            log_event(kind="watchdog-error", why=f"{type(e).__name__}: {e}")
+        sub_mod("watchdog").guarded()   # до блокировки: живой заход с зависшим running виден только отсюда (metis-0723)
     with P.lock(LANES[lane], block=False) as got:
         if not got:
             return 0
@@ -4680,6 +4649,22 @@ def cmd_stop(args):
     return 75
 
 
+def _bad_key(name, value):
+    """Что не так со значением ключа тестов (без самого значения) или None. Пароль базы короче 4 знаков не вырезать из
+    журнала (_secrets): замена такой строки портила бы весь вывод — такой ключ не принимается (metis-1086)."""
+    if any(c in value for c in "\r\n\0"):
+        return "значение одной строкой"
+    if value and name == "SUPABASE_DB_URL":
+        if not DB_URL_RE.match(value):
+            return "строка подключения postgresql://… одной строкой"
+        pw = value.split("://", 1)[1].split("/", 1)[0].rpartition("@")[0].partition(":")[2]
+        if any(0 < len(p) < 4 for p in (pw, urllib.parse.unquote(pw))):
+            return "пароль базы короче 4 знаков: из журнала прогона его не вырезать"
+    if value and name == "NEXT_PUBLIC_SUPABASE_URL" and not re.match(r"https?://\S+$", value):
+        return "адрес проекта https://… одной строкой"
+    return None
+
+
 def cmd_key(args):
     """`pantheon outside key OWNER/REPO ИМЯ` (metis-1016): ключ тестов проекта кладёт владелец в своём терминале.
     Значение — скрытым вводом (getpass), а не аргументом (история оболочки) и не правкой файла руками; пустой ввод
@@ -4706,20 +4691,16 @@ def cmd_key(args):
     except (EOFError, KeyboardInterrupt):
         err("pantheon outside key: отменено, файл не тронут")
         return 1
-    if value and any(c in value for c in "\r\n\0"):
-        err(f"pantheon outside key: {name} — значение одной строкой; файл не тронут")
-        return 1
-    if value and name == "SUPABASE_DB_URL" and not DB_URL_RE.match(value):
-        err(f"pantheon outside key: {name} — строка подключения postgresql://… одной строкой; файл не тронут")
-        return 1
-    if value and name == "NEXT_PUBLIC_SUPABASE_URL" and not re.match(r"https?://\S+$", value):
-        err(f"pantheon outside key: {name} — адрес проекта https://… одной строкой; файл не тронут")
+    why = _bad_key(name, value)
+    if why:
+        err(f"pantheon outside key: {name} — {why}; файл не тронут")
         return 1
     d = test_env_dir()
     os.makedirs(d, mode=0o700, exist_ok=True)
     if os.path.islink(d) or not os.path.isdir(d):
         err(f"pantheon outside key: {d} — не папка; файл не тронут")
         return 1
+    os.chmod(d, 0o700)              # папка могла появиться раньше с другими правами (metis-1086)
     fname = env_names(repo)[0]
     keep = [ln for ln in (_env_file(fname, d) or "").splitlines()
             if not re.match(rf"\s*(?:export\s+)?{re.escape(name)}\s*=", ln)]
@@ -4750,6 +4731,8 @@ def main(rest):
         return sub_mod("migrate" if rest[1:] == ["--migrate-pass"] else "run").main(rest)
     if rest in (["run"], ["run", "--quick"]):
         return cmd_run("quick") if rest[1:] else cmd_run()
+    if rest == ["run", "--watch"]:
+        return sub_mod("watchdog").cmd_watch()
     if rest == ["run", "--serve"]:
         return cmd_run_serve()
     err(f"pantheon outside: {USAGE}")

@@ -4331,8 +4331,7 @@ def board_sync(pantheon, board, state_path, log_path, t, alert=None, notify=None
     sp = os.path.join(board, "Сводка.md")
     old = open(sp, encoding="utf-8").read() if os.path.exists(sp) else ""
     if old != text:
-        with open(sp, "w", encoding="utf-8") as fh:
-            fh.write(text)
+        _write_plain(sp, text)  # срез бюджета доски посреди записи не оставляет обрубок (metis-1626)
     _sync_base(board, state, state_path, t, alert)
     _sync_help(board, state, alert)
     _sync_base(board, state, state_path, t, alert, "Пульт.base", PULT_FILE, PULT_VERSION, "pult", ())

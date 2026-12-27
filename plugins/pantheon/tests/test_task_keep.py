@@ -575,6 +575,19 @@ def main():
           and f"{a2}: {T.GOAL_IN} — блокер {b2} waiting" in wait_b[1]
           and doing_b.returncode == 0 and a3 not in doing_b.stdout and T.GOAL_IN not in doing_b.stdout,
           (first, drop_b.stdout, wait_b, doing_b.stdout))
+    # metis-0740: основание у блокера сняли без слова о статусе — строка про ждущую та же. Мутанты условия печати в
+    # taskcli: {"status"} краснеет на обеих парах, {"status", "waiting_on"} — на первой
+    a4, b4, a5, b5 = (fresh() for _ in range(4))
+    held = [wait_set(b, "waiting_on=human", "question=Какой вариант?", "why=нужно решение") for b in (b4, b5)]
+    held += [wait_set(a4, f"waiting_on={b4}"), wait_set(a5, f"waiting_on={b5}")]
+    no_q = run(env5, "task", "set", b4, "question=")
+    on_agent = run(env5, "task", "set", b5, "waiting_on=agent")
+    check("task set B question= без status — «<A>: остаётся в цели окна — блокер <B> waiting»",
+          all(h[0] == 0 and T.GOAL_OUT in h[1] for h in held) and no_q.returncode == 0
+          and f"{a4}: {T.GOAL_IN} — блокер {b4} waiting" in no_q.stdout, (held, no_q.stdout, no_q.stderr))
+    check("task set B waiting_on=agent без status — «<A>: остаётся в цели окна — блокер <B> waiting»",
+          on_agent.returncode == 0 and f"{a5}: {T.GOAL_IN} — блокер {b5} waiting" in on_agent.stdout,
+          (on_agent.stdout, on_agent.stderr))
     r = run(env5, "task", "set", new(env5, "--body", "Цель и готово").stdout.split()[0], "status=doing")
     check("task set doing — ни строки «снята», ни «остаётся» (doing в цели и так)",
           r.returncode == 0 and T.GOAL_OUT not in r.stdout and T.GOAL_IN not in r.stdout, r.stdout)
@@ -610,7 +623,7 @@ def main():
           (dep("ab-005", store), dep("ab-007", store)))
 
     # metis-0738: A ждёт B — у ждущей сессии «снята»; B закрыла другая сессия (её GOAL_IN — в чужом транскрипте),
-    # плановый проход вернул A в doing или владелец отменил B на доске. `task goal A` — строка по хранилищу на эту минуту
+    # плановый проход вернул A в очередь (todo) или владелец отменил B на доске. `task goal A` — строка по хранилищу на эту минуту
     win = dict(env5, PANTHEON_SESSION="metis-pantheon")
     goal = lambda *ids, e=win: run(e, "task", "goal", *ids)
     ga, gb, gc, gd, ge = (fresh() for _ in range(5))
@@ -621,7 +634,7 @@ def main():
     closed_b = run(env5, "task", "set", gb, "status=done", "--force", "проба")  # другая сессия, без окна
     run(env5, "task", "set", gd, "status=dropped")  # владелец отменил блокер на доске
     after = goal(ga, gc)
-    run(env5, "task", "set", ga, "status=doing")  # плановый проход вернул задачу в работу
+    run(env5, "task", "set", ga, "status=doing")  # задачу снова взяли в работу
     back = goal(ga)
     check("task goal: A ждёт B — «снята — ждёт задачу B»; B закрыла другая сессия (её строка — не в транскрипте "
           "ждущей) или отменили — «остаётся в цели окна — блокер B done|dropped»; A снова doing — «остаётся — в работе»",

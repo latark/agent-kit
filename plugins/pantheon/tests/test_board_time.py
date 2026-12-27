@@ -13,7 +13,9 @@
     тревогой это не считается;
   - бюджет считается с начала процесса (медленный импорт 2 с + быстрый проход: «итого» >= 2 с);
   - `pantheon board archive` ранний обработчик бюджета не получает: замок занят — код 1, не 77, без «доска-время»;
-  - нечисловой PANTHEON_BOARD_BUDGET не роняет запуск.
+  - нечисловой PANTHEON_BOARD_BUDGET не роняет запуск;
+  - SIGALRM посреди записи «Сводка.md» оставляет прежний файл целиком и без временных; следующий проход пишет новый
+    (metis-1626). Мутант: запись open(…, "w") прямо в файл.
 
 Запуск: python3 -I plugins/pantheon/tests/test_board_time.py  (код выхода 0 — все прошли)
 """
@@ -229,5 +231,54 @@ check("board archive при занятом замке (бюджет 1, ожид�
 fcntl.flock(fh, fcntl.LOCK_UN)
 fh.close()
 
-print(f"{sum(results)} из {len(results)} прошли")
+# 8. бюджет вышел посреди записи файла доски (metis-1626): на экране владельца прежний или новый файл, не обрубок.
+# Драйвер ловит запись «Сводка.md» (сам файл или временный рядом): половина текста на диске — и сигнал бюджета.
+CUT = os.path.join(tmp, "cut.py")
+with open(CUT, "w", encoding="utf-8") as fh:
+    fh.write("""import builtins, os, signal, sys, time
+sys.path.insert(0, os.path.dirname(sys.argv[1]))
+import pantheon
+real = builtins.open
+class Half:
+    def __init__(self, fh): self.fh = fh
+    def __enter__(self): return self
+    def __exit__(self, *a): self.fh.close()
+    def __getattr__(self, k): return getattr(self.fh, k)
+    def write(self, text):
+        self.fh.write(text[:len(text) // 2])
+        self.fh.flush()
+        print("ПОЛОВИНА", flush=True)
+        os.kill(os.getpid(), signal.SIGALRM)
+        time.sleep(0.2)
+        return self.fh.write(text[len(text) // 2:])
+def opened(p, mode="r", *a, **k):
+    fh = real(p, mode, *a, **k)
+    return Half(fh) if "w" in mode and "Сводка.md" in str(p) else fh
+builtins.open = opened
+pantheon.PROC_T0 = time.monotonic()
+sys.exit(pantheon.main(["board"]))
+""")
+board_dir = os.path.join(view, "Доска")
+SVOD = os.path.join(board_dir, "Сводка.md")
+subprocess.run(argv, env=ENV, capture_output=True, text=True, timeout=60)
+with open(SVOD, encoding="utf-8") as fh:
+    whole = fh.read()
+OLD = "# прежняя сводка\n" + "строка\n" * 50
+with open(SVOD, "w", encoding="utf-8") as fh:
+    fh.write(OLD)
+p = subprocess.run([PY311, "-I", CUT, CLI], env=ENV, capture_output=True, text=True, timeout=60)
+with open(SVOD, encoding="utf-8") as fh:
+    left = fh.read()
+check("контроль: сигнал бюджета пришёл посреди записи «Сводка.md», проход кончил кодом 77",
+      "ПОЛОВИНА" in p.stdout and p.returncode == 77, (p.returncode, p.stdout[-300:], p.stderr[-300:]))
+check("1626: срез посреди записи — «Сводка.md» прежняя целиком", left == OLD, (len(left), left[:200]))
+rest = [x for x in os.listdir(board_dir) if x.startswith("Сводка.md") and x != "Сводка.md"]
+check("1626: временных файлов рядом не осталось", rest == [], rest)
+p = subprocess.run(argv, env=ENV, capture_output=True, text=True, timeout=60)
+with open(SVOD, encoding="utf-8") as fh:
+    left = fh.read()
+check("1626: следующий проход пишет новую сводку целиком", p.returncode == 0 and left.splitlines()[:1] == whole.splitlines()[:1]
+      and left.count("\n") == whole.count("\n") and "прежняя сводка" not in left, (p.returncode, left[:200], whole[:200]))
+
+print(f"{sum(results)}/{len(results)}")
 sys.exit(0 if all(results) else 1)

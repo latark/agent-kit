@@ -22,8 +22,10 @@ alerts.md Зевс получает в сводке новых тревог (ctx
   - на других notification_type (простой окна, вход, диалог MCP);
   - чаще раза в 2 минуты на окно: отметка STATE/ctx/wait-owner/<окно> — время последней тревоги. Отметка из будущего
     (часы ушли назад) окно не продлевает.
-После успешного alert хук шлёт `pantheon notify` — уведомление macOS владельцу сразу, щелчок открывает доску; сбой
-уведомления — строка в журнал, хук цел, предел «раз в 2 мин на окно» общий с alert (metis-0907).
+После успешного alert хук шлёт `pantheon notify` — уведомление macOS владельцу сразу, щелчок открывает доску; оно идёт
+в журнал и бюджет политики уведомлений, но ими не задерживается (lib/notify_now.py, metis-0917). Не доставлено — код
+не 0, строка «pantheon notify: код N: причина» в STATE/logs/ctx-hooks.log, хук цел, тревога не повторяется. Срок
+отправки (--within NOTIFY_WITHIN) короче срока вызова NOTIFY_LIMIT: зависшая программа не съедает запасной путь и причину; предел «раз в 2 мин на окно» общий с alert (metis-0907).
 Запрос субагента окна (в событии agent_id) — «окно X (субагент «тип») …»: окно в claude agents работает, а стоит
 его субагент (metis-1183). PermissionRequest на AskUserQuestion / ExitPlanMode — не просьба разрешить команду: тревога «окно ждёт вас: окно ждёт
 ответа на вопрос / решения по плану» без полей вызова (metis-0874 С1).
@@ -57,6 +59,7 @@ WHY_MAX = 160
 DELAY = 3.0     # Notification ждёт, чтобы богатая тревога PermissionRequest легла первой
 ALERT_LIMIT = 15.0   # срок pantheon alert: второй запрос должен успеть дождаться сбоя первого и послать тревогу сам
 NOTIFY_LIMIT = 8
+NOTIFY_WITHIN = 6    # общий срок отправки и учёта внутри notify: меньше NOTIFY_LIMIT, иначе причина сбоя не дойдёт (0917)
 OURS, WAIT, DONE = "ours", "wait", "done"   # итог claim: тревога наша; идёт чужой alert; тревога уже ушла
 QUIET_ROLES = {"hq"}
 # инструменты-вопросы: PermissionRequest приходит и на них, но это не просьба разрешить команду
@@ -258,7 +261,8 @@ def main():
         settle(name, ok)
     # уведомление macOS тем же путём, что у Пантеона (щелчок открывает доску); сбой его — в журнал, хук цел (metis-0907)
     if ok:
-        pantheon(name, NOTIFY_LIMIT, "notify", "--title", "Окно ждёт вас", "--group", f"wait-owner-{name}", f"{who}: {msg}")
+        pantheon(name, NOTIFY_LIMIT, "notify", "--within", str(NOTIFY_WITHIN), "--title", "Окно ждёт вас",
+                 "--group", f"wait-owner-{name}", f"{who}: {msg}")
     return 0
 
 

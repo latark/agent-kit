@@ -559,15 +559,16 @@ class Policy:
         """Событие снято (сессия больше не ждёт, самозапуск вернули): следующее такое — снова macOS."""
         return self.st["faults"].pop(key, None) is not None
 
-    def critical(self, text, title="Пантеон · критично", send=True, group="critical"):
+    def critical(self, text, title="Пантеон · критично", send=True, group="critical", nid="critical"):
         """COMM-08: сразу и всегда (ночью тоже — менять это может только владелец); в счёт бюджета и в журнал.
-        send=False — уведомление уже ушло мимо блокировки (notify_critical в pantheon.py), здесь только учёт."""
+        send=False — уведомление уже ушло мимо блокировки (notify_critical в pantheon.py, notify_now.py), здесь только
+        учёт; nid — id строки журнала при send=False."""
         if send:
             self._send(text, "critical", ["critical"], None, group, title)
             return
         self.st["used"] = int(self.st.get("used") or 0) + 1
         self.sent.append(("critical", text))
-        journal(self.log_path, self.t, "critical", "critical", shown=iso(self.t))
+        journal(self.log_path, self.t, nid, "critical", shown=iso(self.t))
 
     def save(self):
         t = self.t
