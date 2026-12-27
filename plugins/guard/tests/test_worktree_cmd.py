@@ -72,6 +72,8 @@ try:
           # metis-1530 (часть metis-1572): --repo с путём от / или ~/, все четыре флага
           "pantheon worktree add x --repo /srv/repo", "pantheon worktree add x --repo ~/ai/agent-kit",
           "pantheon worktree add x --branch b --base origin/main --repo ~/r --detach",
+          # metis-1608: разбор упал (лишняя скобка), но pantheon и worktree — на разных строках, вызова пульта нет
+          "for w in a b; do git worktree remove $w; done\ncat > n.md <<'EOF'\npantheon merge request 5\nEOF\necho (x",
           "git worktree list", "echo worktree", "pantheon merge request 5 -R o/r",
           "pantheon task set metis-1 --note 'pantheon worktree add x — сделано'")
     for cmd in OK:
@@ -100,6 +102,8 @@ try:
            "pantheon \\\nworktree add x", "pantheon \\\nworktree add x (", "pantheon worktree \\\nadd x; id",
            "pan\\theon worktree add x (", "p'ant'heon worktree add x (",
            # разбор упал целиком, а пульт не первым словом — слова pantheon и worktree в тексте
+           "for w in a b; do pantheon worktree remove $w; done\ncat > n.md <<'EOF'\ntext\nEOF\necho (x",
+           "git worktree list\necho a; pantheon \\\nworktree add x (",
            "echo $(pantheon worktree add x", "echo `pantheon worktree add x", "echo ok (pantheon worktree add x",
            "pantheon worktree add /tmp/x", "pantheon worktree add ~/x", "pantheon worktree add x*",
            "pantheon worktree move a b", "pantheon worktree prune", "pantheon worktree", "pantheon worktree add",
@@ -143,6 +147,11 @@ try:
     m = load(fn_replace(src, "check_worktree_cmd", fl, "        failed = False\n"))
     check("мутант: без отказа при сбое разбора — `echo $(pantheon worktree add x` проходит",
           run("echo $(pantheon worktree add x", m) is None)
+    same = 'for ln in norm.split("\\n"))'
+    check("самопроверка мутантов: слова на одной строке — одно место", fn_count(src, "check_worktree_cmd", same) == 1)
+    m = load(fn_replace(src, "check_worktree_cmd", same, "for ln in [norm])"))
+    check("мутант: слова где угодно в тексте — прежний ложный отказ",
+          bool(run("git worktree list\ncat <<'EOF'\npantheon merge request 5\nEOF\necho (x", m)))
     m = load(src.replace("|--detach)){0,4})", "|--detach)){0,5})"))
     check("мутант Д2: пять флагов вместо четырёх — образец пропускает",
           run("pantheon worktree add x --detach --base a --branch b --repo ~/r --detach", m) is None)

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """hq-projects (metis-0771): окно штаба (PANTHEON_ROLE=hq, и его субагенты) не читает папки проектов направлений —
 Read, Grep, Glob — отказ с именем координатора. Открыты README.md, AGENTS.md в корне, .git, agent-kit (metis-pantheon),
-направления с coordinator = false и ~/ai; Bash правило не судит (песочница — pantheon/test_tick). Строки модели угроз —
-drafts/0771-threat-model.md.
+направления с coordinator = false и ~/ai; у Bash правило судит только простое чтение файла (cat, grep …, metis-0795),
+остальное закрывает песочница (pantheon/test_tick). Строки модели угроз — README guard, «Модель угроз hq-projects».
 
 Запуск: python3 -I plugins/guard/tests/test_hq_projects.py
 """
@@ -72,9 +72,19 @@ try:
     r = run("Read", {"file_path": os.path.join(root, "links/ab/docs/x.md")})
     check("7 ссылка в проект — отказ (realpath)", bool(r) and "hermes-siteb" in r, r)
     for cmd in ("pantheon outside status", "pantheon merge status 290", "pantheon board", f"git -C {P} log -3",
-                f"git -C {P} rev-parse HEAD", f"cat {P}/docs/x.md"):
+                f"git -C {P} rev-parse HEAD", f"cat {P}/.git/HEAD", f"ls {P}", f"grep {P}/docs/x.md ai/log",
+                f"echo cat {P}/docs/x.md", f"cat {root}/projects/solo/x.py", f"cat {root}/ai/knowledge/note.md"):
         r = run("Bash", {"command": cmd})
-        check(f"9 Bash не судится правилом: {cmd.split(root)[0][:30]}", not r, r)
+        check(f"9 Bash не судится правилом: {cmd.replace(root, '~')}", not r, r)
+    # metis-0795 Д2: простое чтение файла проекта из Bash — подсказка с именем координатора, а не голый отказ песочницы
+    for cmd in (f"cat {P}/docs/x.md", "cat ~/projects/site-b/docs/x.md", f"head -5 {P}/docs/x.md | wc -l",
+                f"grep -rn отзыв {P}/docs", f"sed -n 1,5p {P}/docs/x.md", f"echo a; tail {P}/docs/x.md",
+                f"cat {root}/links/ab/docs/x.md"):
+        r = run("Bash", {"command": cmd})
+        check(f"4 Bash, подсказка с именем: {cmd.replace(root, '~')}",
+              bool(r) and "hermes-siteb" in r and "pantheon start hermes-siteb" in r, r)
+    r = run("Bash", {"command": f"cat {P}/docs/x.md"}, role="domain-coordinator")
+    check("4 Bash cat вне окна hq — правило молчит", not r, r)
     for f in ("README.md", "AGENTS.md", "readme.md", ".git/HEAD", ".git/logs/HEAD"):
         if sys.platform != "darwin" and f in ("README.md", "AGENTS.md"):  # ключ пути в нижнем регистре — только на macOS (IS_MAC)
             print(f"пропущено: 10/11 открыт {f} — нужен macOS (регистронезависимая ФС)")

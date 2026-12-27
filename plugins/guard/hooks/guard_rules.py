@@ -48,7 +48,8 @@ PostToolUse (Bash:
                  grant read; роли без веба и личные сессии владельца — без изменений;
   hq-projects  — окну штаба (PANTHEON_ROLE=hq) Read, Grep, Glob папок проектов направлений из domains.json — отказ
                  с именем координатора: поручение в inbox и `pantheon start <имя>` (metis-0771); открыты agent-kit,
-                 направления с coordinator = false, ~/ai, README.md, AGENTS.md и .git проекта; Bash — песочница окна;
+                 направления с coordinator = false, ~/ai, README.md, AGENTS.md и .git проекта; Bash закрывает песочница
+                 окна, а cat, head, tail, less, grep, rg и sed по файлу проекта — ещё и этот отказ (metis-0795);
   owner-path   — не отказ, а пропуск (metis-1450): Read, Grep, Glob файла, путь к которому (или к его папке) вы
                  прислали в чат окна за 24 ч (owner-log окна), — «allow» без вопроса, если ни одно правило не отказало;
                  глобальные запреты (.env*, secrets/, ключи, переписка сессий) — никогда. Шапка — hooks/owner_path.py;
@@ -4290,9 +4291,12 @@ def check_hq_telegram(event, tool, tool_input):
 # координатору. Read, Grep, Glob внутри папки проекта или обход папки выше неё — отказ с именем направления. Карта —
 # domains.json; не закрыты metis-pantheon (agent-kit), направления с coordinator = false (их ведёт Пританей) и папки
 # в ~/ai или содержащие ~/ai либо открытую папку. Открыты README.md и AGENTS.md в корне проекта и .git (git log).
-# Bash здесь не судим: cat и grep закрывает песочница окна (sandbox_build, denyRead), правило — подсказка инструментам.
+# Bash закрывает песочница окна (sandbox_build, denyRead), но её отказ — голое «Operation not permitted». Поэтому простое
+# чтение файла проекта (HQ_BASH_READERS) получает тот же отказ с именем координатора (metis-0795, Д2). Это подсказка, а
+# не граница: чего она не узнала (cd в проект, python, find), то держит песочница.
 HQ_OWN_DIRECTION = "metis-pantheon"
 HQ_PROJECT_OPEN = {"readme.md", "agents.md"}
+HQ_BASH_READERS = {"cat": 0, "head": 0, "tail": 0, "less": 0, "grep": 1, "rg": 1, "sed": 1}  # сколько первых слов — не файлы
 
 
 def _hq_led_names():
@@ -4321,12 +4325,25 @@ def hq_project_roots(domains=None):
     return out
 
 
+def _hq_bash_reads(event, tool_input):
+    """Файлы, которые простой командой читает Bash (HQ_BASH_READERS), → [(путь, False)]: только явные пути."""
+    cwd = os.path.realpath(event.get("cwd") or os.getcwd())
+    out = []
+    for name, texts in bash_analysis(tool_input.get("command") or "", cwd)[1]:
+        skip = HQ_BASH_READERS.get(os.path.basename(name or ""))
+        if skip is not None:
+            words = [w for w in texts if not (w or "").startswith("-")][skip:]
+            out += [(_expand(w, cwd), False) for w in words if w and not w.startswith("\0") and w != UNRESOLVED
+                    and _pathlike(w)]
+    return out
+
+
 def check_hq_projects(event, tool, tool_input):
-    if tool not in ("Read", "NotebookRead", "Grep", "Glob") or not (window_role() == "hq"
-                                                                   or event.get("agent_type") == "hq"):
+    if tool not in ("Read", "NotebookRead", "Grep", "Glob", "Bash") or not (window_role() == "hq"
+                                                                           or event.get("agent_type") == "hq"):
         return None
     roots = hq_project_roots()
-    for p, whole in read_paths(event, tool, tool_input):
+    for p, whole in _hq_bash_reads(event, tool_input) if tool == "Bash" else read_paths(event, tool, tool_input):
         for root, name in roots:
             if _inside(p, [root]):
                 rel = _rel(p, root)
@@ -5056,7 +5073,7 @@ WORKTREE_LINE = re.compile(r"[ \t]*pantheon[ \t]+worktree[ \t]+(?:list|remove[ \
 # в кавычках или без) и следующее — worktree, обязана целиком совпасть с WORKTREE_LINE. Строки — после нормализации
 # (_wt_norm: склеены продолжения `\`+перевод строки, убраны кавычки и обратные слэши), иначе `pantheon \<перевод>
 # worktree …` и `pan\theon worktree …` обходили бы проверку по физическим строкам. Разбор упал целиком — отказ, если в
-# нормализованном тексте есть слова pantheon и worktree
+# нормализованном тексте на одной строке есть слова pantheon и worktree (metis-1608)
 WORKTREE_RAW = re.compile(r"""\s*["']?(?:[^\s"']*/)?pantheon(?:\.py)?["']?\s+["']?worktree(?![A-Za-z0-9_-])""")
 WORKTREE_WORDS = re.compile(r"(?<![\w-])pantheon(?:\.py)?(?![\w-])")
 
@@ -5099,8 +5116,9 @@ def check_worktree_cmd(event, tool, tool_input):
     if not raw:
         targets, cmds = bash_analysis(cmd, os.path.realpath(event.get("cwd") or os.getcwd()))
         failed = not cmds and targets == [UNRESOLVED]
-        if not (failed and WORKTREE_WORDS.search(norm) and re.search(r"(?<![\w-])worktree(?![\w-])", norm)) \
-                and not any(_wt_named(n, t) for n, t in cmds):
+        # слова — на одной строке: `git worktree` и «pantheon …» в тексте heredoc на разных — не вызов пульта (metis-1608)
+        words = any(WORKTREE_WORDS.search(ln) and re.search(r"(?<![\w-])worktree(?![\w-])", ln) for ln in norm.split("\n"))
+        if not (failed and words) and not any(_wt_named(n, t) for n, t in cmds):
             return None
     if WORKTREE_LINE.match(cmd) and ".." not in cmd:
         return None
