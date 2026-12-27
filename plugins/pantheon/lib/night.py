@@ -126,7 +126,8 @@ answer_at, answers_seen, pack_jobs, spent, last_used, resets_at, closed, last_ni
   [limits.allow]
   pct = 30                 # пока неделя < pct % и t < until: зона не красная и не жёлтая
                            # (линия недели, warn_pp, red_pct и hard_pct не мешают); на pct — стоп, как потолок,
-                           # до until или до сброса недели — что раньше (cap_stop)
+                           # до until или до сброса недели — что раньше (cap_stop;
+                           # так же и owner_cap со своим until или date)
   until = "2026-11-14 23:59"  # обязателен: дата (по конец суток), «ГГГГ-ММ-ДД ЧЧ:ММ» или дата-время TOML; после него
                            # правило не действует само, owner_cap не трогается
   decision = "owner-word-ref"  # строка-ссылка на слово владельца
@@ -303,16 +304,14 @@ def cap_hit(m, cap, t):
 
 
 def cap_stop(m, cap):
-    """Докуда стоит стоп по cap: разрешение, кончающееся раньше сброса, — до его until (metis-1130), если после него
-    расход ниже потолка владельца; иначе и после until держит owner_cap, до сброса (metis-1629)."""
-    reset = f"до сброса недели ({when(m['resets'])})"
-    until = cap.get("until")
-    if until and until < m["resets"]:
-        own = cap_read(until, m)[0]
-        if not cap_hit(m, own, until):
-            return cap["scope"].removeprefix("разрешение ")  # «до ГГГГ-ММ-ДД ЧЧ:ММ»
-        return f"{reset}: и после {P.stamp(until)} держит потолок владельца {num(own['pct'])} %"
-    return reset
+    """Докуда стоит стоп по cap: свой срок раньше сброса (until разрешения — metis-1130, ends потолка — metis-1629) —
+    до него, если дальше расход ниже действующего потолка; иначе держит следующий — до его срока или до сброса."""
+    first = end = cap.get("until") or cap.get("ends")
+    held = None
+    while end and end < m["resets"] and cap_hit(m, nxt := owner_cap(end, m), end):
+        held, end = nxt, nxt.get("until") or nxt.get("ends")
+    stop = f"до {P.stamp(end)}" if end and end < m["resets"] else f"до сброса недели ({when(m['resets'])})"
+    return stop + (f": и после {P.stamp(first)} держит потолок владельца {num(held['pct'])} %" if held else "")
 
 
 def cap_why(m, cap):
