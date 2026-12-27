@@ -1213,6 +1213,14 @@ for i, (links, root) in enumerate((
                   g and still and not left, (g, still, left))
     for n in links:
         os.remove(root + "/" + n)
+os.makedirs(home + "/out-claude")
+with open(home + "/out-claude/CLAUDE.md", "w") as fh:
+    fh.write("r")
+os.symlink(home + "/out-claude", wl + "/.claude")   # ссылка — сама папка .claude копии
+g = gate(wl + "/x.py", "lc")
+readf(wl + "/.claude/CLAUDE.md", "lc")
+check("в worktree .claude — ссылка наружу: после чтения правка идёт", g and not gate(wl + "/x.py", "lc"), g)
+os.remove(wl + "/.claude")
 with open(tl + "/CLAUDE.md", "w") as fh:
     fh.write("r")
 check("есть .claude/rules — отказ о них напоминает, без них — нет",
@@ -1230,6 +1238,12 @@ for name in ("none", "s", "../../..", ""):   # нет такой копии; е�
     readf(ev + "/AGENTS.md", "ev")
     check("поддельный .git «%s»: отказа нет, правка настоящего аддона по-прежнему закрыта" % name,
           not g and "tool-s/CLAUDE.md" in gate(tl + "/x.py", "ev"), g)
+os.remove(ev + "/.git")
+os.symlink(wl + "/.git", ev + "/.git")   # ссылка на .git настоящей копии
+g = gate(ev + "/x.py", "ev")
+readf(ev + "/AGENTS.md", "ev")
+check("вместо .git — ссылка на .git настоящей копии: отказа нет, правка настоящего аддона по-прежнему закрыта",
+      not g and "tool-s/CLAUDE.md" in gate(tl + "/x.py", "ev"), g)
 os.makedirs(tl + "/bad", exist_ok=True)
 for raw in (b"\xff\xfe\x00", b"gitdir: a\x00b/.git/worktrees/s"):
     with open(tl + "/bad/.git", "wb") as fh:

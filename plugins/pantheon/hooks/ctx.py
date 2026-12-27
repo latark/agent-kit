@@ -2383,10 +2383,11 @@ def addon_trusted(folder):
 
 def worktree_main(d):
     """Папка, чьим git worktree является d, или "". Файлу .git в d одному не верим: его могли положить в чужую папку
-    (архив). У настоящей копии репозиторий ссылается обратно — .git/worktrees/<имя>/gitdir называет <d>/.git."""
+    (архив). У настоящей копии репозиторий ссылается обратно — .git/worktrees/<имя>/gitdir называет <d>/.git; сам .git
+    — обычный файл: ссылка на .git другой копии прошла бы сверку путей."""
     git = os.path.join(d, ".git")
     try:
-        if not os.path.isfile(git):
+        if os.path.islink(git) or not os.path.isfile(git):
             return ""
         with open(git, encoding="utf-8", errors="replace") as fh:
             link = os.path.join(d, fh.read(4096).partition("gitdir:")[2].strip())
@@ -2395,15 +2396,16 @@ def worktree_main(d):
             return ""
         with open(os.path.join(link, "gitdir"), encoding="utf-8", errors="replace") as fh:
             back = os.path.join(link, fh.read(4096).strip())
-        return main if _key(back) == _key(git) else ""
+        return main if os.path.basename(back) == ".git" and _key(os.path.dirname(back)) == _key(d) else ""
     except (OSError, ValueError):
         return ""
 
 
-def addon_of(path):
+def addon_of(path, real=True):
     """(аддон, корень его копии) для файла path или None. Копия — сам аддон или его git worktree, где бы она ни лежала:
-    у worktree .git — файл «gitdir: <аддон>/.git/worktrees/<имя>»."""
-    dirs, d = {_key(a): a for a in addon_dirs()}, os.path.dirname(os.path.realpath(path))
+    у worktree .git — файл «gitdir: <аддон>/.git/worktrees/<имя>». real=False — подъём по пути как он написан, не
+    раскрывая ссылок."""
+    dirs, d = {_key(a): a for a in addon_dirs()}, os.path.dirname(os.path.realpath(path) if real else os.path.abspath(path))
     while d != os.path.dirname(d):
         if _key(d) in dirs:
             return dirs[_key(d)], d
@@ -2467,7 +2469,7 @@ def cmd_addon_gate(ev):
     hit = addon_of(fp)
     if ev.get("hook_event_name") == "PostToolUse":
         # копия, где лежит сам файл; копия, где лежит ссылка на него (worktree); аддоны — цель их ссылки бывает снаружи
-        by_name = addon_of(os.path.join(os.path.realpath(os.path.dirname(fp)), "-"))
+        by_name = addon_of(fp, real=False)
         roots = dict.fromkeys([h[1] for h in (hit, by_name) if h] + addon_dirs())
         key = addon_rule_key(fp)
         if any(key == k for r in roots for _, k in addon_rules(r)):
