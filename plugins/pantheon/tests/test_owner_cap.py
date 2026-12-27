@@ -489,6 +489,21 @@ def test_limit_request_1459():
         check(rc != 0 and not q2, f"1459: кривая заявка {bad} принята: {out!r}")
 
 
+def test_limit_bind_fields_1520():
+    """metis-1520: подмена любого поля заявки [limit-…] (всё, что входит в номер) делает её невалидной."""
+    env(66.0, 36.0, sec="")
+    _, q, out = _request("--pct", "75", "--until", "2030-01-01 23:00", "--target", "dir-alpha", "--why", "зачем",
+                         "--runs", "2")
+    with open(os.path.join(P.STATE, "hq-rw", "limit-req", q[1:q.index("]")] + ".json"), encoding="utf-8") as fh:
+        req = json.load(fh)
+    other = {"pct": 90.0, "until": "2030-01-02", "targets": ["dir-beta"], "runs": 9, "why": "другое", "nonce": "0" * 16,
+             "role": "x", "window": "x"}
+    lr = N._limit_req()
+    check(lr.valid(req, N._NightRules), f"1520: заявка сама по себе не годится: {req!r} {out!r}")
+    for key in sorted(set(req) - {"id", "created"}):
+        check(key in other and not lr.valid(dict(req, **{key: other[key]}), N._NightRules), f"1520: подмена поля {key} принята: {req!r}")
+
+
 def _limit_status():
     import contextlib
     import io

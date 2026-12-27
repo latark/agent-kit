@@ -72,6 +72,8 @@ FIELDS = {
     # (metis-0069: вместо прежнего числа wave; старое wave читается как release — LEGACY_KEYS)
     "release": ("str", False), "batch": ("str", False), "night": ("date", False), "estimate": ("str", False),
     "actual": ("str", False), "acceptance": ("str", False),
+    # кто поставил acceptance (metis-1132): имя окна (PANTHEON_SESSION) или актор — пишет task_set, не руками
+    "accepted_by": ("str", False),
     # цель «было → стало» (идея владельца, 12.2026): измеримый итог одной строкой, до GOAL_METRIC_MAX знаков
     "goal_metric": ("str", False),
     # режим работы и области (план metis-0248, шаг 1): mode — заявка координатора, touches — файлы или папки задачи
@@ -509,7 +511,9 @@ def goal_state(head, tasks=None, window=None, elsewhere=None):
     if st == "inbox":
         return True, "вернули во входящие"
     if st == "review" and head.get("acceptance") == "принято":  # metis-1122: принята — окну делать нечего, done — не его
-        return True, "на проверке и принята (acceptance=принято)"
+        by = head.get("accepted_by")   # metis-1132: видно, не само ли окно приняло свою задачу
+        who = "кто поставил, не записано" if not by else f"поставило само это окно {by}" if by == window else f"поставил {by}"
+        return True, f"на проверке и принята (acceptance=принято, {who})"
     if st == "waiting":
         on = str(head.get("waiting_on") or "").strip()
         if goal_released(head, tasks):
@@ -1161,6 +1165,12 @@ def replace_desc(body, text):
     return "\n".join(new), len("\n".join(old).strip())
 
 
+def _sign_acceptance(head, k, v, actor):
+    """Смена acceptance — записать, кто поставил (metis-1132): имя окна, а вне окна — актор."""
+    if k == "acceptance" and v != head.get(k):
+        head["accepted_by"] = ((os.environ.get("PANTHEON_SESSION") or "").strip() or actor) if v else None
+
+
 def _task_set_locked(path, t, tid, changes, note, actor, precheck, new_body=None, keep_updated=False, force=None, pantheon=None):
     head, body = read(path)  # заново, уже под блокировкой: чужая правка между чтением и записью не потеряется
     if not head or head.get("id") != tid:
@@ -1184,8 +1194,9 @@ def _task_set_locked(path, t, tid, changes, note, actor, precheck, new_body=None
         if left and force is not None:
             note = f"закрыта с неотмеченными ({left}), --force: {' '.join(str(force).split())}" + (f"; {note}" if note else "")
     for k, v in changes.items():
-        if k not in FIELDS or k in ("type", "id", "created", "schema_version"):
+        if k not in FIELDS or k in ("type", "id", "created", "schema_version", "accepted_by"):
             raise ValueError(f"поле {k} так не меняется")
+        _sign_acceptance(head, k, v, actor)
         head[k] = v
     if head.get("status") != "waiting":
         head["waiting_on"] = None

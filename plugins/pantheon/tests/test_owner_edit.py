@@ -861,11 +861,12 @@ _, req, win = reqs()[0] if reqs() else (None, {}, None)
 q, wt = (seen(OE.question(req)), OE.window_text(dict(req, window=win)) or "") if req else ("", "")
 check("R3-2 Б1: вопрос содержит \\u0435 — и в строке «+», и в ключах; самой «е» в вопросе нет",
       rc == 0 and '[private] +dirs = ["~/ai/knowledge/[смешаны алфавиты: m\\u0435]"]' in q
-      and 'private.dirs: ["~/ai/knowledge/me"] → ["~/ai/knowledge/m\\u0435"]' in q and "mе" not in q, (rc, errs, q))
+      and 'private.dirs: ["~/ai/knowledge/me"] → ["~/ai/knowledge/[смешаны алфавиты: m\\u0435]"]' in q
+      and "mе" not in q, (rc, errs, q))
 check("R3-2 Б1: окно Touch ID — тоже \\u0435", "m\\u0435" in wt and "mе" not in wt, wt)
 check("R3 Б1: esc — всё вне печатного ASCII, \\U для знаков за U+FFFF; печатный ASCII как есть",
       OE.esc("a~ е\t😀") == "a~ \\u0435\\u0009\\U0001f600" and OE.key_row(("x",), OE.MISSING, "п")
-      == 'x: нет → "\\u043f"' and OE.key_row(("t", "kе"), 1, 2) == 't."k\\u0435": 1 → 2', OE.esc("a~ е\t😀"))
+      == 'x: нет → "п"' and OE.key_row(("t", "kе"), 1, 2) == 't."k\\u0435": 1 → 2', OE.esc("a~ е\t😀"))
 # R3-2 Д1 (проба argus P2): .part — у строк «-»/«+» заголовок раздела; перенос «## Нельзя» → «## Можно» виден
 PT_OLD = "## Можно\n- читать\n\n## Нельзя\n- пушить в main\n"
 PT_NEW = "## Можно\n- читать\n- пушить в main\n\n## Нельзя\n"
@@ -1060,6 +1061,43 @@ check("622 Б: слово из двойников с цифрой или «_» �
       == ["\\u044586", "\\u0435\\u0445\\u0435_\\u0440\\u0441", "\\u0422\\u041e\\u0420_2", "x86"],
       [OE.mark_toml(w) for w in ("х86", "ехе_рс", "ТОР_2", "x86")])
 
+# metis-1520: русский why в строках «Ключи» — без \u; TYPO в TOML (кроме «») — \u
+kr = mkreq(TOML_REL, "", '[[grant]]\nwhy = "выписка банка"\n')
+kq = OE.question(kr, plain=True)
+check("1520: grants.toml с русским why — в «Ключи» читаемо, ни одного \\u",
+      'выписка банка' in kq.split("Ключи")[1] and "\\u" not in kq, kq)
+ty = [OE.mark_toml(c) for c in "–—“”„‘’…№→"]
+check("1520: TYPO в строках TOML — \\u, «» как есть; в .part — как есть",
+      ty == [f"\\u{ord(c):04x}" for c in "–—“”„‘’…№→"] and OE.mark_toml("«да»") == "«да»" and OE.mark("–“") == "–“", ty)
+check("1520: в значении «Ключи» перевод строки не делает слово смешанным, TYPO — \\u",
+      OE.key_row(("k",), "и\nвторая", "б–в") == 'k: "и\\nвторая" → "б\\u2013в"',
+      OE.key_row(("k",), "и\nвторая", "б–в"))
+# metis-0918: подложенный ключ-проба (в тексте не виден — \u005f) не сбивает подпись раздела
+planted = '[a]\n"oe\\u005fprobe" = 1\n[b]\nk = 1\n'
+check("0918: подложенный oe_probe в первой таблице — подпись второго раздела своя",
+      OE.toml_sections(planted) == ["[a]", "[a]", "[b]", "[b]"], OE.toml_sections(planted))
+# metis-0918: строка многострочного массива — с ключом массива
+AR_OLD = '[t]\nrepos = [\n  "a",\n]\n'
+ar = OE.shown(mkreq(TOML_REL, AR_OLD, '[t]\nrepos = [\n  "a",\n  "b=c",\n]\n'))
+check("0918: у строки многострочного массива — ключ массива", ar == ['[t] (массив repos) +  "b=c",'], ar)
+ar = OE.shown(mkreq(TOML_REL, AR_OLD, AR_OLD + 'x = ["z"]\n'))
+check("0918: однострочный ключ после массива — без «(массив)»", ar == ['[t] +x = ["z"]'], ar)
+# metis-0918: пункт .part — с заголовком списка и родительским пунктом
+LS = "## Раздел\nМожно:\n- читать\n\nНельзя:\n- пушить\n  - в main\n\nтекст\n\n- сам\n"
+ls = OE.shown(mkreq(PART_REL, "", LS))
+check("0918: у пункта .part — заголовок списка, у вложенного — и родитель",
+      "[## Раздел] (список: Можно:) +- читать" in ls and "[## Раздел] (список: Нельзя:) +- пушить" in ls
+      and f"[## Раздел] (список: {OE.mark('Нельзя: › - пушить')}) +  - в main" in ls
+      and "[## Раздел] (список: текст) +- сам" in ls, ls)
+check("0918: заголовок «#» и блок кода список обрывают",
+      OE.part_lists("Нельзя:\n## Можно\n- a\n```\n- b\n```\n- c\n") == [None] * 7,
+      OE.part_lists("Нельзя:\n## Можно\n- a\n```\n- b\n```\n- c\n"))
+# metis-0918: CRLF в новом тексте policy.toml — отказ, файл не тронут
+fresh()
+rc, out, errs = propose("~/.claude/pantheon/policy.toml", NEW.replace("\n", "\r\n"))
+check("0918: CRLF в policy.toml — отказ check_text, заявки нет, файл не тронут",
+      rc != 0 and "U+000D" in errs and not reqs() and read(POLICY) == OLD, (rc, errs))
+
 # --- [проход] -------------------------------------------------------------------------------------------------------
 fresh()
 propose("~/.claude/pantheon/policy.toml", NEW)
@@ -1145,10 +1183,11 @@ for args, why in ((["merge_repos", "metis-pantheon", "x", "--task", "metis-1122"
           rc != 0 and why in errs.strip().splitlines()[-1] and not reqs(), (rc, errs))
 # ревью PR #437, Б1: «число» с переводом строки дописало бы чужие ключи и разделы — отказ, заявки нет
 fresh(OLD + "\n[other]\nx = 1\n")
-for val in ("1\nx = 2", "true\n[[evil]]\nrun = \"rm\"", "1\ry = 2", "on\x1b[2Kok", "5\u202e"):
+for val in ('1\n[sandbox_write]\nx=["/"]', "1\nx = 2", "true\n[[evil]]\nrun = \"rm\"", "1\ry = 2", "on\x1b[2Kok", "5\u202e"):
     rc, out, errs = quiet(P.main, ["policy", "set", "other", "y", val, "--task", "metis-1122"])
     check(f"policy set {val!r}: отказ, код 2, причина последней строкой, заявки нет",
-          rc == 2 and "невидимый знак" in errs.strip().splitlines()[-1] and not reqs(), (rc, errs, reqs()))
+          rc == 2 and "невидимый знак" in errs.strip().splitlines()[-1] and not reqs()
+          and read(POLICY) == OLD + "\n[other]\nx = 1\n", (rc, errs, reqs()))
 # сверка целиком: даже если значение прошло в текст, правка вне [section][key] — отказ
 real_lit = OE.toml_literal
 OE.toml_literal = lambda v: v
