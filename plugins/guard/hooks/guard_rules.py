@@ -2947,6 +2947,8 @@ TEXT_CMDS = {"echo", "printf", "print"}
 TEXT_FLAGS = {"git": {"-m", "--message", "--grep"}, "gh": {"-b", "--body", "-t", "--title"},
               "pantheon": {"--title", "--text", "--body", "--note", "--question", "--why", "--option", "--recommend",
                            "--if-no-answer", "--done-when", "--mode-why", "--next", "--force", "--result"}}
+GIT_HISTORY_SUBS = ("log", "rev-list", "shortlog")
+GIT_MESSAGE_SUBS = ("commit", "tag", "merge", "notes", "stash", "revert", "cherry-pick")
 TEXT_FIELDS = {"result", "note", "title", "next", "question", "why", "recommend", "if_no_answer"}
 # флаг исключения → смотрит ли он папки (иначе только имя файла): grep, rg, ag, ack
 # metis-0823 (находка №2): только исключения папок — --exclude-dir и отрицательные глобы rg. --exclude у grep —
@@ -3116,8 +3118,9 @@ def _prose(name, texts):
         if a is None:
             continue
         key = a.split("=", 1)[0]
-        # --grep — текст только у истории; у grep и diff ни он, ни -m сообщением не бывают: за ними может идти путь
-        if name == "git" and (sub not in ("log", "rev-list", "shortlog") if key == "--grep" else sub in ("grep", "diff")):
+        # у git --grep — текст только у истории, -m — только у подкоманд с сообщением; у прочих и у неразобранной
+        # за ними может идти путь (`log -p -m <путь>`, `diff -m <путь>`)
+        if name == "git" and sub not in (GIT_HISTORY_SUBS if key == "--grep" else GIT_MESSAGE_SUBS):
             continue
         if a in flags or (name == "git" and re.fullmatch(r"-[a-z]*m", a)):
             out.add(i + 1)
@@ -3247,10 +3250,19 @@ def _rg_files(name, texts):
     return False
 
 
-# rg: глоб слитно с флагом и с подстановкой или раскрытием фигурных (`-g"$G"`, `--iglob=$G`, `-g{'**',x}`): разбор видит
-# только невычислимое слово, не отличимое от шаблона поиска, поэтому смотрится сама строка
-RG_GLOB_DYN = re.compile(r"""(?<![^\s])(?:-[.0abcFHiIlLnNoPpqsSUuvwxz]*g=?|--i?glob=)"""
-                         r"""(?:[^\s"';|&<>]*[$`{]|[^\s"';|&<>]*"[^"]*[$`])""")
+# rg: глоб слитно с флагом и с подстановкой или раскрытием фигурных (`-g"$G"`, `"--glob=$G"`, `-g{'**',x}`): разбор видит
+# только невычислимое слово, не отличимое от шаблона поиска, поэтому смотрятся сырые слова строки без кавычек и `\`
+_RAW_WORD = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"';|&<>()\\])+""")
+_RG_GLOB_FLAG = re.compile(r"-[.0abcFHiIlLnNoPpqsSUuvwxz]*g|--i?glob=")
+
+
+def _rg_glob_dynamic(cmd):
+    for raw in _RAW_WORD.findall(cmd):
+        for word in re.sub(r"""["'\\]""", "", raw).split():  # split — строка `bash -c '…'` целым словом
+            m = _RG_GLOB_FLAG.match(word)
+            if m and set(word[m.end():]) & set("$`{"):
+                return True
+    return False
 
 
 def _walk_reads(name, texts, root, priv, content, fed=False, dyn_glob=False):
@@ -3300,7 +3312,7 @@ def _bash_private_hits(event, tool_input, cwd, priv, ancestor, reaches, values=F
             for d in (cwds if not w.startswith(("/", "~", "$")) else [cwd]):
                 p = _expand(w, d)
                 if _inside(p, priv) or (ancestor and _walk_reads(
-                        name, texts, p, priv, content, ci in fed, bool(RG_GLOB_DYN.search(cmd)))) or \
+                        name, texts, p, priv, content, ci in fed, _rg_glob_dynamic(cmd))) or \
                         reaches(p):
                     hits.append(p)
     hits += [p for p in write_targets(event, "Bash", tool_input)[1] if p != UNRESOLVED and _inside(p, priv)]
@@ -5317,6 +5329,8 @@ def _git_read_only(cmd, cmds):
     if GIT_READ_BANNED.search(cmd) or GIT_NET_WORDS.search(cmd):
         return False
     words = [m.start() for m in GIT_WORD.finditer(cmd)]
+    if len(GIT_WORD.findall(re.sub(r"""["'\\]""", "", cmd))) != len(words):  # `g"i"t` — тоже git, но не форма
+        return False
     if not all(_GIT_AT_COMMAND.search(cmd[:i]) and GIT_READ_FORM.match(cmd, i) for i in words):
         return False
     # разбор повторяет команды цикла, поэтому не счёт, а вид каждой найденной им git: `g"i"t` мимо слов текста

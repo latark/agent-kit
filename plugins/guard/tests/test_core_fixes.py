@@ -115,7 +115,7 @@ try:
             f'eval "{loop}"', f"bash -c '{loop}'", f"source x; {loop}", f". ./x; {loop}", f"trap x EXIT; {loop}",
             f"alias g=x; {loop}", f"IFS=, ; {loop}", f"exec {loop}", f"{loop} | xargs echo", f"echo `date`; {loop}",
             f"x=$(date); {loop}", f"cat <<E\nE\n{loop}", f"{loop} & wait", f"{loop}; echo push", f'{loop}; g"i"t -c "$x" log',
-            f"{loop}; $x log", f"env X=1 {loop}", f"e\\val x; {loop}"):
+            f"{loop}; $x log", 'git -C "$d" log; g"i"t -C $d log', f"env X=1 {loop}", f"e\\val x; {loop}"):
         # отказ любого правила: запись и eval часто раньше ловит pantheon-acl
         expect(f"0152: {cmd} — отказ", "deny", bash(cmd, **kw), "Правило")
 
@@ -165,7 +165,8 @@ try:
            bash("rg -g 'm*' -g '!me' -g '!Self' -g '!Areas' -g '!People' x ~/ai/knowledge"))
 
     # metis-1534: невычислимый глоб слитно с флагом отменяет исключения; невычислимый шаблон поиска — нет
-    for g in ('-g"$G"', "-g$G", '--glob="$G"', '--iglob="$G"', "-g{'**',x}", '-ig"a$G"'):
+    for g in ('-g"$G"', "-g$G", '--glob="$G"', '--iglob="$G"', "-g{'**',x}", '-ig"a$G"',
+              '"-g$G"', '"--glob=$G"', "-g'*'$G"):
         expect(f"1534: rg {g} после исключений — отказ", "deny", bash(f"rg {ex} {g} x ~/ai/knowledge"), "private")
     expect("1534: rg \"$pat\" с исключениями — можно", "allow", bash(f'rg "$pat" ~/ai/knowledge {ex}'))
 
@@ -176,10 +177,12 @@ try:
     p = "~/ai/knowledge/me/finance.md"
     for cmd in (f"git grep --no-index -e . -e --grep {p}", f"git grep --no-index . -- --grep {p}",
                 f"git diff --no-index -- --grep {p}", f"git diff --no-index -- -m {p}", f"git grep --no-index -e . -m {p}",
-                f"git diff --no-index --grep {p} x"):
+                f"git diff --no-index --grep {p} x",
+                f"git log -p -m {p}", f"git show -m {p}", f'git -C "$d" diff --no-index -m {p} /dev/null'):
         expect(f"1534: {cmd} — отказ", "deny", bash(cmd), "private")
     for cmd in (f"git log --grep {p}", f"git rev-list --all --grep={p}", f"git shortlog --grep {p}",
-                f"git commit -m '{p}'", f"git tag -a v1 -m '{p}'", f"git merge -m '{p}' x"):
+                f"git commit -m '{p}'", 'git commit -m "про me/ и ' + p + '"',
+                f"git -C ~/projects/shopKeeperApp commit -m '{p}'", f"git tag -a v1 -m '{p}'", f"git merge -m '{p}' x"):
         got = bash(cmd)
         check(f"1534: {cmd} — не private", "private" not in got[1], got[:2])
 
