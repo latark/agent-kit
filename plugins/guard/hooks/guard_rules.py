@@ -906,9 +906,9 @@ def _key(path):
     return unicodedata.normalize("NFC", path).casefold() if IS_MAC else path
 
 
-def _expand(word, cwd):
-    w = word.replace("${HOME}", HOME).replace("$HOME", HOME)
-    w = os.path.expanduser(w)
+def _expand(word, cwd, shell=True):
+    """shell=False — путь из поля инструмента (file_path): $HOME там буквальное имя папки, metis-0495."""
+    w = os.path.expanduser(word.replace("${HOME}", HOME).replace("$HOME", HOME) if shell else word)
     return os.path.realpath(w if os.path.isabs(w) else os.path.join(cwd, w))
 
 
@@ -2619,7 +2619,7 @@ def write_targets(event, tool, tool_input):
         raw = bash_targets(tool_input.get("command") or "", cwd)
     else:
         p = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
-        raw = [_expand(p, cwd)] if p else []
+        raw = [_expand(p, cwd, shell=False)] if p else []
     return cwd, sorted(set(raw))
 
 
