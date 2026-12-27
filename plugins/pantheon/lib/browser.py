@@ -34,7 +34,7 @@ allowLocalBinding не открываем (отказ 15.10). Поэтому о�
   согласие: Touch ID в момент действия или «да» на этот вопрос целиком (same_question) с кодом, который выдал проход
   (код привязан к сайту, пути и запросу адреса, селектору и отпечатку формы — поля, действующие адрес, метод и окно
   отправки — в момент вопроса; одно «да» — одна отправка). Удаление пачки — только «да». Оплата и важная форма (вход,
-  пароль, смена почты или телефона, договор, торги, перевод, удаление аккаунта, госкабинеты) — отказ всегда: только
+  пароль, смена почты или телефона — и без тега form, metis-1551, договор, торги, перевод, удаление аккаунта, госкабинеты) — отказ всегда: только
   владелец сам (classify, PAY_*, IMPORTANT_*; адреса — страница, formaction или action формы, href ссылки). Реестры и
   площадки торгов (REGISTRY_HOSTS: fedresurs, torgi.gov.ru, ЭТП) — поиск только с кнопкой поиска, ссылки и раскрытие
   блоков (registry_read), любая другая форма там — важная (metis-1268). Нажатие — вид только по тегу, без интерактивных
@@ -1059,6 +1059,7 @@ CODE_FIELD = re.compile(r"(?<![\wа-яё])(?:код|code|pin|пин)(?![\wа-я�
 CONFIRM_BUTTON = re.compile(r"подтверд|confirm|verify|провер", re.I)
 CONTACT_FIELD = re.compile(r"e-?mail|почт|phone|телефон|\btel\b|моб", re.I)
 CONTACT_BUTTON = re.compile(r"измен|смен|привяз|обнов|подтверд|change|update|confirm|verify|link\b|bind", re.I)
+CONTACT_NOUN = re.compile(r"изменени\w*|обновлени\w*|\bchanges\b|\bupdates\b", re.I)   # «История изменений» — раскрытие
 IMPORTANT_WORDS = re.compile(r"""(?ix)
     \bвойти\b|\bвход\b|log\s?in\b|sign\s?in\b|авториз|регистрац|зарегистр|sign\s?up\b|парол|password
   | (?:смен|измен|привяз|отвяз|change\b|update\b)\w*\s+(?:\w+\s+)?(?:почт|e-?mail|телефон|номер|phone|парол|password)
@@ -1280,6 +1281,15 @@ def own_label(btn, here=""):
     return t if len(t) <= OWN_TEXT_MAX else ""
 
 
+def contact_act(btn, facts, op):
+    """Кнопка смены или привязки контакта на странице без form (metis-1551): слово CONTACT_BUTTON в полной надписи цели.
+    Не она — ввод в поле (ничего не отправляет), ссылка-переход и раскрытие, где слово лишь существительное."""
+    if op == "type" or (btn.get("tag") == "a" and nav_link(btn, facts.get("url"))):
+        return False
+    text = full_label(btn)
+    return bool(CONTACT_BUTTON.search(CONTACT_NOUN.sub(" ", text) if expand_click(facts) else text))
+
+
 def classify(facts, op):
     """Вид формы → (вид, причина): pay (оплата), important (важная), delete-batch, delete, ordinary. Порядок — оплата,
     важная, удаление, обычная (F1–F3). Слова — у цели (надпись и атрибуты), а в форме ещё у её кнопок, заголовков,
@@ -1313,12 +1323,12 @@ def classify(facts, op):
         if f.get("type") == "password" or f.get("auto") in IMPORTANT_AUTO or IMPORTANT_FIELD.search(name):
             return "important", f"поле «{name.strip()[:60] or f.get('type')}» — пароль или код"
     labels = " | ".join(str(x) for x in [own_label(btn)] + list(facts.get("buttons") or []))
+    contact = CONTACT_BUTTON.search(labels) if form else contact_act(btn, facts, op)
     for f in fields:                              # Д1 metis-0765: «Подтвердить» + код, «Изменить» + почта или телефон
         name = f"{f.get('name') or ''} {f.get('label') or ''}"
         if CODE_FIELD.search(name) and CONFIRM_BUTTON.search(labels):
             return "important", f"поле «{name.strip()[:60]}» и «Подтвердить» — код"
-        if ((f.get("type") in ("email", "tel") or CONTACT_FIELD.search(name)) and form is not None
-                and CONTACT_BUTTON.search(labels)):
+        if contact and (f.get("type") in ("email", "tel") or CONTACT_FIELD.search(name)):
             return "important", f"смена почты или телефона: поле «{name.strip()[:60]}»"
     # metis-1268: на реестре и площадке торгов чтение — поиск, раскрытие блока и ссылка-переход (registry_read);
     # слова важной формы ниже проверяются у поиска так же, как у любой формы: в надписи, заголовках и подписях полей
@@ -1762,8 +1772,8 @@ def search_submit(facts, op):
     ИНН, СНИЛС, дата рождения — в имени и autocomplete поля всегда, в подписи только у поля с текстом: у КАД подпись пустого
     поля «название, ИНН или ОГРН» — это поиск); надпись нажимаемого элемента и всех отправляющих элементов формы без слов
     действия (LINK_ACT_WORDS, EXPAND_DENY); признак поиска: надпись SEARCH_SUBMIT_LABEL при любом методе формы,
-    SEARCH_WEAK_LABEL («Применить», «Показать») — только при GET, role=search или поле type=search. Оплату, важную форму и удаление classify отсёк до этого (free_reason зовут
-    только для ordinary)."""
+    SEARCH_WEAK_LABEL («Применить», «Показать») — только при GET, role=search или поле type=search. Оплату, важную
+    форму и удаление classify отсёк до этого (free_reason зовут только для ordinary)."""
     fields = [f for f in facts.get("fields") or [] if isinstance(f, dict)]
     if not fields:
         return None

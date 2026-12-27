@@ -1562,5 +1562,33 @@ for sel in ("#s-get", "#s-get2"):
     got = B.search_submit(D.els[SF][sel], "click")
     check(f"[S6][metis-1551] GET-форма {sel}: «Показать» и «Применить» — поиск", got == B.SEARCH_SUBMIT, got)
 
+# metis-1551: смена почты или телефона на странице без тега form — тоже важная
+CT = "https://example-reads.ru/me"
+MAILF = [field("m", "", type_="email", label="Новая почта")]
+TELF = [field("t", "", type_="tel", label="Телефон")]
+D.page(CT, {
+    "#c-mail": dict(facts(node("button", "", label="Привязать"), fields=MAILF), x=140.0),
+    "#c-tel": dict(facts(node("button", "", label="Привязать"), fields=TELF), x=141.0),
+    "#c-name": dict(facts(node("button", "", label="Изменить"), fields=[field("user_email", "")]), x=142.0),
+    "#c-ax": dict(facts(node("div", role="button", label="Привязать", ax=True), fields=MAILF), x=143.0),
+    "#c-long": dict(long_div(CALM * 3 + "Привязать"), fields=MAILF, x=144.0),
+    "#c-more": dict(facts(node("button", "", label="Подробнее"), fields=MAILF), x=145.0),
+    "#c-hist": dict(facts(node("button", "", label="История изменений"), fields=MAILF), x=146.0),
+    "#c-nav": dict(facts(node("a", href="https://example-reads.ru/news", label="Обновить список"), fields=MAILF), x=147.0),
+    "#c-none": dict(facts(node("button", "", label="Привязать", ax=True), fields=[QX]), x=148.0)})
+finger(0)
+for sel in ("#c-mail", "#c-tel", "#c-name", "#c-ax", "#c-long"):
+    for op in ("click", "submit"):
+        res = act(op, sel, CT)
+        check(f"[F2][metis-1551] смена контакта без form {sel}, {op} — «важная форма» и с пальцем, нажатия нет",
+              res["state"] == "refused" and "важная форма" in res["why"] and not D.clicked() and not touches(), res)
+finger(3)
+for sel in ("#c-more", "#c-hist", "#c-nav", "#c-none"):
+    res = act("click", sel, CT)
+    check(f"[F2][metis-1551] {sel}: раскрытие и ссылка рядом с полем почты, «Привязать» без контакта — нажато",
+          res["state"] == "done" and len(D.clicked()) == 1 and not mandates(), res)
+got = B.classify(dict(facts(node("input", "text", label="Обновить"), fields=MAILF), url=CT), "type")[0]
+check("[F2][metis-1551] ввод в поле на странице с почтой без form — не важная", got == "ordinary", got)
+
 print(f"\n{sum(results)}/{len(results)} прошли")
 sys.exit(0 if all(results) else 1)
