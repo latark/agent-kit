@@ -21,6 +21,10 @@ _atexit.register(shutil.rmtree, _ROOT, True)
 LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib", "pantheon.py")
 RUN_PY = os.path.join(os.path.dirname(LIB), "run.py")  # загрузчик, как bin/pantheon: .pyc (metis-0544)
 SHA = "a" * 40
+# полный набор agent-kit (merge.FULL_TESTS) и запись одного ruff (metis-1115): тестами считается только первый (metis-1676)
+FULL_CMD = ("heavy python3.14 -I plugins/pantheon/scripts/run-tests.py -j 3 plugins/guard plugins/pantheon "
+            "plugins/project-tools")
+RUFF_CMD = "pantheon review test -- uvx ruff@0.17.3 check ."
 results = []
 
 
@@ -143,7 +147,7 @@ def _gh_runs(fake, head, rollup):
 def _rec(kind, sha, repo="latark/agent-kit", pr=17, aid="ag000001", sid="se000001", who="argus"):
     by = {"agent_type": who, "agent_id": aid, "session_id": sid} if kind != "tests" else {"agent_type": "pantheon-outside"}
     return {"v": 1, "kind": kind, "repo": [repo], "pr": pr, "sha": sha, "by": by, "time": "2026-11-12T10:00:00",
-            **({"cmd": "x"} if kind == "tests" else {})}
+            **({"cmd": FULL_CMD} if kind == "tests" else {})}
 
 
 def _gh_state(fake, journal, head, recs, rollup=GREEN, behind=None):
@@ -189,8 +193,8 @@ def ready_checks(pantheon, journal, raw, fake, cl):
         check("сама команда журнал не пишет", fh.read() == raw)
     seeded = [json.loads(raw)]
 
-    def acc():
-        return pantheon("review", "accept", "latark/agent-kit", "17", S2, *cl)
+    def acc(name="latark/agent-kit"):
+        return pantheon("review", "accept", name, "17", S2, *cl)
 
     r = acc()
     check("accept: записи тестов нет, gh не ответил — код 1, «не записано», CI не проверить",
@@ -237,8 +241,39 @@ def ready_checks(pantheon, journal, raw, fake, cl):
     _gh_state(fake, journal, S2, seeded + [_rec("tests", S2)], rollup=RED)
     r = acc()
     check("accept: запись tests на head есть — код 0 и при красном CI (запасной путь)", r.returncode == 0, r.stderr)
+    ruff_checks(acc, journal, seeded, fake, S2)
     _gh_state(fake, journal, S2, seeded)
     os.remove(os.path.join(fake, "view.json"))
+
+
+def ruff_checks(acc, journal, seeded, fake, head):
+    """metis-1676: у agent-kit (есть в FULL_TESTS) запись одного ruff не заменяет CI; узкая и полная — заменяют."""
+    ruff = dict(_rec("tests", head), cmd=RUFF_CMD)
+    narrow = dict(_rec("tests", head), cmd=f"{FULL_CMD} --affected --base {'d' * 40}", files=["pantheon/test_a.py"],
+                  map="e" * 64)
+    running = [dict(GREEN[0], status="IN_PROGRESS", conclusion=""), GREEN[1]]
+    for rollup, why in ((RED, "красный"), (running, "идёт")):
+        _gh_state(fake, journal, head, seeded + [ruff], rollup=rollup)
+        r = acc()
+        last = (r.stderr.strip().splitlines() or [""])[-1]
+        check(f"accept: только ruff, CI {why} — код 1, в последней строке «запись … не тестовая» и CI (metis-1676)",
+              r.returncode == 1 and "не тестовая" in last and "CI не зелёный" in last, r.stdout + r.stderr)
+        for name, rec in (("полная", _rec("tests", head)), ("узкая", narrow)):
+            _gh_state(fake, journal, head, seeded + [ruff, rec], rollup=rollup)
+            r = acc()
+            check(f"accept: {name} запись тестов рядом с ruff, CI {why} — код 0", r.returncode == 0, r.stderr)
+    _gh_state(fake, journal, head, seeded + [ruff])
+    r = acc()
+    check("accept: только ruff, обязательная CI зелёная — код 0", r.returncode == 0, r.stderr)
+    _gh_state(fake, journal, head, seeded + [ruff])
+    os.remove(os.path.join(fake, "view.json"))
+    r = acc()
+    check("accept: только ruff, gh не ответил — код 1, «не тестовая»", r.returncode == 1
+          and "не тестовая" in r.stderr and "gh pr view не ответил" in r.stderr, r.stderr)
+    with open(journal, "w") as fh:
+        fh.write(json.dumps(dict(_rec("tests", head, repo="latark/sessync"), cmd=RUFF_CMD)) + "\n")
+    r = acc("latark/sessync")
+    check("accept: репозиторий без строки в FULL_TESTS — любая запись годится, как раньше", r.returncode == 0, r.stderr)
 
 
 def delta_checks(pantheon, git, repo, journal, fake):
@@ -280,6 +315,14 @@ def delta_checks(pantheon, git, repo, journal, fake):
     r = delta(_rec("accept", prev))
     check("delta: записи тестов на прошлом head нет — --affected без --base", r.returncode == 0
           and "круг: дельта" in r.stdout and "--base" not in r.stdout, r.stdout + r.stderr)
+    ruff = dict(_rec("tests", prev), cmd=RUFF_CMD)
+    r = delta(_rec("accept", prev), ruff)
+    check("delta: на прошлом head только ruff — --affected без --base (metis-1676)", r.returncode == 0
+          and "круг: дельта" in r.stdout and "--base" not in r.stdout, r.stdout + r.stderr)
+    narrow = dict(ruff, cmd=f"{FULL_CMD} --affected --base {'d' * 40}", files=["pantheon/test_a.py"], map="e" * 64)
+    r = delta(_rec("accept", prev), ruff, narrow)
+    check("delta: узкая запись на прошлом head рядом с ruff — --base прошлого head (metis-1676)",
+          f"--affected --base {prev} --wait" in r.stdout, r.stdout + r.stderr)
     r = delta(_rec("accept", prev), _rec("tests", prev, repo="latark/other"))
     check("delta: запись тестов прошлого head другого репозитория — без --base", "--base" not in r.stdout, r.stdout)
     r = delta(_rec("accept", prev), _rec("tests", prev), rollup=RED)
