@@ -1446,7 +1446,8 @@ CMD_MAX_MB = 5120           # пределы для `pantheon wt done` (metis-15
 CMD_MAX_FILES = 50000       # убирает и то, что проход сам не берёт; сверх — отказ с причиной, копия цела
 # игнорируемое (.gitignore), которое при уборке не сохраняем: зависимости, сборка, кэши; остальное (.env.local и т. п.)
 # идёт в архив копии вместе с неотслеживаемым (metis-0835, D2). Сюда — только то, что инструмент соберёт заново: .idea
-# нельзя, в .idea/shelf лежат отложенные правки JetBrains, единственная копия (metis-0912)
+# нельзя, в .idea/shelf лежат отложенные правки JetBrains, единственная копия (metis-0912). Имя — не доказательство: .env*
+# из этих папок архивируются, а out, build, dist и target пропускаются только рядом с файлом сборки (WS.BUILT, metis-1654)
 IGNORED_SKIP = LINK_SKIP + ("dist", "build", "out", ".output", "coverage", "target", "__pycache__", ".pytest_cache",
                             ".mypy_cache", ".ruff_cache", ".parcel-cache", ".svelte-kit", ".nuxt", ".vercel", ".tox",
                             ".gradle", ".DS_Store", "playwright-report", "test-results")
@@ -1616,35 +1617,9 @@ def _git_bytes(*args, env=None, timeout=120):
 
 
 def _untracked(wt, env, max_files=SAVE_MAX_FILES):
-    """Неотслеживаемые файлы копии без зависимостей и кэшей (LINK_SKIP) и игнорируемые (.gitignore: .env.local и т. п.)
-    без зависимостей, сборки и кэшей (IGNORED_SKIP, metis-0835 D2) → [(путь, имя в архиве)] или None (git не ответил).
-    Вложенный репозиторий и целиком игнорируемую папку git выдаёт папкой «x/» — её файлы берём обходом без перехода по
-    ссылкам. Список длиннее max_files обрывается (вызывающий видит превышение и копию не трогает). Ссылки,
-    устройства и каналы отсеивает _tar_regular при записи архива (O_NOFOLLOW и fstat — без гонки проверки и чтения)."""
-    out = []
-    for extra, skip in (((), LINK_SKIP), (("--ignored", "--directory"), IGNORED_SKIP)):
-        r = _git_bytes("-C", wt, "ls-files", "-o", *extra, "--exclude-standard", "-z", env=env)
-        if r.returncode != 0:
-            return None
-        for raw in r.stdout.split(b"\0"):
-            rel = os.fsdecode(raw)
-            if not rel or any(part in skip for part in rel.split("/")):
-                continue
-            p = os.path.join(wt, rel)
-            if rel.endswith("/") and os.path.isdir(p) and not os.path.islink(p.rstrip("/")):
-                for d, dirs, files in os.walk(p, followlinks=False):
-                    dirs[:] = [x for x in dirs if x not in skip]
-                    for f in files:
-                        if f not in skip:
-                            q = os.path.join(d, f)
-                            out.append((q, os.path.relpath(q, wt)))
-                    if len(out) > max_files:
-                        return out
-            else:
-                out.append((p.rstrip("/"), rel.rstrip("/")))
-            if len(out) > max_files:
-                return out
-    return out
+    """Что из копии идёт в архив (WS.untracked, metis-1654): неотслеживаемое без LINK_SKIP и игнорируемое без IGNORED_SKIP,
+    но .env* — и из них; [(путь, имя в архиве)] или None. Ссылки и каналы отсеет _tar_regular (O_NOFOLLOW и fstat)."""
+    return WS.untracked(_git_bytes, wt, env, LINK_SKIP, IGNORED_SKIP, max_files)
 
 
 def _free_stem(name):
@@ -1794,12 +1769,13 @@ def wt_journal(t, root, wt, branch, head, kind, saved):
     return p
 
 
+@WS.keep_on_timeout
 def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     """Одна копия <root>/.claude/worktrees/<имя> (metis-0835). block — её запись `git worktree list --porcelain`.
     → (итог, текст):
       live    — в копии живая сессия (cwd), процесс (lsof) или работающий субагент: не трогаем ни при каком условии;
       wait    — рано по возрасту (или lsof не ответил);
-      keep    — пора, но убрать нельзя: текст — причина для тревоги;
+      keep    — пора, но убрать нельзя: текст — причина для тревоги; сюда же — git не ответил в срок (metis-1649);
       plan    — убрал бы (dry: ничего не меняет);
       removed — убрана, текст — для сводки.
     Сроки по mtime папки копии: пустая чистая (HEAD в основной ветке) — LIVE_SUBAGENT_MAX (копия, в которой Claude
@@ -1810,7 +1786,7 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     (сессия сделала cd в копию, субагент без worktreePath), выдают свежие правки (metis-0835, D1). Lock «claude agent …»
     без живого субагента не держит; lock с другой причиной — держит. Ветку не удаляем (кроме `branch -d` пустой: git
     сам откажет, если она не слита); detached со своими коммитами — сначала ветка archive/wt-<имя>; правки и
-    неотслеживаемое, а у любой копии игнорируемое вне IGNORED_SKIP (.env.local) — сначала в патч и архив (wt_save).
+    неотслеживаемое, а у любой копии игнорируемое (.env.local; состав — WS.untracked) — сначала в патч и архив (wt_save).
     Прямо перед `git worktree remove` — перепроверка (_busy_now: процесс, субагент, правки); копия ожила — цела.
     requested ещё и поднимает пределы (metis-1562): обход — QUIET_LIMIT записей, архив — CMD_MAX_FILES и CMD_MAX_MB.
     deadline (time.monotonic, metis-1236) — срок обходов до первой правки (свежие правки, ссылки наружу): вышел —
@@ -1904,7 +1880,8 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     if rm.returncode != 0:
         return "keep", f"git worktree remove: {(rm.stderr or rm.stdout).strip()[:160]}"
     if empty and branch:
-        _git("-C", root, "branch", "-d", branch)
+        with contextlib.suppress(subprocess.TimeoutExpired):  # копии уже нет: строка в журнале нужнее
+            _git("-C", root, "branch", "-d", branch)
     j = wt_journal(t, root, wt, branch, head, kind, saved)
     return "removed", f"{name} ({kind}" + (f", ветка {branch}" if branch else "") + \
         (", архив: " + ", ".join(os.path.basename(x) for x in saved) if saved else "") + \
@@ -2053,6 +2030,28 @@ def _in_worktrees(wt):
     return os.sep + os.path.join(".claude", "worktrees") + os.sep in wt + os.sep
 
 
+def _root_in_time(root, fn, *args):
+    """fn(*args) с git репозитория root; git не ответил в срок — тревога и None: репозиторий ждёт следующего прохода,
+    остальные идут дальше (metis-1649)."""
+    try:
+        return fn(*args)
+    except subprocess.TimeoutExpired:
+        P.alert_once(f"watch-wt-git-{root}", "timeout", f"уборка копий: git в {P.tilde(root)} не ответил в срок — "
+                     "следующий проход повторит", "watch")
+
+
+def _prune(root, live):
+    """`git worktree prune` репозитория, если пропавшие записи есть и ничего не мешает (_prune_state). → True."""
+    need_prune, blockers = _prune_state(root, live)
+    for path, ex in blockers:
+        P.alert_once(f"watch-prune-{path}", "unreadable", f"запись копии {P.tilde(path)} недоступна ({ex}) — prune отложен", "watch")
+    if need_prune and not blockers:
+        # без --expire: git worktree prune по умолчанию убирает записи без папки сразу (срок
+        # gc.worktreePruneExpire — только у gc); locked-записи git не трогает
+        _git("-C", root, "worktree", "prune")
+    return True
+
+
 def worktrees(agents, registry, doms, t):
     """Копии .claude/worktrees/* (QA-05, metis-0616, metis-0835) — решает wt_one: дежурный убирает сам пустые (почти
     сразу), слитые (через сутки), неслитые (ветка остаётся) и грязные (сначала патч и архив) — без живой сессии,
@@ -2070,19 +2069,20 @@ def worktrees(agents, registry, doms, t):
     ctx = WtCtx(agents, registry, t)
     reqs = wt_requests(doms, t)
     removed = []
-    seen = []
+    seen, mute = [], []  # mute — git репозитория не ответил: его копии ждут следующего прохода
     deferred = []
-    with P.lock("worktrees") as got:
-        if not got:  # lock не взят (подложенный файл и т. п.; причину печатает P.lock) — копий не трогаем (D5)
+    with P.lock("worktrees") as locked:
+        if not locked:  # lock не взят (подложенный файл и т. п.; причину печатает P.lock) — копий не трогаем (D5)
             return
         items = []
         for name, folders in doms.items():
             # основные копии папок направления: и worktree другого репозитория, и подпапки-репозитории (metis-1468)
             for root in P.wt_roots(folders if isinstance(folders, list) else []):
-                if root in seen:
+                if root in seen or root in mute:
                     continue
-                seen.append(root)
-                items += [(name, root, wt, block) for wt, block in _copies(root, _reg_dirs(doms))]
+                got = _root_in_time(root, _copies, root, _reg_dirs(doms))
+                (seen if got is not None else mute).append(root)
+                items += [(name, root, wt, block) for wt, block in got or ()]
         before = P.read_json(P.path(WT_DEFERRED), [])
         order = {x: n for n, x in enumerate(before if isinstance(before, list) else []) if isinstance(x, str)}
         # отложенные прошлым проходом — первыми и в своём порядке, прочие — после них в прежнем порядке (sort стабилен)
@@ -2133,14 +2133,9 @@ def worktrees(agents, registry, doms, t):
                              f"{text} — координатору: pantheon wt done {arg}", "watch")
                 _drop(req)
         for root in seen:
-            need_prune, blockers = _prune_state(root, ctx.live)
-            for path, ex in blockers:
-                P.alert_once(f"watch-prune-{path}", "unreadable", f"запись копии {P.tilde(path)} "
-                             f"недоступна ({ex}) — prune отложен", "watch")
-            if need_prune and not blockers:
-                # без --expire: git worktree prune по умолчанию убирает записи без папки сразу (срок
-                # gc.worktreePruneExpire — только у gc); locked-записи git не трогает
-                _git("-C", root, "worktree", "prune")
+            if _root_in_time(root, _prune, root, ctx.live):
+                P.clear_once(f"watch-wt-git-{root}")
+        WS.expire_told(wt_archive(), t, P)  # срок хранения архива (metis-1649)
         if deferred:
             P.write_json(P.path(WT_DEFERRED), deferred)
             print(f"уборка копий: срок {budget:g} с вышел за {time.monotonic() - start:.0f} с — отложено "
@@ -2150,7 +2145,7 @@ def worktrees(agents, registry, doms, t):
                 os.remove(P.path(WT_DEFERRED))
     wait = set(deferred)
     for wt, left in reqs.items():  # копии больше нет в списке git — заявка исполнена или не нужна; отложенная ждёт
-        if wt not in wait:
+        if wt not in wait and not any(_has_inside(root, [wt]) for root in mute):
             _drop(left)
     if removed:
         P.alert_once("watch-wt-removed", today(t), f"уборка копий: убрано {len(removed)} — " + "; ".join(removed[:3])
@@ -2232,6 +2227,7 @@ def _find_copy(path, roots):
     return None, f"{path}: такой копии нет в `git worktree list` репозитория {P.tilde(root)}"
 
 
+@WS.fail_on_timeout
 def wt_cmd(rest):
     """pantheon wt done <путь> [--dry-run] | pantheon wt plan [<папка> …] (metis-0835).
     done — убрать копию .claude/worktrees/<имя> сразу после отчёта субагента или слияния PR, без вопроса и без сырого
