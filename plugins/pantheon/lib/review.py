@@ -464,6 +464,15 @@ def _outside_test(base=None):
     return "pantheon outside test --affected " + (f"--base {base} " if base else "") + "--wait 590"
 
 
+def _tests_count(repo, sha, M, recs):
+    """Есть ли на sha запись тестов, заменяющая CI и годная базой `--affected --base`: у репозитория со строкой в
+    M.FULL_TESTS — полный набор или узкая (`review test -- uvx ruff …` — не тесты, metis-1676), без строки — любая."""
+    mine = [r for r in recs if r.get("kind") == "tests" and r.get("sha") == sha]
+    if not M.repo_entry(M.FULL_TESTS, repo):
+        return bool(mine)
+    return any(M.full_tests_record(repo, r) or M.narrow_tests_record(repo, r) for r in mine)
+
+
 def review_ready(repo, pr, sha, M, recs, view=False):
     """Можно ли argus «принять» head sha PR repo#pr (metis-0669) → None или почему нет: на sha есть запись tests шлюза
     (recs — записи журнала этого репозитория; у репозитория со строкой в M.FULL_TESTS — только полный набор или узкая,
@@ -471,10 +480,9 @@ def review_ready(repo, pr, sha, M, recs, view=False):
     не передан). CI судится как в шлюзе слияния (metis-1194): обязательные (M.required_checks) — по запускам Actions
     на head, красная из M.optional_checks — строка предупреждения, идущая необязательная не мешает. Сбой gh, PR на
     другом head, обязательная проверка идёт или красная — причина."""
-    mine = [r for r in recs if r.get("kind") == "tests" and r.get("sha") == sha]
-    if mine and (not M.repo_entry(M.FULL_TESTS, repo)
-                 or any(M.full_tests_record(repo, r) or M.narrow_tests_record(repo, r) for r in mine)):
+    if _tests_count(repo, sha, M, recs):
         return None
+    mine = any(r.get("kind") == "tests" and r.get("sha") == sha for r in recs)
     lack = ("запись на этом SHA не тестовая (не полный набор шлюза и не узкая `--affected`)" if mine
             else "нет записи тестов шлюза")
     gh = []
@@ -580,7 +588,7 @@ def review_delta(args):
         print(f"круг: дельта {prev[:12]}..{head[:12]} ({lines} строк, вне ядра) — argus смотрит только `git diff "
               f"{prev} {head}`; «принять» на {prev[:12]} шлюз владельца переносит, если "
               f"{M.delta_rule(prev[:12], head[:12])} (решение при `pantheon merge request`)")
-    has_prev = tests_ok and any(r.get("kind") == "tests" and r.get("sha") == prev for r in recs)
+    has_prev = tests_ok and _tests_count(repo, prev, M, recs)
     cmd = _outside_test(prev if has_prev else None)
     print(f"тесты: из чистой копии на head `{cmd}`"
           + (" (дельта от прошлого head с записью тестов)" if "--base" in cmd else ""))

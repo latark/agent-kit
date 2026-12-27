@@ -315,6 +315,14 @@ def delta_checks(pantheon, git, repo, journal, fake):
     r = delta(_rec("accept", prev))
     check("delta: записи тестов на прошлом head нет — --affected без --base", r.returncode == 0
           and "круг: дельта" in r.stdout and "--base" not in r.stdout, r.stdout + r.stderr)
+    ruff = dict(_rec("tests", prev), cmd=RUFF_CMD)
+    r = delta(_rec("accept", prev), ruff)
+    check("delta: на прошлом head только ruff — --affected без --base (metis-1676)", r.returncode == 0
+          and "круг: дельта" in r.stdout and "--base" not in r.stdout, r.stdout + r.stderr)
+    narrow = dict(ruff, cmd=f"{FULL_CMD} --affected --base {'d' * 40}", files=["pantheon/test_a.py"], map="e" * 64)
+    r = delta(_rec("accept", prev), ruff, narrow)
+    check("delta: узкая запись на прошлом head рядом с ruff — --base прошлого head (metis-1676)",
+          f"--affected --base {prev} --wait" in r.stdout, r.stdout + r.stderr)
     r = delta(_rec("accept", prev), _rec("tests", prev, repo="latark/other"))
     check("delta: запись тестов прошлого head другого репозитория — без --base", "--base" not in r.stdout, r.stdout)
     r = delta(_rec("accept", prev), _rec("tests", prev), rollup=RED)
