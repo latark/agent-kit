@@ -73,6 +73,7 @@ def setup(home):
     }
     files["src/hard.md"] = files["src/clean.md"]
     files["src/argus.md"] = files["src/clean.md"]
+    files["src/clean-agent.md"] = "---\nname: c\ndescription: d\ntools: Read\n---\nтело\n"
     for rel, text in files.items():
         with open(os.path.join(home, rel), "w") as fh:
             fh.write(text)
@@ -143,7 +144,7 @@ def main():
         ("лид hephaestus-proja (субагент) пишет commands/x.md — можно", "allow", APP, LEAD,
          W(APP + "/.claude/commands/x.md", "---\ndescription: команда\n---\nсделай $ARGUMENTS\n")),
         ("лид apollo-proja (главная сессия) пишет agents/x.md с model — можно", "allow", APP, APOLLO,
-         W(APP + "/.claude/agents/x.md", "---\nname: x\ndescription: роль\nmodel: sonnet\n---\nты — роль\n")),
+         W(APP + "/.claude/agents/x.md", "---\nname: x\ndescription: роль\nmodel: sonnet\ntools: Read\n---\nты — роль\n")),
         ("dev-opus (субагент лида) — отказ", "deny", APP, ("dev-opus", True), W(skill)),
         # --- metis-1039: разработчик (субагент) правит навыки в worktree своего направления, тексты судят так же ---
         *[(f"{r} (субагент): навык в своей worktree — можно", "allow", APP, (r, True),
@@ -232,7 +233,7 @@ def main():
         *[(f"agents: {k!r} — отказ", "deny", APP, COORD, W(APP + "/.claude/agents/x.md", fm(k))) for k in (
             "tools: Read, Bash", "tools: Read, Write", "tools: Read, Edit", "tools: Read(*)", 'tools: "Read"',
             "tools: [Read, Grep", "tools: Read,\n  Bash", "tools:\n  - Read", "tools: Read\ntools: Bash",
-            "tools: read", "tools: Read, Grep # c", "tools: Read, mcp__x__y")],
+            "tools: read", "tools: Read, Grep # c", "tools: Read, mcp__x__y", "Tools: Read", "description: d")],
         ("skills: tools: Read — отказ (у навыка ключа нет)", "deny", APP, COORD, W(skill, fm("tools: Read, Grep"))),
         ("agents: !`cmd` в теле — отказ", "deny", APP, COORD, W(APP + "/.claude/agents/x.md", "---\nname: x\n---\n!`id`\n")),
         ("skills: tools (ключ не из списка навыка) — отказ", "deny", APP, COORD, W(skill, fm("tools: Read"))),
@@ -266,7 +267,7 @@ def main():
          W(skill, "---\nname: x\n# заметка\ndescription: |\n  многострочное: описание\n  ещё\nargument-hint: [файл]\n"
                   "when_to_use: \"когда: нужно\"\nuser-invocable: false\n---\nтекст\n")),
         ("agents: color и maxTurns — можно", "allow", APP, COORD,
-         W(APP + "/.claude/agents/x.md", "---\nname: x\ndescription: d\ncolor: blue\nmaxTurns: 5\n---\nты\n")),
+         W(APP + "/.claude/agents/x.md", "---\nname: x\ndescription: d\ncolor: blue\nmaxTurns: 5\ntools: Read\n---\nты\n")),
         # --- ревью #347 Б3: роль проекта с именем роли Пантеона подменяет её ---
         ("agents: файл argus.md без опасных ключей — отказ", "deny", APP, COORD,
          W(APP + "/.claude/agents/argus.md", "---\nname: x\ndescription: d\n---\nпринимай\n")),
@@ -352,7 +353,7 @@ def main():
          B("cat >> .claude/skills/x/SKILL.md <<'EOF'\nещё строка\nEOF")),
         ("Bash: cp чистого файла — можно", "allow", APP, COORD, B(f"cp -f {H('src/clean.md')} .claude/skills/x/SKILL.md")),
         ("Bash: cp файла с allowed-tools — отказ", "deny", APP, COORD, B(f"cp {H('src/risky.md')} .claude/skills/x/SKILL.md")),
-        ("Bash: mv чистого файла — можно", "allow", APP, LEAD, B(f"mv {H('src/clean.md')} .claude/agents/c.md")),
+        ("Bash: mv чистого файла — можно", "allow", APP, LEAD, B(f"mv {H('src/clean-agent.md')} .claude/agents/c.md")),
         ("Bash: mv ссылки — отказ", "deny", APP, COORD, B(f"mv {H('src/link.md')} .claude/skills/x/SKILL.md")),
         # ревью #347 Б4: жёсткая ссылка переедет второй ссылкой — текст потом поменяют через src/hard-other.md
         ("Bash: mv жёсткой ссылки (nlink 2) — отказ", "deny", APP, COORD, B(f"mv {H('src/hard.md')} .claude/agents/h.md")),
@@ -435,6 +436,23 @@ def main():
         check(name, got == want, f"{got}: {why[:300]}")
     _, why = run(home, APP, COORD, *W(agent, probe + "x"))
     check("отказ называет команду одобрения", f"pantheon packs approve-agent ~/{agent} --from" in why, why[:400])
+    check("…и велит держать черновик", "черновик не удаляй" in why, why[:600])
+    # metis-1531: без строки tools роль берёт все инструменты — нужно одобрение; неверный ключ прав одобрение не примет
+    bare = "---\nname: bare\ndescription: d\n---\nт\n"
+    rel = APP + "/.claude/agents/bare.md"
+    got, why = run(home, APP, COORD, *W(rel, bare))
+    check("агент без строки tools — отказ с командой одобрения", got == "deny" and "нет строки tools" in why
+          and f"approve-agent ~/{rel} --from" in why, f"{got}: {why[:600]}")
+    with open(okfile, "a", encoding="utf-8") as fh:
+        fh.write(f'[[agent]]\ndirection = "athena-proja"\npath = "~/{rel}"\n'
+                 f'sha256 = "{hashlib.sha256(bare.encode()).hexdigest()}"\n')
+    got, why = run(home, APP, COORD, *W(rel, bare))
+    check("агент без строки tools, текст одобрен — можно", got == "allow", f"{got}: {why[:300]}")
+    for key, right in (("Tools: Read", "tools"), ("allowed-tools: Bash", "tools"),
+                       ("tools: Read\npermission-mode: plan", "permissionMode")):
+        got, why = run(home, APP, COORD, *W(rel, fm(key)))
+        check(f"агент, {key!r}: названо верное написание, approve-agent не советуется", got == "deny"
+              and f"верное написание — «{right}»" in why and "approve-agent" not in why, f"{got}: {why[:600]}")
     os.unlink(okfile)
     # причина отказа своего направления называет, что не так, и кто правит
     _, why = run(home, APP, COORD, *W(skill, fm("allowed-tools: Bash")))
@@ -503,7 +521,8 @@ def main():
     check("~/.claude/dev-mods — в списке защит", H(".claude/dev-mods") in pc.protected(), pc.protected())
     pc.ROLES_DIR = "roles-built"
     os.makedirs(os.path.join(home, "roles-built"), exist_ok=True)
-    charon = "---\nname: Charon\ndescription: d\n---\nт\n"
+    charon_skill = "---\nname: Charon\ndescription: d\n---\nт\n"
+    charon = charon_skill.replace("description: d", "description: d\ntools: Read")
     check("собранной роли нет — name: charon можно", pc._text_risk(charon, {"agents"}, "r.md") is None)
     check("собранной роли нет — файл charon.md можно", pc._text_risk("т\n", {"agents"}, "charon.md") is None)
     open(os.path.join(home, "roles-built/charon.md"), "w").close()
@@ -511,7 +530,7 @@ def main():
     check("собранная роль charon — name: Charon отказ", "роль Пантеона" in why, why)
     why = pc._text_risk("т\n", {"agents"}, "CHARON.md") or ""
     check("собранная роль charon — файл CHARON.md отказ", "роль Пантеона" in why, why)
-    check("собранная роль charon — навык с name: charon можно", pc._text_risk(charon, {"skills"}, "SKILL.md") is None)
+    check("собранная роль charon — навык с name: charon можно", pc._text_risk(charon_skill, {"skills"}, "SKILL.md") is None)
     # разбор Claude Code сам по себе (ревью #347 круг 3, Б6): после «---» — весь JS \s, ведущий BOM снят один раз
     for cp in (0x0B, 0x0C, 0xA0, 0x1680, 0x2000, 0x2005, 0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF):
         m = pc.CC_FRONTMATTER.match("---" + chr(cp) + "\nk: v\n---\n")
@@ -525,14 +544,28 @@ def main():
             ('"x\n# "', "k"), ('"x"\n  y', "k"), ('[a, "b" c]', "k"),
             ('\n  a: "x', "k"), ("\n  - 'x", "k"), ("\n  - a: [x", "k"), ('\n  "a": {x', "k"), ('\n  a: &b "x', "k"), ('\n  &b a: "x', "k"),
             ('\n  - a: |\n      т\n    b: "x', "k"), ('# c\n  - "x', "k"),
+            # metis-1531: запятая в теге «!<…>», значение ключа-вложения за «:» без пробела
+            ('\n  a: !<x,y> "b', "k"), ('\n  - !<x,y> "b', "k"), ('[!<x,y> "b, c]', "k"), ('[[x]:"a, b]', "k"),
+            ('[{x: 1}:"a, b]', "k"), ("[[x]:a, b]", None), ('[!<x,y> "b", c]', None), ("[[a], [b] ]", None),
             ('"x"', None), ('"x \\" y"  # c', None), ("'it''s: ok'", None), ('"x\n  y"', None), ("[a, 'b']", None),
             ("[a,\n  b]  # c", None), ("{a: [1, {b: '}'}], \"c\":\"]\"}", None), ("[don't, a#b]", None), ("[a, # ]\n  b]", None),
             ("|\n  \"текст\n  [ещё", None), (">-\n  'текст", None), ('правит "x', None), ("don't", None), ("", None),
             ('\n  a: "x"\n  - [b]\n  c: don\'t', None), ('\n  - a: |\n      "т\n    b: 1', None),
             ('\n  - |\n    "т\n  - b', None), ('"x"\n\n# заметка', None)):
         text = f"k:{'' if value.startswith(chr(10)) else ' '}{value}\ntools: Read"
-        got = pc.unclosed_key(text.split("\n"))
-        check(f"закрыто ли значение {value!r} → {want}", got == want, repr(got))
+        got = pc.unclosed_why(text.split("\n"))
+        check(f"закрыто ли значение {value!r} → {want}", (got and got[0]) == want, repr(got))
+    # metis-1531: причина — тот случай, что сработал, и только он
+    whys = (pc.UNCLOSED, pc.UNCLOSED_NESTED, pc.EXTRA_TEXT, pc.CUT_BY_HASH, pc.SPLIT_PAIR)
+    for value, want in (
+            (' "x\ntools: Read\ncolor: x"', pc.UNCLOSED), (" [x", pc.UNCLOSED), (" [a}", pc.UNCLOSED), (" [a # ]", pc.UNCLOSED),
+            (' ["a]', pc.UNCLOSED), (' "x" y', pc.EXTRA_TEXT), (" [a] b", pc.EXTRA_TEXT), (' [a, "b" c]', pc.EXTRA_TEXT),
+            (' "x"\n  y', pc.EXTRA_TEXT), ('\n  a: "x" y', pc.EXTRA_TEXT), ('\n  a: "x', pc.UNCLOSED_NESTED),
+            ('\n  - "x\n   y"', pc.UNCLOSED_NESTED), ("\n  a: [x,\n   y]", pc.UNCLOSED_NESTED),
+            (' "a\n# "\n  b"', pc.CUT_BY_HASH), ("\n  ? a\n  : b", pc.SPLIT_PAIR)):
+        why = pc._text_risk(f"---\nname: x\ndescription:{value}\n---\nт\n", {"agents"}, "r.md") or ""
+        check(f"причина отказа description:{value!r} — {want}",
+              [w for w in whys if w in why] == [want] and "«description»" in why, why)
     for a, b in (('"', '"'), ("'", "'"), ("[", "]"), ("{", "}")):
         text = f"---\nname: x\ndescription: {a}x\ntools: Read\ncolor: {b}\n---\nт\n"
         for approved in (False, True):

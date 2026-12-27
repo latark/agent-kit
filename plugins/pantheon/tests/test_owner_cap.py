@@ -428,9 +428,8 @@ def test_red_zone_names_broken_allow_1454():
 
 
 def _say(e, q, a):
-    os.makedirs(os.path.join(P.STATE, "owner-log"), exist_ok=True)
-    with open(os.path.join(P.STATE, "owner-log", "zeus.md"), "a", encoding="utf-8") as fh:
-        fh.write(f"\n## {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} · окно вопросов\nвопрос: {q}\nответ: {a}\n")
+    """Ответ «сейчас» — по P.now(), как created заявки: PANTHEON_NOW из Env.watch сдвигает оба (metis-1552)."""
+    _say_at(P.now(), q, a)
 
 
 def _request(*args, role="hq"):
@@ -488,6 +487,59 @@ def test_limit_request_1459():
         args.update([bad])
         rc, q2, out = _request(*[x for kv in args.items() for x in kv])
         check(rc != 0 and not q2, f"1459: кривая заявка {bad} принята: {out!r}")
+
+
+def _limit_status():
+    import contextlib
+    import io
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        N.limit_main(["status"])
+    return out.getvalue()
+
+
+def _aged_request(age):
+    """Заявка, поданная age секунд назад (created в хеш номера не входит) → (вопрос, её created)."""
+    _, q, _ = _request("--pct", "75", "--until", "2030-01-01 23:00", "--target", "dir-alpha", "--why", "запуск")
+    p = os.path.join(P.STATE, "hq-rw", "limit-req", q[1:q.index("]")] + ".json")
+    with open(p, encoding="utf-8") as fh:
+        data = json.load(fh)
+    data["created"] -= age
+    with open(p, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+    return q, data["created"]
+
+
+def _say_at(when, q, a):
+    os.makedirs(os.path.join(P.STATE, "owner-log"), exist_ok=True)
+    with open(os.path.join(P.STATE, "owner-log", "zeus.md"), "a", encoding="utf-8") as fh:
+        fh.write(f"\n## {datetime.fromtimestamp(when).strftime('%Y-%m-%d %H:%M:%S')} · окно вопросов\nвопрос: {q}\n"
+                 f"ответ: {a}\n")
+
+
+def test_late_yes_1552():
+    """metis-1552: «да» на заявку старше REQ_TTL (сутки) не действует, status говорит то же; вовремя данное «да»
+    действует и на старой заявке; позднее «да» не снимает вовремя данного, а позднее «нет» снимает."""
+    day = 86400
+    def opened():
+        return N.gate("autostart", T, heavy=0, target="dir-alpha")[0]
+    e = env(66.0, 36.0, sec="")
+    q, _ = _aged_request(2 * day)
+    _say(e, q, "А — Да, разрешить")
+    check(not opened() and N.allow_read(T)[0] is None, f"1552: «да» на просроченную заявку открыло: {N.allow_read(T)}")
+    st = _limit_status()
+    check("позже суток" in st and "не действует" in st and "  действует" not in st, f"1552: status: {st!r}")
+    e = env(66.0, 36.0, sec="")
+    q, made = _aged_request(2 * day)
+    _say_at(made + 3600, q, "А — Да, разрешить")
+    check(opened(), f"1552: вовремя данное «да» на старой заявке не действует: {_limit_status()!r}")
+    check("  действует" in _limit_status(), f"1552: status вовремя данного: {_limit_status()!r}")
+    _say(e, q, "А — Да, разрешить")
+    check(opened(), "1552: повторное позднее «да» сняло вовремя данное")
+    _say(e, q, "Б — Нет")
+    check(not opened(), "1552: позднее «нет» не закрыло")
+    _say(e, q, "А — Да, разрешить")
+    check(not opened(), "1552: позднее «да» после «нет» открыло")
 
 
 def test_expired_allow_falls_to_request():
@@ -613,8 +665,12 @@ def test_allow_target_1128():
     check(N.gate("autostart", T, heavy=0, target="dir-alpha") == (True, ""), "1128: target строкой")
 
 
+def _take(name):
+    return N._limit_runs().take(name, N.allow_for, T)
+
+
 def test_allow_runs_1285():
-    """metis-1285: [limit-…] с runs = N и target пускает ровно N запусков (allow_spend списывает), (N+1)-й — отказ;
+    """metis-1285: [limit-…] с runs = N и target пускает ровно N запусков (take списывает), (N+1)-й — отказ;
     слово с посторонним [id] красную зону и потолок не открывает."""
     cap = '[limits.owner_cap]\npct = 100\ndecision = "zeus-limit"\n'
     al = ('[limits.allow]\npct = 100\nuntil = "2030-01-01"\ndecision = "limit-1285-test"\n'
@@ -622,16 +678,16 @@ def test_allow_runs_1285():
     env(90.0, 90.0, sec=cap + al)  # красная зона
     for i in (1, 2):
         check(N.gate("autostart", T, heavy=0, target="dir-alpha") == (True, ""), f"1285: запуск {i} открыт")
-        check(N.allow_spend("dir-alpha", T) is True, f"1285: запуск {i} списан")
+        check(_take("dir-alpha") == "limit-1285-test", f"1285: запуск {i} списан")
     ok, why = N.gate("autostart", T, heavy=0, target="dir-alpha")
     check(not ok and "красная" in why, f"1285: (N+1)-й открыт: {ok} {why}")
     check("кончились" in "\n".join(N.status_lines(T)), "1285: status не говорит, что запуски кончились")
-    check(N.allow_spend("dir-alpha", T) is False, "1285: сверх N списан")
+    check(_take("dir-alpha") is None, "1285: сверх N списан")
     # чужой target и разрешение без runs не списываются
     env(90.0, 90.0, sec=cap + al)
-    check(N.allow_spend("dir-gamma", T) is False, "1285: чужой target списан")
+    check(_take("dir-gamma") is None, "1285: чужой target списан")
     env(90.0, 90.0, sec=cap + al.replace("runs = 2\n", ""))
-    check(N.allow_spend("dir-alpha", T) is False, "1285: без runs списан")
+    check(_take("dir-alpha") is None, "1285: без runs списан")
     # кривой runs не действует
     for bad in ("runs = 0\n", "runs = true\n", 'runs = "2"\n'):
         env(90.0, 90.0, sec=cap + al.replace("runs = 2\n", bad))

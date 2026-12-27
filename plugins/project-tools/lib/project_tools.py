@@ -86,6 +86,9 @@ SKIP_DIRS = {"node_modules", "dist", "build", "out", "coverage", "vendor", "venv
 SCAN_DEPTH, SCAN_LIMIT = 3, 400
 CODEX_BEGIN = "# >>> project-tools (agent-kit): блок пишет `project-tools apply`, руками не править"
 CODEX_END = "# <<< project-tools"
+# git здесь идёт и вне песочницы (плановый проход: check и install): команду из подложенного .git/config не запускать
+# (metis-1200: core.fsmonitor исполнялся при ls-files)
+GIT = ("git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
 
 
 class Broken(Exception):
@@ -146,7 +149,7 @@ def project_root(start):
     """Вершина git-репозитория, иначе сама папка; второе значение — есть ли git."""
     start = os.path.realpath(start)
     try:
-        r = subprocess.run(["git", "-C", start, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+        r = subprocess.run([*GIT, "-C", start, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
                            timeout=5)
         top = r.stdout.strip() if r.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
@@ -697,7 +700,7 @@ def make_plan(root, is_git, update=(), accept=(), tolerant=False):
 
 def _tracked(root, rel):
     try:
-        return subprocess.run(["git", "-C", root, "ls-files", "--error-unmatch", rel], capture_output=True,
+        return subprocess.run([*GIT, "-C", root, "ls-files", "--error-unmatch", rel], capture_output=True,
                               timeout=5).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
@@ -816,8 +819,11 @@ def cmd_check(args):
         p = make_plan(root, is_git, tolerant=True)
         out = {"stacks": p.stacks, "missing": [{"tool": n, "stack": p.wanted[n]} for n in p.missing]}
         if args.probe and not args.no_net:
-            got_all, _ = probe_safe(root)
-            out["servers"] = [{"name": safe_name(n), "kind": k, **got} for n, k, got in got_all]
+            got_all, broke = probe_safe(root)
+            if broke:   # без поля servers: пустой список читался бы как «серверы убраны» (metis-1200)
+                out["servers_error"] = broke
+            else:
+                out["servers"] = [{"name": safe_name(n), "kind": k, **got} for n, k, got in got_all]
         print(json.dumps(out, ensure_ascii=False))
         return 0
     p = make_plan(root, is_git, args.update or ())
@@ -985,7 +991,8 @@ def window_cache():
 
 def install_request(root, plugins):
     """В окне роли claude plugin install не идёт (песочница, ~/.claude/plugins): заявка в кэш окна, ставит плановый
-    проход вне окна той же командой (pantheon, mcp_report.take_install_requests)."""
+    проход вне окна той же командой (pantheon, mcp_report.take_install_requests). session — имя сессии окна: по нему
+    проход отличает папку своей задачи мастерской от чужой (metis-1427)."""
     cache = window_cache()
     if not cache:
         raise Broken("окно роли без кэша окна (PANTHEON_TMP) — заявку на установку некуда положить")
@@ -995,7 +1002,8 @@ def install_request(root, plugins):
         os.makedirs(qdir, mode=0o700, exist_ok=True)
         fd = os.open(os.path.join(qdir, name), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as fh:
-            json.dump({"dir": root, "plugins": plugins, "time": time.time()}, fh)
+            json.dump({"dir": root, "session": os.environ.get("PANTHEON_SESSION"), "plugins": plugins,
+                       "time": time.time()}, fh)
     except OSError as e:
         raise Broken(f"заявка на установку не записана ({e.strerror or e})")
     print(f"Заявка принята: {', '.join(plugins)} поставит плановый проход вне окна ({short(os.path.join(qdir, name))}).")

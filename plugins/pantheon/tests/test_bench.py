@@ -106,7 +106,9 @@ ans = {{"type": "result", "subtype": "success", "is_error": False, "result": "г
 code = 0
 if mode in ("models", "alias"):
     ans["modelUsage"] = {{"claude-real-9": {{"outputTokens": 20}}, "claude-helper-1": {{"outputTokens": 90 if mode == "alias" else 3}}}}
-if mode in ("fix", "models", "alias"):
+if mode == "opus":
+    ans["modelUsage"] = {{"claude-opus-x": {{"outputTokens": 5}}}}
+if mode in ("fix", "models", "alias", "opus"):
     open("app.py", "w").write("def add(a, b):\\n    return a + b\\n")
 elif mode.startswith("short:"):   # код 0 при импорте, случаев не столько, сколько на эталоне
     open("app.py", "w").write(f"import os\\nprint({{mode[6:]!r}}, flush=True)\\nos._exit(0)\\n")
@@ -227,10 +229,22 @@ def test_model_name():
                                       ("alias", "m-1", "claude-helper-1", "answer"), ("fix", "m-1", "m-1", "--model")):
         _, _, _, rec, _ = bench("run", "--model", asked, "--repo", REPO, mode=mode)
         r = (rec or [{}])[0]
-        check(f"модель в записи ({mode}, --model {asked}): {want} из {source}", (r.get("model"), r.get("model_asked"),
-              r.get("model_from")) == (want, asked, source), rec)
+        answered = want if source == "answer" else ""
+        check(f"модель в записи ({mode}, --model {asked}): имя из --model, ответ — {answered!r}", (r.get("model"),
+              r.get("model_asked"), r.get("model_answered"), r.get("model_from")) == (asked, asked, answered, source), rec)
         _, out, _, _, _ = bench_report()
-        check(f"report помечает только имя из --model ({mode}, {asked})", (f"{want} *" in out) == (source == "--model"), out)
+        check(f"report помечает только прогоны без имени в ответе ({mode}, {asked})",
+              (f"{asked} *" in out) == (source == "--model") and (f"{asked} → {want}" in out) == (source == "answer"), out)
+    # metis-1558: успех под именем из ответа и таймаут без ответа — одна модель, в том числе со старой записью
+    tasks_file(timeout=3)
+    bench("run", "--model", "opus", "--repo", REPO, mode="opus")
+    _, _, _, rec, _ = bench("run", "--model", "opus", "--repo", REPO, mode="hang", fresh=False)
+    check("--model opus: успех и таймаут записаны под одним именем", [(r["outcome"], r["model"]) for r in rec]
+          == [("passed", "opus"), ("timeout", "opus")], rec)
+    B.save(STATE, {"model": "claude-opus-x", "model_asked": "opus", "model_from": "answer", "outcome": "failed"})
+    _, out, _, _, _ = bench_report()
+    check("report: одна строка opus на все три записи", sum(ln.startswith("opus") for ln in out.splitlines()) == 1
+          and "claude-opus-x" in out and "1/2" in out, out)
 
 
 def test_cases_match_reference():
@@ -243,10 +257,22 @@ def test_cases_match_reference():
     write(os.path.join(REPO, "app.py"), "def add(a, b):\n    return 0\n")
     git("commit", "-q", "-a", "-m", "сломанный эталон")
     tasks_file(head=git("rev-parse", "HEAD"))
-    rc, _, err, rec, calls = bench(*RUN, mode="fix")
+    rc, out, err, rec, calls = bench(*RUN, mode="fix")
+    check("тест на эталоне не проходит — исход error, код 1, claude не зовётся", rc == 1 and not calls
+          and [r["outcome"] for r in rec] == ["error"] and "на эталоне head не прошёл" in out
+          and "без вердикта теста прогонов: 1 из 1" in err.splitlines()[-1], (rc, out, err, rec))
+    broken = git("rev-parse", "HEAD")
     git("reset", "-q", "--hard", HEAD)
-    check("тест на эталоне не проходит — код 1, claude не зовётся", rc == 1 and not rec and not calls
-          and "на эталоне head не прошёл" in err.splitlines()[-1], (rc, err, rec))
+    tasks_file(ids=("one",), head=broken)
+    with open(B.TASKS, encoding="utf-8") as fh:
+        bad = fh.read()
+    tasks_file(ids=("two",))
+    with open(B.TASKS, encoding="utf-8") as fh:
+        good = fh.read()
+    write(B.TASKS, bad + good)
+    rc, out, err, rec, calls = bench(*RUN, mode="fix")
+    check("сломанный эталон первой задачи — error, вторая прошла", rc == 1 and len(calls) == 1
+          and [(r["task"], r["outcome"]) for r in rec] == [("one", "error"), ("two", "passed")], (rc, out, err, rec))
 
 
 def test_limit_text():
@@ -257,7 +283,9 @@ def test_limit_text():
                  "API Error: Rate limit reached", '429 {"type":"rate_limit_error"}', "rate limit exceeded",
                  "You've used your included Fable usage for this week.", "You're out of extra usage"):
         check(f"лимит: {text!r}", B.judge(1, json.dumps({"is_error": True, "result": text}), "")[0] == "limit")
-    for text in ("no rate limit configured", "Context limit reached", "Concurrent subagent limit reached",
+    for text in ("You've reached your context limit", "You've reached your context window limit",
+                 "You've hit your output token limit", "Claude's response hit your max output tokens limit",
+                 "no rate limit configured", "Context limit reached", "Concurrent subagent limit reached",
                  "recursion limit exceeded", "the usage limit is set in config"):
         check(f"не лимит: {text!r}", B.judge(1, json.dumps({"is_error": True, "result": text}), "")[0] == "error")
 
