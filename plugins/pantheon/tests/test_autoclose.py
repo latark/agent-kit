@@ -130,11 +130,15 @@ def test_unit():
     check("closing_ids: ветка и «Closes/Fixes»; «См. также», «Дальше», «часть» — нет",
           A.closing_ids("metis-0001-x", "См. также metis-0002. Closes metis-0003, часть metis-0004") == ["metis-0001", "metis-0003"])
     for neg in ("Не закрывает metis-0002: остаётся п. 2b", "пока не закрываю metis-0002", "doesn't fix metis-0002",
-                "not closing metis-0002", "This PR does not close metis-0002", "Не исправляет metis-0002"):
+                "not closing metis-0002", "This PR does not close metis-0002", "Не исправляет metis-0002",
+                "не полностью закрывает metis-0002", "Пока не до конца закрывает metis-0002"):
         check(f"closing_ids: отрицание не закрывает — «{neg}»", A.closing_ids("x", neg) == [], str(A.closing_ids("x", neg)))
     check("closing_ids: отрицание у одной фразы не гасит другую", A.closing_ids("x", "Не закрывает metis-0002. Closes metis-0003") == ["metis-0003"])
     check("closing_ids: «Закрывает id» после «не» в другом предложении — закрывает",
           A.closing_ids("x", "Это не мелочь. Закрывает metis-0004") == ["metis-0004"])
+    for yes in ("не первая, но вторая правка закрывает metis-0004", "Это не баг\nCloses metis-0004"):
+        check(f"closing_ids: отрицание дальше двух слов или на другой строке не гасит — «{yes!r}»",
+              A.closing_ids("x", yes) == ["metis-0004"], str(A.closing_ids("x", yes)))
     # metis-1232: id в имени ветки пачки — story, её задачей PR не считаем; обычная ветка — как раньше
     check("closing_ids: batch/metis-0001 с «Closes metis-0002» — только metis-0002",
           A.closing_ids("batch/metis-0001", "Closes metis-0002") == ["metis-0002"])
