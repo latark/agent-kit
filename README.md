@@ -432,6 +432,13 @@
   Пританея: правило domain её не ограничивает (`check_domain` в guard_rules.py), поэтому Зевс пишет в память любой такой роли
   и через Write/Edit (как и раньше), и обычной командой Bash (с 0.11.14). Субагенты в окне Пританея ограничены своей
   папкой, как везде. Граница та же, что у остальных папок окна: guard — защита от ошибок, а не от намеренного обхода.
+- `plugins/pantheon/lib/worktree.py` — `pantheon worktree add <имя> [--branch B | --detach] [--base REF]
+  [--repo ПУТЬ]`, `remove <имя> [--force]`, `list`: копии в `<репозиторий>/.claude/worktrees/<имя>`. Без `--repo`
+  репозиторий — тот, где стоит оболочка; `--repo` (metis-1572, только у `add`) называет его явно: абсолютный путь или
+  `~/…` на корень основной копии. У субагента папка оболочки между вызовами сбрасывается, поэтому без ключа копия
+  может лечь не туда; `add` всегда печатает, в каком репозитории создал копию. Окно направления и с `--repo`
+  ограничено своими папками. Строку с `--repo` guard в сессиях Claude Code пока отклоняет (правило `worktree-cmd`):
+  до его правки ключ работает только вне них.
 - `plugins/pantheon/lib/watch.py` — дежурный и управление сессиями (шаг 1.4): `pantheon watch [--dry-run]`, `agents`,
   `who`, `revisits`, `wake <имя>`, `stop|resume <имя>|--all`, `pause <имя>|--all --reason limit|swap|manual`,
   `restart --prepare|--status|--go|--cancel`, `saved`, `infra-check`, `wt done|plan`. Подключает его `pantheon.py`
@@ -1227,6 +1234,29 @@
   карту, `bin/heavy`, `tests/_*.py` или `.pantheon-verify`, карта устарела, опоры нет, она зелёная, без списка
   упавших или с другой `cmd`/`env`, упавших больше половины, опоре больше суток (`RERUN_MAX_AGE`). Остаток: `test_hash` раннера читает файл тестов без
   предела размера (и по ссылке), так что файл-гигант растит память прохода. Список условий и разбор — шапка `outside.py`.
+- `pantheon outside run --env ИМЯ [--pr N] [--approve] [-- арг…]` (metis-1287) — скрипт проекта с ключом вне окна:
+  запись из списка `STATE/outside/run-allow.toml`, а не команда. Окно передаёт имя и один из наборов аргументов записи,
+  остальное — отказ с кодом 2 и причиной. Код — с сервера GitHub (основная ветка, с `--pr` — head PR), не из папки роли;
+  отпечаток — запись, тело скрипта, lock и настройки pnpm. Touch ID (`--approve`) — один раз на отпечаток с main и на
+  каждый запуск с PR. Тело идёт через `sh -c`, поэтому pre/post и `node-options` из `.npmrc` не действуют; установка
+  зависимостей — без скриптов и без ключа. Ключ приходит процессу дескриптором удалённого файла (не argv, не envp),
+  запись — только в копию и её TMPDIR (копия удаляется), сеть — только к `hosts` записи через свои местные туннели, один
+  порт на узел. В `runs/<ID>.log` и итоге вместо ключа — `<ИМЯ>`: как есть, base64, hex, urlencode и куски от 12 знаков.
+  Запуск, отказ и конец — строки `outside.jsonl`. Устройство и остатки — шапка `lib/outside_run.py`.
+  Список и ключи ведёт владелец в своём терминале: `pantheon outside run-allow [list] | add ФАЙЛ.toml | rm ИМЯ |
+  key OWNER/REPO ИМЯ` (скрытый ввод). Ключ — только строка подключения роли `pantheon_ro*` с одним SELECT: миграция и
+  шаги — `plugins/pantheon/docs/run-env-ro-role.sql`. Запись списка:
+
+  ```toml
+  [analysis-queue]
+  repo = "owner/app"
+  windows = ["<окно>"]
+  script = "analysis:queue"
+  app = "web"
+  args = [["list"]]
+  keys = ["ANALYSIS_DB_URL"]
+  hosts = ["db.example.com:5432"]
+  ```
 - `plugins/pantheon/lib/outside_login.py` — `pantheon outside login <ID сервера> [--app ИМЯ] [--wait С]`: вход
   тестовой учётной записью в приложение сервера outside без показа пароля роли (metis-1134). Проход серверов входит в
   Supabase Auth ключами из `outside/env` (TALOS_EMAIL, TALOS_PASSWORD) и поднимает приёмник входа (metis-1161):

@@ -2,7 +2,8 @@
 """Запуски по разрешению с runs (lib/limit_runs.py, metis-1552) и имя запуска в шлюзах (metis-1547).
 
 runs = 1 при неделе выше потолка: субагенты запущенного направления работают, второй старт — нет; проверка и списание
-идут под одним замком; неудачный старт запуск возвращает; каждый путь запуска называет шлюзу имя окна.
+идут под одним замком; неудачный старт запуск возвращает; каждый путь запуска называет шлюзу имя окна; общий
+`pantheon wake` при потолке поднимает окна из разрешения (metis-1571).
 
 Запуск: python3 -I plugins/pantheon/tests/test_limit_runs.py  (код выхода 0 — все прошли)
 Помощники — из test_owner_cap.py и test_night.py.
@@ -294,6 +295,89 @@ def test_session_paths_use_one_run():
           "pantheon start не берёт запуск через one_run")
 
 
+def wake_all(names, start=lambda name: 0, dry=False, state="stopped"):
+    """Общий `pantheon wake` из терминала владельца: спят names, у каждого открытая задача → (код, кого поднимали, stdout,
+    stderr). Шлюз, one_run, resume_session и повторная проверка — настоящие, подменён только запуск claude."""
+    glob, started = P._wake.__globals__, []
+    P.write_json(P.path("domains.json"), {"domains": {n: ["x"] for n in names}})
+    agents = [{"id": f"aaaaaaa{i}", "sessionId": f"aaaaaaa{i}-1", "name": n, "state": state, "startedAt": 1}
+              for i, n in enumerate(names)]
+
+    def launch(name, a, text, origin):
+        started.append(name)
+        return start(name), None
+    saved = P.agents_all, P._resume_session, glob["open_tasks"], glob["capacity_note"], os.environ.get("PANTHEON_NOW")
+    P.agents_all, P._resume_session = (lambda: agents), launch
+    glob["open_tasks"], glob["capacity_note"] = (lambda name: ["metis-0001"]), (lambda *a, **k: None)
+    os.environ["PANTHEON_NOW"] = str(T)
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = OC.with_role(None, lambda: P._wake(dry))
+    finally:
+        P.agents_all, P._resume_session, glob["open_tasks"], glob["capacity_note"] = saved[:4]
+        os.environ.pop("PANTHEON_NOW") if saved[4] is None else os.environ.update(PANTHEON_NOW=saved[4])
+    return rc, started, out.getvalue(), err.getvalue()
+
+
+def test_wake_all_raises_allowed_1571():
+    """П. 1 metis-1571: потолок достигнут, разрешение с target — общий wake поднимает названное окно, остальные ждут."""
+    fresh(95.0, CAP90 + allow('"dir-beta"'))
+    rc, started, out, err = wake_all(["dir-alpha", "dir-beta", "dir-gamma"])
+    check(rc == 0 and started == ["dir-beta"] and spent() == 1, f"поднято {started}, код {rc}, списано {spent()}: {err}")
+    check("поднимаю: dir-beta" in out and all(f"ждёт: {n} — недельный потолок" in out for n in ("dir-alpha", "dir-gamma")),
+          f"вывод: {out!r}")
+    # запуск взят — повторный проход никого не поднимает
+    rc, started, _, err = wake_all(["dir-alpha", "dir-beta"])
+    check(rc == 2 and not started and spent() == 1 and "никого не поднимаю" in err, f"повтор: {rc} {started} {err!r}")
+    # разрешение без runs открывает все названные окна и ничего не списывает
+    fresh(95.0, CAP90 + allow().replace("runs = 1\n", ""))
+    rc, started, _, _ = wake_all(["dir-alpha", "dir-beta", "dir-gamma"])
+    check(rc == 0 and started == ["dir-alpha", "dir-beta"] and spent() == 0, f"без runs: {rc} {started} {spent()}")
+
+
+def test_wake_all_counts_runs_1571():
+    """Окон в проходе больше, чем запусков, — поднято ровно runs; не поднялось — запуск вернулся и достаётся следующему."""
+    names = ["dir-alpha", "dir-beta", "dir-gamma"]
+    named = '["dir-alpha", "dir-beta", "dir-gamma"]'
+    for runs in (1, 2):
+        fresh(95.0, CAP90 + allow(named, runs=runs))
+        rc, started, out, _ = wake_all(names)
+        check(rc == 0 and started == names[:runs] and spent() == runs, f"runs = {runs}: {started}, списано {spent()}")
+        check(all(f"ждёт: {n}" in out for n in names[runs:]), f"runs = {runs}: о ждущих не сказано: {out!r}")
+    fresh(95.0, CAP90 + allow(named))
+    rc, started, _, _ = wake_all(names, lambda name: 1 if name == "dir-alpha" else 0)
+    check(rc == 1 and started == names[:2] and spent() == 1 and R._names(R._load(), DEC) == ["dir-beta"],
+          f"сбой первого: код {rc}, {started}, списано {spent()}")
+    fresh(95.0, CAP90 + allow(named))
+    rc, started, _, _ = wake_all(names, lambda name: 124)  # срок старта вышел — окно могло подняться, запуск взят
+    check(rc == 1 and started == names[:1] and spent() == 1, f"срок вышел: {rc} {started} {spent()}")
+
+
+def test_wake_all_without_allow_1571():
+    """П. 2 metis-1571: разрешения нет, оно истекло, исчерпано по pct или названное окно не спит — при потолке никого не
+    поднимает, код 2; ниже потолка — поднимает всех; --dry-run потолок не проверяет."""
+    names = ["dir-alpha", "dir-beta"]
+    for sec in ("", allow(until="2020-01-01"), allow(pct=94)):
+        fresh(95.0, CAP90 + sec)
+        rc, started, out, err = wake_all(names)
+        check(rc == 2 and not started and not out and "потолок владельца 90 %" in err and "никого не поднимаю" in err,
+              f"{sec!r}: код {rc}, {started}, {out!r} {err!r}")
+    fresh(95.0, CAP90 + allow('"dir-gamma"'))
+    rc, started, out, err = wake_all(names)
+    check(rc == 2 and not started and spent() == 0 and "никого не поднимаю" in err and "ждёт: dir-alpha" in out,
+          f"названное не спит: {rc} {started} {out!r} {err!r}")
+    fresh(95.0, CAP90 + allow())
+    rc, started, out, _ = wake_all([])
+    check(rc == 0 and not started and "будить некого" in out, f"спящих нет: {rc} {out!r}")
+    fresh(80.0, CAP90)
+    rc, started, _, _ = wake_all(names)
+    check(rc == 0 and started == names, f"ниже потолка: {rc} {started}")
+    fresh(95.0, CAP90)
+    rc, started, out, _ = wake_all(names, dry=True)
+    check(rc == 0 and not started and out.count("будет поднята") == 2, f"--dry-run: {rc} {out!r}")
+
+
 def tree(name, text=None):
     if text is None:
         with open(os.path.join(TN.LIB, name), encoding="utf-8") as fh:
@@ -319,9 +403,9 @@ def untargeted(name, text=None):
 
 def test_target_reaches_gate_1547():
     """metis-1547 п. 3: каждый путь запуска окна называет шлюзу имя — иначе разрешение с target его не открывает. Без
-    имени — только задачи тика (окна нет) и общий `pantheon wake`: он не про одно окно и при потолке отказывает целиком
-    (metis-0444), поимённый wake имя передаёт."""
-    lone = {"pantheon.py:job_cap_hold", "sessions.py:_wake"}
+    имени — только задачи тика (окна нет) и общий вопрос `pantheon wake` о потолке (_wake_cap): достигнут — дальше он
+    спрашивает по имени каждого окна из разрешения (metis-1571), поимённый wake имя передаёт всегда."""
+    lone = {"pantheon.py:job_cap_hold", "sessions.py:_wake_cap"}
     got = set()
     for name in ("awake.py", "watch.py", "sessions.py", "pantheon.py"):
         got |= untargeted(name)

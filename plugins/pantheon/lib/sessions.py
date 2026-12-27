@@ -1618,7 +1618,8 @@ def wake(rest, over=False):
     """pantheon wake [--dry-run] [--over-cap]: прерванные сессии Пантеона (failed, stopped) с открытой задачей — поднять
     и сказать «продолжай». Свои метки «остановлено вами» и чужие сессии (не направление и не daedalus-*) не трогает.
     Недельный потолок владельца достигнут — отказ, код 2, никого не поднимает (metis-0444; --over-cap — только ваш
-    терминал); --dry-run потолок не проверяет."""
+    терминал); разрешение владельца с target — поднимает названные в нём окна, остальные ждут (metis-1571); --dry-run
+    потолок не проверяет."""
     dry = "--dry-run" in rest
     with P.lock("wake", block=False) as got:
         if not got:
@@ -1636,17 +1637,43 @@ def capacity_note(target, origin, agents, result="allowed"):
                   else round(m["swap_gb"], 2), "red": bool(m["red"]), "unknown": m["unknown"], "result": result})
 
 
+def _wake_cap(over):
+    """Потолок для общего wake → (отказ всему проходу или None, hold или None). hold(имя) — почему окно ждёт, None — можно
+    (metis-1571): потолок достигнут, но разрешение владельца с target открывает хоть одно названное окно. Решает тот же
+    launch_cap с именем, что у wake <имя>, перед каждым подъёмом заново: запуски с runs берёт one_run, и взятые этим
+    проходом уже не открыты. Неназванным — отказ по общему потолку."""
+    night, role = P.night_mod(), os.environ.get("PANTHEON_ROLE") or ""
+    origin = "zeus" if role == "hq" else "tick" if role else "owner"
+    cap = night.launch_cap(origin, over)
+    if not cap:
+        return None, None
+    named = (night.allow_read(P.now())[0] or {}).get("targets") or ()
+
+    def hold(name):
+        return night.launch_cap(origin, over, target=name) if name in named else cap
+    return (cap, None) if all(hold(n) for n in named) else (None, hold)
+
+
+def _wake_end(done, failed, held):
+    """Итог прохода общего wake → код: был сбой подъёма — 1; потолок придержал всех, кого можно было поднять, — отказ."""
+    if held and not done:
+        print("pantheon wake: отказ — недельный потолок владельца, разрешение этих окон не открывает: "
+              f"{', '.join(held)}; никого не поднимаю", file=sys.stderr)
+        return START_REFUSED
+    if not done:
+        print("будить некого")
+    return 1 if failed else 0
+
+
 def _wake(dry, over=False):
     m = P.maintenance_active()
     if m:
         print(f"идёт технический перезапуск ({m.get('reason')}) — будить некого до pantheon restart --go")
         return 0
-    if not dry:
-        role = os.environ.get("PANTHEON_ROLE") or ""
-        cap = P.night_mod().launch_cap("zeus" if role == "hq" else "tick" if role else "owner", over)
-        if cap:
-            print(f"pantheon wake: отказ — {cap}; никого не поднимаю", file=sys.stderr)
-            return START_REFUSED
+    cap, hold = (None, None) if dry else _wake_cap(over)
+    if cap:
+        print(f"pantheon wake: отказ — {cap}; никого не поднимаю", file=sys.stderr)
+        return START_REFUSED
     agents = P.agents_all()
     if agents is None:
         print("pantheon wake: claude agents --json не ответил", file=sys.stderr)
@@ -1654,6 +1681,7 @@ def _wake(dry, over=False):
     domains = P.read_json(P.path("domains.json"), {}).get("domains") or {}
     off = P.hq_led()  # metis-0155: координатора направления, которое ведёт Пританей, не поднимаем (pantheon check предупредит)
     done = failed = 0
+    held = []
     for a in agents:
         name, state = a.get("name") or "", a.get("state")
         asleep = state in ("failed", "stopped")
@@ -1672,6 +1700,11 @@ def _wake(dry, over=False):
             continue
         if P.asks_owner(a):  # metis-0662: призрак с вопросом поднимает ответ владельца, как у отказа pantheon start
             print(f"пропуск: {name} — ждёт вашего ответа (процесс умер): вопрос — в окне Зевса")  # metis-1248
+            continue
+        why = hold(name) if hold else None
+        if why:  # metis-1571: потолок открыт только окнам из разрешения владельца
+            print(f"ждёт: {name} — {why}")
+            held.append(name)
             continue
         fresh = P.fresh_reason(a)  # metis-0147 п. 2: большой контекст и остывший кэш — новая сессия с файла состояния
         how = (f"; свежей сессией ({fresh}), прочитает {' и '.join(P.tilde(p) for p in P.state_files(name))}" if fresh
@@ -1701,6 +1734,4 @@ def _wake(dry, over=False):
         else:
             P.asks_clear(a)  # metis-1322 Б1: ответ владельца закрыл один подъём
             print(f"поднимаю: {line}")
-    if not done:
-        print("будить некого")
-    return 1 if failed else 0
+    return _wake_end(done, failed, held)
