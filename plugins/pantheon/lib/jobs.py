@@ -11,8 +11,31 @@ import sys
 import time
 
 __all__ = [
-    "service_run", "run_job", "run_direction_job", "next_run", "jobs_show",
+    "service_run", "run_job", "run_direction_job", "next_run", "jobs_show", "svc_unknown",
 ]
+
+SVC_UNKNOWN_PASSES = 3  # столько проходов подряд без ответа launchctl — тревога
+
+
+def svc_unknown(name, state):
+    """True — launchctl print не ответил (state == SVC_UNKNOWN): сверка службы пропускается. SVC_UNKNOWN_PASSES раз
+    подряд — одна тревога (metis-1463): иначе нужная служба тихо не поднимается, след — только строка stderr."""
+    p = P.path("svc-unknown.json")
+    seen = P.read_json(p, {})
+    unknown = state == P.SVC_UNKNOWN
+    n = min(seen.get(name, 0) + 1, SVC_UNKNOWN_PASSES) if unknown else 0
+    if n != seen.get(name, 0):
+        P.write_json(p, {**seen, name: n})
+    if not unknown:
+        P.clear_once("svc-unknown-" + name)
+        return False
+    print(f"pantheon: служба {name}: launchctl print не ответил — сверка пропущена", file=sys.stderr)
+    if n >= SVC_UNKNOWN_PASSES:
+        P.alert_once("svc-unknown-" + name, "unknown", f"служба {name}: состояние не узнать {n} прохода подряд "
+                     "(launchctl print не отвечает) — она может не работать; проверить: launchctl print "
+                     f"gui/{os.getuid()}/{P.SVC_PREFIX}{name}", "pantheon-tick",
+                     note=f"Служба {name}: состояние не узнать")
+    return True
 
 
 def service_run(name):

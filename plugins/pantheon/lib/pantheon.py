@@ -1787,7 +1787,7 @@ def svc_idle(svc):
     v = svc.get("idle_min", SVC_IDLE_MIN)
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 24 * 60:
         raise ValueError(f"idle_min: нужно число минут от 0 (постоянная) до суток, а не {v!r}")
-    return float(v) * 60
+    return 60.0 * max(v, 1) if v else 0.0  # меньше минуты — минута: int() дал бы 0, «постоянная»
 
 
 def svc_persistent(svc):
@@ -2157,8 +2157,7 @@ def _services_sync(sched, only):
         except OSError:
             same = False
         state = svc_running(name)
-        if state == SVC_UNKNOWN:
-            print(f"pantheon: служба {name}: launchctl print не ответил — сверка пропущена", file=sys.stderr)
+        if svc_unknown(name, state):  # launchctl не ответил — сверка пропущена
             continue
         if not same:
             os.makedirs(agents, exist_ok=True)
