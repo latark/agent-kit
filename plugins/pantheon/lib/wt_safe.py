@@ -243,14 +243,11 @@ def clean(text, n=120):
     return re.sub(r"[^\w./~ @+,=-]", "?", str(text))[:n]
 
 
-WHERE_DEPTH = 3     # уровней пути в причине why_long
-
-
 def _heaviest(counts):
-    """{путь папки (кортеж не длиннее WHERE_DEPTH): записей} → путь «a/b/c» до самой крупной; "" — корень копии. Ниже
+    """{путь папки (кортеж частей): записей} → путь «a/b/c» до самой крупной; "" — корень копии. Ниже
     верхней спускаемся, только пока в подпапке больше половины записей: иначе крупная — сама папка."""
     path, total = (), 0
-    while len(path) < WHERE_DEPTH:
+    while True:
         sub = Counter()
         for key, n in counts.items():
             if len(key) > len(path) and key[:len(path)] == path:
@@ -282,13 +279,13 @@ def why_long(wt, limit, deps_limit, skip, over):
             if deps.total() > deps_limit:
                 return f"в зависимостях и сборке больше {deps_limit}, больше всего в «{clean(deps.most_common(1)[0][0])}»"
         else:
-            free[tuple(parts[:WHERE_DEPTH])] += len(dirs) + len(files)
+            free[tuple(parts)] += len(dirs) + len(files)
             if free.total() > limit * 4:  # хватает, чтобы назвать папку; дальше не обходим
                 break
     if free.total() <= limit:
         return ""
     top = _heaviest(free)
-    return f"вне зависимостей и сборки больше {limit}, больше всего " + (f"в «{clean(top)}»" if top else "в корне копии")
+    return f"вне зависимостей и сборки больше {limit}, больше всего " + (f"в «{clean(top, 300)}»" if top else "в корне копии")
 
 
 def foreign(wt, when, t, days):

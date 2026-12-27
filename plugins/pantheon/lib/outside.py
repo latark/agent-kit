@@ -396,7 +396,7 @@ API_PORT = 443                      # HTTPS API тестового проект�
 LIBPQ_BINS = ("/opt/homebrew/opt/libpq/bin", "/usr/local/opt/libpq/bin")
 USAGE = ("pantheon outside test [--sha SHA] [--script ИМЯ [--app ИМЯ]] [--affected [--base REF]] [--wait С] | "
          "serve [--sha SHA] [--app ИМЯ] [--script ИМЯ] [--minutes N] [--env ИМЯ=значение]... [--wait С] | "
-         "status [ID] | stop ID [--wait С] | run [--quick|--serve|--watch] | key OWNER/REPO ИМЯ | "
+         "status [ID] | stop ID [--wait С] | extend ID [--minutes N] [--wait С] | run [--quick|--serve|--watch] | key OWNER/REPO ИМЯ | "
          "login ID [--app ИМЯ] [--wait С] | auth URL [--wait С] | claude-sync [--merge] [--wait С] | run --env ИМЯ [--pr N] [-- арг…] | run-allow")
 
 
@@ -412,7 +412,7 @@ def sub_mod(name):
     """lib/outside_<name>.py: login — вход тестовой учётной записью без показа пароля роли (metis-1134), auth — ссылка
     входа MCP из окна роли в браузер владельца (metis-1127), secret — ключ проекта направления скрытым вводом владельца
     (`pantheon secret put`, metis-1135), data — копии данных проекта серверу (metis-1443), env — разбор и проверка пар
-    ИМЯ=значение `outside serve --env` (metis-1489), watchdog — сторож заявок test (metis-1504), load — ожидание спада до копии (metis-1086), browser — отказ до запуска установленного Chrome (metis-1650), overdue — тревога о «принять» без tests (metis-1121), run — скрипты с ключами из списка владельца (metis-1287), migrate — миграции Supabase (metis-1133); claude-sync — lib/claude_sync.py (metis-1327). Грузит только pantheon.outside_mod (не в sys.modules)."""
+    ИМЯ=значение `outside serve --env` (metis-1489), watchdog — сторож заявок test (metis-1504), load — ожидание спада до копии (metis-1086), browser — отказ до запуска установленного Chrome (metis-1650), overdue — тревога о «принять» без tests (metis-1121), run — скрипты с ключами из списка владельца (metis-1287), migrate — миграции Supabase (metis-1133); serve — стадии запуска сервера и его продление (metis-1667), claude-sync — lib/claude_sync.py (metis-1327). Грузит только pantheon.outside_mod (не в sys.modules)."""
     if name not in _SUBS:
         import importlib.util
         spec = importlib.util.spec_from_file_location(
@@ -3027,25 +3027,6 @@ def busy_why(live):
     return None
 
 
-def wait_port(proc, port, secs, tick):
-    """Ждать порт сервера secs с; не открылся — RuntimeError с причиной, «стоп» (tick) — Cancelled. В servers() сервера
-    ещё нет, поэтому лимит памяти дерева проверяется здесь (metis-1604): сборка перед стартом бывает долгой."""
-    last = time.monotonic()
-    deadline = last + secs
-    while time.monotonic() < deadline and proc.poll() is None and not port_open(port):
-        time.sleep(0.5)
-        if time.monotonic() - last >= SWEEP_EVERY:
-            last = time.monotonic()
-            if tick():
-                raise Cancelled
-            mb = tree_mb(proc.pid, ps_table())
-            if mb > SERVER_MEM_MB:
-                raise OverMemory(mb)
-    if proc.poll() is not None or not port_open(port):
-        raise RuntimeError(f"сервер вышел с кодом {proc.returncode}" if proc.poll() is not None
-                           else f"порт {port} не открылся за {secs} с")
-
-
 def run_serve(rid, d, req, window, qdir):
     """Сервер заявки rid из папки заявки d: своя копия на коммите, зависимости, порт из ряда → итог."""
     script, app, minutes = req.get("script"), req.get("app"), req.get("minutes", SERVE_MIN)
@@ -3076,14 +3057,16 @@ def run_serve(rid, d, req, window, qdir):
         base["env"] = envp
     work = os.path.join(work_root(), rid)
     base.update({"sha": sha, "dir": work})
-    save_result(qdir, rid, {"state": "preparing", **base})
     log, fd = new_log(rid)
     tmp, proc, port, cancelled, busy, why, keys, used, skipped = None, None, None, False, False, None, {}, [], []
     data, shadow, mem, profile = {}, [], {}, None
+    # metis-1667: стадия и последняя строка журнала — в итоге заявки
+    st = sub_mod("serve").Stage(qdir, rid, log, lambda: keys, {"state": "preparing", **base})
 
     def tick():
         """Сторож других серверов и «стоп» этой заявки, пока копия, зависимости и порт."""
         sweep_quiet()
+        st.tick()
         return bool(own_stop(rid, qdir))
 
     try:
@@ -3100,6 +3083,7 @@ def run_serve(rid, d, req, window, qdir):
         base["cmd"] = line
         # не монорепо с --app ПАПКА: зависимости ставятся в папке приложения (metis-0790); монорепо — в корне
         inst = cwd if app and app != "." and not workspaces(work, _pkg(work)) else work
+        st.show("установка", {"state": "preparing", **base})
         code = prepare(inst, rid, heavy=False, tick=tick, timeout=INSTALL_TIMEOUT)
         if own_stop(rid, qdir):
             raise Cancelled
@@ -3125,7 +3109,7 @@ def run_serve(rid, d, req, window, qdir):
         with contextlib.suppress(OSError):
             os.write(fd, f"$ PORT={port} {line}  (папка {cwd}; ключи: {', '.join(sorted(keys)) or 'нет'}"
                          f"{'; копии данных: ' + ', '.join(sorted(data)) if data else ''})\n".encode())
-        save_result(qdir, rid, {"state": "starting", **base, "port": port})
+        st.show("ожидание порта", {"state": "starting", **base, "port": port})
         try:
             profile = write_profile(registry(None))
             proc = subprocess.Popen(wrap(argv, profile, heavy=False), cwd=cwd,
@@ -3133,7 +3117,7 @@ def run_serve(rid, d, req, window, qdir):
                                     stderr=fd, start_new_session=True)
         except OSError as e:
             raise RuntimeError(f"сервер не запустился: {e}") from e
-        wait_port(proc, port, max(READY_SEC, req.get("wait", 0)), tick)
+        sub_mod("serve").wait_port(proc, port, max(READY_SEC, req.get("wait", 0)), tick)
     except Cancelled:
         cancelled = True
     except RuntimeError as e:
@@ -3143,6 +3127,7 @@ def run_serve(rid, d, req, window, qdir):
     finally:
         os.close(fd)
     if cancelled or why:
+        seen, why = st.end(why)
         if proc:
             kill_group(proc.pid)
         reap(work)
@@ -3154,11 +3139,11 @@ def run_serve(rid, d, req, window, qdir):
             clear_stop(rid, where)
             log_event(id=rid, kind="stop", why="заявка «стоп» до запуска", by=[w for _, w in where])
             return save_result(qdir, rid, {"state": "stopped", **base, "why": "заявка «стоп» до запуска сервера",
-                                           "log": log, "tail": tail(log)})
-        return fail(why, log=log, tail=tail(log), **mem, **({"busy": True} if busy else {}))
+                                           "log": log, "tail": st.tail(), **seen})
+        return fail(why, log=log, tail=st.tail(), **seen, **mem, **({"busy": True} if busy else {}))
     until = P.now() + minutes * 60
     srv = servers()   # заново: сторож в ожидании порта мог погасить и убрать прежние
-    srv[rid] = {"pid": proc.pid, "started": started(proc.pid), "port": port, "until": until, "qdir": qdir,
+    srv[rid] = {"pid": proc.pid, "started": started(proc.pid), "port": port, "until": until, "begun": until - minutes * 60, "qdir": qdir,
                 "window": window, "src": d, "work": work, "common": common, "sha": sha, "tmp": tmp, "profile": profile,
                 **({"app": app} if app else {})}
     save_servers(srv)
@@ -3177,7 +3162,7 @@ def run_serve(rid, d, req, window, qdir):
     notes.append(f"лимит памяти сервера {SERVER_MEM_MB} МБ: дерево процессов больше — проход серверов гасит сервер, причина — "
                  f"pantheon outside status {rid}")
     return save_result(qdir, rid, {"state": "serving", **base, "port": port, "url": f"http://127.0.0.1:{port}",
-                                   "until": P.stamp(until), "log": log, "keys": sorted(keys), "tail": tail(log),
+                                   "until": P.stamp(until), "log": log, "keys": sorted(keys), "tail": st.tail(),
                                    **({"note": "; ".join(notes)} if notes else {})})
 
 
@@ -3195,7 +3180,7 @@ def sweep(t=None, stops=None):
     процессом — погасить. → число погашенных."""
     t = P.now() if t is None else t
     stops = stop_requests() if stops is None else stops
-    srv, n, table = servers(), 0, None
+    srv, n, table = sub_mod("serve").extended(servers(), t), 0, None   # metis-1667: «продлить» — до проверки срока
     for rid, s in list(srv.items()):
         pid, mem = int(s.get("pid") or 0), {}
         alien = foreign(pid, s.get("started"))
@@ -3301,7 +3286,7 @@ def _stale(t=None):
         try:
             for name in _listdir_safe(dfd):
                 rid, _, ext = name.partition(".")
-                if ext not in ("result.json", "stop") or not ID_RE.fullmatch(rid) or rid in live:
+                if ext not in ("result.json", "stop", "extend") or not ID_RE.fullmatch(rid) or rid in live:
                     continue
                 try:
                     st = os.lstat(name, dir_fd=dfd)
@@ -4477,6 +4462,7 @@ def show(res):
         print(f"артефакты прогона: {res['artifacts_why']}")
     if res.get("note"):
         print(res["note"])
+    print(sub_mod("serve").stage_text(res), end="")
     if res.get("tail"):
         print("--- хвост журнала ---\n" + res["tail"])
 
@@ -4537,7 +4523,7 @@ def cmd_status(args):
         rid = n[:-len(".result.json")]
         res = load_result(q, rid) or P.read_json(root("runs", rid + ".json"), {})
         print(f"{rid}  {res.get('state', '?'):<8} {res.get('kind', '')}  "
-              + (res.get("url") or (f"код {res['code']}" if res.get("code") is not None else res.get("why", ""))))
+              + (res.get("url") or (f"код {res['code']}" if res.get("code") is not None else res.get("why") or res.get("stage", ""))))
     return 0
 
 
@@ -4650,8 +4636,7 @@ def cmd_stop(args):
                     _unlink_in(dfd, rid + ".stop")
                     os.close(dfd)
             return 0
-    print(f"{rid}: за {wait} с не погас (состояние: {(res or {}).get('state', '?')}) — «стоп» лежит, проход "
-          f"погасит его на следующем круге; итог: pantheon outside status {rid}")
+    print(sub_mod("serve").still_up(rid, res, wait))
     return 75
 
 
@@ -4729,6 +4714,8 @@ def main(rest):
         return cmd_key(rest[1:])
     if sub in ("login", "auth", "secret", "claude-sync"):
         return getattr(sub_mod(sub), "cmd_" + sub.replace("-", "_"))(rest[1:])
+    if sub == "extend":
+        return sub_mod("serve").cmd_extend(rest[1:])
     if sub in ("test", "serve"):
         return cmd_request(sub, rest[1:])
     if sub in ("status", "stop"):

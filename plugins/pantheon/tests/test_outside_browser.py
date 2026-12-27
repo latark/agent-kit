@@ -5,7 +5,7 @@
 Проверяет: прогон, чья настройка Playwright поднимет установленный браузер (channel), — отказ до запуска с советом:
 прямо, через вложенный скрипт, --config, --app и путь браузера в команде; channel в комментарии, свой Chromium,
 --project, `cd …`, ссылка наружу копии и channel по условию — не отказ; полный Chromium (channel "chromium",
-headless: false, metis-1665) — отказ; профиль закрывает запуск установленных браузеров.
+headless: false, metis-1665, `--headed`, metis-1666) — отказ; профиль закрывает запуск установленных браузеров.
 sandbox-exec подменён заглушкой, которая команду не исполняет: ни Playwright, ни браузер тест не запускает.
 """
 import atexit
@@ -147,10 +147,22 @@ refused("?. и знак условия в строке — не условие",
 refused("условие внутри соседних скобок — не наше", CFG, {CFG: 'x(f(a || b)({ channel: "chrome" }))'})
 refused("второй channel без условия", CFG,
         {CFG: 'x({ a: process.env.CI ? { channel: "msedge" } : {}, use: { channel: "chrome" } })'})
+_EXP = 'module.exports = { use: { channel: "chrome" } }'
+refused("module.exports после блока if без точки с запятой", CFG, {CFG: "if (process.env.CI) { a() }\n" + _EXP})
+passes("под условием: module.exports после if без скобок", {CFG: "if (process.env.CI) " + _EXP})
+passes("под условием: module.exports внутри блока if", {CFG: "if (process.env.CI) {\n  " + _EXP + "\n}"})
+passes("под условием: module.exports после else", {CFG: "if (process.env.CI) {}\nelse\n" + _EXP})
 for _text, _says in (('x({ channel: "chromium" })', 'channel: "chromium"'),
                      ("x({ use: { headless: false } })", "headless: false")):
     refused(f"полный Chromium: {_says}", f"{CFG} — {_says}, Playwright поднимет полный Chromium", {CFG: _text})
+refused("--headed", "команда — playwright test --headed, Playwright поднимет полный Chromium", {CFG: OWN},
+        {"e2e": "playwright test --headed"})
+refused("--headed без настройки, через вложенный скрипт", "--headed", {},
+        {"e2e": "pnpm run pw", "pw": "playwright test a --headed"})
+refused("--headed рядом с channel — причина настройки", f'{CFG} — channel: "chrome"', {CFG: CHROME},
+        {"e2e": "playwright test --headed"})
 passes("--project решает браузер", {CFG: CHROME}, {"e2e": "playwright test --project=own"})
+passes("--headed с --project", {CFG: OWN}, {"e2e": "playwright test --headed --project=firefox"})
 passes("cd: папка настройки неизвестна", {CFG: CHROME, f"web/{CFG}": OWN}, {"e2e": "cd web && playwright test"})
 passes("cd: вложенный скрипт — другой папки", {CFG: CHROME}, {"e2e": "cd web && pnpm run pw", "pw": "playwright test"})
 passes("первая настройка — та, что берёт Playwright", {CFG: OWN, "playwright.config.js": CHROME})
