@@ -10564,7 +10564,7 @@ _attach("notify_now")     # pantheon notify: код доставки и учёт
 _attach("cardcheck")      # check: задача без карточки и карточка без задачи (metis-0579)
 _attach("bgrun")          # qmd и учёт метрик под taskpolicy -b (metis-0700)
 _attach("ticklog")        # длительность планового прохода целиком (metis-1629)
-_attach("hookd_svc")      # установщик демона хуков под сторожем и «всё совпало» (metis-0845, 1629)
+_attach("hookd_svc")      # установщик демона хуков под следящим процессом и «всё совпало» (metis-0845, 1629)
 _attach("dircheck")       # direction check: AGENTS.md проекта, project-tools, «не видно из окна» (metis-1046, 1318)
 
 

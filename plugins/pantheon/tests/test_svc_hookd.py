@@ -516,7 +516,7 @@ def test_killed_tick_leaves_no_orphan():
     while child and not gone(child) and time.monotonic() < end:
         time.sleep(0.1)
     dead = bool(child) and gone(child)
-    check("проход убит SIGKILL — установщик и его ребёнок погашены сторожем", alive and dead, (child, alive, dead))
+    check("проход убит SIGKILL — установщик и его ребёнок погашены следящим процессом", alive and dead, (child, alive, dead))
     if child and not dead:
         os.kill(int(child), signal.SIGKILL)
 
