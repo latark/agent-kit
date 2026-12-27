@@ -515,9 +515,10 @@ def migration_loss(files):
             out.append(f"{name}: дифф не виден")
             continue
         new = "\n".join(";" if r.startswith("@@") else r[1:] for r in rows if r[:1] in ("+", " ", "@"))
-        # у правки — оба чтения: «--» всегда комментарий и «--» бывает в строке. WHERE из комментария находку не снимет
-        texts = [sql_plain(new)] if f.get("status") == "added" else [
-            t.replace('"', " ") for t in (re.sub(r"--[^\n]*", " ", new), SQL_EDIT_NOTE.sub(r"\1 ", new))]
+        # у правки — все чтения: как у нового файла, «--» всегда комментарий, «--» бывает в строке. Находки складываются:
+        # WHERE из комментария или строки находку другого чтения не снимет
+        texts = [sql_plain(new)] + ([] if f.get("status") == "added" else [
+            t.replace('"', " ") for t in (re.sub(r"--[^\n]*", " ", new), SQL_EDIT_NOTE.sub(r"\1 ", new))])
         got = list(dict.fromkeys(x for t in texts for x in sql_loss(re.sub(r"\s*\.\s*", ".", t))))
         if got:
             out.append(f"{name}: {', '.join(got)}")
