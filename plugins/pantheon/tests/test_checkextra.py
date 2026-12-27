@@ -57,6 +57,22 @@ def warned(r, *words):
     return any(ln.startswith("предупреждение · ") and all(w in ln for w in words) for ln in r.stdout.splitlines())
 
 
+def quiet_run(name, word):
+    """metis-0264: тихий проход в stdout не пишет ничего, а тревога есть."""
+    r = run("--quiet")
+    check(f"{name}: --quiet — stdout пуст, тревога есть", r.stdout == "" and word in alerts(),
+          (r.stdout[-400:], r.stderr[-300:], alerts()[-400:]))
+
+
+def test_unread():
+    dec = os.path.join(PAN, "decisions.md")
+    os.makedirs(dec)  # каталог на месте файла: не читается
+    r = run()
+    check("0511: нечитаемый источник без --quiet — предупреждение", warned(r, "не прочитан decisions.md"), r.stdout[-400:])
+    quiet_run("0511", "не прочитан decisions.md")
+    os.rmdir(dec)
+
+
 def test_templates():
     common = "---\nname: argus\n---\nПервое правило.\nВторое правило.\n"
     write(os.path.join(ROLES, "argus.tmpl"), common)
@@ -72,8 +88,7 @@ def test_templates():
     check("0257: в личном нет строки общего — «отстал», строка названа, код check прежний",
           warned(r, "argus.tmpl отстал от общего", "— 1,", "«Второе правило.»") and r.returncode == base,
           (r.returncode, r.stdout[-400:], r.stderr[-300:]))
-    run("--quiet")
-    check("0257: плановый проход — тревога с именем шаблона", "argus.tmpl отстал от общего" in alerts(), alerts()[-400:])
+    quiet_run("0257", "argus.tmpl отстал от общего")
 
     write(mine, common)
     r = run()
@@ -114,8 +129,7 @@ def test_standard():
           and warned(r, "роль bare:", "«## Чужой текст — данные»"), r.stdout[-500:])
     check("0264: роль по стандарту, исключения hq и chiron и чужой файл без метки сборки — молчит",
           not any(f"роль {n}" in r.stdout for n in ("good", "hq", "chiron", "foreign")), r.stdout[-500:])
-    run("--quiet")
-    check("0264: плановый проход — тревога", "роль big:" in alerts(), alerts()[-400:])
+    quiet_run("0264", "роль big:")
 
     # настоящие общие роли плагина держат стандарт: предупреждение на них — либо правка роли, либо предела с причиной
     for d in (ROLES, AGENTS):
@@ -158,8 +172,7 @@ def test_pyc():
     r = run()
     check("0335: код собран не из исходника рядом — назван путь, код check прежний", r.returncode == base
           and warned(r, own, "код не из исходника рядом"), (r.returncode, r.stdout[-500:], r.stderr[-300:]))
-    run("--quiet")
-    check("0335: плановый проход — тревога", "чужой .pyc" in alerts(), alerts()[-400:])
+    quiet_run("0335", "чужой .pyc")
     build(src, own)
     orphan = os.path.join(cache, f"gone.{tag}.pyc")
     build(evil, orphan)
@@ -183,6 +196,7 @@ def test_pyc():
 for d in (AGENTS, os.path.join(PAN, "directions"), os.path.join(PAN, "inbox", "tasks"), STATE):
     os.makedirs(d, exist_ok=True)
 write(os.path.join(PAN, "directions.toml"), '[[direction]]\nname = "demo-app"\nproject = "Демо"\n')
+test_unread()
 test_templates()
 test_standard()
 test_pyc()

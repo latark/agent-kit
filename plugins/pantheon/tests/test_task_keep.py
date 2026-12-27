@@ -401,8 +401,9 @@ def main():
     # metis-0511: пропуск не молчит — предупреждение в выводе и одна тревога, пока причина та же
     r2 = run(env4, "check", "--quiet", t=T0 + 30)
     r3 = run(env4, "check", t=T0 + 40)
-    check("тик: decisions.md не читается — предупреждение с причиной, тревога одна на два прохода, код прежний",
-          all("не прочитан decisions.md (" in x.stdout for x in (r, r2, r3)) and r2.returncode == 0
+    check("тик: decisions.md не читается — предупреждение с причиной (--quiet молчит), тревога одна на два прохода",
+          "не прочитан decisions.md (" in r3.stdout and r2.returncode == 0
+          and not any("предупреждение · не прочитан" in x.stdout for x in (r, r2))
           and alerts_of(home4).count("не прочитан decisions.md") == 1, (r.stdout[-300:], alerts_of(home4)))
     os.rmdir(dec4)
     open(dec4, "w", encoding="utf-8").write("- 24.10 09:00 — владелец: давнее [zeus-a-one]\n- 24.10 09:01 — владелец: давнее [zeus-a-two]\n")
@@ -458,8 +459,9 @@ def main():
           (r.stdout[-300:], read(seen4)))
     run(env4, "check", "--quiet", t=T0 + 480)
     check("тик: настоящий проход после сухого называет этот id", alerts_of(home4).count("zeus-d-dry") == 1, alerts_of(home4))
+    run(env4, "check", "--quiet", t=T0 + 500)
     check("тик: decisions.md снова читается — предупреждения нет",
-          "не прочитан decisions.md" not in run(env4, "check", "--quiet", t=T0 + 500).stdout)
+          "не прочитан decisions.md" not in run(env4, "check", t=T0 + 501).stdout)
     # metis-0511: тревога не записалась (каталог на месте alerts.md) — seen возвращён, следующий проход называет id
     open(dec4, "a", encoding="utf-8").write("- 24.10 09:33 — владелец: ещё [zeus-e-noalert]\n")
     al4 = os.path.join(home4, "alerts.md")

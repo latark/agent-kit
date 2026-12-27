@@ -9,6 +9,8 @@
 - Стандарт ролей (metis-0264): собранная роль длиннее предела или без обязательного раздела. Тревога `check-role-size`.
 - Чужой .pyc в проверенном дереве плагина (metis-0335): хеш дерева __pycache__ не видит. Тревога `check-pyc`.
 
+С --quiet модуль в stdout не пишет: только тревоги. Без него — строки «предупреждение · …».
+
 Модуль-лист, без P: пути и функции тревог передаёт main в pantheon.py.
 """
 import importlib.util
@@ -145,11 +147,12 @@ def foreign_pyc(trees):
 
 
 def _tell(key, items, quiet, alert_once, clear_once):
-    for x in items:
-        print(f"предупреждение · {x}")
-    if quiet and items:
+    if not quiet:
+        for x in items:
+            print(f"предупреждение · {x}")
+    elif items:
         alert_once(key, "; ".join(items), "; ".join(items), "check")
-    elif quiet:
+    else:
         clear_once(key)
 
 
@@ -160,14 +163,14 @@ def run(rc, rest, root, state, alert_once, clear_once, roles=None, verified=None
         return rc
     quiet = "--quiet" in rest
     bad = unread(sources(root, state))
-    for x in bad:
-        print(f"предупреждение · не прочитан {x}: сверка слов владельца с задачами по нему пропущена")
-    if quiet:
-        if bad:
-            alert_once("check-unread", "; ".join(bad), f"не прочитан {', '.join(bad)} — сверка слов владельца с задачами "
-                       "по нему пропущена: проверить права и кодировку файла", "check")
-        else:
-            clear_once("check-unread")
+    if not quiet:
+        for x in bad:
+            print(f"предупреждение · не прочитан {x}: сверка слов владельца с задачами по нему пропущена")
+    elif bad:
+        alert_once("check-unread", "; ".join(bad), f"не прочитан {', '.join(bad)} — сверка слов владельца с задачами "
+                   "по нему пропущена: проверить права и кодировку файла", "check")
+    else:
+        clear_once("check-unread")
     if roles:
         _tell("check-roles", stale_templates(*roles), quiet, alert_once, clear_once)
         _tell("check-role-size", role_standard(roles[1]), quiet, alert_once, clear_once)
