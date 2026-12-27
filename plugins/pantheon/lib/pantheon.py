@@ -2702,7 +2702,8 @@ SECRET_CONFIG_SUFFIX = "-dev"
 # Секретные файлы (К4 netrc и помощники git, К5 токен реестра в ~/.npmrc, К9 история оболочки): правило «x/**» файл не
 # закрывает, поэтому у файла своя форма — сам путь и в denyRead, и в Read(…)
 WINDOW_SECRET_FILES = tuple(os.path.join(HOME, f) for f in (
-    ".netrc", ".git-credentials", ".config/git/credentials", ".npmrc", ".zsh_history", ".bash_history"))
+    ".netrc", ".git-credentials", ".config/git/credentials", ".npmrc", ".zsh_history", ".bash_history")) + (
+    os.path.join(STATE, "outside", "run-allow.toml"),)  # список скриптов с ключом: окну он не виден (metis-1287)
 # Только инструментам Read, Grep, Glob (К11, К12): ~/.zshrc и ~/.claude.json хранят ключ context7, но Bash окна их
 # читает сам — снимок оболочки (PATH, alias) и `claude …` из песочницы; denyRead — после живой пробы
 WINDOW_READ_TOOL_FILES = tuple(os.path.join(HOME, f) for f in (".zshrc", ".claude.json"))
@@ -7921,12 +7922,12 @@ def owner_edit_kick():
 
 
 def outside_kick():
-    """Проверки вне окна роли ([sb-simplify] п. 7, lib/outside.py) — три отдельных процесса со своими замками: две
+    """Проверки вне окна роли ([sb-simplify] п. 7, lib/outside.py) — отдельные процессы со своими замками: две
     дорожки тестов (metis-1081: `outside run` — полный набор, `outside run --quick` — узкие и другие проекты; тесты идут
     минутами и часами, дорожки — параллельно, в каждой один прогон) и проход серверов (`outside run --serve`, сторож
-    живёт, пока есть серверы). Сервер и «стоп» не ждут тестов (metis-0614). Замок занят — второй проход не зовётся."""
+    живёт, пока есть серверы). Сервер и «стоп» не ждут тестов (metis-0614). Замок занят — второй проход не зовётся. `outside run --env-pass` — скрипты с ключами (metis-1287)."""
     for name, flag, due in (("outside-run", [], "pending_test"), ("outside-quick", ["--quick"], "pending_quick"),
-                            ("outside-serve", ["--serve"], "pending_serve")):
+                            ("outside-serve", ["--serve"], "pending_serve"), ("outside-run-env", ["--env-pass"], "pending_env")):
         try:
             if locked(name) or not getattr(outside_mod(), due)():
                 continue
