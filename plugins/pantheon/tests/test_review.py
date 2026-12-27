@@ -222,6 +222,9 @@ def ready_checks(pantheon, journal, raw, fake, cl):
         check(f"accept: записи нет, CI {why} — код 1, «CI не зелёный», совет outside test (не git — полный набор)",
               r.returncode == 1 and "CI не зелёный" in r.stderr and "`pantheon outside test --wait 590`" in r.stderr
               and "--affected" not in r.stderr, r.stderr)
+        last = (r.stderr.strip().splitlines() or [""])[-1]
+        check(f"accept: CI {why} — последняя строка называет причину, а не команду (metis-1629)",
+              "CI не зелёный" in last and "outside test" not in last, r.stderr)
     _gh_state(fake, journal, "c" * 40, seeded)
     r = acc()
     check("accept: у PR другой head — код 1, «на старом коммите»", r.returncode == 1 and "старом коммите" in r.stderr,

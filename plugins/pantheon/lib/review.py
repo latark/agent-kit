@@ -485,8 +485,9 @@ def review_ready(repo, pr, sha, M, recs, view=False):
         for note in notes:
             print(f"pantheon review: {note} — «принять» она не мешает, как и слиянию")
         return None
-    return (f"на {sha[:12]} нет записи тестов шлюза, а CI не зелёный ({why}). argus — только после зелёного CI или "
-            f"записи: `{_outside_test()}` из чистой копии на этом коммите (metis-0669)")
+    # причина — последней строкой, команда — до неё (metis-1629)
+    return (f"argus — только после зелёного CI или записи: `{_outside_test()}` из чистой копии на этом коммите "
+            f"(metis-0669). Причина:\nна {sha[:12]} нет записи тестов шлюза, а CI не зелёный ({why})")
 
 
 def _delta_rows(old, new):
