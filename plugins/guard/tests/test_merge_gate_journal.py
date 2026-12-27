@@ -604,7 +604,7 @@ def t_not_recorded(h):
     os.remove(os.path.join(repo, "dirty.txt"))
     git(repo, "remote", "remove", "origin")
     told("репозиторий без remote", "нет remote", ok)
-    silent("команда с .claude в тексте (блок ролей проекта не затирать)", "cd .claude && " + ok)
+    told("«.claude» в тексте команды", "не простая", "cd .claude && " + ok)
 
 
 def t_broken_merge_gate(h):

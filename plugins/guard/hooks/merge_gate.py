@@ -840,20 +840,17 @@ def _bg_id(resp):
 REVIEW_WRITE = re.compile(r"(?:^|[;&|\n(])[ \t]*(?:\S*/)?pantheon[ \t]+review[ \t]+(test|accept|reject|talos)(?![\w-])")
 
 
-def _not_recorded(kind, why, cmd):
-    """Видимая строка «записи нет» вместо молчаливого None (metis-0682): JSON в stdout хука PostToolUse → None. Команда с
-    «.claude» в тексте — молча: guard после record может напечатать свой decision block (роли проекта, metis-0883), а два
-    JSON в stdout Claude Code не разберёт, и блокировка потерялась бы."""
-    if ".claude" not in cmd.casefold():
-        text = f"guard: по `pantheon review {kind}` запись в журнал проверок не сделана — {why}."
-        print(json.dumps({"systemMessage": text, "hookSpecificOutput": {"hookEventName": "PostToolUse",
-                                                                       "additionalContext": text}}, ensure_ascii=False))
-    return None
+def _not_recorded(kind, why, notes):
+    """Причина «записи нет» — вызывающему (notes): на stdout хука её кладёт guard_rules._post_bash вместе с остальным
+    ответом, одним JSON."""
+    if notes is not None:
+        notes.append(f"guard: по `pantheon review {kind}` запись в журнал проверок не сделана — {why}.")
 
 
-def record(event):
+
+def record(event, notes=None):
     """PostToolUse (только успешная команда): запись в журнал проверок или ничего. Команда `pantheon review
-    test|accept|reject|talos` без записи — причина словами (_not_recorded, metis-0682); прочие команды — молча."""
+    test|accept|reject|talos` без записи — причина словами в notes (_not_recorded, metis-0682); прочие команды — молча."""
     if event.get("tool_name") != "Bash":
         return None
     tool_input, resp = event.get("tool_input") or {}, event.get("tool_response")
@@ -863,13 +860,13 @@ def record(event):
         m = REVIEW_WRITE.search(cmd)
         return _not_recorded(m.group(1), "команда не простая (есть ; | & < > ` $( или перевод строки, в том числе внутри "
                                          "кавычек): повтори `pantheon review …` отдельным вызовом Bash, без `cd`, цепочек "
-                                         "и перенаправлений", cmd) if m else None
+                                         "и перенаправлений", notes) if m else None
     kind, args = words[1], words[2:]
     if kind != "test" and kind not in REVIEW_KINDS:
         return None
 
     def skip(why):
-        return _not_recorded(kind, why, cmd)
+        return _not_recorded(kind, why, notes)
 
     # фоновая команда: Claude Code шлёт PostToolUse при запуске, а не по итогу, и PostToolUseFailure не будет
     # (ревью argus PR #18) — по ней ничего не пишем; уведённую в фон (Ctrl+B) выдаёт backgroundTaskId в ответе
