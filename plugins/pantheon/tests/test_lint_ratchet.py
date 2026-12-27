@@ -229,6 +229,35 @@ def t_rename():
     check("две новые функции на одну запись базы — код 1 (запись одна)", r.returncode == 1 and "a.py" in r.last, r.stdout)
 
 
+def t_rebase():
+    """--rebase (metis-1576): старые нарушения уходят в базу, и новое поверх неё — единственная строка нарушения."""
+    root = started({"b.py": "def f():  # cx C901=20\n    pass\n", "a.py": "def h():  # cx PLR0915=60\n    pass\n"})
+    write(root, {"b.py": "def f():  # cx C901=22\n    pass\n", "a.py": "def h():  # cx PLR0915=55\n    pass\n",
+                 "big.py": body(801)})
+    r = run(root, "--rebase")
+    raised = [x for x in r.stdout.splitlines() if x.startswith("поднято: ")]
+    b = base(root)["files"]
+    check("--rebase: код 0, подъёмы по файлам строками «поднято», снизившееся опущено",
+          r.returncode == 0 and len(raised) == 2 and raised[0].startswith("поднято: b.py: f — C901 22")
+          and raised[1].startswith("поднято: big.py") and "поднято порогов: 2" in r.last
+          and b["a.py"]["PLR0915"] == {"h": 55} and b["b.py"]["C901"] == {"f": 22}, r.stdout + r.stderr)
+    r = run(root, env={"LINT_RATCHET_MODE": ""})
+    check("после --rebase — чисто, без предупреждений", r.returncode == 0 and len(r.stdout.splitlines()) == 1
+          and "чисто" in r.last, r.stdout)
+    write(root, {"c.py": "def g():  # cx C901=16\n    pass\n"})
+    r = run(root, env={"LINT_RATCHET_MODE": ""})
+    out = r.stdout.splitlines()
+    check("новое нарушение поверх пересчитанной базы — своя строка и итог, других строк нет",
+          r.returncode == 0 and len(out) == 2 and out[0].startswith("c.py: g — C901 16"), r.stdout)
+    write(root, {"c.py": "import os  # lint F401\n"})
+    before = base(root)
+    r = run(root, "--rebase")
+    check("--rebase при ошибке ruff — код 1, база не тронута",
+          r.returncode == 1 and "база не тронута" in r.last and base(root) == before, r.stdout)
+    r = run(repo({"a.py": "x = 1\n"}), "--rebase")
+    check("--rebase без базы — код 2, подсказка --init", r.returncode == 2 and "--init" in r.last, r.last)
+
+
 def t_cycles():
     files = {"a.py": "import b\n", "b.py": "x = 1\n", "k1.py": "import k2\n", "k2.py": "import k1\n",
              "m1.py": "import m2\n", "m2.py": "import m1\n"}
@@ -513,7 +542,7 @@ def t_real_ruff():
 
 
 def main():
-    for t in (t_clean, t_sizes, t_sizes_lower, t_complexity, t_complexity_lower, t_move, t_rename, t_cycles, t_edges, t_backrefs,
+    for t in (t_clean, t_sizes, t_sizes_lower, t_complexity, t_complexity_lower, t_move, t_rename, t_rebase, t_cycles, t_edges, t_backrefs,
               t_backref_counts, t_lint, t_mode, t_fatal, t_run_tests, t_real_baseline, t_real_ruff):
         t()
     print(f"{len(OK)} из {len(OK) + len(FAIL)} прошли")
