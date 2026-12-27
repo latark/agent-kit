@@ -98,20 +98,27 @@ try:
     for tail in ("push", "pull", "$x", "fetch origin"):
         expect(f"0152: git -C \"$d\" {tail} — отказ", "deny", bash(f'for d in */; do git -C "$d" {tail}; done', **kw),
                "Правило")
-    expect("0152: \"${d}\" — можно", "allow", bash('for d in */; do git -C "${d}" status; done', **kw))
-    expect("0152: два git с \"$d\" — можно", "allow",
-           bash('for d in */; do git -C "$d" status; git -C "$d" log; done', **kw))
-    for cmd in ('d=". push"; git -C $d log', 'for d in */; do git -C $d log; done', 'git -C ${d} log', 'git -C "$@" log',
-                'git -C "${a[@]}" log', 'git -C "$(cat f)" log', 'git -C "$d"$x log', 'git -C $x"$d" log',
-                'git -C "${d:-.}" log', 'for d in */; do git -C "$d" status; git -C $d log; done',
-                'echo \'git -C "$d"\'; git -C $d log'):
-        expect(f"0152: {cmd} — отказ", "deny", bash(cmd, **kw), "git-out")
-    for cmd in ('d=". push"; git -C "$d" log', 'git -C $HOME/projects/shopKeeperApp log'):
+    for cmd in ('for d in */; do git -C "${d}" status --short 2>/dev/null; done',
+                'for d in */; do echo "== $d"; git -C "$d" log --format="%h %s" -3; git -C "$d" branch --show-current; done',
+                'for d in */; do git -C "$d" diff --stat 2>&1 | head -5 && git -C "$d" rev-parse HEAD; done'):
         expect(f"0152: {cmd} — можно", "allow", bash(cmd, **kw))
-    for cmd in ('for d in ". push"; do git -C $d log; done', 'd=". push"; git -C x/$d log',
-                'd=". push"; git -C "$d" status; git -C $d log'):
-        expect(f"0152: {cmd} — отказ", "deny", bash(cmd, **kw), "git-out")
-    expect("0152: git -c $x log — по-прежнему отказ", "deny", bash('git -c "$x" log', **kw), "git-out")
+    loop = 'git -C "$d" log'
+    for cmd in (  # обходы, найденные проверками; значение разбору неизвестно (for … in */)
+            'for d in */; do eval git -C "$d" log; done', "for d in */; do eval 'git -C $d log'; done",
+            'for d in */; do git --namespace -C "$d" origin HEAD; done', 'for d in */; do git "-C" $d log; done',
+            'IFS=x; for d in */; do git -C $d log; done', 'for d in */; do git -c $d log; done',
+            'for d in */; do git -C $d log; done', 'git -C ${d} log', 'git -C "$@" log', 'git -C "${a[@]}" log',
+            'git -C "$(cat f)" log', 'git -C "$d"$x log', 'git -C "${d:-.}" log', 'git -c "$x" log',
+            'git -C "$d" $x', 'git -C "$d" commit -m x', 'git -C "$d" branch -D x', 'git -C "$d" log $x',
+            'git -C "$d" log --format="$f"', 'git -C  "$d" log', 'git --no-pager -C "$d" log',
+            # всё, что рядом с точной формой
+            f'eval "{loop}"', f"bash -c '{loop}'", f"source x; {loop}", f". ./x; {loop}", f"trap x EXIT; {loop}",
+            f"alias g=x; {loop}", f"IFS=, ; {loop}", f"exec {loop}", f"{loop} | xargs echo", f"echo `date`; {loop}",
+            f"x=$(date); {loop}", f"cat <<E\nE\n{loop}", f"{loop} & wait", f"{loop}; echo push", f'{loop}; g"i"t -c "$x" log',
+            f"{loop}; $x log", f"env X=1 {loop}", f"e\\val x; {loop}"):
+        # отказ любого правила: запись и eval часто раньше ловит pantheon-acl
+        expect(f"0152: {cmd} — отказ", "deny", bash(cmd, **kw), "Правило")
+
 
     # долг #730 и metis-1534
     me = j(f"{KN}/me/finance.md")
@@ -156,6 +163,25 @@ try:
 
     expect("1534: rg: -g 'm*' до исключений — можно", "allow",
            bash("rg -g 'm*' -g '!me' -g '!Self' -g '!Areas' -g '!People' x ~/ai/knowledge"))
+
+    # metis-1534: невычислимый глоб слитно с флагом отменяет исключения; невычислимый шаблон поиска — нет
+    for g in ('-g"$G"', "-g$G", '--glob="$G"', '--iglob="$G"', "-g{'**',x}", '-ig"a$G"'):
+        expect(f"1534: rg {g} после исключений — отказ", "deny", bash(f"rg {ex} {g} x ~/ai/knowledge"), "private")
+    expect("1534: rg \"$pat\" с исключениями — можно", "allow", bash(f'rg "$pat" ~/ai/knowledge {ex}'))
+
+    expect("0152: git --namespace -C \"$d\" origin при d=push — отказ", "deny",
+           bash('for d in push; do git --namespace -C "$d" origin; done', **kw), "git-out")
+
+    # metis-1534: --grep — текст только у log, rev-list, shortlog и до --; -m — не у grep, diff и не после --
+    p = "~/ai/knowledge/me/finance.md"
+    for cmd in (f"git grep --no-index -e . -e --grep {p}", f"git grep --no-index . -- --grep {p}",
+                f"git diff --no-index -- --grep {p}", f"git diff --no-index -- -m {p}", f"git grep --no-index -e . -m {p}",
+                f"git diff --no-index --grep {p} x"):
+        expect(f"1534: {cmd} — отказ", "deny", bash(cmd), "private")
+    for cmd in (f"git log --grep {p}", f"git rev-list --all --grep={p}", f"git shortlog --grep {p}",
+                f"git commit -m '{p}'", f"git tag -a v1 -m '{p}'", f"git merge -m '{p}' x"):
+        got = bash(cmd)
+        check(f"1534: {cmd} — не private", "private" not in got[1], got[:2])
 
     # metis-1245: хвостовой перевод строки и heredoc
     for cmd in ("pantheon worktree add x\n", "cat > \"$TMPDIR/n.md\" <<'EOF'\npantheon worktree add x\nEOF\n"):

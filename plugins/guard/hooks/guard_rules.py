@@ -3108,10 +3108,17 @@ def _prose(name, texts):
         return set(range(len(texts)))
     flags = TEXT_FLAGS.get(name)
     out = set()
-    for i, a in enumerate(texts if flags else ()):
+    end, sub = len(texts), None
+    if name == "git":  # после `--` — пути, а не флаги
+        end = texts.index("--") if "--" in texts else end
+        sub = (_git_sub(texts) or (None, None))[1]
+    for i, a in enumerate(texts[:end] if flags else ()):
         if a is None:
             continue
         key = a.split("=", 1)[0]
+        # --grep — текст только у истории; у grep и diff ни он, ни -m сообщением не бывают: за ними может идти путь
+        if name == "git" and (sub not in ("log", "rev-list", "shortlog") if key == "--grep" else sub in ("grep", "diff")):
+            continue
         if a in flags or (name == "git" and re.fullmatch(r"-[a-z]*m", a)):
             out.add(i + 1)
         elif "=" in a and (key in flags or (name == "pantheon" and key in TEXT_FIELDS)):
@@ -3240,7 +3247,13 @@ def _rg_files(name, texts):
     return False
 
 
-def _walk_reads(name, texts, root, priv, content, fed=False):
+# rg: глоб слитно с флагом и с подстановкой или раскрытием фигурных (`-g"$G"`, `--iglob=$G`, `-g{'**',x}`): разбор видит
+# только невычислимое слово, не отличимое от шаблона поиска, поэтому смотрится сама строка
+RG_GLOB_DYN = re.compile(r"""(?<![^\s])(?:-[.0abcFHiIlLnNoPpqsSUuvwxz]*g=?|--i?glob=)"""
+                         r"""(?:[^\s"';|&<>]*[$`{]|[^\s"';|&<>]*"[^"]*[$`])""")
+
+
+def _walk_reads(name, texts, root, priv, content, fed=False, dyn_glob=False):
     """Обход root командой name читает личное (metis-0823). content None — как было: любой обход предка. fed —
     вывод команды уходит дальше (конвейер, $(…), `…`, <(…), while read): список имён тогда — как раньше, отказ."""
     inner = [x for x in priv if _inside(x, [root])]
@@ -3255,7 +3268,7 @@ def _walk_reads(name, texts, root, priv, content, fed=False):
     if name in SEARCHERS or name in ("find", "fd"):  # find -exec, fd -x — как поиск: что запустят, обычно grep
         if name in ("grep", "egrep", "fgrep") and not _grep_recursive(texts):
             return False
-        excl = _walk_excludes(name, texts)
+        excl = [] if dyn_glob and name == "rg" else _walk_excludes(name, texts)
         return any(x in content and not _walk_excluded(x, root, excl) for x in inner)
     return True
 
@@ -3286,7 +3299,8 @@ def _bash_private_hits(event, tool_input, cwd, priv, ancestor, reaches, values=F
                 continue
             for d in (cwds if not w.startswith(("/", "~", "$")) else [cwd]):
                 p = _expand(w, d)
-                if _inside(p, priv) or (ancestor and _walk_reads(name, texts, p, priv, content, ci in fed)) or \
+                if _inside(p, priv) or (ancestor and _walk_reads(
+                        name, texts, p, priv, content, ci in fed, bool(RG_GLOB_DYN.search(cmd)))) or \
                         reaches(p):
                     hits.append(p)
     hits += [p for p in write_targets(event, "Bash", tool_input)[1] if p != UNRESOLVED and _inside(p, priv)]
@@ -5283,11 +5297,36 @@ GIT_OUT_BARE = ("Правило git-out: окно отправляет и пол
                 "хуки и конфиг копии. pull — это fetch, затем `git merge origin/<ветка>` в своей копии.")
 
 
-GIT_C_QUOTED = re.compile(r"""((?<=[ \t])-C[ \t]+")\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})"(?=[ \t\n;&|)<>]|$)""")
+# metis-0152: `for d in */; do git -C "$d" log; done` отклонялся только из-за невычисленной папки. Исключение — одна
+# строгая форма вместо разбора случаев (eval, IFS, `"-C" $d`, `--namespace -C`…): любое сомнение — прежний отказ
+GIT_READ_FORM = re.compile(
+    r"""git -C "\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})" (?:(?:log|status|show|diff|rev-parse|ls-files)"""
+    r"""(?:[ \t]+(?:'[^']*'|"[^"$`\\]*"|[^\s;&|()<>$`'"\\])+)*|branch --show-current)"""
+    r"""(?:[ \t]+(?:2>&1|2?>[ \t]*/dev/null))*(?=[ \t]*(?:\Z|[;|)\n]|&&))""")
+_GIT_AT_COMMAND = re.compile(r"(?:\A|[;|(\n]|&&|(?<![\w-])(?:do|then|else)[ \t])[ \t]*\Z")
+_GIT_READ_SUBS = ("log", "status", "show", "diff", "rev-parse", "ls-files", "branch")
+_GIT_READ_BANNED_NAMES = ("eval", "source", ".", "sh", "bash", "zsh", "dash", "ksh", "fish", "trap", "alias", "exec",
+                          "xargs")
+GIT_READ_BANNED = re.compile(r"(?<![\w.-])(?:eval|source|sh|bash|zsh|dash|ksh|fish|trap|alias|exec|xargs)(?![\w.-])"
+                             r"|IFS|`|\$\(|<<|\\|(?:\A|[;|(\n{]|&&|(?<![\w-])(?:do|then|else)[ \t])[ \t]*\.[ \t]"
+                             r"|(?<![&>])&(?!&)")
 
 
-# `-C` со словом, где `$` или обратная кавычка стоят вне кавычек: bash разобьёт значение на слова
-GIT_C_UNQUOTED = re.compile(r"""(?<=[ \t])-C[ \t]+(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s;&|<>()"'$`\\])*[$`]""")
+def _git_read_only(cmd, cmds):
+    """Вся команда под строгую форму: каждое слово git — это GIT_READ_FORM на месте команды, и других git нет."""
+    if GIT_READ_BANNED.search(cmd) or GIT_NET_WORDS.search(cmd):
+        return False
+    words = [m.start() for m in GIT_WORD.finditer(cmd)]
+    if not all(_GIT_AT_COMMAND.search(cmd[:i]) and GIT_READ_FORM.match(cmd, i) for i in words):
+        return False
+    # разбор повторяет команды цикла, поэтому не счёт, а вид каждой найденной им git: `g"i"t` мимо слов текста
+    for n, t in cmds:
+        base = os.path.basename((n or "?").rstrip("/"))
+        if base == "?" or base in _GIT_READ_BANNED_NAMES:
+            return False
+        if base == "git" and (t[:1] != ["-C"] or len(t) < 3 or t[2] not in _GIT_READ_SUBS):
+            return False
+    return bool(words)
 
 
 def _git_out_named(n, t):
@@ -5313,12 +5352,6 @@ def check_git_out(event, tool, tool_input):
         return None
     if failed and GIT_WORD.search(norm) and GIT_NET_WORDS.search(norm):
         return GIT_OUT_BARE.format(sub="push|fetch|pull")
-    # папка `git -C "$d"` не вычислена, а подкоманду видно (metis-0152: цикл по репозиториям с log). Подстановка —
-    # только одно слово: ровно "$имя" или "${имя}". Без кавычек `d=". push"` разбилось бы в отправку, "$@" и
-    # "${a[@]}" — несколько слов: они остаются невычисленными. Такие слова заменяются в строке, и она разбирается заново
-    fixed = GIT_C_QUOTED.sub(r'\1_DIR_"', cmd)
-    if fixed != cmd:
-        cmds = bash_analysis(fixed, os.path.realpath(event.get("cwd") or os.getcwd()))[1] or cmds
     for n, t in cmds:
         base = os.path.basename((n or "").rstrip("/"))
         if base == "?" or n == "?":
@@ -5329,14 +5362,11 @@ def check_git_out(event, tool, tool_input):
             continue
         p = _git_sub(t)
         if p is None:
+            if _git_read_only(cmd, cmds):  # единственное исключение (metis-0152); слов push|fetch|pull в нём нет
+                continue
             if None in t or any(x in GIT_NET for x in t if x):
                 return GIT_OUT_BARE.format(sub="push|fetch|pull")
             continue
-        # значение переменной разбору известно, но слово без кавычек: `d=". push"; git -C $d log` — отправка
-        if p[0] and re.search(r"\s", p[0]) and GIT_C_UNQUOTED.search(fixed):
-            return GIT_OUT_BARE.format(sub="push|fetch|pull")
-        if p[1] is None and None in t:  # git -C "$d" $sub
-            return GIT_OUT_BARE.format(sub="push|fetch|pull")
         if p[1] in GIT_NET:
             return GIT_OUT_BARE.format(sub=p[1])
     return None
