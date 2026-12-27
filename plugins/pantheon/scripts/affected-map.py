@@ -32,9 +32,11 @@ dir_fd хук видит от текущей папки — rmtree времен�
 
 Карта: hashes — sha256 файлов тестов (run-tests по ним находит файлы, изменённые после сборки); sums — sha256 каждого
 файла репозитория, кроме самой карты, на момент, когда связи всех тестов в ней верны (по ним --update и --check находят
-расхождение, а кэш run-tests --cache — файлы, чьим связям можно верить); tests — файлы тестов, по которым она строилась; broken — файлы, которые в копии упали (их пути могут быть
-неполными, run-tests берёт их всегда); readers — читают дерево (run-tests берёт их всегда); files — путь → номера файлов тестов в tests. Файл, который не задел ни один
+расхождение, а кэш run-tests --cache — файлы, чьим связям можно верить); tests — файлы тестов, по которым она строилась; broken — файлы, которые в копии упали дважды (их пути могут
+быть неполными, run-tests берёт их всегда); readers — читают дерево (run-tests берёт их всегда); files — путь → номера файлов тестов в tests. Файл, который не задел ни один
 тест, — с пустым списком. Код выхода не 0: нет файлов тестов, не git, таймаут или упал больше половины файлов.
+Упавший и не уложившийся в срок файл идёт после всех ещё раз, по одному, без соседей (metis-1673): прошедший в broken не
+попадает, «упал» и «больше половины» — по итогу после повтора; повтор, не влезающий в RETRY_UNTIL, не начинается.
 Карта устаревает, когда тесты начинают задевать новые файлы. Полная сборка — около часа (3621 с на 05.11 при трёх
 воркерах), поэтому карту обновляют частями (--update, metis-0692): тест задевает те же файлы, пока не изменились ни он
 сам, ни один из файлов, что он задел, — его связи из прежней карты верны. Заново идут только: новые файлы тестов,
@@ -47,6 +49,7 @@ run-tests.folder_users). Правка общего файла (lib/pantheon.py) 
 """
 import ast
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -66,6 +69,9 @@ READERS_MIN = 20
 READERS_DIRS = 5
 # Хвост вывода упавшего при сборке файла (строки «     | …» под FAIL): map_tick берёт его в итог для разбора (metis-1169)
 BROKEN_TAIL = 40
+# Повтор упавшего (metis-1673) начинается, только если со своим пределом кончится раньше этого срока от начала прогона:
+# map_tick гасит сборку через UPDATE_TIMEOUT (3 ч), полная сборка — около часа; не влезающий остаётся в broken без повтора
+RETRY_UNTIL = 9000
 
 _spec = importlib.util.spec_from_file_location("run_tests", os.path.join(HERE, "run-tests.py"))
 RT = importlib.util.module_from_spec(_spec)
@@ -344,75 +350,124 @@ def parse(argv):
     return opts
 
 
-def run_all(repo, files, queue, plugin_rel, n):
-    """Прогнать файлы тестов queue в копиях с метками → (hits {метка: файлы}, broken, readers)."""
-    env0 = {k: v for k, v in os.environ.items()
-            if not k.startswith("PANTHEON_") and k not in ("FORCE_COLOR", "CLICOLOR_FORCE")}
-    env0.update({"NO_COLOR": "1", "PYTHON_COLORS": "0"})
-    root = tempfile.mkdtemp(prefix="affected-map-")
-    hits, broken, readers, seq, running = {}, [], [], 0, []
-    queue = list(queue)
+def start_job(repo, files, item, plugin_rel, root, env0, seq):
+    """Своя копия репозитория с метками и запущенный в ней файл тестов item = (папка, метка)."""
+    label = item[1]
+    box = os.path.join(root, f"c{seq:03d}")
+    copy, rt = os.path.join(box, "repo"), os.path.join(box, "rt")
+    os.makedirs(rt)
+    log = os.path.join(rt, "hits")
+    hook = os.path.join(rt, "hook.py")
+    roots = tuple(sorted({copy + os.sep, os.path.realpath(copy) + os.sep}))
+    with open(hook, "w", encoding="utf-8") as fh:
+        fh.write(HOOK % {"log": log, "roots": roots})
+    make_copy(repo, files, copy, hook, log)
+    git_init(copy)
+    cpdir = os.path.join(copy, plugin_rel[label.split("/", 1)[0]])
+    job = RT.Job(cpdir, label, sys.executable, root, env0, RT.SLOW.get(label) or RT.TIMEOUT, seq)
+    job.box, job.log = box, log
+    return job
+
+
+def read_marks(log, used, read):
+    """Добавить в used («m», «o») и read («r») пути из меток одного прогона."""
+    try:
+        with open(log, encoding="utf-8", errors="replace") as fh:
+            for ln in fh:
+                ln = ln.rstrip("\n")
+                if ln[:2] in ("m ", "o "):
+                    used.add(ln[2:])
+                elif ln[:2] == "r ":
+                    read.add(ln[2:])
+    except OSError:
+        pass
+
+
+def run_pass(queue, n, start, done):
+    """Гнать queue по n сразу: start(item) → задача, done(задача) — по концу. При обрыве процессы гасятся."""
+    queue, running = list(queue), []
     try:
         while queue or running:
             while queue and len(running) < n:
-                pdir, label = queue.pop(0)
-                seq += 1
-                box = os.path.join(root, f"c{seq:03d}")
-                copy, rt = os.path.join(box, "repo"), os.path.join(box, "rt")
-                os.makedirs(rt)
-                log = os.path.join(rt, "hits")
-                hook = os.path.join(rt, "hook.py")
-                roots = tuple(sorted({copy + os.sep, os.path.realpath(copy) + os.sep}))
-                with open(hook, "w", encoding="utf-8") as fh:
-                    fh.write(HOOK % {"log": log, "roots": roots})
-                make_copy(repo, files, copy, hook, log)
-                git_init(copy)
-                cpdir = os.path.join(copy, plugin_rel[label.split("/", 1)[0]])
-                job = RT.Job(cpdir, label, sys.executable, root, env0, RT.SLOW.get(label) or RT.TIMEOUT, seq)
-                job.box, job.log = box, log
-                running.append(job)
+                running.append(start(queue.pop(0)))
             for job in list(running):
-                if job.exited():
-                    pass
-                elif time.monotonic() - job.t0 > job.timeout * 2:  # с метками медленнее
+                if not job.exited():
+                    if time.monotonic() - job.t0 <= job.timeout * 2:  # с метками медленнее
+                        continue
                     job.timed_out = True
                     job.kill()
-                else:
-                    continue
                 running.remove(job)
                 job.finish()
-                used, read = set(), set()
-                try:
-                    with open(job.log, encoding="utf-8", errors="replace") as fh:
-                        for ln in fh:
-                            ln = ln.rstrip("\n")
-                            if ln[:2] in ("m ", "o "):
-                                used.add(ln[2:])
-                            elif ln[:2] == "r ":
-                                read.add(ln[2:])
-                except OSError:
-                    pass
-                shutil.rmtree(job.box, ignore_errors=True)
-                hits[job.label], tree, nread = links(used, read, files)
-                if tree:
-                    readers.append(job.label)
-                if not job.ok:
-                    broken.append(job.label)
-                mark = "ok  " if job.ok else "FAIL"
-                why = "" if job.ok else f" · {job.why}"
-                rd = f" · читает дерево ({nread} файлов, в карту не идут)" if tree else ""
-                print(f"{mark} {job.label} · {job.sec:.1f} с · файлов задето {len(hits[job.label])}{rd}{why}",
-                      flush=True)
-                if not job.ok:
-                    tail = [ln for ln in job.out.rstrip("\n").splitlines() if not ln.startswith("ok ")][-BROKEN_TAIL:]
-                    print("\n".join("     | " + ln for ln in tail), flush=True)
+                done(job)
             time.sleep(0.05)
     finally:
         for job in running:
             job.kill()
             job.fh.close()
+
+
+def report(mark, job, got, note=""):
+    """Строка итога файла; у FAIL под ней хвост вывода — их разбирает map_tick.broken_tails."""
+    hit, tree, nread = got
+    why = "" if job.ok else f" · {job.why}"
+    rd = f" · читает дерево ({nread} файлов, в карту не идут)" if tree else ""
+    print(f"{mark} {job.label} · {job.sec:.1f} с · файлов задето {len(hit)}{rd}{why}{note}", flush=True)
+    if mark == "FAIL":
+        tail = [ln for ln in job.out.rstrip("\n").splitlines() if not ln.startswith("ok ")][-BROKEN_TAIL:]
+        print("\n".join("     | " + ln for ln in tail), flush=True)
+
+
+def run_all(repo, files, queue, plugin_rel, n):
+    """Прогнать файлы тестов queue в копиях с метками → (hits {метка: файлы}, broken, readers, сколько повторено).
+    Упавший и не уложившийся в срок идёт после всех ещё раз, по одному: под полной нагрузкой пороги времени в тестах
+    не выдерживаются (metis-1673). В broken — только упавший и на повторе; связи — по меткам обоих прогонов."""
+    env0 = {k: v for k, v in os.environ.items()
+            if not k.startswith("PANTHEON_") and k not in ("FORCE_COLOR", "CLICOLOR_FORCE")}
+    env0.update({"NO_COLOR": "1", "PYTHON_COLORS": "0"})
+    root = tempfile.mkdtemp(prefix="affected-map-")
+    marks, failed, broken = {}, [], []
+    items = {it[1]: it for it in queue}
+    seq = itertools.count(1)
+    t0 = time.monotonic()
+
+    def start(item):
+        return start_job(repo, files, item, plugin_rel, root, env0, next(seq))
+
+    def collect(job):
+        used, read = marks.setdefault(job.label, (set(), set()))
+        read_marks(job.log, used, read)
+        shutil.rmtree(job.box, ignore_errors=True)
+        return links(used, read, files)
+
+    def first(job):
+        got = collect(job)
+        if job.ok:
+            report("ok  ", job, got)
+        else:  # не «FAIL »: хвост такого файла нужен, только если он упадёт и на повторе
+            failed.append(job)
+            print(f"сбой {job.label} · {job.sec:.1f} с · {job.why} — повторю по одному", flush=True)
+
+    def again(job):
+        got = collect(job)
+        if not job.ok:
+            broken.append(job.label)
+        report("ok  " if job.ok else "FAIL", job, got, " · повтор")
+
+    retried = 0
+    try:
+        run_pass(queue, n, start, first)
+        for job in failed:
+            if time.monotonic() - t0 + job.timeout * 2 > RETRY_UNTIL:
+                broken.append(job.label)
+                report("FAIL", job, links(*marks[job.label], files), " · без повтора: вышел срок сборки")
+                continue
+            retried += 1
+            run_pass([items[job.label]], 1, start, again)
+    finally:
         shutil.rmtree(root, ignore_errors=True)
-    return hits, broken, readers
+    got = {label: links(used, read, files) for label, (used, read) in marks.items()}
+    return ({label: g[0] for label, g in got.items()}, broken,
+            [label for label, g in got.items() if g[1]], retried)
 
 
 def write_map(out, head, items, hits, broken, readers, files, sums):
@@ -518,7 +573,7 @@ def main(argv):
         par, ser = RT.order(items)
         queue = par + ser
         print(f"affected-map: {len(queue)} файлов тестов, {len(files)} файлов репозитория, воркеров {n}", flush=True)
-    hits, broken, readers = run_all(repo, files, queue, plugin_rel, n) if queue else ({}, [], [])
+    hits, broken, readers, retried = run_all(repo, files, queue, plugin_rel, n) if queue else ({}, [], [], 0)
     ran = sorted(hits)
     for label, got in keep.items():
         hits[label] = got
@@ -526,7 +581,7 @@ def main(argv):
         readers += [lb for lb in old["readers"] if lb in keep]
     fmap = write_map(opts["out"], head, items, hits, broken, readers, files, sums)
     untouched = sum(1 for v in fmap.values() if not v)
-    print(f"affected-map: записано {opts['out']} — тестов {len(hits)} (прогнано {len(ran)}), упало в копии {len(broken)}"
+    print(f"affected-map: записано {opts['out']} — тестов {len(hits)} (прогнано {len(ran)}), повторено {retried}, упало в копии {len(broken)}"
           f"{' (' + ', '.join(sorted(broken)) + ')' if broken else ''}, читают дерево {len(readers)}"
           f"{' (' + ', '.join(sorted(readers)) + ')' if readers else ''}, файлов {len(fmap)}, ни одним не задето {untouched}; "
           f"{time.monotonic() - t0:.0f} с", flush=True)
