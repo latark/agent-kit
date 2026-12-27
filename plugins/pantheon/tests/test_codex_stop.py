@@ -128,6 +128,17 @@ def blocked_tests():
     for first in ("Статус: заблокировано", "**Статус:** заблокировано", "**Статус: заблокировано**"):
         code, err = stop(f"{first}\nЧто сделано: ничего\nСтатус: готово\n", REFUSED)
         check(f"первая строка «{first}» — принято", code == 0, err)
+    for n, first in enumerate(("- Статус: заблокировано", "Статус — заблокировано", "Статус – заблокировано",
+                               "- **Статус:** заблокировано", "**Статус** — заблокировано")):
+        code, err = stop(f"{first}\nЧто сделано: ничего\n", REFUSED)
+        check(f"первая строка «{first}» — принято", code == 0, err)
+        got = [stop(f"{first}\nЧто сделано: ничего\n", SELF, agent=f"c-dash-{n}")[0] for _ in range(4)]
+        check(f"«{first}» без вызова обёртки — возвраты не без предела", got == [2, 2, 2, 0], got)
+    for first in ("- Статус: готово", "Статус — готово"):
+        code, err = stop(f"{first}\nЧто сделано: правка\nСтатус: заблокировано\n", REFUSED)
+        check(f"первая строка «{first}», «заблокировано» ниже — отказ", code == 2, err)
+    code, err = stop("жду итога нет.\nСтатус — готово\n", SELF)
+    check("«жду итога» перед «Статус — готово» — отказ", code == 2, err)
     got = [stop(report(status="заблокировано"), SELF, agent="c-block") for _ in range(4)]
     check("«заблокировано» без вызова обёртки — три возврата, потом отпускает и говорит, что Codex задачу не делал",
           [c for c, _ in got] == [2, 2, 2, 0] and "Codex эту задачу не делал" in got[3][1], got)
@@ -146,6 +157,23 @@ def turn_tests():
     check("нет ни текста, ни транскрипта — отпускает", stop()[0] == 0)
     check("не JSON — отпускает", stop(raw="{")[0] == 0)
     check("PANTHEON_CODEX_STOP_OFF=1 — выключен", stop(report(), SELF, extra={"PANTHEON_CODEX_STOP_OFF": "1"})[0] == 0)
+
+
+def off_tests():
+    off = {"PANTHEON_CODEX_STOP_OFF": "1"}
+    before = read(RUNS).splitlines() if os.path.exists(RUNS) else []
+    code, err = stop(report(), SELF, agent="c-off", extra=off)
+    added = read(RUNS).splitlines()[len(before):]
+    rec = json.loads(added[0]) if len(added) == 1 else {}
+    check("выключатель пишет одну строку в журнал запусков, без session",
+          (code, err) == (0, "") and rec.get("off") == "PANTHEON_CODEX_STOP_OFF" and rec.get("agent") == "c-off"
+          and rec.get("at") and "session" not in rec, (code, err, added))
+    broken = os.path.join(TMP, "broken-off")
+    write(os.path.join(broken, "codex-dev"), "файл вместо папки")
+    code, err = stop(report(), SELF, extra=dict(off, PANTHEON_STATE=broken))
+    check("журнал не пишется — хук не падает и говорит об этом",
+          code == 0 and "выключение хука не записано" in err and "Traceback" not in err
+          and not os.path.exists(os.path.join(broken, "logs", "ctx-hooks.log")), (code, err))
 
 
 def handback_tests():
@@ -233,7 +261,7 @@ def role_tests():
 
 def main():
     write(RUNS, "не JSON\n" + "".join(json.dumps({"session": s}) + "\n" for s in (MINE, ALIEN)))
-    for tests in (session_tests, blocked_tests, turn_tests, handback_tests, mutant_tests, note_run_tests,
+    for tests in (session_tests, blocked_tests, turn_tests, handback_tests, off_tests, mutant_tests, note_run_tests,
                   role_tests):
         tests()
     print(f"{sum(results)} из {len(results)} прошли")
