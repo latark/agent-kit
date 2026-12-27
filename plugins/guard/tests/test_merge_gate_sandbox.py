@@ -361,7 +361,6 @@ def t_core_os_calls(h):
     """metis-0550: вызов os.remove и имя локальной переменной не связывают функцию со сборкой окон: её правка — не
     ядро. Дошла до sandbox_build или window_launch — ядро; запись в os.environ, os.path, sys.path — ядро (их видит
     запуск окна); os, переназначенный в файле, — ядро. Каждое сужение проверено мутантом: без него — снова ядро."""
-    import ast
     mg = _load_merge_gate("merge_gate_os")
     diff = mg.sandbox_build_changes
     edits = (("os", "    os.remove(p)\n", "    os.remove(p + '.old')\n", "drop_mark"),
@@ -401,7 +400,7 @@ def t_core_os_calls(h):
         check(f"0550: сборка берёт mark_text через {title} — ядро", src != OS_SRC and got == ["mark_text"], got)
     # настоящие файлы
     lib = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(GUARD))), "pantheon", "lib")
-    pan, ses = (open(os.path.join(lib, f), encoding="utf-8").read() for f in ("pantheon.py", "sessions.py"))
+    pan = open(os.path.join(lib, "pantheon.py"), encoding="utf-8").read()
     probes = [(n, _edit_def(pan, n, "os.remove(sys.argv[0])")) for n in ("clear_push_failures", "tick", "uninstall")]
     for name, new in probes:
         check(f"настоящий pantheon.py: правка os и sys в {name} — не ядро", new and diff(pan, new) == [],
@@ -410,15 +409,6 @@ def t_core_os_calls(h):
         new = _edit_def(pan, name, "os.remove(sys.argv[0])")
         got = new and diff(pan, new)
         check(f"настоящий pantheon.py: та же правка в {name} — ядро", got == [name], got)
-    # всё, что запуск sessions.py берёт из pantheon.py (P.имя), — в замыкании pantheon.py. Трёх имён там не было и до
-    # metis-0550: метка окна hq, замер пробы и «ждёт владельца» — новых пропусков нет
-    used = {n.attr for st in ast.parse(ses).body
-            if isinstance(st, mg._DEFS) and st.name in mg._defs_closure(ses, mg.SESSIONS_FILE)[1]
-            for n in ast.walk(st)
-            if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "P"}
-    defs, names = mg._defs_closure(pan)
-    lost = sorted((used & set(defs)) - names - {"asks_owner", "hq_mark", "probe_value"})
-    check("запуск sessions.py: его P.имя из pantheon.py — в ядре", "night_mod" in used and not lost, lost)
     # мутанты: без каждого из двух сужений правка снова ядро
     keep, mg.MODULE_CALLS = mg.MODULE_CALLS, frozenset()
     check("мутант: MODULE_CALLS пуст — os.remove в функции вне сборки снова ядро",
@@ -430,6 +420,72 @@ def t_core_os_calls(h):
           diff(loc, loc.replace("снято", "снята")) == ["mark_text"])
     mg._def_names = keep
     check("0550: то же без мутанта — не ядро", diff(loc, loc.replace("снято", "снята")) == [])
+
+
+# metis-0550: запуск по расписанию — корни LAUNCH_ROOTS; ворота личных ролей и «да» владельца — GATE_ROOTS
+SCHEDULE_ROOTS = ("launch", "direction_job", "direction_job_problem", "job_cap_hold")
+ROLE_GATES = ("ROLE_HEAD_DENY", "role_head_problem", "role_static_gate", "role_apply", "owner_approved")
+# P.имя запуска, которые в ядро не входят намеренно: sessions.py — метка окна hq, замер пробы, «ждёт владельца» (не было
+# и до metis-0550); jobs.py — коды итога задачи, отпечаток входов и обрезка журнала: окно и его argv они не задают
+LAUNCH_NOT_CORE = {"asks_owner", "hq_mark", "probe_value",
+                   "ALERTED", "BUDGET_CUT", "TEMPFAIL", "tick_fingerprint", "trim_log"}
+
+
+def _p_names(src, funcs):
+    """P.имя, которые берут функции верхнего уровня funcs файла src."""
+    import ast
+    return {n.attr for st in ast.parse(src).body if getattr(st, "name", None) in funcs for n in ast.walk(st)
+            if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "P"}
+
+
+def _launch_lost(mg, pan, used):
+    """Чего из used нет в ядре pantheon.py. Корни расписания сверяются и по самому списку корней: direction_job зовёт и
+    direction_job_problem, а launch jobs.py не зовёт — launch сам поднимает процесс run-job, — и замыкание пропажу
+    любого из них из списка не показало бы."""
+    defs, names = mg._defs_closure(pan)
+    return sorted(((used & set(defs)) - names - LAUNCH_NOT_CORE) | (set(SCHEDULE_ROOTS) - set(mg.BUILD_ROOTS[SB][0])))
+
+
+def t_core_launch_names(h):
+    """metis-0550: всё, что запуск окон в sessions.py и jobs.py (run_job, run_direction_job) берёт из pantheon.py, — в
+    ядре; без любого корня расписания проверка краснеет. Правка корней расписания, ворот личных ролей и owner_approved
+    — ядро."""
+    mg = _load_merge_gate("merge_gate_launch")
+    lib = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(GUARD))), "pantheon", "lib")
+    pan, ses, jobs = (open(os.path.join(lib, f), encoding="utf-8").read()
+                      for f in ("pantheon.py", "sessions.py", "jobs.py"))
+    by_ses = _p_names(ses, mg._defs_closure(ses, mg.SESSIONS_FILE)[1])
+    by_job, by_dir = _p_names(jobs, {"run_job"}), _p_names(jobs, {"run_direction_job"})
+    check("запуск sessions.py и jobs.py: имена P.… собраны",
+          "night_mod" in by_ses and "job_cap_hold" in by_job and "direction_job_problem" in by_dir)
+    used = by_ses | by_job | by_dir
+    lost = _launch_lost(mg, pan, used)
+    check("запуск sessions.py и jobs.py: их P.имя из pantheon.py — в ядре", not lost, lost)
+    check("launch поднимает процесс run-job, без него jobs.py не запустить", '"run-job", name]' in pan)
+    roots, optional = mg.BUILD_ROOTS[SB]
+    for name in SCHEDULE_ROOTS:
+        mg.BUILD_ROOTS[SB] = (tuple(r for r in roots if r != name), optional)
+        lost = _launch_lost(mg, pan, used)
+        check(f"мутант: корня {name} нет — проверка полноты краснеет", name in lost, lost)
+    mg.BUILD_ROOTS[SB] = (roots, optional)
+    # правка — ядро: сами корни и то, что они зовут
+    for name in (*SCHEDULE_ROOTS, *ROLE_GATES[1:], "role_head_check", "_role_apply", "role_answers",
+                 "owner_approved_zeus"):
+        new = _edit_def(pan, name, "return None")
+        got = new and mg.sandbox_build_changes(pan, new)
+        check(f"настоящий pantheon.py: {name} → return None — ядро", got == [name], got)
+    a = 'ROLE_HEAD_DENY = ("hooks", "settings", "mcpservers", "permissionmode")'
+    check("настоящий pantheon.py: ROLE_HEAD_DENY есть", pan.count(a) == 1)
+    got = mg.sandbox_build_changes(pan, pan.replace(a, 'ROLE_HEAD_DENY = ("hooks", "settings", "mcpservers")'))
+    check("настоящий pantheon.py: permissionMode разрешён личной роли — ядро", got == ["ROLE_HEAD_DENY"], got)
+    # каждое имя ворот — корень сам, а не через соседний
+    for name in ROLE_GATES:
+        mg.BUILD_ROOTS[SB] = (tuple(r for r in roots if r not in ROLE_GATES or r == name), optional)
+        check(f"ворота: {name} — корень и без остальных в ядре", name in mg._defs_closure(pan)[1])
+        mg.BUILD_ROOTS[SB] = (tuple(r for r in roots if r not in ROLE_GATES), optional)
+        check(f"мутант: корней ворот нет — {name} не ядро", name not in mg._defs_closure(pan)[1])
+    mg.BUILD_ROOTS[SB] = (roots, optional)
+    check("ворота ролей и owner_approved — в списке корней", set(ROLE_GATES) <= set(roots))
 
 
 def t_core_sandbox(h):
@@ -524,7 +580,7 @@ def t_core_sandbox(h):
                      pdir=kit), True)
 
 
-CASES = [t_core_sandbox_unit, t_core_lists_unit, t_core_os_calls, t_core_sandbox]
+CASES = [t_core_sandbox_unit, t_core_lists_unit, t_core_os_calls, t_core_launch_names, t_core_sandbox]
 
 
 if __name__ == "__main__":

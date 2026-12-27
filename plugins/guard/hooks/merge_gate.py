@@ -1221,8 +1221,8 @@ def _is_core(path, core_files):
 # (merge-base PR и head, как у переноса «принять»). Имена сборки — объединение замыканий на merge-base, head, base PR
 # и живой вершине ветки base (gh api …/git/ref/heads/<base>): соседний PR, слитый в base после ответвления, мог
 # добавить в сборку вызов функции, которую правит этот PR (ревью argus-b PR #160, Б1). Не получить, не разобрать, нет
-# корня, файл переименован или в другом регистре — ядро. Вне признака: обращения по строке (getattr, globals()), псевдоним изменяемого значения, другие файлы
-# (window_rules.py — в CORE_FILES)
+# корня, файл переименован или в другом регистре — ядро. Вне признака: обращения по строке (getattr, globals()),
+# псевдоним изменяемого значения (env = os.environ), os.putenv, другие файлы (window_rules.py — в CORE_FILES)
 SANDBOX_BUILD_FILE = "plugins/pantheon/lib/pantheon.py"
 SANDBOX_BUILD_ROOTS = ("sandbox_build", "domains_build", "run_settings", "window_launch")
 # Запуск окон с --settings (metis-0552, Д2 argus-160b): продолжение сессии _resume_session и окна задач расписания
@@ -1240,13 +1240,20 @@ LAUNCH_ROOTS = ("_resume_session", "parse_command", "CLAUDE_VALUE_FLAGS", "ROLE_
                 "agents_all", "window_missing", "no_window_reason", "rm_previous", "push_text", "lock",
                 # metis-0550: их зовёт запуск из других файлов — sessions.py (загрузчики night_mod и watch_mod, тревога
                 # вкладки alert_fold и alert_fold_clear), qmd.py, plugins.py, mcp_report.py для сборки и старта; прежде
-                # они попадали в замыкание только через os.remove. Полноту по sessions.py сверяет test_merge_gate_sandbox
+                # они попадали в замыкание только через os.remove
                 "night_mod", "watch_mod", "alert_fold", "alert_fold_clear", "moved_mod", "_memory_pressure_direct",
-                "project_tools_cmd")
+                "project_tools_cmd",
+                # запуск по расписанию: launch поднимает процесс run-job, а run_job и run_direction_job (jobs.py) берут
+                # отсюда вид задачи, окно направления и недельный потолок. Полноту по sessions.py и jobs.py сверяет
+                # t_core_launch_names в test_merge_gate_sandbox
+                "launch", "direction_job", "direction_job_problem", "job_cap_hold")
+# Ворота, а не запуск (metis-0550): личная роль не получает hooks, settings, mcpServers и permissionMode и ставится
+# только по галочке владельца; owner_approved подтверждает его «да» новому направлению. Прежде — в ядре через os.remove
+GATE_ROOTS = ("ROLE_HEAD_DENY", "role_head_problem", "role_static_gate", "role_apply", "owner_approved")
 # Корни, которых может ещё не быть в файле: запуск окна window_launch (metis-0951) приходит отдельным PR, в старых
 # версиях файла нет части корней запуска. Нет его в версии — замыкание идёт по остальным корням; появился, пропал или
 # изменился — правка его имени, ядро. Без остальных корней — по-прежнему None (ядро)
-SANDBOX_BUILD_OPTIONAL = frozenset({"window_launch", *LAUNCH_ROOTS})
+SANDBOX_BUILD_OPTIONAL = frozenset({"window_launch", *LAUNCH_ROOTS, *GATE_ROOTS})
 SESSIONS_FILE = "plugins/pantheon/lib/sessions.py"
 # Запуск окон в sessions.py (metis-0552): _start_session, _fresh_start и start собирают argv `claude … --settings
 # <окно>`, fresh_target даёт _fresh_start окно цели (Д1 обоих argus PR #394). Замыкание полное, как у pantheon.py;
@@ -1254,7 +1261,7 @@ SESSIONS_FILE = "plugins/pantheon/lib/sessions.py"
 SESSIONS_ROOTS = ("_start_session", "_fresh_start", "start", "fresh_target")
 # файл → (корни замыкания, корни, которых может не быть). Один признак на шлюз, окно Touch ID merge.py и доску
 # autoclose.py (metis-0551) — sandbox_build_changes по каждому файлу
-BUILD_ROOTS = {SANDBOX_BUILD_FILE: ((*SANDBOX_BUILD_ROOTS, *LAUNCH_ROOTS), SANDBOX_BUILD_OPTIONAL),
+BUILD_ROOTS = {SANDBOX_BUILD_FILE: ((*SANDBOX_BUILD_ROOTS, *LAUNCH_ROOTS, *GATE_ROOTS), SANDBOX_BUILD_OPTIONAL),
                SESSIONS_FILE: (SESSIONS_ROOTS, frozenset({"fresh_target"}))}
 MUTATORS = frozenset({"append", "extend", "insert", "update", "setdefault", "pop", "popitem", "remove", "clear", "add",
                       "discard", "sort", "reverse", "__setitem__", "__delitem__", "__iadd__", "__ior__"})
