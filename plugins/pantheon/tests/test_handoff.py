@@ -1363,6 +1363,69 @@ def shell(pid, root=FAKE_ROOT):
 
 
 check("оболочка PostToolBatch: отметок нет → python не запускается", shell("4242") == ("", 0), shell("4242"))
+
+# metis-1220: сессия финансов снимает банки сама — без Харона и без строки «передано»
+FIN = os.path.join(HOME, "ai", "life", "finances")
+os.makedirs(os.path.join(FIN, "scripts"), exist_ok=True)
+CDP_FAIL = {"tool_name": "Bash", "tool_input": {"command": "python3 scripts/cdp.py pages"},
+            "error": "PermissionError: Operation not permitted: ~/.config/cdp-daemon/token"}
+
+
+def win_env(name):
+    return {"PANTHEON_TMP": os.path.join(CACHES, name, "tmp")}
+
+
+OWN = {"папка проекта": (FIN, {}), "подпапка проекта": (os.path.join(FIN, "scripts"), {}),
+       "окно plutus-finance": (HOME, win_env("plutus-finance"))}
+FOREIGN = {"другая папка": (HOME, {}), "соседняя папка с тем же началом": (FIN + "-old", {}),
+           "другое окно": (HOME, win_env("win-a"))}
+for name, (cwd, extra) in OWN.items():
+    clear_log()
+    rc, out, er = hook("fail", dict(CDP_FAIL, cwd=cwd), **extra)
+    got = ctx_of(out)
+    check(f"финансы, {name}: снимает сама, без Харона, границы названы",
+          rc == 0 and "Харон" not in got and "--owner zeus" not in got and H.OWN_BANKS in got
+          and H.NO_TERMINAL in got, (out, er))
+    check(f"финансы, {name}: в журнале передач строки нет", not H.read_log(H.log_path()), H.read_log(H.log_path()))
+for name, (cwd, extra) in FOREIGN.items():
+    rc, out, er = hook("fail", dict(CDP_FAIL, cwd=cwd), **extra)
+    check(f"не финансы, {name}: подсказка — Харон", "Харон" in ctx_of(out) and H.OWN_BANKS not in ctx_of(out),
+          (out, er))
+hook("denied", dict(CDP_FAIL, session_id="fin", cwd=FIN, reason="browser"))
+rc, out, _ = hook("batch", {"session_id": "fin"})
+check("финансы, отказ классификатора: без Харона", H.OWN_BANKS in ctx_of(out) and "Харон" not in ctx_of(out), out)
+NOTIMEOUT = {"tool_name": "Bash", "tool_input": {"command": "timeout 60 python3 scripts/cdp.py pages"},
+             "error": "zsh: command not found: timeout"}
+for name, cwd in (("финансы", FIN), ("другая роль", HOME)):
+    clear_log()
+    rc, out, er = hook("fail", dict(NOTIMEOUT, cwd=cwd))
+    check(f"{name}: нет timeout — не отказ браузера: ни подсказки, ни строки журнала",
+          rc == 0 and out == "" and not H.read_log(H.log_path()), (out, er))
+check("ordinary: только «команды нет» с маршрутом браузера", H.ordinary("timeout cdp.py", "nocmd")
+      and not H.ordinary("timeout cdp.py", "sandbox") and not H.ordinary("tg-read chats", "nocmd"))
+
+
+def route_cli(cwd, src):
+    code = ("import importlib.util, sys\n"
+            "s = importlib.util.spec_from_file_location('h', sys.argv[1])\n"
+            "m = importlib.util.module_from_spec(s)\n"
+            "s.loader.exec_module(m)\n"
+            "sys.exit(m.cmd_route(sys.argv[2:]))")
+    return subprocess.run([PY311, "-I", "-c", code, os.path.join(PLUGIN, "lib", "handoff.py"), "--source", src,
+                           "curl 127.0.0.1:9334/health"], cwd=cwd, env=HENV, capture_output=True, text=True,
+                          timeout=60)
+
+
+r = route_cli(FIN, "guard")
+check("handoff route из папки финансов: без Харона", r.returncode == 0 and H.OWN_BANKS in r.stdout
+      and "Харон" not in r.stdout, (r.stdout, r.stderr))
+r = route_cli(HOME, "guard")
+check("handoff route из другой папки: Харон", r.returncode == 0 and "Харон" in r.stdout, (r.stdout, r.stderr))
+clear_log()
+r = route_cli(HOME, "nocmd")
+check("handoff route --source nocmd: обычный сбой, без Харона и без журнала",
+      r.returncode == 0 and "не отказ браузера" in r.stdout and "Харон" not in r.stdout
+      and not H.read_log(H.log_path()), (r.stdout, r.stderr))
 hook("denied", dict(ev, session_id="s-2"))
 check("оболочка: отметка другого процесса → не запускается", shell("1") == ("", 0), shell("1"))
 check("оболочка: CLAUDE_PID не число → ищет nopid.*", shell("42a") == ("", 0), shell("42a"))

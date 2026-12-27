@@ -589,9 +589,12 @@ def _routed(ev):
             return ""
         if key == "hestia" and not (ev.get("tool_name") == "Bash" and HESTIA_CMD.search(cmd)):
             return ""   # metis-1462: kill, tmux, «окно», «процесс» — вопрос владельцу, как раньше
-        with contextlib.suppress(Exception):
-            h.log("perm", key, "handed", local=True)
-        return ("Это действие владелец через окно разрешений не решает: у него свой исполнитель. " + h.hint(raw, "perm"))
+        own = h.finance_here(h.who()[0], ev.get("cwd"))   # metis-1220: банки сессия финансов снимает сама
+        if not (own and key == "browser"):
+            with contextlib.suppress(Exception):
+                h.log("perm", key, "handed", local=True)
+        return ("Это действие владелец через окно разрешений не решает: у него свой исполнитель. "
+                + h.hint(raw, "perm", own))
     except Exception:  # noqa: BLE001 — сбой разбора: обычный путь через Зевса
         return ""
 

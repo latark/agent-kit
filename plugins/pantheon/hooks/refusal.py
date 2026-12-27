@@ -10,7 +10,8 @@
   refusal.py batch    PostToolBatch: отметка своей сессии и агента → additionalContext, отметка снята. Python
                       запускается, только когда отметка процесса есть (проверка — в hooks.json, без Python).
 Подсказка — handoff.hint(): кому передать (Харон, Гестия, outside, read, Touch ID, «да» через Зевса) и запрет давать
-владельцу команды для терминала. Любой сбой хука — код 0 без вывода: подсказка не должна мешать работе.
+владельцу команды для терминала. Сессии финансов вместо Харона — снимать банки самой; «команды нет» при словах о
+демоне — без подсказки (metis-1220). Любой сбой хука — код 0 без вывода: подсказка не должна мешать работе.
 """
 import contextlib
 import importlib.util
@@ -65,6 +66,16 @@ def command(ev):
     return " ".join(parts)[:CMD_MAX]
 
 
+def route_log(H, ev, text, src):
+    """Строка журнала передач; → True для сессии финансов (metis-1220): браузер она никому не передаёт."""
+    key, _, outcome, _ = H.route(text)
+    win, role = who()
+    own = H.finance_here(win, ev.get("cwd"))
+    if not (own and key == "browser"):
+        H.log(src, key, outcome, window=win, role=role)
+    return own
+
+
 def mark_path(H, ev):
     return H.state("handoff", "hint", f"{pid()}.{sid_of(ev)}.json")
 
@@ -75,27 +86,25 @@ def cmd_fail(H, ev):
     if not src or ev.get("is_interrupt"):
         return
     text = f"{command(ev)} {err}"
-    key, _, outcome, _ = H.route(text)
-    win, role = who()
-    H.log(src, key, outcome, window=win, role=role)
+    if H.ordinary(text, src):   # нет timeout и т. п. — не отказ браузера (metis-1220)
+        return
+    own = route_log(H, ev, text, src)
     feat = H.refusal_line(err) if src == "sandbox" else ""
     if feat:   # журнал отказов по классам (metis-1135 Д): guard отказ песочницы не видит, этот хук — видит
         with contextlib.suppress(Exception):
             load_denials().record("sandbox", ev, feat)
-    emit("PostToolUseFailure", H.hint(text, src))
+    emit("PostToolUseFailure", H.hint(text, src, own))
 
 
 def cmd_denied(H, ev):
     text = f"{command(ev)} {str(ev.get('reason') or '')[:CMD_MAX]}"
-    key, _, outcome, _ = H.route(text)
-    win, role = who()
-    H.log("classifier", key, outcome, window=win, role=role)
+    own = route_log(H, ev, text, "classifier")
     p = mark_path(H, ev)
     os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
     tmp = f"{p}.{os.getpid()}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump({"t": time.time(), "agent_id": ev.get("agent_id"), "hint": H.hint(text, "classifier")}, fh,
+        json.dump({"t": time.time(), "agent_id": ev.get("agent_id"), "hint": H.hint(text, "classifier", own)}, fh,
                   ensure_ascii=False)
     os.replace(tmp, p)
 
