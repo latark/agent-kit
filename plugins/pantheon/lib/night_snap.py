@@ -9,8 +9,8 @@ P = None  # модуль pantheon (lib/pantheon.py) — ставит night.set_c
 _finite = None  # night_caps._finite — ставит night
 
 __all__ = ["_text", "_nums", "statusline_dir", "week_lines", "reset_mark_path", "_num_or_none", "reset_mark",
-    "stale_after_mark", "mark_lock", "mark_max_save", "mark_write", "MARK_JUMP_PP", "REFUTED_SEC", "mark_auto",
-    "_pair", "mark_split", "mark_jump_save", "week_rows", "snapshot"]
+    "stale_after_mark", "NEAR_REPEAT_SEC", "near_repeated", "mark_lock", "mark_max_save", "mark_write", "MARK_JUMP_PP",
+    "REFUTED_SEC", "mark_auto", "_pair", "mark_split", "mark_jump_save", "week_rows", "snapshot"]
 
 
 def set_core(mod):
@@ -79,8 +79,34 @@ def stale_after_mark(pct, pre):
     """Замер после отметки — старый pct простаивающего окна (metis-1075): равен максимуму недели до отметки (допуск
     0,5). Окно, простаивавшее с последнего запроса до сброса, пишет seven-day с этим pct и после отметки; в max он
     прибил бы неделю к старому потолку до конца окна. Выше pre замер настоящий: старое окно больше pre не видело.
-    Без pre (отметка до metis-1075) — ничего не отсекаем, как раньше."""
+    Без pre (отметка до metis-1075) — ничего не отсекаем, как раньше. Неделя могла и правда дорасти до pre: одиночному
+    замеру не верим, повторённому верим (near_repeated, metis-1079)."""
     return pre is not None and abs(pct - pre) <= 0.5
+
+
+NEAR_REPEAT_SEC = 1800  # замер около pre держится столько — настоящий рост, а не строка статуса простаивавшего окна
+
+
+def near_repeated(mark, got):
+    """Настоящий рост недели до значения около pre после ручной отметки (metis-1079). got — [(pct, now)] замеры после
+    отметки; → pct замеров около pre (stale_after_mark), которым можно верить, или [].
+    Верим, если всё сразу: 1) неделя после отметки уже известна (max) — рост идёт через меньшие значения, и замер около
+    pre первым после сброса — старый; 2) есть замер с временем не меньше чем на NEAR_REPEAT_SEC позже первого такого
+    (один и тот же снимок, прочитанный много раз, — один замер); 3) между ними не было замера ниже полосы pre ± 0,5:
+    работающее окно, которое видит меньше, значит, что около pre — старое, и счёт идёт заново.
+    seven-day хранит один замер, поэтому время первого — в отметке (поле near); новая отметка начинает счёт заново,
+    кривое поле — как нет. STATE не пишется (окно роли) — счёт ведёт плановый проход, здесь замеру не верим.
+    Цена ошибки: рост учтён на полчаса позже; окно, которое полчаса одно пишет старое число, от роста не отличить."""
+    top, pre = mark[2], mark[3]
+    if pre is None or top is None or top >= pre - 0.5:  # max уже в полосе: ждать нечего
+        return []
+    old = _num_or_none(P.read_json(reset_mark_path(), {}), "near")
+    low = max((at for pct, at in got if pct < pre - 0.5), default=mark[0])
+    near = [(pct, at) for pct, at in got if stale_after_mark(pct, pre) and at > low]
+    first = min([at for _, at in near] + ([old] if old is not None and old > low else []), default=None)
+    if first != old:
+        _mark_field_save(mark, "near", first)
+    return [pct for pct, at in near if at - first >= NEAR_REPEAT_SEC]
 
 
 @contextlib.contextmanager
@@ -153,14 +179,20 @@ def mark_split(pcts, top, refuted):
 
 def mark_jump_save(mark, jump):
     """Записать скачок (pct, время) в отметку или убрать (None): простаивающее окно перезапишет seven-day, а неделя до
-    ответа пробы не убывает. Отметку сменили — не трогаем; STATE не пишется (окно роли) — молча, как mark_max_save."""
+    ответа пробы не убывает."""
+    _mark_field_save(mark, "jump", list(jump) if jump else None)
+
+
+def _mark_field_save(mark, key, value):
+    """Поле key отметки: значение или убрать (None). Отметку сменили — не трогаем; STATE не пишется (окно роли) —
+    молча, как mark_max_save."""
     with contextlib.suppress(OSError), mark_lock():
         d, cur = P.read_json(reset_mark_path(), {}), reset_mark()
         if not cur or cur[:2] != mark[:2]:
             return
-        d.pop("jump", None)
-        if jump:
-            d["jump"] = list(jump)
+        d.pop(key, None)
+        if value is not None:
+            d[key] = value
         P.write_json(reset_mark_path(), d)
 
 
@@ -186,7 +218,8 @@ def snapshot(t=None):
     max отметки; ни того ни другого — неделя неизвестна. Строка статуса после сброса week-usage не пишет (только
     pct выше максимума окна), а seven-day перезаписывают и простаивающие окна со старым pct, поэтому максимум после
     отметки хранит сама отметка (поле max, mark_max_save): неделя снова не убывает (metis-0243). Новая отметка —
-    max заново; отметка другого окна не действует. По падению pct сброс не угадывается (ревью argus #417)."""
+    max заново; отметка другого окна не действует. Замер около pre (максимум до ручной отметки) входит в неделю,
+    только если повторён (near_repeated, metis-1079). По падению pct сброс не угадывается (ревью argus #417)."""
     t = P.now() if t is None else t
     five = _nums(_text(P.LIMIT_SNAPSHOT).strip())
     rows, last = week_rows()
@@ -204,8 +237,8 @@ def snapshot(t=None):
                 old = auto["jump"]
                 seen, jumps = mark_split(got + ([old[0]] if old else []), mark[2], auto["refuted"])
             else:
-                seen = [r[0] for r in rows if abs(r[1] - last[1]) <= 3600 and r[2] >= mark[0]
-                        and not stale_after_mark(r[0], mark[3])]
+                got = [(r[0], r[2]) for r in rows if abs(r[1] - last[1]) <= 3600 and r[2] >= mark[0]]
+                seen = [x for x, _ in got if not stale_after_mark(x, mark[3])] + near_repeated(mark, got)
             if seen and (mark[2] is None or max(seen) > mark[2]):
                 mark_max_save(mark, max(seen))
             if auto:
