@@ -1,12 +1,12 @@
 {
   "plugins": {
     "guard": {
-      "tree": "881d28dfa31782bdfe08ac330fe5be24c2b27cdd23189a8d07e35a93d1cf89a1",
-      "version": "0.5.141"
+      "tree": "2bc2e3ea050076972f0a116e2aab6d30641bd10aa1e0f4db54b2446ded309b88",
+      "version": "0.5.142"
     },
     "pantheon": {
-      "tree": "a28a1991742bcc12d29ffc8680671478bcd02ea89bc820a79e41749b7c162bb2",
-      "version": "0.11.519"
+      "tree": "95b82871f4e2525acc1ad4274e3a7323af765e91eb9bc8ccb20374c372be4948",
+      "version": "0.11.520"
     },
     "project-tools": {
       "tree": "358d381bd7ffbe40ce24bf160cfda6a49e55846d37dd2acb8dba6f0618ebdf57",
