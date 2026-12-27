@@ -42,7 +42,7 @@
                                          full.jsonl нет. Чужую заявку — нет: код 1 «не из этого окна» (metis-0873)
   pantheon outside run [--quick|--serve] проход по заявкам — только плановый проход (из окна Claude Code — отказ):
                                          без флага — тесты дорожки полного набора, --quick — быстрая дорожка тестов
-                                         (metis-1081), --serve — серверы и сторож
+                                         (metis-1081), --serve — серверы и их сторож, --watch — сторож заявок test (metis-1093)
   pantheon outside run --env ИМЯ [--pr N] [--approve] [-- арг…] | run-allow   скрипт с ключом из списка владельца (lib/outside_run.py)
   pantheon outside key OWNER/REPO ИМЯ    ключ тестов проекта (metis-1016) — только владелец в своём терминале: значение
                                          скрытым вводом, пусто — убрать; из окна Claude Code — отказ (ниже, «исключение»)
@@ -169,7 +169,7 @@ STATE/outside/queue. Имя окна проход берёт из места п�
   дорожке. Запись в runs/ несёт lane: «заход прерван», сторож и уборка копий test --sha берут только свою дорожку
   (запись без lane — full); взятая заявка перед снятием получает новое время итога — проход другой дорожки не сочтёт
   её потерянной. Сторож (-1), тревоги «принять» (2) и уборка (3) — только у full. Каждый проход:
-  -1. Сторож (watchdog, до замка, metis-0723; тик будит и его): running дольше WATCH_RUNNING (TEST_TIMEOUT + 30 мин)
+  -1. Сторож (watchdog, до замка, metis-0723; тик зовёт его и отдельно, `outside run --watch`, metis-1093): running дольше WATCH_RUNNING (TEST_TIMEOUT + 30 мин)
      при живом заходе — заход (SIGKILL) и его группы процессов гаснут, итог failed «сторож: дольше N мин — снято»,
      тревога; держателя замка не определить — только тревога. queued с лежащей .req.json дольше WATCH_QUEUED (4 ч) —
      одна тревога на заявку (метка runs/<ID>.alerted), без снятия. outside status показывает итог.
@@ -396,7 +396,7 @@ API_PORT = 443                      # HTTPS API тестового проект�
 LIBPQ_BINS = ("/opt/homebrew/opt/libpq/bin", "/usr/local/opt/libpq/bin")
 USAGE = ("pantheon outside test [--sha SHA] [--script ИМЯ [--app ИМЯ]] [--affected [--base REF]] [--wait С] | "
          "serve [--sha SHA] [--app ИМЯ] [--script ИМЯ] [--minutes N] [--env ИМЯ=значение]... [--wait С] | "
-         "status [ID] | stop ID [--wait С] | run [--quick|--serve] | key OWNER/REPO ИМЯ | "
+         "status [ID] | stop ID [--wait С] | run [--quick|--serve|--watch] | key OWNER/REPO ИМЯ | "
          "login ID [--app ИМЯ] [--wait С] | auth URL [--wait С] | claude-sync [--merge] [--wait С] | run --env ИМЯ [--pr N] [-- арг…] | run-allow")
 
 
@@ -3958,6 +3958,7 @@ def pending_serve():
 
 def pending_env(kind="run-env"):   # заявки `run --env` (metis-1287) и `supabase migrate` (metis-1133)
     return bool(_queued_ids((kind,)))
+def pending_watch(): return bool(_watch_due())   # сторожу, пока замок дорожки занят (metis-1093)
 def pending_migrate(): return sub_mod("migrate").pending()   # заявка, прерванная или потерянная (metis-1596)
 
 
@@ -4122,10 +4123,7 @@ def cmd_run(lane="full"):
     if _in_claude():
         return 2
     if lane == "full":
-        try:
-            watchdog()      # до замка: живой заход с зависшим running виден только отсюда (metis-0723)
-        except Exception as e:   # сбой сторожа (битая запись runs/) не роняет проход: recover_results и очередь идут (metis-0736)
-            log_event(kind="watchdog-error", why=f"{type(e).__name__}: {e}")
+        sub_mod("watchdog").guarded()   # до замка: живой заход с зависшим running виден только отсюда (metis-0723)
     with P.lock(LANES[lane], block=False) as got:
         if not got:
             return 0
@@ -4733,6 +4731,8 @@ def main(rest):
         return sub_mod("migrate" if rest[1:] == ["--migrate-pass"] else "run").main(rest)
     if rest in (["run"], ["run", "--quick"]):
         return cmd_run("quick") if rest[1:] else cmd_run()
+    if rest == ["run", "--watch"]:
+        return sub_mod("watchdog").cmd_watch()
     if rest == ["run", "--serve"]:
         return cmd_run_serve()
     err(f"pantheon outside: {USAGE}")

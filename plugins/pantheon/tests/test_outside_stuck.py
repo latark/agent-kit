@@ -4,7 +4,8 @@
 Запуск: python3 -I plugins/pantheon/tests/test_outside_stuck.py  (код выхода 0 — все прошли)
 Проверяет: HEAD, ушедший на одну сверку, прогон не снимает, срез процессов — только в папке заявки (0925); пометка
 «заход прерван» — только если сырой журнал удалил этот вызов (1106); полный набор
-под нагрузкой: прождавший срок идёт первым, --sha ждёт до копии, ожидание убитого прохода — не живая заявка (1086).
+под нагрузкой: прождавший срок идёт первым, --sha ждёт до копии, ожидание убитого прохода — не живая заявка (1086);
+зависший заход снимает сторож при занятых замках обеих дорожек (1093).
 Общая часть — _outside_common.py, kit — _outside_kit.py.
 """
 import os
@@ -239,6 +240,79 @@ finally:
     O.remotes = _remotes
 check("1086: git раз не назвал origin — дорожка quick не запоминается, потом full",
       first == "quick" and O.lane_of(req, "metis-k", rid) == "full", (first, O.lane_of(req, "metis-k", rid)))
+
+# --- metis-1093: сторож — свой проход, замок зависшей дорожки ему не мешает ------------------------------------------
+HOLD = ("import fcntl,os,sys,time;"
+        "fd=os.open(sys.argv[1],os.O_WRONLY|os.O_CREAT|os.O_APPEND);fcntl.flock(fd,fcntl.LOCK_EX);"
+        "print(os.getpid(),flush=True);time.sleep(300)")
+os.makedirs(P.path("locks"), exist_ok=True)
+held = {}
+for _lock in O.LANES.values():
+    held[_lock] = subprocess.Popen([sys.executable, "-I", "-c", HOLD, P.path("locks", _lock + ".lock")],
+                                   stdout=subprocess.PIPE, text=True, start_new_session=True)
+    TEST_PROCS.append(held[_lock])
+    held[_lock].stdout.readline()
+alien = subprocess.Popen(["/bin/sleep", "300"], start_new_session=True)
+TEST_PROCS.append(alien)
+
+
+def kicked():
+    """Проходы, которые позвал бы тик."""
+    open(P.path("dryrun.log"), "w").close()
+    old = os.environ.get("PANTHEON_DRYRUN")
+    os.environ["PANTHEON_DRYRUN"] = "1"
+    try:
+        P.outside_kick()
+    finally:
+        os.environ.pop("PANTHEON_DRYRUN") if old is None else os.environ.update(PANTHEON_DRYRUN=old)
+    with open(P.path("dryrun.log")) as fh:
+        return [ln.split()[-1] for ln in fh]
+
+
+_h0, _b0 = O._run_holder, O._born
+O._run_holder, O._born = lambda name="outside-run": held[name].pid, lambda pid: 0.0
+try:
+    for lane, lock in O.LANES.items():
+        before, rid = kicked(), new_id()
+        O._LANE.name = lane
+        O.save_result(qkit, rid, {"state": "running", "kind": "test"})
+        O._LANE.name = None
+        t = time.time() - O.WATCH_RUNNING - 60
+        os.utime(O.root("runs", rid + ".json"), (t, t))
+        after = kicked()
+        with P.lock("outside-watch", block=False):
+            busy = kicked()
+        check(f"1093: замок {lock} занят зависшим заходом — тик зовёт сторожа, и только ради старой записи",
+              "outside-watch" in after and "outside-watch" not in before + busy and lock not in after, (before, after, busy))
+        os.environ["CLAUDECODE"] = "1"
+        try:
+            rc = O.main(["run", "--watch"])
+        finally:
+            os.environ.pop("CLAUDECODE")
+        check(f"1093: {lane} — из окна Claude Code сторож не идёт, код 2", rc == 2 and held[lock].poll() is None, rc)
+        rest = [p for name, p in held.items() if name != lock and p.poll() is None]
+        rc = O.main(["run", "--watch"])
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            held[lock].wait(timeout=10)
+        check(f"1093: {lane} — `outside run --watch` снял держателя {lock}, итог failed; чужие процессы целы",
+              rc == 0 and held[lock].poll() is not None and state(qkit, rid) == "failed" and alien.poll() is None
+              and all(p.poll() is None for p in rest), (rc, result(qkit, rid)))
+finally:
+    O._run_holder, O._born = _h0, _b0
+_wd = O.watchdog
+
+
+def _broken(*_a):
+    raise ValueError("битая запись")
+
+
+O.watchdog = _broken
+try:
+    rc = O.main(["run", "--watch"])
+finally:
+    O.watchdog = _wd
+check("1093: сбой сторожа — событие watchdog-error, проход не падает",
+      rc == 0 and any("битая запись" in e.get("why", "") for e in events(kind="watchdog-error")), rc)
 
 print(f"\n{TOTAL[0] - len(FAILS)}/{TOTAL[0]}")
 sys.exit(1 if FAILS else 0)

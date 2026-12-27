@@ -8017,10 +8017,10 @@ def outside_kick():
     """Проверки вне окна роли ([sb-simplify] п. 7, lib/outside.py) — отдельные процессы со своими замками: две
     дорожки тестов (metis-1081: `outside run` — полный набор, `outside run --quick` — узкие и другие проекты; тесты идут
     минутами и часами, дорожки — параллельно, в каждой один прогон) и проход серверов (`outside run --serve`, сторож
-    живёт, пока есть серверы). Сервер и «стоп» не ждут тестов (metis-0614). Замок занят — второй проход не зовётся. `outside run --env-pass` — скрипты с ключами (metis-1287), `--migrate-pass` — миграции Supabase (metis-1133)."""
+    живёт, пока есть серверы). Сервер и «стоп» не ждут тестов (metis-0614). Замок занят — второй проход не зовётся. `outside run --env-pass` — скрипты с ключами (metis-1287), `--migrate-pass` — миграции Supabase (metis-1133), `--watch` — сторож зависших заходов обеих дорожек (metis-1093)."""
     for name, flag, due in (("outside-run", [], "pending_test"), ("outside-quick", ["--quick"], "pending_quick"),
                             ("outside-serve", ["--serve"], "pending_serve"), ("outside-run-env", ["--env-pass"], "pending_env"),
-                            ("outside-migrate", ["--migrate-pass"], "pending_migrate")):
+                            ("outside-migrate", ["--migrate-pass"], "pending_migrate"), ("outside-watch", ["--watch"], "pending_watch")):
         try:
             if locked(name) or not getattr(outside_mod(), due)():
                 continue
