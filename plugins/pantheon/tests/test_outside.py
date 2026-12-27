@@ -26,6 +26,7 @@ import io
 import os
 import shutil
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -180,8 +181,9 @@ check("запись: repo по remote, pr null, by = проход, window",
       r0.get("repo") == [REPO] and r0.get("pr") is None and r0.get("by", {}).get("agent_type") == "pantheon-outside"
       and r0.get("by", {}).get("window") == "athena-x", r0)
 c = calls()[before:]
-check("прогон — под sandbox-exec с профилем STATE/outside/profile.sb",
-      len(c) == 1 and c[0]["profile"] == os.path.join(STATE, "outside", "profile.sb") and os.path.isfile(c[0]["profile"]), c)
+check("прогон — под sandbox-exec с профилем STATE/outside/profile-<хеш>.sb",
+      len(c) == 1 and os.path.dirname(c[0]["profile"]) == os.path.join(STATE, "outside")
+      and O.PROFILE_RE.fullmatch(os.path.basename(c[0]["profile"])) and os.path.isfile(c[0]["profile"]), c)
 env = c[0]["env"] if c else {}
 check("окружение с нуля: нет GH_TOKEN, есть CI=1, HEAVY_LOCAL_TESTS=1 (metis-1174) и свой TMPDIR",
       "GH_TOKEN" not in env and env.get("CI") == "1" and env.get("HEAVY_LOCAL_TESTS") == "1"
@@ -642,6 +644,8 @@ try:
     res = O.load_result(q, rid) or {}
     check("--wait больше READY_SEC: порт открылся позже READY_SEC — сервер живёт", res.get("state") == "serving"
           and rid in O.servers() and port_open(res.get("port") or 0), res)
+    check("сервер помнит свой профиль — уборка его не тронет (metis-1516)",
+          os.path.isfile(O.servers().get(rid, {}).get("profile") or ""), O.servers().get(rid))
     kill_all_servers()
     for _w, _secs in (("3", 3), ("1", 2)):
         rc, q, rid = role_request("athena-x", APP, "serve", "--script", "slow", "--wait", _w)
@@ -656,6 +660,8 @@ try:
     check("память больше лимита в ожидании порта: отказ «память», процесс погашен, копия снята",
           res.get("state") == "failed" and "память" in res.get("why", "") and not O.servers()
           and not os.path.exists(work_of(rid)), res)
+    check("память в ожидании порта: числа полями mem_mb/limit_mb (metis-1617)",
+          isinstance(res.get("mem_mb"), int) and res["mem_mb"] > 0 and res.get("limit_mb") == 0, res)
 finally:
     O.wait_result, O.SWEEP_EVERY, O.SERVER_MEM_MB = _wait_result, _sweep_every, _mem
 O.READY_SEC = 15
@@ -2390,8 +2396,52 @@ _pths = [threading.Thread(target=_pw) for _ in range(6)]
 [_t.join() for _t in _pths]
 O.profile_text = _pt
 check("write_profile из нескольких потоков: ни одной ошибки, профиль на месте (metis-1311)", not _perrs, _perrs[:2])
-_pleft = [x for x in os.listdir(O.root()) if x.startswith("profile.sb.")]
+_pleft = [x for x in os.listdir(O.root()) if ".sb." in x]
 check("write_profile: временных файлов profile.sb.* не остаётся (metis-1311)", not _pleft, _pleft)
+
+
+# --- 5e. metis-1516: у каждого набора прав свой профиль; уборка не трогает профиль живой дорожки и сервера ----------
+_sets = [[os.path.realpath(APP)], [os.path.realpath(OTHER)]]
+_texts = [O.profile_text(x) for x in _sets]
+_got = [O.write_profile(_sets[i]) for i in (0, 1, 0, 1, 1, 0)]   # подряд и вперемешку
+_seen = [open(x).read() for x in _got]   # читаем после всех записей: чужая запись не подменила файл дорожки
+check("профиль: два набора прав — два файла, один набор — один (metis-1516)",
+      _texts[0] != _texts[1] and _got[0] != _got[1] and _got == [_got[i] for i in (0, 1, 0, 1, 1, 0)], _got)
+check("профиль: каждая дорожка запускается со своим содержимым (metis-1516)",
+      _seen == [_texts[i] for i in (0, 1, 0, 1, 1, 0)], [len(x) for x in _seen])
+
+
+def _old_profile(name):
+    """Файл профиля старше PROFILE_TTL без держателя flock — как после умершего прохода."""
+    path = O.root(name)
+    if not os.path.exists(path):
+        with open(path, "w") as fh:
+            fh.write("(version 1)\n")
+    _past = time.time() - O.PROFILE_TTL - 60
+    os.utime(path, (_past, _past))
+    return path
+
+
+_dead = [_old_profile(n) for n in ("profile-0123456789abcdef.sb", "profile-db-0123456789abcdef.sb", "profile.sb",
+                                   "profile-db.sb", "profile-0123456789abcdef.sb.tmp_x1")]
+_served = _old_profile("profile-fedcba9876543210.sb")
+_lane = _old_profile(os.path.basename(_got[0]))   # держит этот процесс: write_profile выше
+_fresh = O.root("profile-00000000000000aa.sb")
+with open(_fresh, "w") as fh:
+    fh.write("(version 1)\n")
+_other = _old_profile("auto-keep.sbx")
+_srv_was = O.servers
+O.servers = lambda: {"x": {"profile": _served}}
+try:
+    O.prune()
+finally:
+    O.servers = _srv_was
+check("уборка: старые профили без держателя удалены, прежние общие имена и временные тоже (metis-1516)",
+      not any(os.path.exists(x) for x in _dead), [x for x in _dead if os.path.exists(x)])
+check("уборка: профиль живой дорожки не тронут (metis-1516)", os.path.isfile(_lane), _lane)
+check("уборка: профиль живого сервера не тронут (metis-1516)", os.path.isfile(_served), _served)
+check("уборка: свежий профиль и чужие файлы не тронуты (metis-1516)",
+      os.path.isfile(_fresh) and os.path.isfile(_other), (_fresh, _other))
 
 
 # --- 6. сироты (metis-0614): после всех серверов и стопов ни заглушки, ни задач «turbo» в живых --------------------
