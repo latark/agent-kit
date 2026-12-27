@@ -194,7 +194,9 @@ profile, cmd = args[1], args[2:]
 with open(%r, "a") as fh:
     fh.write(json.dumps({"profile": profile, "cmd": cmd, "cwd": os.getcwd(), "env": dict(os.environ)}) + "\n")
 tail = cmd[-2:]
-if tail == ["run", "dev"]:
+if tail in (["run", "dev"], ["run", "late"]):
+    if tail[1] == "late":   # metis-1604: порт позже READY_SEC теста
+        time.sleep(5)
     print("сервер слушает", os.environ["PORT"], flush=True)
     # не «-m http.server»: его server_bind зовёт socket.getfqdn, а обратный DNS на раннере CI висит дольше
     # READY_SEC — порт не открывается вовремя (metis-0573)
@@ -348,7 +350,7 @@ def git(d, *args):
 APP = os.path.join(HOME, "projects", "app")
 OTHER = os.path.join(HOME, "projects", "other")
 REPO = "latark/app"
-PKG = {"name": "app", "scripts": {"dev": "next dev", "bad": "x", "slow": "x", "lint": "x", "devtree": "x", "hold": "x", "nap": "x"}}
+PKG = {"name": "app", "scripts": {"dev": "next dev", "bad": "x", "slow": "x", "late": "x","lint": "x", "devtree": "x", "hold": "x", "nap": "x"}}
 
 
 def commit(d, files, msg):
