@@ -577,7 +577,7 @@ def _segments(command):
             else:
                 words.append(text)  # < файл и <<< строка — ввод команды
             redirect = None
-        elif "<" in op or (">" in op and not re.fullmatch(r"\d*>&\d*", op)):
+        elif "<" in op or (">" in op and not re.fullmatch(r"\d*>&\d+", op)):  # «>& файл» — запись, «2>&1» — нет
             redirect = op
         elif ">" not in op:
             out.append((words, targets))
@@ -632,6 +632,7 @@ def _segment_level(words, targets, aliases):
 
 def bash_level(command, aliases):
     """Что команда Bash сделала с файлом: WRITE, TOUCH, READ или None (названа лишь похожая на него строка)."""
+    command = re.sub(r"(?<!\\)((?:\\\\)*)\\\n", r"\1", command)  # «\» в конце строки — та же команда
     if not _mentions(command, aliases):
         return None
     bodies = []
