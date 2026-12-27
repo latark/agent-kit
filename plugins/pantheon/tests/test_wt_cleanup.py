@@ -535,8 +535,8 @@ def test_change_after_save_keeps_copy():
             fresh(wt, "base.txt", 4 * DAY)
             age(wt, 4 * DAY)
 
-            def racing(w, env, clean=False, late=late):
-                res = orig(w, env, clean=clean)
+            def racing(w, env, clean=False, full=False, late=late):
+                res = orig(w, env, clean=clean, full=full)
                 if late:
                     open(os.path.join(w, "late.txt"), "w").write("правка после патча\n")
                 return res
@@ -574,7 +574,8 @@ def test_lock_refused_does_nothing():
     noop = lambda *a, **k: None  # noqa: E731
     saved_p = watch.P
     watch.set_core(types.SimpleNamespace(HOME=e.home, path=lambda *a: e.st(*a), read_json=lambda p, d=None: d or {},
-                                         lock=refused, alert_once=noop, clear_once=noop, alert=noop))
+                                         lock=refused, alert_once=noop, clear_once=noop, alert=noop,
+                                         wt_roots=lambda fs: [os.path.realpath(f) for f in fs]))
     try:
         watch.worktrees([], [], {"g-dir": [folder]}, T0)
     finally:
