@@ -386,6 +386,35 @@ check("флаги Bash показаны в вопросе («[вне песоч�
       allowed(r) and "[вне песочницы] [в фоне]" in r[6].get("question", ""), r[:4] + (r[6],))
 
 
+# --- 2в. MCP Upstash и Vast: о трате и удалении спрашивает guard, «да» владельца должно доходить (metis-1566) --------
+
+
+def cloud(tool="mcp__upstash__redis_database_delete", **ti):
+    return dict(EV, tool_name=tool, tool_input=ti or {"database_id": "db-1"})
+
+
+for label, ev in (("Upstash", cloud()), ("Vast", cloud("mcp__vast-ai__create_instance", offer=5, disk=10))):
+    r = scenario(win(), ev=ev)
+    q = r[6].get("question", "")
+    check(f"MCP {label}: вход показан весь, «Разрешить» → allow", allowed(r) and r[6].get("exact") is True, r[:4] + (r[6],))
+    check(f"MCP {label}: в вопросе инструмент, вход и совет про деньги", ev["tool_name"] in q and "тратит деньги" in q
+          and all(k in q for k in ev["tool_input"]), q)
+r = scenario(win("Отказать"), ev=cloud())
+check("MCP Upstash: «Отказать» → deny", (r[1] or {}).get("behavior") == "deny", r[:4])
+CLOUD_NOT = {
+    "вход длиннее показа": cloud(database_id="ab " * 140),
+    "вход с секретом": cloud(note="Authorization: Bearer abcdef123"),
+    "невидимое во входе": cloud(database_id="db\u31641"),
+    "чужой сервер": cloud("mcp__other__redis_database_delete"),
+    "имя облака лишь в инструменте": cloud("mcp__other__vast__delete"),
+}
+for label, ev in CLOUD_NOT.items():
+    r = scenario(win(), ev=ev)
+    check(f"MCP: {label} — «Разрешить» не allow", not_exact(r), r[:4] + (r[6],))
+r = scenario(win("Отказать"), ev=bash("vastai destroy instance 5"))
+check("Bash vastai: совет в вопросе — про деньги и удаление", "тратит деньги" in r[6].get("question", ""), r[6])
+
+
 def other_input(req):
     """Вопрос, который хук составил бы к другому tool_input с тем же показом (лишний timeout): другая проверка."""
     sha = hashlib.sha256(json.dumps(dict(EV["tool_input"], timeout=1), sort_keys=True,
@@ -813,6 +842,13 @@ MUTANTS = (
     ('tool == "Bash" and ', "",
      "другой инструмент с полем command", lambda m: not_exact(scenario(win(), run_py=m, ev=NOT_EXACT[
          "другой инструмент с полем command"]))),
+    ("    if call:   #", "    if False:   #",
+     "MCP Upstash: «Разрешить» → allow", lambda m: allowed(scenario(win(), run_py=m, ev=cloud()))),
+    ("return len(call) <= CMD_MAX and shown(call) and _text(call, len(call)) == call", "return True",
+     "MCP: показано не всё", lambda m: all(not_exact(scenario(win(), run_py=m, ev=CLOUD_NOT[k])) for k in (
+         "вход длиннее показа", "вход с секретом", "невидимое во входе"))),
+    ("not CLOUD.search(part[1])", "False",
+     "MCP: чужой сервер", lambda m: not_exact(scenario(win(), run_py=m, ev=CLOUD_NOT["чужой сервер"]))),
     ("set(ti) <= BASH_KEYS", "True",
      "Bash с неизвестным полем", lambda m: not_exact(scenario(win(), run_py=m, ev=NOT_EXACT[
          "Bash с неизвестным полем"]))),

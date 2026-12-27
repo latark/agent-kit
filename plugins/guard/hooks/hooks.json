@@ -14,6 +14,12 @@
         ]
       },
       {
+        "matcher": "^mcp__(?:.*[_-])?(?:[Uu]pstash|[Vv]ast)(?:ai|AI)?(?:[_-].*)?__.*$",
+        "hooks": [
+          { "type": "command", "command": "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/mcp_gate.py\" --spend", "timeout": 10, "onFailure": "block" }
+        ]
+      },
+      {
         "matcher": "WebFetch|WebSearch|Bash|Write|Edit|MultiEdit|NotebookEdit|SendMessage|CronCreate|ScheduleWakeup|mcp__.*",
         "hooks": [
           { "type": "command", "command": "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/taint.py\"", "timeout": 10, "onFailure": "block" }

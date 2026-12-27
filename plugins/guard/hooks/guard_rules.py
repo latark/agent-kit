@@ -52,6 +52,8 @@ PostToolUse (Bash:
   owner-path   — не отказ, а пропуск (metis-1450): Read, Grep, Glob файла, путь к которому (или к его папке) вы
                  прислали в чат окна за 24 ч (owner-log окна), — «allow» без вопроса, если ни одно правило не отказало;
                  глобальные запреты (.env*, secrets/, ключи, переписка сессий) — никогда. Шапка — hooks/owner_path.py;
+  spend        — не отказ, а вопрос (metis-1566): `vastai`, который тратит деньги или удаляет, — «ask» владельцу; где
+                 спросить нельзя (bypassPermissions, dontAsk) — отказ. Шапка — hooks/spend_gate.py; MCP — mcp_gate.py;
   hq-telegram  — окну штаба (PANTHEON_ROLE=hq) Telegram закрыт: субагент tg-reader, навык telegram-read, скрипт
                  tg-read и демон tg-readd в Bash (P0-1, metis-0060);
   hq-gh        — окну штаба gh pr — только с -R из [merge_repos], PR номером, без GH_* в команде и GH_REPO/GH_HOST/
@@ -5146,8 +5148,8 @@ def check_hq_sessync(event, tool, tool_input):
 # worktree-cmd (metis-1225, вариант Б владельца 15.11). Окну направления `pantheon worktree add|remove` выпущен мимо
 # песочницы (excludedCommands, WORKTREE_OUT в pantheon.py): Claude Code закрывает в ней запись в .git/worktrees.
 # Репозиторий, путь и имена проверяет сама команда (lib/worktree.py); guard держит форму строки, как hq-sessync: строка
-# целиком `pantheon worktree add <имя> [--branch B | --detach] [--base REF]` (флаги в любом порядке, повтор и
-# --branch вместе с --detach отвергает сама команда), `remove <имя> [--force]` или `list`, слова — по шаблону
+# целиком `pantheon worktree add <имя> [--branch B | --detach] [--base REF] [--repo ПУТЬ]` (флаги в любом порядке; повтор и
+# --branch с --detach отвергает команда; ПУТЬ — от / или ~/, без ..: metis-1530, часть metis-1572), `remove <имя> [--force]` или `list`, слова — по шаблону
 # _WT (буквы, цифры, `. _ -`, `/` между частями, без `..`). Всё остальное — отказ: `&&`, `;`, `|`, `&`,
 # перенаправления, подстановки, кавычки, префикс присваивания, env и другие обёртки, путь к пульту, лишние флаги. Иначе
 # соседняя команда или раскрытое оболочкой ушли бы мимо песочницы вместе с ней. Правило — в любой сессии: строгая форма
@@ -5155,7 +5157,7 @@ def check_hq_sessync(event, tool, tool_input):
 _WT = r"[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*"
 WORKTREE_LINE = re.compile(r"[ \t]*pantheon[ \t]+worktree[ \t]+(?:list|remove[ \t]+" + _WT + r"(?:[ \t]+--force)?"
                            + r"|add[ \t]+" + _WT + r"(?:[ \t]+(?:--branch[ \t]+" + _WT + r"|--base[ \t]+" + _WT
-                           + r"|--detach)){0,3})[ \t]*\Z")
+                           + r"|--repo[ \t]+~?/" + _WT + r"|--detach)){0,4})[ \t]*\Z")
 # сырая строка (metis-1225 F1): разбор не понял строку (`pantheon worktree add x (`) — пульт не найден, а Claude Code
 # по префиксу всё равно выпустит её мимо песочницы. Поэтому любая строка, где первое слово — pantheon (или путь к нему,
 # в кавычках или без) и следующее — worktree, обязана целиком совпасть с WORKTREE_LINE. Строки — после нормализации
@@ -5194,8 +5196,8 @@ def check_worktree_cmd(event, tool, tool_input):
     if WORKTREE_LINE.match(cmd) and ".." not in cmd:
         return None
     return ("Правило worktree-cmd: `pantheon worktree` идёт мимо песочницы, поэтому только одной строкой "
-            "`pantheon worktree add <имя> [--branch B | --detach] [--base REF]`, `pantheon worktree remove <имя> "
-            "[--force]` или "
+            "`pantheon worktree add <имя> [--branch B | --detach] [--base REF] [--repo ПУТЬ]` (ПУТЬ — от / или ~/), "
+            "`pantheon worktree remove <имя> [--force]` или "
             "`pantheon worktree list` (metis-1225): имена из букв, цифр и . _ - (/ между частями, без ..), без кавычек, "
             "`&&`, `;`, `|`, перенаправлений, подстановок, префикса присваивания и обёрток. Папка — отдельным `cd`.")
 
@@ -5953,6 +5955,16 @@ def owner_consent(event, tool, tool_input):
                               private=_norm(private_conf(load_policy())["paths"]))
 
 
+def check_spend(event, tool, tool_input):
+    """spend (metis-1566): (решение, причина) для `vastai` с тратой или удалением, иначе None — шапка spend_gate.py."""
+    cmd = tool_input.get("command") or ""
+    if "vast" not in cmd.lower():
+        return None
+    import spend_gate
+    cmds = bash_analysis(cmd, os.path.realpath(event.get("cwd") or os.getcwd()))[1]
+    return spend_gate.decide(cmd, cmds, event.get("permission_mode"))
+
+
 def strict(check, event, tool, tool_input):
     """Проверка прав: сбой самой проверки — блок кодом 2 с причиной в stderr, в любой сессии, и у вас тоже (SEC-10,
     metis-0094): запись не проходит мимо карты прав."""
@@ -6084,6 +6096,9 @@ def main(raw=None):
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                               "permissionDecisionReason": f"guard owner-path: путь из вашего сообщения {said} "
                               "(owner-log окна, 24 ч) — чтение без вопроса"}}, ensure_ascii=False))
+        elif tool == "Bash" and "spend" not in OFF and (said := strict(check_spend, event, tool, tool_input)):
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": said[0],
+                                                     "permissionDecisionReason": said[1]}}, ensure_ascii=False))
         elif notes:
             # шлюз слияния пропустил, но есть красная необязательная проверка CI (metis-0633) — строка пользователю;
             # предупреждения — из возврата проверки этого события, а не из модуля (metis-0650)
