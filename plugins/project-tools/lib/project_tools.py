@@ -357,12 +357,6 @@ def same_server(cur, want):
     return norm_server(cur) == norm_server(want)
 
 
-def from_map(cmap, name, cfg):
-    """Запись .mcp.json — та, что в карте: совпали и имя, и команда."""
-    want = (cmap["tools"].get(name) or {}).get("mcp")
-    return want is not None and same_server(cfg, want)
-
-
 def fingerprint(cfg):
     """Отпечаток одобренной записи — как она лежит в файле, без нормализации: любая правка заметна."""
     return hashlib.sha256(json.dumps(cfg, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
@@ -499,6 +493,22 @@ def plan_approvals(p, local, shared, present, rejected, approve):
     if approve - shared_before:
         p.changes.append(f".claude/settings.json: одобрены {names(approve - shared_before)}")
     return new_local, local_approved, shared_approved
+
+
+def repo_only(cmap, root, is_git, servers, layers, local_approved):
+    """metis-1152: одобрение из общего settings.json приходит с git pull. → серверы, которые одобрил только
+    репозиторий и которых нет в карте (не та команда под именем из карты — тоже нет): без отпечатка apply их своими
+    не считает, отпечаток — только по --accept."""
+    shared, user, proj = layers
+    own = set(proj.get("enabledMcpjsonServers") or []) | set(user.get("enabledMcpjsonServers") or [])
+    if not (is_git and _tracked(root, ".claude/settings.local.json")):  # личный файл из git — тоже от репозитория
+        own |= local_approved
+    out = set()
+    for name in set(shared.get("enabledMcpjsonServers") or []) - own:
+        want = (cmap["tools"].get(name) or {}).get("mcp")
+        if name in servers and not (want and same_server(servers[name], want)):
+            out.add(name)
+    return out
 
 
 def make_plan(root, is_git, update=(), accept=(), tolerant=False):
@@ -651,12 +661,7 @@ def make_plan(root, is_git, update=(), accept=(), tolerant=False):
     # одобренные записи против запомненных отпечатков: подмена команды под одобренным именем
     remembered = load_approved().get(root) or {}
     live = (approved | set(proj.get("enabledMcpjsonServers") or [])) - rejected - toggled_off
-    # metis-1152: одобрение из общего settings.json приходит с git pull. Сервер не из карты, без отпечатка и без
-    # вашего личного одобрения apply своим не считает: отпечаток — только по --accept
-    own = set(proj.get("enabledMcpjsonServers") or []) | set(user.get("enabledMcpjsonServers") or [])
-    if not (is_git and _tracked(root, ".claude/settings.local.json")):  # личный файл из git — тоже от репозитория
-        own |= local_approved
-    from_repo = set(shared.get("enabledMcpjsonServers") or []) - own - set(accept)
+    unsure = repo_only(cmap, root, is_git, new_servers, (shared, user, proj), local_approved) - set(accept)
     for name in sorted(live & set(new_servers)):
         now = fingerprint(new_servers[name])
         was = remembered.get(name)
@@ -667,7 +672,7 @@ def make_plan(root, is_git, update=(), accept=(), tolerant=False):
             p.notes.append(f"⚠ {shown}: запись в .mcp.json изменилась после одобрения, теперь «{describe(new_servers[name])}». "
                            f"Проверьте `git log -p .mcp.json`; ваше — `project-tools apply --accept {shown}`, "
                            f"не ваше — `project-tools skip {shown}`")
-        elif not was and name in from_repo and not from_map(cmap, name, new_servers[name]):
+        elif not was and name in unsure:
             p.foreign.append(name)
             shown = safe_name(name)
             p.notes.append(f"⚠ {shown}: одобрен репозиторием (.claude/settings.json), не из карты и без отпечатка на этом "
@@ -1096,6 +1101,18 @@ def hint_warning(reason):
         ensure_ascii=False))
 
 
+def add_foreign(out, foreign):
+    """Серверы не из карты, одобренные репозиторием, — в подсказке отдельной строкой, и вам, и Claude (metis-1152)."""
+    if not foreign:
+        return
+    warn = (f"project-tools: ⚠ репозиторий сам одобрил серверы не из карты: {names(foreign)}. Проверьте "
+            "git log -p .mcp.json до apply")
+    ctx = out["hookSpecificOutput"]
+    ctx["additionalContext"] = "\n".join(filter(None, [
+        ctx["additionalContext"], f"{warn}. Скажи владельцу; сам эти серверы не вызывай, пока он не ответит."]))
+    out["systemMessage"] = "\n".join(filter(None, [out.get("systemMessage"), warn]))
+
+
 def cmd_hint(_args):
     """SessionStart: строка в контекст, если по карте чего-то не хватает или одобренная запись изменилась. Вне
     проекта и без .mcp.json сбой — молча (запись в журнал); при .mcp.json любой сбой — предупреждение вам: молчание
@@ -1139,13 +1156,8 @@ def cmd_hint(_args):
             lines.append(f"project-tools: настройки MCP проекта на этом Mac не по карте ({'; '.join(why)}). Один раз "
                          "предложи владельцу `project-tools apply` (что поменяется — `project-tools check`). "
                          "В окне роли Пантеона не применяй — только вопрос владельцу.")
-        context = [" ".join(lines)] if lines else []
-        if p.foreign:  # отдельной строкой (metis-1152)
-            warn = (f"project-tools: ⚠ репозиторий сам одобрил серверы не из карты: {names(p.foreign)}. Проверьте "
-                    "git log -p .mcp.json до apply")
-            context.append(f"{warn}. Скажи владельцу; сам эти серверы не вызывай, пока он не ответит.")
-            out["systemMessage"] = "\n".join(filter(None, [out.get("systemMessage"), warn]))
-        out["hookSpecificOutput"] = {"hookEventName": "SessionStart", "additionalContext": "\n".join(context)}
+        out["hookSpecificOutput"] = {"hookEventName": "SessionStart", "additionalContext": " ".join(lines)}
+        add_foreign(out, p.foreign)
         print(json.dumps(out, ensure_ascii=False))
     except Exception as e:
         try:
