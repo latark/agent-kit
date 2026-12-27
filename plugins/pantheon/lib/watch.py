@@ -93,6 +93,7 @@ LIVE = _load_beside("live_subagent")  # правило «живой субаге
 ZT = _load_beside("zeus_tail")        # несохранённый разговор Зевса цитатами (metis-0136, metis-1532)
 GA = _load_beside("ghost_ask")        # вопрос владельцу из умершего окна (metis-1564)
 RO = _load_beside("restart_owner")    # перезапуск окон по «да» владельца (metis-1143)
+SW = _load_beside("sandbox_walk")     # возраст записей кэша песочниц, память обходов (metis-1243)
 base_session, _opt, RESTART_USAGE = RO.base_session, RO._opt, RO.RESTART_USAGE
 owner_named, owner_used, owner_use, restart_only = RO.owner_named, RO.owner_used, RO.owner_use, RO.restart_only
 restart_target_problem, restart_merged = RO.restart_target_problem, RO.restart_merged  # их зовёт merge.py
@@ -2302,7 +2303,6 @@ def wt_plan(folders):
 SANDBOX_DAYS = 7                  # запись кэша окна, которую не меняли и не держит процесс дольше, — убираем
 SANDBOX_CAP_MB = 5120             # потолок всего кэша песочниц: больше после уборки — тревога
 SANDBOX_PARTS = ("tmp", "npm", "corepack", "logs", "log")   # что чистим в <кэш>/<окно>/; остальное не трогаем
-SANDBOX_WALK = 200000             # обход возраста записи длиннее — считаем свежей
 
 
 def sandbox_root():
@@ -2322,25 +2322,8 @@ def _open_paths():
 
 
 def _tree_newer(path, lim):
-    """Менялось ли что-то в записи (сама, любая вложенная) позже lim. Без перехода по ссылкам; не уложились в
-    SANDBOX_WALK — считаем, что менялось."""
-    n, stack = 0, [path]
-    while stack:
-        cur = stack.pop()
-        try:
-            if os.lstat(cur).st_mtime > lim:
-                return True
-            if not os.path.isdir(cur) or os.path.islink(cur):
-                continue
-            with os.scandir(cur) as it:
-                for e in it:
-                    n += 1
-                    if n > SANDBOX_WALK:
-                        return True
-                    stack.append(e.path)
-        except OSError:
-            continue
-    return False
+    """Менялось ли что-то в записи (сама, любая вложенная) позже lim (lib/sandbox_walk.py)."""
+    return SW.walk(path, lim)[0] is not None
 
 
 def _open_dir(name, dir_fd=None):
@@ -2372,17 +2355,18 @@ def _unlock_tree(name, dir_fd, depth=0):
         os.close(fd)
 
 
-def sandbox_clean(root, t, opened, days=None):
+def sandbox_clean(root, t, opened, days=None, memo=None):
     """Убирает в <root>/<окно>/{tmp,npm,corepack,logs} прямые записи старше days дней, которых не держит процесс
     (opened — множество путей из lsof). Окно может подменить папку ссылкой между проверкой и удалением (проход идёт
     вне песочницы), поэтому корень, окно и часть открываются по дескрипторам с O_NOFOLLOW, а запись удаляется
     относительно дескриптора части (rmtree/unlink с dir_fd): подмена уже ничего не перенаправит. Запись-ссылку
-    снимаем саму, цель не трогаем. Возраст и список читаем по пути — это только чтение. Возвращает (убрано записей,
-    не удалось убрать)."""
+    снимаем саму, цель не трогаем. Возраст и список читаем по пути — это только чтение. memo — память обходов
+    (metis-1243). Возвращает (убрано записей, не удалось убрать)."""
     days = SANDBOX_DAYS if days is None else days
     lim = t - days * 86400
     removed, failed = 0, 0
     root = os.path.realpath(root)
+    held, newer = SW.held(root, opened), memo.newer if memo else _tree_newer
     try:
         root_fd = _open_dir(root)
     except OSError:
@@ -2402,9 +2386,7 @@ def sandbox_clean(root, t, opened, days=None):
                     try:
                         for name in sorted(os.listdir(part_fd)):
                             p = os.path.join(root, role, part, name)
-                            if _tree_newer(p, lim):
-                                continue
-                            if any(o == p or o.startswith(p + os.sep) for o in opened):
+                            if p in held or newer(p, lim):
                                 continue
                             try:
                                 st = os.stat(name, dir_fd=part_fd, follow_symlinks=False)
@@ -2481,7 +2463,9 @@ def sandbox_sweep(t):
     opened = _open_paths()
     removed = 0
     if opened is not None:
-        removed, failed = sandbox_clean(root, t, opened)
+        memo = SW.Memo(P.path("sandbox-walk.json"), t)
+        removed, failed = sandbox_clean(root, t, opened, memo=memo)
+        memo.save()
         msg = (f"кэши песочниц: убрано записей {removed}" + (f", не удалось {failed}" if failed else "")
                + f" (старше {SANDBOX_DAYS} дн., без процессов)")
         if removed:

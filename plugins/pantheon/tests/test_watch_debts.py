@@ -6,7 +6,6 @@ import importlib.util
 import json
 import os
 import sys
-import time
 from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _watch_common import *  # noqa: F403
@@ -242,6 +241,99 @@ def test_blind_pass_asks_agents_once_1195():
     e.run("watch", t=T0)
     check("Claude Code обновился: 2.1.200" in e.alerts() and "в этом проходе уже" not in e.alerts(),
           f"1195: зрячий проход взял неответ: {e.alerts()[-300:]!r}")
+
+
+def _walk_tree(n, age, t=T0):
+    """Кэш <root>/argus/tmp/big с n файлами и вложенной папкой, всё старше t на age."""
+    root = os.path.realpath(tempfile.mkdtemp(prefix="walk-"))
+    big = os.path.join(root, "argus", "tmp", "big")
+    os.makedirs(os.path.join(big, "deep"))
+    for i in range(n):
+        open(os.path.join(big, "deep", f"f{i}"), "w").close()
+    for d, _, fs in os.walk(big):
+        for p in [d, *(os.path.join(d, f) for f in fs)]:
+            os.utime(p, (t - age, t - age))
+    return root, big
+
+
+def test_sandbox_big_old_tree_removed_1243():
+    """metis-1243: старое дерево больше прежнего предела (200 тыс.; на Mac владельца 268 тыс.) убирается; больше
+    нынешнего — считается свежим, снова смотрим через сутки, а не каждый проход."""
+    w = _watch_mod()
+    check(w.SW.LIMIT >= 500_000, f"1243: предел обхода {w.SW.LIMIT} меньше виденного дерева с запасом")
+    root, big = _walk_tree(1200, 30 * 86400)
+    path = os.path.join(root, "memo.json")
+    walks, real = [], w.SW.walk
+    w.SW.walk = lambda p, lim: walks.append(p) or real(p, lim)
+
+    def sweep(t):
+        memo = w.SW.Memo(path, t)
+        res = w.sandbox_clean(root, t, set(), days=7, memo=memo)
+        memo.save()
+        return res
+    w.SW.LIMIT = 1100
+    check(sweep(T0) == (0, 0) and os.path.exists(big), "1243: дерево больше предела убрано")
+    sweep(T0 + 86399)
+    check(len(walks) == 1, f"1243: дерево больше предела обошли {len(walks)} раз за сутки")
+    w.SW.LIMIT = 5000
+    check(sweep(T0 + 86400) == (1, 0) and not os.path.exists(big), "1243: старое большое дерево не убрано")
+    check(json.load(open(path)) == {}, "1243: запись об убранном дереве осталась")
+
+
+def test_sandbox_walk_not_repeated_1243():
+    """metis-1243: свежее большое дерево обходится один раз; до срока (свежая запись + 7 дней) — по памяти, в срок —
+    снова обход и уборка. Другая папка под тем же именем и битая память — обход; занятое процессом не обходим."""
+    w = _watch_mod()
+    root, big = _walk_tree(1200, 30 * 86400)
+    os.utime(os.path.join(big, "deep"), (T0 + 999 * 86400,) * 2)   # время из будущего: срок всё равно 7 дней
+    path = os.path.join(root, "memo.json")
+    walks, real = [], w.SW.walk
+    os.utime(big, (T0 - 30 * 86400,) * 2)
+
+    def counted(p, lim):
+        walks.append(p)
+        m, n = real(p, lim)
+        return m, max(n, 1200)   # свежая запись встретилась в конце обхода
+    w.SW.walk = counted
+
+    def sweep(t, opened=()):
+        memo = w.SW.Memo(path, t)
+        res = w.sandbox_clean(root, t, set(opened), days=7, memo=memo)
+        memo.save()
+        return res
+    sweep(T0, [os.path.join(big, "deep", "f1")])
+    check(not walks and os.path.exists(big), "1243: занятое процессом дерево обошли или убрали")
+    for i in range(3):
+        sweep(T0 + 300 * i)
+    check(len(walks) == 1, f"1243: три прохода — обходов {len(walks)}, а не 1")
+    rec = json.load(open(path))
+    with open(path, "w") as fh:
+        json.dump({big: {"ino": rec[big]["ino"] + 1, "until": T0 + 1e9}}, fh)
+    sweep(T0 + 900)
+    check(len(walks) == 2, "1243: другая папка под тем же именем принята за прежнюю")
+    with open(path, "w") as fh:
+        fh.write("{битый")
+    sweep(T0)
+    check(len(walks) == 3 and list(json.load(open(path))) == [big], "1243: битая память не пересчитана")
+    os.utime(os.path.join(big, "deep"), (T0, T0))
+    sweep(T0 + 7 * 86400 - 1)
+    check(len(walks) == 3 and os.path.exists(big), "1243: до срока дерево обошли или убрали")
+    check(sweep(T0 + 7 * 86400) == (1, 0) and not os.path.exists(big), "1243: в срок дерево не убрано")
+
+
+def test_sandbox_sweep_keeps_memo_1243():
+    """metis-1243: плановый проход сам пишет память обходов и по ней не считает свежее большое дерево заново."""
+    e = Env()
+    big = os.path.join(e.home, "Library", "Caches", "pantheon-sandbox", "argus", "tmp", "big")
+    os.makedirs(big)
+    for i in range(1100):
+        open(os.path.join(big, f"f{i}"), "w").close()
+        os.utime(os.path.join(big, f"f{i}"), (T0 - 86400,) * 2)
+    os.utime(big, (T0 - 30 * 86400,) * 2)
+    e.run("watch", t=T0)
+    path = e.st("sandbox-walk.json")
+    memo = json.load(open(path)) if os.path.exists(path) else {}
+    check([v["until"] for v in memo.values()] == [T0 + 6 * 86400], f"1243: память обходов: {memo}")
 
 
 if __name__ == "__main__":
