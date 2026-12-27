@@ -239,7 +239,7 @@ def _parts(path, names):
 def t_copies(h):
     mine = os.path.join(HOOKS, "migration_gate.py")
     for file, names in (("review_rules.py", ("MIGRATION_FILE", "SQL_TOKEN", "SQL_COMMENT", "SQL_DO", "SQL_UPDATE",
-                                             "SQL_UPDATE_PART", "SQL_PUBLICATION", "SQL_LOSS", "sql_comment_end",
+                                             "SQL_UPDATE_PART", "SQL_PUBLICATION", "SQL_LOSS", "SQL_EDIT_NOTE", "sql_comment_end",
                                              "sql_update_all", "sql_plain", "sql_loss", "migration_loss")),
                         ("consent.py", ("CONSENT_ANSWER", "CONSENT_YES", "CONSENT_NO", "CONSENT_BUT", "CONSENT_LABEL",
                                         "consent_is_yes"))):
