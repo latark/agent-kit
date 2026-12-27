@@ -17,6 +17,10 @@
   проверка дежурного «askpass висит» (metis-0341, askpass_check)
       git askpass (obsidian_askpass.sh и любой *askpass*) старше ASKPASS_MINUTES — одна тревога; таких не осталось —
       снимается.
+  память fseventsd (metis-0619, fseventsd_line)
+      Служба событий файловой системы macOS раздувается от сотен тысяч файлов в копиях. Больше FSEVENTS_MB — строка с
+      готовой командой владельцу (sudo kill -TERM, launchd поднимет её заново): в красной зоне — тревогой, в `pantheon
+      status` — в строке о сне Mac. Процесс системный: Пантеон его не гасит.
   pantheon reap [--apply] [--pid N …]
       Без флагов — сухой прогон: тот же список и что с кем будет. --apply гасит только точно брошенное: процесс (не
       claude) с cwd или путём в команде под .claude/worktrees/ репозитория направления, когда копии больше нет или
@@ -451,11 +455,36 @@ def rows(procs, ctx):
 
 # --- проверка дежурного -----------------------------------------------------------------
 
+FSEVENTS_MB = 1024   # fseventsd держит больше — предупреждение (metis-0619)
+
+
+def fseventsd_line():
+    """fseventsd больше FSEVENTS_MB → (pid, строка с командой владельцу); в норме или нет — (); ps не прочитан — None."""
+    procs = ps_all()
+    if procs is None:
+        return None
+    for p in _details([p for p in procs if os.path.basename((p["args"].split() or [""])[0]) == "fseventsd"]):
+        if (p["mem"] if p.get("mem") is not None else p["rss"] / 1024) > FSEVENTS_MB:
+            return p["pid"], (f"fseventsd держит {fmt_mem(p)} — служба macOS, сам не гашу; освободить, в своём терминале: "
+                              f"sudo kill -TERM {p['pid']} (macOS запустит её заново)")
+    return ()
+
+
+def fseventsd_check():
+    """Тревога о fseventsd — одна на процесс; в норме — снимается; ps не прочитан — как было."""
+    got = fseventsd_line()
+    if got:
+        P.alert_once("fseventsd-mem", got[0], got[1], "watch")
+    elif got is not None:
+        P.clear_once("fseventsd-mem")
+
+
 def watch_check(agents, t):
-    """Красная зона → одна строка в alerts.md с виновниками на эпизод (см. шапку)."""
+    """Красная зона → одна строка в alerts.md с виновниками на эпизод (см. шапку) и отдельная — о fseventsd."""
     reasons = red_reasons()
     if not reasons:
         return
+    fseventsd_check()
     # метка: «последний красный проход» и «последняя тревога». Раньше была одна — последний красный проход, и эпизод
     # продлевался каждым проходом: своп выше порога держался с 28.10 сутками, и тревога была только после сна Mac
     # дольше часа — 30.10 (своп 9,7 ГБ) строки виновников не было (metis-0617). Старая метка из одного числа —

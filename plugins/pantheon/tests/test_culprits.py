@@ -657,6 +657,44 @@ def test_askpass_re_path_with_dash_1619():
     check(got == want, f"ASKPASS_RE (metis-1619): {got} вместо {want}; {r.stderr[-300:]}")
 
 
+FSEVENTSD = "/System/Library/Frameworks/CoreServices.framework/Versions/A/Support/fseventsd"
+
+
+def test_fseventsd_0619():
+    """metis-0619: fseventsd больше 1 ГБ — в красной зоне одна тревога на процесс с командой владельцу, в `pantheon status`
+    — хвост строки о сне; вне красной зоны и в норме тревоги нет; память — из top, без него RSS; никто не гасится."""
+    red = {"PANTHEON_FAKE_SWAP": "9.0"}
+    e = Env()
+    e.proc(77, FSEVENTSD, "/", rss=1024, mem=1500)
+    e.proc(78, "grep fseventsd", "/", mem=5000)
+    r = e.watch_check(T0)
+    check(r.returncode == 0 and "fseventsd" not in e.alerts(), f"0619: тревога вне красной зоны: {e.alerts()} {r.stderr}")
+    for dt in (0, 300):
+        r = e.watch_check(T0 + dt, extra=red)
+    said = [ln for ln in e.alerts().splitlines() if "fseventsd держит 1.5 ГБ" in ln]
+    check(len(said) == 1 and "sudo kill -TERM 77 " in said[0], f"0619: красная зона: {said} {r.stderr}")
+    check("sudo kill -TERM 77" in status_line(e), "0619: pantheon status молчит о fseventsd")
+    e.procs[0].update(mem=None, rss=1024 * 1024)
+    check("fseventsd" not in status_line(e), "0619: ровно 1 ГБ сочтён превышением")
+    e.watch_check(T0 + 600, extra=red)
+    e.procs[0].update(rss=3 * 1024 * 1024)
+    e.watch_check(T0 + 900, extra=red)
+    check(e.alerts().count("fseventsd держит") == 2, f"0619: после нормы новая тревога не пришла: {e.alerts()}")
+    bad = status_line(e, {"PANTHEON_FAKE_PROCS": "не JSON"})
+    check("Mac может спать" in bad and "fseventsd" not in bad, f"0619: ps не прочитан, а status: {bad!r}")
+    check(not e.killed(), f"0619: погашен системный процесс: {e.killed()}")
+
+
+def status_line(e, extra=None):
+    """Строка о сне Mac из `pantheon status` (awake.status_line)."""
+    code = ("import importlib.util, sys\n"
+            "spec = importlib.util.spec_from_file_location('pantheon', sys.argv[1])\n"
+            "m = importlib.util.module_from_spec(spec); sys.modules['pantheon'] = m; spec.loader.exec_module(m)\n"
+            "print(m.awake_mod().status_line())\n")
+    r = subprocess.run([PY311, "-I", "-c", code, LIB], env=e.env(extra), capture_output=True, text=True, timeout=60)
+    return r.stdout or r.stderr
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in tests:
