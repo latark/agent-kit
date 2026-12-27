@@ -170,7 +170,7 @@ def plan(root):
         if len(VERSION_LINE.findall(text)) != 1:
             raise Refuse(f"в {manifest(n)} не одна строка version")
         new = bump(cur)
-        out.append((n, cur, new, VERSION_LINE.sub(lambda m: m.group(1) + new + m.group(3), text)))
+        out.append((n, cur, new, VERSION_LINE.sub(lambda m: m.group(1) + new + m.group(3), text)))  # noqa: B023 — зовётся тут же, в этом проходе
     return out
 
 
