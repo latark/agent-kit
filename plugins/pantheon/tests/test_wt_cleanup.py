@@ -7,6 +7,7 @@
 настоящие .claude/worktrees не трогаются. Один тест — один пункт «Готово, когда» карточки metis-0835, плюс (а) команда
 `pantheon wt done` и (б) пустая копия без суток.
 """
+import contextlib
 import json
 import os
 import shlex
@@ -1047,6 +1048,105 @@ def test_alert_command_quotes_space_1562():
     g("config", "--unset", "lfs.url")
     r = e.run("wt", "done", *args[:1], t=T0)
     check(r.returncode == 0 and not os.path.exists(wt), f"1562: копия с пробелом не убрана: {r.stdout!r} {r.stderr!r}")
+
+
+@contextlib.contextmanager
+def in_process(e):
+    """lib/watch.py в этом процессе с путями e: для подмены git и прямых вызовов wt_one и wt_save."""
+    import types
+    sys.path.insert(0, os.path.join(W.ROOT, "lib"))
+    import watch  # noqa: E402
+
+    def read_json(p, default=None):
+        try:
+            return json.load(open(p))
+        except (OSError, ValueError):
+            return {} if default is None else default
+
+    saved_p, git = watch.P, watch._git_bytes
+    watch.set_core(types.SimpleNamespace(HOME=e.home, path=lambda *a: e.st(*a), read_json=read_json, tilde=str))
+    try:
+        yield watch
+    finally:
+        watch._git_bytes = git
+        watch.set_core(saved_p)
+
+
+def with_submodule(folder, g, name):
+    """Копия с подмодулем sub (без .gitmodules), записанным в коммите."""
+    wt = copy(folder, g, name)
+    sub = os.path.join(wt, "sub")
+    os.makedirs(sub)
+    g("init", "-q", cwd=sub)
+    g("commit", "-q", "--allow-empty", "-m", "s1", cwd=sub)
+    g("add", "sub", cwd=wt)
+    g("commit", "-q", "-m", "sub", cwd=wt)
+    return wt, sub
+
+
+def test_submodule_edit_kept_1629():
+    """metis-1629, п. 20: «чистая ли копия» и патч смотрят на подмодуль одинаково: сдвиг его коммита — не чистая, патч
+    отказывает; снятый подмодуль — копия цела и по заявке. Без правки подмодуля копия сохраняется как обычно."""
+    e, folder, g = repo()
+    root = os.path.realpath(folder)
+    wt, sub = with_submodule(folder, g, "w-sub")
+    gone, gone_sub = with_submodule(folder, g, "w-subgone")
+    with in_process(e) as watch:
+        env = watch.wt_env(root, wt)
+        ok, saved = watch.wt_save(wt, env, clean=True)
+        check(ok and saved == [], f"1629: подмодуль без правок мешает сохранить: {saved}")
+        g("commit", "-q", "--allow-empty", "-m", "s2", cwd=sub)
+        check(not watch._same_as_head(wt, env, " M sub\n"), "1629: копия со сдвинутым подмодулем сочтена чистой")
+        ok, why = watch.wt_save(wt, env)
+        check(not ok and "подмодул" in str(why), f"1629: правка подмодуля «сохранена»: {ok} {why}")
+        os.rename(gone_sub, os.path.join(e.tmp, "sub-away"))
+        g("rm", "-q", "--cached", "sub", cwd=gone)
+        age(gone, 4 * DAY)
+        block = dict(watch._copies(root))[gone]
+        verdict, text = watch.wt_one(root, gone, block, watch.WtCtx([], [], T0), requested=True)
+        check(verdict == "keep" and "подмодул" in text and os.path.isdir(gone),
+              f"1629: копия со снятым подмодулем: {verdict} {text}")
+
+
+def test_git_diff_failure_keeps_copy_1629():
+    """metis-1629, п. 21 (metis-1244): git diff не прошёл — сам, с --cached или по сроку — копия на месте, архива нет."""
+    import types
+    e, folder, g = repo()
+    root = os.path.realpath(folder)
+    with in_process(e) as watch:
+        orig, real_run = watch._git_bytes, watch.subprocess.run
+
+        def failing(cached):
+            def git(*a, **k):
+                if "diff" in a and ("--cached" in a) == cached:
+                    return subprocess.CompletedProcess(a, 128, b"", b"fatal")
+                return orig(*a, **k)
+            return git
+
+        def slow(argv, *a, **k):
+            if "diff" in argv:
+                raise subprocess.TimeoutExpired(argv, 1)
+            return real_run(argv, *a, **k)
+
+        for name in ("w-diff", "w-cached", "w-slow"):
+            wt = copy(folder, g, name)
+            open(os.path.join(wt, "base.txt"), "w").write("правка\n")
+            if name == "w-cached":  # MM: правка в индексе, файл как в HEAD — `git diff HEAD` пуст, нужен --cached
+                g("add", "base.txt", cwd=wt)
+                open(os.path.join(wt, "base.txt"), "w").write("base\n")
+            age(wt, 4 * DAY)
+            block = dict(watch._copies(root))[wt]
+            if name == "w-slow":
+                watch.subprocess = types.SimpleNamespace(**{**vars(subprocess), "run": slow})
+            else:
+                watch._git_bytes = failing(name == "w-cached")
+            try:
+                verdict, text = watch.wt_one(root, wt, block, watch.WtCtx([], [], T0), requested=True)
+            finally:
+                watch._git_bytes, watch.subprocess = orig, subprocess
+            check(verdict == "keep" and "git diff" in text and os.path.isfile(os.path.join(wt, "base.txt")),
+                  f"1629: {name}: сбой git diff, а копия: {verdict} {text}")
+            check(not os.path.exists(e.st("wt-archive", "patches", name + ".patch")), f"1629: {name}: пустой архив записан")
 
 
 if __name__ == "__main__":

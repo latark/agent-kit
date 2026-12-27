@@ -94,6 +94,7 @@ ZT = _load_beside("zeus_tail")        # несохранённый разгов�
 GA = _load_beside("ghost_ask")        # вопрос владельцу из умершего окна (metis-1564)
 RO = _load_beside("restart_owner")    # перезапуск окон по «да» владельца (metis-1143)
 SW = _load_beside("sandbox_walk")     # возраст записей кэша песочниц, память обходов (metis-1243)
+WS = _load_beside("wt_safe")          # уборка копий: что нельзя сохранить (metis-1629)
 _open_paths, _open_dir, _unlock_tree = SW.open_paths, SW.open_dir, SW.unlock_tree
 _du_mb, _top_sig = SW.du_mb, SW.top_sig
 base_session, _opt, RESTART_USAGE = RO.base_session, RO._opt, RO.RESTART_USAGE
@@ -1602,8 +1603,12 @@ def merged_why(root, head, branch, base, ctx):
 
 
 def _git_bytes(*args, env=None, timeout=120):
+    """git с байтовым выводом; не запустился или не уложился в срок — код 124: вызывающий копию не трогает (metis-1629)."""
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", **(env or {}))
-    return subprocess.run(["git", *GIT_SAFE, *args], capture_output=True, timeout=timeout, env=env)
+    try:
+        return subprocess.run(["git", *GIT_SAFE, *args], capture_output=True, timeout=timeout, env=env)
+    except (OSError, subprocess.SubprocessError) as e:
+        return subprocess.CompletedProcess(args, 124, b"", str(e).encode())
 
 
 def _untracked(wt, env, max_files=SAVE_MAX_FILES):
@@ -1680,9 +1685,6 @@ def _tar_regular(tf, src, arc, budget):
     return n
 
 
-DIFF_HEAD = ("HEAD", "--binary", "--no-ext-diff", "--no-textconv")
-
-
 def _same_as_head(wt, env, porcelain):
     """Копия без правок (metis-1244): status пуст или в нём только отслеживаемое, а файлы совпали с HEAD (статус MM:
     правку проиндексировали и вернули файл как был) — её убирают как чистую, индекс сохраняет wt_save. Неотслеживаемое
@@ -1690,7 +1692,7 @@ def _same_as_head(wt, env, porcelain):
     rows = porcelain.splitlines()
     if not rows or any(x.startswith("??") for x in rows):
         return not rows
-    d = _git_bytes("-C", wt, "diff", *DIFF_HEAD, "--ignore-submodules=all", env=env)
+    d = _git_bytes("-C", wt, "diff", *WS.DIFF_HEAD, env=env)
     return d.returncode == 0 and not d.stdout
 
 
@@ -1703,11 +1705,9 @@ def wt_save(wt, env, clean=False, full=False):
     грязный, а патч и список пусты) — тогда копию не убираем, недописанные файлы архива снимаются. full (`wt done`,
     metis-1562) — пределы CMD_MAX_FILES и CMD_MAX_MB вместо SAVE_MAX_FILES и UNTRACKED_MAX_MB, сжатие быстрое."""
     max_files, max_mb = (CMD_MAX_FILES, CMD_MAX_MB) if full else (SAVE_MAX_FILES, UNTRACKED_MAX_MB)
-    d = _git_bytes("-C", wt, "diff", *DIFF_HEAD, env=env)
-    if d.returncode == 0 and not d.stdout:
-        d = _git_bytes("-C", wt, "diff", "--cached", *DIFF_HEAD, env=env)
-    if d.returncode != 0:
-        return False, "git diff HEAD не прошёл"
+    diff, why = WS.patch(_git_bytes, wt, env)
+    if diff is None:
+        return False, why
     files = _untracked(wt, env, max_files)
     if files is None:
         return False, "список неотслеживаемого не прочитан"
@@ -1723,13 +1723,13 @@ def wt_save(wt, env, clean=False, full=False):
     stem = _free_stem(os.path.basename(wt))
     made = []
     try:
-        if d.stdout:
+        if diff:
             p = wt_archive("patches", stem + ".patch")
             os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
             fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             made.append(p)
             with os.fdopen(fd, "wb") as fh:
-                fh.write(d.stdout)
+                fh.write(diff)
         if files:
             p = wt_archive("untracked", stem + ".tar.gz")
             os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
@@ -1843,7 +1843,7 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     bad = unsafe_config(wt, env, root)
     if bad:
         return late, f"конфигурация git: {bad}"
-    st = _git("-C", wt, "status", "--porcelain", "--ignore-submodules=all", env=env)
+    st = _git("-C", wt, "status", "--porcelain", "--ignore-submodules=dirty", env=env)
     if st.returncode != 0:
         return late, "git status не прошёл"
     clean = _same_as_head(wt, env, st.stdout)
