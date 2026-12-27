@@ -2,16 +2,17 @@
 
 Что копируется: STATE/owner-log/*.md, *.jsonl, *.log (слова владельца, ответы с доски, журналы Touch ID; подпапка
 unconfirmed/ — не слова владельца, её нет) и STATE/merge-gate/records.jsonl, carry.jsonl. Куда —
-STATE/outside/test-env/owner-log-backup, снимки <ГГГГММДД-ЧЧММСС>/ с manifest.json (sha256, размер). Место выбрано по
+STATE/outside/test-env/owner-log-backup, снимки <ГГГГММДД-ЧЧММСС>/ (UTC: перевод часов не меняет порядок) с manifest.json (sha256, размер). Место выбрано по
 правам: test-env окнам ролей уже закрыта на чтение (WINDOW_SECRET_DIRS в pantheon.py: и Bash, и Read с Grep), прогонам
 вне окна — их профилем, так же там лежат raw/ и run/. Остальная STATE окнам на чтение открыта, папка рядом со STATE
 закрыта только Bash. Остаток: удаление всей STATE забирает и копии, потеря диска тоже — наружу и в git они не уходят.
 
 Когда: плановый проход каждого Mac раз в час (EVERY); ничего не изменилось — нового снимка нет. Хранится KEEP снимков.
 
-Журналы только дописываются. Поэтому источник, который не продолжает последнюю целую копию (пропал, стал короче,
-начало другое, не читается, ссылка), — порча: в новый снимок идёт прежняя целая копия, ротация её не вытесняет, и
-встаёт тревога. Дописанный в конец мусор так не виден.
+Журналы дописываются, а owner-log ещё и убирает дежурный: записи старше срока уходят, журнал без свежих записей
+удаляется (правило и срок — owner_log_keep.py, одно с watch.py). Источник, который не продолжает последнюю целую копию
+и не получается из неё такой уборкой (пропал, стал короче, начало другое, не читается, ссылка), — порча: в новый
+снимок идёт прежняя целая копия, ротация её не вытесняет, и встаёт тревога. Дописанный в конец мусор так не виден.
 
 Копию читает только этот модуль: согласие (consent, merge, хуки) и шлюз guard смотрят в STATE. Сама назад она не
 возвращается. `pantheon logs-backup restore` — проба: печатает, что вернётся, и ничего не меняет. С --apply пишет, и
@@ -19,18 +20,24 @@ STATE/outside/test-env/owner-log-backup, снимки <ГГГГММДД-ЧЧММ
 откладывается в <папка копий>/replaced/<время>/ целиком, поверх существующего файла запись не идёт (os.link).
 
 Права: папки 0700, файлы 0600 и не шире исходных. Текст журналов не печатается: только имена, размеры, sha и причина.
-PANTHEON_DRYRUN=1 — tick ничего не делает. Модуль — лист: ядро не импортирует, STATE и тревоги приходят аргументами.
+PANTHEON_DRYRUN=1 — tick ничего не делает. Ядро модуль не импортирует, STATE и тревоги приходят аргументами.
 """
 import contextlib
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import re
 import shutil
 import stat
 import sys
-from datetime import datetime
+from datetime import UTC, datetime
+
+_spec = importlib.util.spec_from_file_location("pantheon_owner_log_keep", os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "owner_log_keep.py"))  # python идёт с -I: обычного import соседей нет
+KEEP_RULE = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(KEEP_RULE)
 
 EVERY = 3600          # секунд между проходами
 KEEP = 12             # снимков
@@ -38,6 +45,8 @@ ALERT_KEY = "logs-backup"
 CRASH_KEY = "logs-backup-crash"
 WHO = "pantheon-tick"
 OWNER = "owner-log"
+NORMAL = {"same": "совпадает с копией, не трогаю", "ahead": "цел и новее копии, не трогаю",
+          "expired": "удалён уборкой: все записи старше срока хранения, не возвращаю"}  # исходы verdict без порчи
 GATE = ("merge-gate/records.jsonl", "merge-gate/carry.jsonl")
 NAME_RE = re.compile(r"owner-log/[^/\0.][^/\0]*\.(?:md|jsonl|log)|merge-gate/(?:records|carry)\.jsonl")
 SNAP_RE = re.compile(r"\d{8}-\d{6}")
@@ -188,8 +197,15 @@ def live_names(state):
     return sorted(n for n in own if NAME_RE.fullmatch(n)) + [n for n in GATE if os.path.lexists(os.path.join(state, n))]
 
 
-def verdict(live, copy):
-    """Журнал против копии: "same" | "ahead" (дописан — норма) | причина порчи словами."""
+def stamp(t):
+    """Имя снимка: UTC, чтобы порядок имён был порядком времени и при переводе часов."""
+    return datetime.fromtimestamp(t, UTC).strftime("%Y%m%d-%H%M%S")
+
+
+def verdict(name, live, copy, t):
+    """Журнал против копии: ключ NORMAL ("ahead" — дописан или убран по сроку) | причина порчи словами."""
+    if name.startswith(OWNER + "/") and KEEP_RULE.cleaned(live, copy, name, t):
+        return "expired" if live is None else "ahead"
     if live is None:
         return "файла нет"
     if live == copy:
@@ -199,16 +215,16 @@ def verdict(live, copy):
     return "стал короче копии" if len(live) < len(copy) else "начало не совпадает с копией"
 
 
-def compare(state, good):
+def compare(state, good, t):
     """→ ({имя: (байты для снимка, права)}, {имя: причина порчи}). Испорченный журнал — прежняя целая копия."""
     take, bad = {}, {}
     for name in sorted(set(live_names(state)) | set(good)):
         try:
             data, mode = read(state, name)
-            why = verdict(data, good[name]) if name in good else "same"
+            why = verdict(name, data, good[name], t) if name in good else "same"
         except Refused as e:
             data, mode, why = None, None, str(e)
-        if why not in ("same", "ahead"):
+        if why not in NORMAL:
             bad[name] = why
             data, mode = good.get(name), 0o600
         if data is not None:
@@ -231,7 +247,7 @@ def intact(state, take):
 def write_snapshot(state, take, t, fresh=False):
     """Снимок целиком во временной папке, затем переименование: недописанного снимка под своим именем не бывает."""
     base = root(state)
-    snap = datetime.fromtimestamp(t).strftime("%Y%m%d-%H%M%S")
+    snap = stamp(t)
     tmp = os.path.join(base, ".tmp")
     if os.path.lexists(tmp):  # остаток упавшего прохода
         shutil.rmtree(tmp)
@@ -256,7 +272,7 @@ def run(state, t, fresh=False):
         return None, {}  # журналов ещё не было — папку копий не заводим
     with locked(state):
         good, lost = ({}, set()) if fresh else good_copies(state)
-        take, bad = compare(state, good)
+        take, bad = compare(state, good, t)
         for name in lost - set(take):
             bad.setdefault(name, "журнала нет, и целых копий нет")
         if fresh and bad:
@@ -306,7 +322,7 @@ def tick(t, state, alert_once, clear_once):
 
 # --- восстановление -----------------------------------------------------------
 
-def plan(state, snap, names):
+def plan(state, snap, names, t):
     """→ [(имя, байты копии, что с журналом)] по снимку; любая испорченная копия — Refused до первой записи."""
     files = manifest(state, snap)
     for n in names:
@@ -316,7 +332,7 @@ def plan(state, snap, names):
     for name in sorted(names or files):
         copy = copy_of(state, snap, name, files)
         try:
-            why = verdict(read(state, name)[0], copy)
+            why = verdict(name, read(state, name)[0], copy, t)
         except Refused as e:
             why = str(e)
         out.append((name, copy, why))
@@ -362,12 +378,11 @@ def restore(state, args, t):
     snap = rest.pop(0) if rest and SNAP_RE.fullmatch(rest[0]) else (snaps[0] if snaps else None)
     if snap not in snaps:
         raise Refused(f"снимка {snap} нет" if snap else "снимков нет")
-    rows = plan(state, snap, rest)
-    todo = [r for r in rows if r[2] not in ("same", "ahead")]
+    rows = plan(state, snap, rest, t)
+    todo = [r for r in rows if r[2] not in NORMAL]
     print(f"снимок {snap} ({root(state)})")
     for name, copy, why in rows:
-        what = {"same": "совпадает с копией, не трогаю",
-                "ahead": "цел и новее копии, не трогаю"}.get(why, f"{why} — {'вернуть' if not apply else 'возвращаю'}")
+        what = NORMAL.get(why, f"{why} — {'вернуть' if not apply else 'возвращаю'}")
         print(f"  {show(name)}: копия {len(copy)} байт, sha {sha(copy)[:12]}; {what}")
     if not todo:
         print("возвращать нечего")
@@ -375,7 +390,7 @@ def restore(state, args, t):
     if not apply:
         print(f"проба: ничего не изменено; вернуть {len(todo)} — та же команда с --apply в вашем терминале")
         return 0
-    aside = os.path.join(root(state), "replaced", datetime.fromtimestamp(t).strftime("%Y%m%d-%H%M%S"))
+    aside = os.path.join(root(state), "replaced", stamp(t))
     moved = [name for name, copy, _ in todo if put_back(state, name, copy, aside)]
     with contextlib.suppress(FileNotFoundError):
         os.remove(mark_path(state))  # ближайший проход сверит заново и снимет тревогу
@@ -385,7 +400,7 @@ def restore(state, args, t):
     return 0
 
 
-def status(state):
+def status(state, t):
     snaps = snapshots(state)
     print(f"копии: {root(state)}, снимков {len(snaps)}")
     broken = []
@@ -398,7 +413,7 @@ def status(state):
             broken.append(snap)
             print(f"  {e}")
     good, lost = good_copies(state)
-    _, bad = compare(state, good)
+    _, bad = compare(state, good, t)
     for name in sorted(lost):
         bad.setdefault(name, "целых копий нет")
     for name, why in sorted(bad.items()):
@@ -424,7 +439,7 @@ def main(args, state, t):
         return 2
     try:
         if cmd == "status":
-            return status(state)
+            return status(state, t)
         if cmd == "restore":
             with locked(state):
                 return restore(state, rest, t)

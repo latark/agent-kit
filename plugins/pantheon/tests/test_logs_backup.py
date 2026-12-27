@@ -16,6 +16,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIB = os.path.join(os.path.dirname(HERE), "lib")
@@ -44,7 +45,24 @@ spec.loader.exec_module(M)
 T0 = 1_800_000_000
 SECRET = "СЛОВА-ВЛАДЕЛЬЦА-777"
 ZEUS, REC, CARRY = "owner-log/zeus.md", "merge-gate/records.jsonl", "merge-gate/carry.jsonl"
-FIRST = {ZEUS: f"## 2026-12-27 10:00:00\n{SECRET}\n\n".encode(), "owner-log/board.jsonl": b'{"a":1}\n',
+BOARD = "owner-log/board.jsonl"
+DAY = 86400
+
+
+def when(days, t=T0):
+    """Местное время записи возрастом days дней на время t."""
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t - days * DAY))
+
+
+def said(days, text):
+    return f"## {when(days)} · пометка\n{text}\n\n".encode()
+
+
+def answer(days, n):
+    return json.dumps({"time": when(days).replace(" ", "T"), "id": n}).encode() + b"\n"
+
+
+FIRST = {ZEUS: said(1, SECRET), BOARD: answer(1, "x-1"),
          "owner-log/merge-approve.log": b"sha\n", REC: b'{"v":1}\n{"v":2}\n', CARRY: b'{"kind":"carry"}\n'}
 
 
@@ -191,6 +209,105 @@ check("пропали обе папки журналов: тревога по в
 rc, out, err = w.cli("restore", "--apply")
 check("пропали обе папки журналов: возвращены все журналы", rc == 0 and all(w.get(n) == x for n, x in FIRST.items()), out + err)
 check("папки журналов — 0700", stat.S_IMODE(os.stat(w.path("owner-log")).st_mode) == 0o700)
+
+# --- уборка по сроку (watch.py owner_logs) — не порча ------------------------------
+spec = importlib.util.spec_from_file_location("watch_under_test", os.path.join(LIB, "watch.py"))
+W = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(W)
+
+
+class Core:
+    """Ядро для настоящей уборки owner_logs над папкой Box: тревоги — в alerts."""
+
+    def __init__(self, box):
+        self.box, self.alerts = box, []
+
+    def path(self, *names):
+        return os.path.join(self.box.state, *names)
+
+    def read_json(self, p, default):
+        if not os.path.exists(p):
+            return default
+        with open(p, encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def write_json(self, p, doc):
+        with open(p, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh)
+
+    def alert_once(self, key, *a, **kw):
+        self.alerts.append(key)
+
+    def lock(self, name):
+        return contextlib.nullcontext()
+
+
+def clean(box):
+    W.P = Core(box)
+    W.owner_logs(box.t)
+    return W.P.alerts
+
+
+OLD, PINS = "owner-log/athena.md", "owner-log/deploy-pins.jsonl"
+AGED = {ZEUS: said(40, "давнее") + said(31, "старое") + said(29.5, "почти старое") + said(1, "свежее"),
+        BOARD: answer(40, "x-1") + answer(2, "x-2"), OLD: said(35, "только старое"),
+        PINS: b'{"op": "pin", "time": 1799000000}\n', "owner-log/merge-approve.log": b"sha\n", REC: FIRST[REC]}
+u = Box("cleanup", AGED)
+os.chmod(u.path("owner-log"), 0o700)
+u.tick()
+check("уборка: первый снимок держит все журналы", u.copy(OLD) == AGED[OLD] and not u.alerts, u.alerts)
+got = clean(u)
+check("уборка: старое ушло, свежее осталось, журнал без свежих записей удалён", not got
+      and u.get(ZEUS) == said(29.5, "почти старое") + said(1, "свежее") and u.get(BOARD) == answer(2, "x-2")
+      and not os.path.exists(u.path(OLD)) and not os.path.exists(u.path(PINS)), got)
+rc, out, err = u.cli("restore")
+check("уборка: restore возвращать нечего", rc == 0 and "возвращать нечего" in out and "старше срока" in out, out + err)
+u.put(ZEUS, said(0, "новое"), "ab")
+u.put(BOARD, answer(0, "x-3"), "ab")
+check("уборка: тревоги нет", not u.tick(), u.alerts)
+check("уборка: новая запись в снимке, удалённого журнала в нём нет", u.copy(ZEUS).endswith(said(0, "новое"))
+      and u.copy(BOARD) == answer(2, "x-2") + answer(0, "x-3")
+      and not os.path.exists(os.path.join(M.root(u.state), u.snaps()[0], OLD)))
+rc, out, err = u.cli("restore", u.snaps()[-1], "--apply")
+check("уборка: --apply старого снимка журналы не откатывает", rc == 0 and "возвращать нечего" in out
+      and u.get(ZEUS).endswith(said(0, "новое")) and not os.path.exists(u.path(OLD)), out + err)
+rc, out, err = u.cli("status")
+check("уборка: status — код 0", rc == 0, out + err)
+u.put(OLD, said(0, "снова пишет"))
+u.put(PINS, b'{"op": "pin", "time": 1800000001}\n')
+check("уборка: журнал начат заново — тревоги нет, он в снимке", not u.tick() and u.copy(OLD) == said(0, "снова пишет"), u.alerts)
+
+TAIL = said(29.5, "почти старое") + said(1, "свежее")
+for case, name, data in (
+        ("пропала запись моложе срока", ZEUS, said(1, "свежее") + said(0, "новое")),
+        ("пропала последняя запись", ZEUS, said(29.5, "почти старое")),
+        ("изменена оставшаяся запись", ZEUS, TAIL.replace("почти старое".encode(), "подменённое!".encode())),
+        ("пропала старая запись из середины", ZEUS, said(40, "давнее") + TAIL),
+        ("журнал со свежими записями удалён", ZEUS, None),
+        ("пустой файл", ZEUS, b""),
+        ("мусор вместо журнала", ZEUS, b"\0" * 99),
+        ("пустой файл вместо устаревшего журнала", OLD, b""),
+        ("мусор вместо устаревшего журнала", OLD, b"\0" * 99),
+        ("пропала свежая строка доски", BOARD, answer(0, "x-3")),
+        ("удалён журнал .log", "owner-log/merge-approve.log", None),
+        ("удалён журнал шлюза", REC, None)):
+    v = Box("aged-" + str(TOTAL[0]), AGED)
+    v.tick()
+    if data is None:
+        os.remove(v.path(name))
+    else:
+        v.put(name, data)
+    text = v.tick().get(M.ALERT_KEY, "").split(". Копии")[0]
+    check(f"{case}: тревога только об этом журнале, целая копия осталась",
+          [n for n in AGED if n in text] == [name] and v.copy(name) == AGED[name], text)
+
+TZ = os.environ.get("TZ")
+os.environ["TZ"] = "Europe/Berlin"
+time.tzset()
+names = [M.stamp(1792889400 + i * 1800) for i in range(4)]  # 25.10.2026, ночь перевода часов назад: 02:30 дважды
+check("имена снимков идут по порядку и при переводе часов", names == sorted(set(names)), names)
+os.environ.pop("TZ") if TZ is None else os.environ.__setitem__("TZ", TZ)
+time.tzset()
 
 # --- отказы -------------------------------------------------------------------
 r = Box("refuse")
