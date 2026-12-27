@@ -89,6 +89,9 @@ CMDS = [
     ["night", "status"],
     ["usage"],
     ["executors"],
+    # packs hashes|diff (metis-1019): пакет win-a собран в build(); снимок в закрытом STATE не собирается — код 2, «не собран»
+    ["packs", "hashes", DIRECTION],
+    ["packs", "diff", DIRECTION],
     ["task", "show", "metis-0001"],
     ["consent", "metis-0001"],
     ["handoff", "route", "--", "команда не найдена"],
@@ -127,6 +130,14 @@ def build(base):
                               "result": None, "wait": None}]}, fh)
     with open(os.path.join(state, "owner-log", "zeus.md"), "w") as fh:  # свежее слово: шлюзы проходят до записи
         fh.write(f"## {time.strftime('%Y-%m-%d %H:%M:%S')}\n\nзапусти\n")
+    # metis-1019: пакет направления в подменном HOME — без него pack_hashes выходит до снимка и поломка STATE не видна
+    pack = os.path.join(home, ".claude", "pantheon", "packs", DIRECTION)
+    os.makedirs(os.path.join(pack, "hooks"), exist_ok=True)
+    os.makedirs(os.path.join(pack, ".claude-plugin"), exist_ok=True)
+    with open(os.path.join(pack, "hooks", "hooks.json"), "w") as fh:
+        json.dump({"hooks": {}}, fh)
+    with open(os.path.join(pack, ".claude-plugin", "plugin.json"), "w") as fh:
+        json.dump({"name": DIRECTION}, fh)
     fake = os.path.join(base, "bin", "claude")
     with open(fake, "w") as fh:
         fh.write("#!/bin/sh\ncase \"$1\" in agents) echo '[]';; esac\nexit 0\n")
@@ -243,6 +254,8 @@ def _suite(kind, prefix_of):
             data = [json.loads(x) for x in open(req).read().splitlines()] if os.path.exists(req) else []
             check(f"{name} — код 0, строка resume: true в заявке", rc == 0 and any(x.get("resume") is True for x in data),
                   (rc, line, data))
+        if argv[:1] == ["packs"]:  # metis-1019: STATE закрыт — снимок не собрать, строка называет это
+            check(f"{name} — код 2 и «не собран» последней строкой", rc == 2 and "не собран" in line, (rc, line))
         if argv == ["agents"]:
             check(f"{name} — код 0 и одна строка о снимке", rc == 0 and "снимок" in line, (rc, line))
         if argv == ["reap", "--auto"] and rc == 3 and sys.platform != "darwin":

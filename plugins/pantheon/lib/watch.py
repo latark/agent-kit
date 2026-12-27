@@ -78,17 +78,18 @@ from datetime import date, datetime, timedelta
 P = None  # модуль pantheon (lib/pantheon.py) — ставит set_core()
 
 
-def _load_rule():
-    """lib/live_subagent.py — правило «живой субагент», общее с хуком ctx (metis-0904); грузится рядом с этим файлом."""
+def _load_beside(name):
+    """lib/<name>.py, лежащий рядом с этим файлом (python идёт с -I, обычного import соседей нет)."""
     import importlib.util
     spec = importlib.util.spec_from_file_location(
-        "pantheon_live_subagent", os.path.join(os.path.dirname(os.path.abspath(__file__)), "live_subagent.py"))
+        "pantheon_" + name, os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py"))
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m
 
 
-LIVE = _load_rule()
+LIVE = _load_beside("live_subagent")  # правило «живой субагент», общее с хуком ctx (metis-0904)
+ZT = _load_beside("zeus_tail")        # несохранённый разговор Зевса цитатами (metis-0136, metis-1532)
 
 
 def set_core(mod):
@@ -2643,7 +2644,8 @@ def pause(rest, who):
 # stop, ожидание имени, claude --bg --agent hq --name zeus с окном штаба), а не claude respawn: respawn поднимает ту же
 # сессию с тем же контекстом. Прошлый разговор остаётся (claude attach <id>). Не выполнено только (5) — «не сохранено» —
 # и с конца хода прошло ≥ ZEUS_TAIL_MIN: очистка всё равно идёт, а несохранённое (zeus_tail) новая сессия получает
-# цитатами в тексте запуска; в журналы идёт только число знаков. До этого срока или если хвост не взять целиком (больше
+# цитатами в тексте запуска (не записанное из прошлых цитат — тоже, metis-1532); в журналы идёт только число знаков.
+# Срок claude --bg вышел, а окно поднялось (came_up) — это удача. До этого срока или если хвост не взять целиком (больше
 # ZEUS_TAIL_MAX, транскрипт не разобрать) — напоминание не чаще раза в ZEUS_REMIND_MIN: строка в тревогах (её Зевс
 # увидит со следующим вводом) и сброс метки Stop-хука — в конце следующего хода он снова скажет «сверь доску». Шестое условие: с конца последнего хода прошло не меньше
 # ZEUS_IDLE_MIN — иначе ни очистки, ни напоминания, ждём следующего прохода. Координаторов и СБ не трогает.
@@ -2651,9 +2653,6 @@ def pause(rest, who):
 ZEUS_REMIND_MIN = 60
 ZEUS_IDLE_MIN = 20          # с конца хода Зевса прошло меньше — владелец, скорее всего, читает ответ: не трогать
 ZEUS_TAIL_MIN = 60          # не сохранено, а ход кончился столько минут назад — очистка с передачей хвоста
-ZEUS_TAIL_MAX = 8000        # хвост в тексте запуска, знаков; больше — не очищать
-ZEUS_TAIL_REPLY = 600       # до стольких знаков режем ответ Зевса, если хвост не влез; слова владельца не режем
-ZEUS_TAIL_BYTES = 4_000_000
 ZEUS_BG_MAX_AGE = 86400     # фоновая задача без уведомления о конце старше суток — считается потерянной
 TASK_DONE = re.compile(r"<task-notification>.*?<tool-use-id>(toolu_[A-Za-z0-9_]+)</tool-use-id>", re.S)
 
@@ -2701,125 +2700,6 @@ def zeus_turn(transcript):
             "mid": last == "user" or any(u.get("name") != "AskUserQuestion" for u in open_uses),
             "ask": any(u.get("name") == "AskUserQuestion" for u in open_uses),
             "bg": sorted(i for i, at in launched.items() if i not in done and (at is None or now - at < ZEUS_BG_MAX_AGE))}
-
-
-# Обёртки Claude Code внутри ввода владельца (закрытые блоки) и начала вводов, которые целиком не его
-SERVICE_BLOCK = re.compile(r"<(system-reminder|task-notification|cross-session-message|agent-message|teammate-message|"
-                           r"local-command-[a-z]+|bash-[a-z]+)\b[^>]*>.*?</\1>", re.S)
-SERVICE_START = ("<command-", "<local-command-", "<bash-", "<teammate-message", "[Request interrupted")
-COMMAND_PART = re.compile(r"<command-(name|args)>(.*?)</command-\1>", re.S)
-
-
-# Строка внутри цитаты, похожая на подпись или конец цитат: в хвосте она идёт с отступом
-QUOTE_MARK = re.compile(r"[\n\r\x0b\x0c\x85\u2028\u2029](?=владелец:|Зевс:|Конец цитат)")
-USER_SAID = "the user said:\n"   # так Claude Code передаёт комментарий владельца к отклонённому вызову
-
-
-def zeus_tail_answer(C, d):
-    """Слова владельца из результата инструмента: ответ в окне вопросов (правила — как у cmd_answer: закрытое по простою
-    и частичный ответ — не его) и комментарий к отклонённому вызову. Отказ узнаётся по toolDenialKind — поле записи, его
-    пишет Claude Code; текст ошибки приходит от инструмента и доказательством не служит. Иначе ""."""
-    res, out = d.get("toolUseResult"), []
-    if isinstance(res, dict) and not (res.get("afkTimeoutMs") or res.get("followUp")) and "questions" in res:
-        answers, notes = res.get("answers"), res.get("annotations")
-        for q, a in (answers if isinstance(answers, dict) else {}).items():
-            if isinstance(a, str) and a.strip():
-                note = notes.get(q) if isinstance(notes, dict) else None
-                note = note.get("notes") if isinstance(note, dict) else None
-                out.append(f"(ответ на вопрос «{' '.join(q.split())}») {a.strip()}"
-                           + (f"; заметка: {note.strip()}" if isinstance(note, str) and note.strip() else ""))
-        if isinstance(res.get("response"), str) and res["response"].strip():
-            out.append("(ответ в окне вопросов) " + res["response"].strip())
-    for x in d["message"]["content"] if d.get("toolDenialKind") == "user-rejected" else ():
-        if isinstance(x, dict) and x.get("type") == "tool_result" and x.get("is_error"):
-            said = C._str_text(x.get("content")).partition(USER_SAID)[2].strip()
-            if said:
-                out.append("(отклонил вызов инструмента) " + said)
-    return "\n".join(out)
-
-
-def zeus_tail_owner(C, d):
-    """Слова владельца в записи транскрипта (ввод или вложение очереди посреди хода) или "" — служебное."""
-    text = C.queued_owner_prompt(d)
-    if text is None:
-        origin = d.get("origin")
-        if (isinstance(origin, dict) and origin.get("kind") not in (None, "human")) or d.get("verifiedSlackHumanTurn") \
-                or d.get("promptSource") in ("sdk", "system"):
-            return ""
-        text = C._str_text(d["message"].get("content"))
-    text = C.lead_text(re.sub(r"<system-reminder>.*?</system-reminder>", "", text, flags=re.S))
-    if text.startswith("<command-"):  # «/команда слова» — слова владельца в command-args; без них передавать нечего
-        part = dict(COMMAND_PART.findall(text))
-        args = part.get("args", "").strip()
-        return f"{part.get('name', '').strip()} {args}".strip() if args else ""
-    if text.startswith(C.NOT_OWNER + SERVICE_START):
-        return ""
-    return SERVICE_BLOCK.sub("", text).strip()
-
-
-def zeus_tail_items(C, lines, since):
-    """→ ([(кто, текст)] после since, время первой записи, есть ли неразобранная запись после since)."""
-    out, reply, first, bad = [], "", None, False
-    for raw in lines:
-        if not raw.strip():
-            continue
-        d = next(C.entries([raw]), None)
-        t = C.iso_ts(d.get("timestamp")) if d else None
-        first = t if first is None else first
-        if t is not None and since is not None and t <= since:
-            bad = False  # битое раньше этой записи — уже сохранённая часть
-            continue
-        if d is None:
-            bad = True
-            continue
-        if d.get("isSidechain") or d.get("isMeta") or d.get("isCompactSummary") or d.get("isApiErrorMessage"):
-            continue
-        queued = C.queued_owner_prompt(d) is not None
-        if d.get("type") not in ("user", "assistant") and not queued:
-            continue
-        if t is None or not (queued or isinstance(d.get("message"), dict)):
-            bad = True
-            continue
-        if d.get("type") == "assistant":
-            reply = C._str_text(d["message"].get("content")).strip() or reply  # от хода — последний текст
-            continue
-        content = None if queued else d["message"].get("content")
-        kinds = {x.get("type") for x in (content if isinstance(content, list) else []) if isinstance(x, dict)}
-        if "tool_result" in kinds:
-            out.append(("владелец", zeus_tail_answer(C, d)))
-        elif not queued:
-            out, reply = out + [("Зевс", reply)], ""  # начался новый ход
-        text = zeus_tail_owner(C, d)
-        out.append(("владелец", text + ("\n" if text else "") + "[картинка — в прошлом разговоре]"
-                    if "image" in kinds and "tool_result" not in kinds else text))
-    return [x for x in [*out, ("Зевс", reply)] if x[1]], first, bad
-
-
-def zeus_tail(transcript, since):
-    """Что было в разговоре Зевса после since (None — весь доступный хвост): слова владельца и последний ответ каждого
-    хода, по порядку. → (текст ≤ ZEUS_TAIL_MAX или None, почему None). Причина — без цитат: она идёт в журнал."""
-    C = P.ctx_mod()
-    try:
-        lines = C.tail_lines(transcript, ZEUS_TAIL_BYTES, strict=True)
-        cut = os.path.getsize(transcript) > ZEUS_TAIL_BYTES
-    except OSError:
-        return None, "несохранённое не передать: транскрипт не прочитан"
-    items, first, bad = zeus_tail_items(C, lines, since)
-    if bad or first is None:
-        return None, "несохранённое не передать: транскрипт не разобран"
-    if cut and since is not None and since < first:
-        return None, "несохранённое длиннее прочитанных 4 МБ транскрипта"
-
-    # NUL и одиночный суррогат в argv уронили бы запуск уже после claude stop. До QUOTE_MARK: NUL перед подписью её прячет
-    items = [(who, x.replace("\0", "").encode("utf-8", "replace").decode("utf-8")) for who, x in items]
-
-    def text(limit=None):
-        return "\n\n".join(f"{who}: " + QUOTE_MARK.sub("\n  ", x[:limit - 1] + "…" if limit and who == "Зевс" and len(x) > limit
-                                                     else x) for who, x in items)
-    tail = text()
-    if len(tail) > ZEUS_TAIL_MAX:
-        tail = text(ZEUS_TAIL_REPLY)
-    return (tail, None) if len(tail) <= ZEUS_TAIL_MAX else (None, f"несохранённого больше {ZEUS_TAIL_MAX} знаков")
 
 
 def zeus_saved_at():
@@ -2990,7 +2870,7 @@ def zeus_clean_now(st, stp, t, agents, a, tp, n, turn, tail):
     except subprocess.TimeoutExpired:  # в тексте исключения — argv с хвостом: наружу, в тревогу, его не отдаём
         if not held:
             raise  # не ответил claude agents при повторной проверке: до запуска не дошло, хвоста в тексте нет
-        rc = 124
+        rc = 0 if came_up("zeus", agents) else 124
     if rc == 0:
         st["cleared"] = ((st.get("cleared") or []) + [a["sessionId"]])[-20:]
         st.pop("failed", None)
@@ -3029,7 +2909,7 @@ def zeus_clean(agents, t):
         return zeus_trace(st, stp, t, a, [(0, hold)] + miss, n, "пропуск")
     tail, skip = None, miss
     if zeus_late(miss, info):
-        tail, why = zeus_tail(tp, zeus_saved_at())
+        tail, why = ZT.zeus_tail(P.ctx_mod(), tp, zeus_saved_at())
         skip = miss + [(0, why)] if tail is None else miss
     if not miss or tail is not None:
         return zeus_clean_now(st, stp, t, agents, a, tp, n, info["turn"], tail)
@@ -3851,6 +3731,44 @@ def word_text(qid, ts, ans):
                    f"с ним нет, в цель окна задача {qid} не входит.")
 
 
+def came_up(name, agents):
+    """metis-1532: запуск упёрся в срок — поднялось ли окно всё же: фоновая живая копия name, не жившая до запуска."""
+    try:
+        before = {x.get("sessionId") for x in P.live_copies(name, agents)}
+        return any(x.get("id") and x.get("sessionId") not in before for x in P.live_copies(name, P.agents_all() or []))
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _restart_by_word(name, agents, text):
+    """`pantheon start <name> --restart` → (код, последняя строка вывода); код None — срок вышел, а окна нет."""
+    try:
+        r = subprocess.run([os.path.join(P.PLUGIN, "bin", "pantheon"), "start", name, "--from", "tick", "--restart",
+                            text], capture_output=True, text=True, timeout=start_timeout(), env=P.claude_env())
+    except subprocess.TimeoutExpired:
+        return (0 if came_up(name, agents) else None), ""
+    tail = (r.stderr or r.stdout).strip().splitlines()
+    return r.returncode, tail[-1][:160] if tail else ""
+
+
+def _resume_by_word(name, agents, text):
+    """resume_or_start; срок вышел (код 124 или исключение), а окно поднялось — это удача."""
+    try:
+        rc = resume_or_start(name, agents, text, origin="tick")
+    except subprocess.TimeoutExpired:
+        if not came_up(name, agents):
+            raise
+        return 0
+    return 0 if rc == 124 and came_up(name, agents) else rc
+
+
+def _asks_done(asked, count_asks):
+    """Окно поднято: снять метки «отвечено» (после срока запуска resume_or_start их не снял), посчитать повтор."""
+    for aid, _ in asked:
+        P.asks_clear({"id": aid})
+    count_asks()
+
+
 def _word_do(verb, name, qid, ts, ans, agents, registry):
     text = word_text(qid, ts, ans)
     if verb == "вернуть":  # как pantheon resume: метка, имя в «остановить всё», сброс самозапуска — затем подъём
@@ -3874,29 +3792,24 @@ def _word_do(verb, name, qid, ts, ans, agents, registry):
         tail_asks, count_asks = T._deferral.asks_text(P, T, name, verb, asked, born)
         text += tail_asks
     if verb == "перезапустить":
-        try:
-            r = subprocess.run([os.path.join(P.PLUGIN, "bin", "pantheon"), "start", name, "--from", "tick", "--restart",
-                                text], capture_output=True, text=True, timeout=start_timeout(), env=P.claude_env())
-        except subprocess.TimeoutExpired:
+        rc, last = _restart_by_word(name, agents, text)
+        if rc is None:
             return f"pantheon start --restart не уложился в {start_timeout():.0f} с"
-        tail = (r.stderr or r.stdout).strip().splitlines()
-        if r.returncode == 0:
+        if rc == 0:
             ONESHOT_STARTED.append(name)
-            for aid, _ in asked:
-                P.asks_clear({"id": aid})
-            count_asks()
-        return "перезапущено" if r.returncode == 0 else f"не вышло, код {r.returncode}" + (f": {tail[-1][:160]}" if tail else "")
+            _asks_done(asked, count_asks)
+        return "перезапущено" if rc == 0 else f"не вышло, код {rc}" + (f": {last}" if last else "")
     if name in ONESHOT_STARTED or name in awake().RESUMED:
         return "уже поднято этим проходом"
     if P.live_copies(name, agents, registry=registry):
         return "уже работает — не трогаю (перезапуск — ответ на «перезапустить»)"
-    rc = resume_or_start(name, agents, text, origin="tick")
+    rc = _resume_by_word(name, agents, text)
     if rc == P.SKIPPED:  # metis-0708: под блокировкой имени «не надо» (уже работает, поднимает другой) — не сбой
         return f"пропуск: {P.SKIP_WHY}"
     if rc == 0:
         awake().RESUMED.append(name)
         ONESHOT_STARTED.append(name)  # самозапуск этого прохода направление не тронет
-        count_asks()
+        _asks_done(asked, count_asks)
         return "поднято"
     return f"не вышло, код {rc}"
 
