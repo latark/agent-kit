@@ -603,6 +603,12 @@ def main():
     check("codex-dev.md: пункты — в поручение Codex, сам 1, 5 и 6 на временном слиянии, 2–4 «по отчёту Codex» при ответе"
           + (f" (нет: {miss})" if miss else ""),
           not miss and "Пункты сверяешь сам по итогу Codex" not in flat.get("codex-dev.md", ""))
+    # metis-0211: текст роли совпадает с dev-stop-verify — запуск Codex хук считает правкой (BASH_WRITES)
+    check("codex-dev.md: запуск Codex Stop-хук считает правкой, при строке `ci:` — только её команда (metis-0211)",
+          "Stop-хук считает запуск Codex правкой — без проверки после него не отпустит." in flat.get("codex-dev.md", "")
+          and "есть строка `ci:` — только её команда" in flat.get("codex-dev.md", "")
+          and "правкой не считает" not in flat.get("codex-dev.md", "")
+          and "pantheon\\s+exec\\s+codex" in read(os.path.join(os.path.dirname(os.path.dirname(LIB)), "hooks", "dev-stop-verify.py")))
     # сколько argus звать (metis-0393): правило по риску (владелец 24.10 02:22, metis-0401) и узкий повтор (#118 круг 3)
     # по одной проверке на правило: мутанта любой строки убивает ровно своя проверка
     lead_rules = (
