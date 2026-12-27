@@ -15,14 +15,17 @@
    "plugins/pantheon/lib/boardtext.py",
    "plugins/pantheon/lib/brew_req.py",
    "plugins/pantheon/lib/browser.py",
+   "plugins/pantheon/lib/browser_script.py",
+   "plugins/pantheon/lib/captcha.py",
+   "plugins/pantheon/lib/cardcheck.py",
    "plugins/pantheon/lib/config_edit.py",
    "plugins/pantheon/lib/consent.py",
    "plugins/pantheon/lib/core_review.py",
    "plugins/pantheon/lib/culprits.py",
    "plugins/pantheon/lib/deferral.py",
-   "plugins/pantheon/lib/denials.py",
    "plugins/pantheon/lib/gitout.py",
    "plugins/pantheon/lib/handoff.py",
+   "plugins/pantheon/lib/hookd_svc.py",
    "plugins/pantheon/lib/instructions.py",
    "plugins/pantheon/lib/jobs.py",
    "plugins/pantheon/lib/knowledge_save.py",
@@ -33,8 +36,10 @@
    "plugins/pantheon/lib/merge_stuck.py",
    "plugins/pantheon/lib/night.py",
    "plugins/pantheon/lib/nightly_tick.py",
+   "plugins/pantheon/lib/notify_now.py",
    "plugins/pantheon/lib/outside.py",
    "plugins/pantheon/lib/owner_edit.py",
+   "plugins/pantheon/lib/owner_word.py",
    "plugins/pantheon/lib/pantheon.py",
    "plugins/pantheon/lib/perm.py",
    "plugins/pantheon/lib/plugins.py",
@@ -51,16 +56,17 @@
    "plugins/pantheon/lib/taskcli.py",
    "plugins/pantheon/lib/tasknote.py",
    "plugins/pantheon/lib/tasks.py",
+   "plugins/pantheon/lib/ticklog.py",
    "plugins/pantheon/lib/watch.py",
    "plugins/pantheon/lib/worktree.py"
   ]
  ],
  "files": {
   ".github/scripts/release.py": {
-   "lines": 273
+   "lines": 305
   },
   ".github/scripts/test_release.py": {
-   "lines": 953
+   "lines": 1008
   },
   "plugins/guard/hooks/daemon.py": {
    "C901": {
@@ -91,13 +97,15 @@
     "_params": 17,
     "_push_parse": 21,
     "_run": 19,
+    "_walk_excludes": 17,
     "check_corpus_role": 16,
     "check_hestia": 33,
     "check_owner_merge": 19,
-    "check_pantheon": 18,
+    "check_pantheon": 17,
     "check_push": 25,
+    "check_web_private": 16,
     "check_worktree_own": 16,
-    "main": 30,
+    "main": 32,
     "pantheon_allowed": 17
    },
    "PLR0912": {
@@ -112,17 +120,19 @@
     "_params": 17,
     "_push_parse": 20,
     "_run": 20,
+    "_walk_excludes": 15,
     "check_cdp_role": 13,
     "check_corpus_role": 15,
+    "check_git_out": 13,
     "check_hestia": 32,
     "check_owner_merge": 18,
-    "check_pantheon": 17,
+    "check_pantheon": 16,
     "check_private": 16,
     "check_push": 24,
-    "check_web_private": 15,
+    "check_web_private": 16,
     "check_worktree_own": 16,
     "fetch_problem": 13,
-    "main": 30,
+    "main": 32,
     "pantheon_allowed": 16
    },
    "PLR0915": {
@@ -133,10 +143,10 @@
     "_gh_out_problem": 58,
     "_params": 60,
     "check_hestia": 57,
-    "check_web_private": 54,
-    "main": 66
+    "check_web_private": 55,
+    "main": 71
    },
-   "lines": 6164
+   "lines": 6239
   },
   "plugins/guard/hooks/mcp_gate.py": {
    "lines": 195
@@ -145,10 +155,11 @@
    "C901": {
     "_merge_args": 24,
     "accepted_push_problem": 16,
+    "agent_rounds": 16,
     "api_merge_args": 19,
-    "gate_problem": 38,
-    "merge_problem": 30,
-    "record": 18
+    "gate_problem": 39,
+    "merge_problem": 31,
+    "record": 23
    },
    "PLR0912": {
     "_ci_problem": 14,
@@ -156,19 +167,25 @@
     "_merge_args": 23,
     "_program_at": 14,
     "accepted_push_problem": 15,
+    "agent_rounds": 17,
     "api_merge_args": 18,
     "ci_verdict": 14,
-    "gate_problem": 31,
-    "merge_problem": 30,
-    "record": 19,
+    "gate_problem": 32,
+    "light_pr": 13,
+    "merge_problem": 31,
+    "record": 23,
     "verdict_parse": 16
    },
    "PLR0915": {
-    "gate_problem": 86,
-    "merge_problem": 72
+    "gate_problem": 89,
+    "merge_problem": 74,
+    "record": 54
    },
-   "backrefs": 31,
-   "lines": 3894
+   "backrefs": 34,
+   "lines": 4091
+  },
+  "plugins/guard/hooks/migration_gate.py": {
+   "lines": 193
   },
   "plugins/guard/hooks/owner_copy.py": {
    "lines": 442
@@ -188,16 +205,28 @@
     "_unpack_dests": 16
    },
    "backrefs": 104,
-   "lines": 1392
+   "lines": 1393
   },
   "plugins/guard/hooks/spend_gate.py": {
-   "lines": 80
+   "lines": 185
   },
   "plugins/guard/hooks/taint.py": {
-   "lines": 654
+   "lines": 173
+  },
+  "plugins/guard/hooks/taint_rules.py": {
+   "C901": {
+    "_bash_more": 18
+   },
+   "PLR0915": {
+    "_bash_more": 58
+   },
+   "lines": 770
+  },
+  "plugins/guard/hooks/tg_secret.py": {
+   "lines": 202
   },
   "plugins/guard/scripts/bench.py": {
-   "lines": 236
+   "lines": 240
   },
   "plugins/guard/scripts/hookd-check.py": {
    "lines": 200
@@ -209,10 +238,10 @@
    "lines": 61
   },
   "plugins/guard/tests/_ctx_runner.py": {
-   "lines": 102
+   "lines": 103
   },
   "plugins/guard/tests/_guard_common.py": {
-   "lines": 383
+   "lines": 385
   },
   "plugins/guard/tests/_guard_inproc.py": {
    "lines": 203
@@ -224,7 +253,7 @@
    "PLR0915": {
     "kit_history": 56
    },
-   "lines": 656
+   "lines": 659
   },
   "plugins/guard/tests/_orphan_pool.py": {
    "lines": 56
@@ -236,7 +265,7 @@
    "lines": 62
   },
   "plugins/guard/tests/test_agents_after.py": {
-   "lines": 425
+   "lines": 443
   },
   "plugins/guard/tests/test_batch_pr_cmd.py": {
    "lines": 115
@@ -245,7 +274,7 @@
    "lines": 75
   },
   "plugins/guard/tests/test_context.py": {
-   "lines": 437
+   "lines": 438
   },
   "plugins/guard/tests/test_core_deps.py": {
    "C901": {
@@ -257,6 +286,9 @@
    },
    "lines": 346
   },
+  "plugins/guard/tests/test_core_fixes.py": {
+   "lines": 324
+  },
   "plugins/guard/tests/test_daemon_roster.py": {
    "lines": 136
   },
@@ -264,7 +296,7 @@
    "PLR0915": {
     "main": 70
    },
-   "lines": 247
+   "lines": 272
   },
   "plugins/guard/tests/test_entry.py": {
    "lines": 351
@@ -279,16 +311,16 @@
    "lines": 341
   },
   "plugins/guard/tests/test_guard_cdp.py": {
-   "lines": 538
+   "lines": 536
   },
   "plugins/guard/tests/test_guard_hooks.py": {
    "PLR0915": {
     "failure_checks": 56
    },
-   "lines": 279
+   "lines": 280
   },
   "plugins/guard/tests/test_guard_inproc.py": {
-   "lines": 128
+   "lines": 155
   },
   "plugins/guard/tests/test_guard_merge.py": {
    "PLR0915": {
@@ -297,7 +329,7 @@
    "lines": 538
   },
   "plugins/guard/tests/test_guard_protect.py": {
-   "lines": 207
+   "lines": 223
   },
   "plugins/guard/tests/test_guard_roles.py": {
    "PLR0915": {
@@ -307,13 +339,14 @@
   },
   "plugins/guard/tests/test_hookd.py": {
    "PLR0915": {
-    "test_copy_daemon": 87,
+    "main": 52,
+    "test_copy_daemon": 89,
     "test_failures": 77,
     "test_perm": 60,
     "test_spawn": 54,
     "test_supply": 62
    },
-   "lines": 1533
+   "lines": 1623
   },
   "plugins/guard/tests/test_hookd_check.py": {
    "lines": 232
@@ -327,19 +360,19 @@
     "test_install": 87,
     "test_wrapper": 84
    },
-   "lines": 887
+   "lines": 917
   },
   "plugins/guard/tests/test_hooks_json.py": {
-   "lines": 335
+   "lines": 340
   },
   "plugins/guard/tests/test_hq_projects.py": {
-   "lines": 111
+   "lines": 121
   },
   "plugins/guard/tests/test_hq_sessync.py": {
    "lines": 95
   },
   "plugins/guard/tests/test_light_pr.py": {
-   "lines": 197
+   "lines": 275
   },
   "plugins/guard/tests/test_mcp_gate.py": {
    "lines": 242
@@ -352,11 +385,15 @@
    "lines": 521
   },
   "plugins/guard/tests/test_merge_gate_carry.py": {
+   "C901": {
+    "t_verdict_oracle": 28
+   },
    "PLR0915": {
     "t_carry_gate": 110,
-    "t_request_decision": 96
+    "t_request_decision": 96,
+    "t_verdict_oracle": 69
    },
-   "lines": 587
+   "lines": 711
   },
   "plugins/guard/tests/test_merge_gate_ci.py": {
    "PLR0912": {
@@ -364,14 +401,14 @@
    },
    "PLR0915": {
     "t_ci": 140,
-    "t_ci_full_tests": 64,
+    "t_ci_full_tests": 79,
     "t_ci_required": 203,
     "t_ci_verdict_unit": 134
    },
-   "lines": 977
+   "lines": 1004
   },
   "plugins/guard/tests/test_merge_gate_core.py": {
-   "lines": 506
+   "lines": 507
   },
   "plugins/guard/tests/test_merge_gate_gh.py": {
    "C901": {
@@ -384,15 +421,15 @@
     "t_hq_gh": 19
    },
    "PLR0915": {
-    "t_gh_out": 139,
-    "t_gh_out_private": 67,
+    "t_gh_out": 138,
+    "t_gh_out_private": 66,
     "t_hq_gh": 91,
     "t_pr_cmd": 59
    },
-   "lines": 674
+   "lines": 672
   },
   "plugins/guard/tests/test_merge_gate_journal.py": {
-   "lines": 563
+   "lines": 643
   },
   "plugins/guard/tests/test_merge_gate_limits.py": {
    "lines": 656
@@ -402,13 +439,13 @@
     "t_delta_gate_unit": 53,
     "t_narrow_gate_unit": 52
    },
-   "lines": 372
+   "lines": 375
   },
   "plugins/guard/tests/test_merge_gate_opus.py": {
    "PLR0915": {
-    "t_opus_transcript": 106
+    "t_opus_transcript": 110
    },
-   "lines": 306
+   "lines": 313
   },
   "plugins/guard/tests/test_merge_gate_r4.py": {
    "PLR0915": {
@@ -421,22 +458,28 @@
    "PLR0915": {
     "t_carry_r2": 107,
     "t_carry_unit": 100,
-    "t_returned_unit": 78
+    "t_returned_unit": 93
    },
-   "lines": 475
+   "lines": 491
   },
   "plugins/guard/tests/test_merge_gate_sandbox.py": {
+   "PLR0912": {
+    "t_core_lists_unit": 13
+   },
    "PLR0915": {
-    "t_core_lists_unit": 90,
+    "t_core_lists_unit": 96,
     "t_core_sandbox": 62
    },
-   "lines": 433
+   "lines": 615
   },
   "plugins/guard/tests/test_merge_gate_switch.py": {
    "lines": 309
   },
   "plugins/guard/tests/test_merge_gate_ui.py": {
-   "lines": 117
+   "lines": 131
+  },
+  "plugins/guard/tests/test_migration_gate.py": {
+   "lines": 211
   },
   "plugins/guard/tests/test_misc.py": {
    "lines": 87
@@ -473,27 +516,27 @@
     "main": 18
    },
    "PLR0915": {
-    "main": 115
+    "main": 118
    },
-   "lines": 653
+   "lines": 665
   },
   "plugins/guard/tests/test_push_accepted.py": {
-   "lines": 588
+   "lines": 655
   },
   "plugins/guard/tests/test_refspec.py": {
    "PLR0915": {
     "main": 85
    },
-   "lines": 265
+   "lines": 266
   },
   "plugins/guard/tests/test_review_delta_cmd.py": {
    "lines": 123
   },
   "plugins/guard/tests/test_shell_diff.py": {
-   "lines": 255
+   "lines": 269
   },
   "plugins/guard/tests/test_spend_gate.py": {
-   "lines": 139
+   "lines": 238
   },
   "plugins/guard/tests/test_supabase_migrate_cmd.py": {
    "lines": 125
@@ -503,16 +546,16 @@
     "test_clear_and_sessions": 52,
     "test_sets": 58
    },
-   "lines": 580
+   "lines": 1000
   },
   "plugins/guard/tests/test_tg_self.py": {
-   "lines": 229
+   "lines": 265
   },
   "plugins/guard/tests/test_web_private.py": {
-   "lines": 284
+   "lines": 286
   },
   "plugins/guard/tests/test_worktree_cmd.py": {
-   "lines": 158
+   "lines": 175
   },
   "plugins/guard/tests/test_worktree_own.py": {
    "lines": 355
@@ -526,19 +569,19 @@
   "plugins/pantheon/hooks/ctx.py": {
    "C901": {
     "_qmd_why": 17,
-    "cmd_owner_log": 27
+    "cmd_owner_log": 28
    },
    "PLR0912": {
     "_qmd_why": 16,
-    "cmd_owner_log": 28,
-    "cmd_start": 13,
+    "cmd_owner_log": 29,
+    "cmd_start": 14,
     "cmd_stop": 13,
     "previous_assistant_text": 13
    },
    "PLR0915": {
-    "cmd_owner_log": 74
+    "cmd_owner_log": 77
    },
-   "lines": 2895
+   "lines": 3074
   },
   "plugins/pantheon/hooks/denials.py": {
    "lines": 25
@@ -553,13 +596,10 @@
    "lines": 144
   },
   "plugins/pantheon/hooks/text-stop-verify.py": {
-   "lines": 287
+   "lines": 359
   },
   "plugins/pantheon/hooks/wait-owner.py": {
-   "PLR0912": {
-    "main": 13
-   },
-   "lines": 202
+   "lines": 274
   },
   "plugins/pantheon/lib/agent_ok.py": {
    "PLR0912": {
@@ -579,16 +619,16 @@
   },
   "plugins/pantheon/lib/archive.py": {
    "C901": {
-    "archive": 17
+    "archive": 19
    },
    "PLR0912": {
-    "archive": 17
+    "archive": 20
    },
    "PLR0915": {
-    "archive": 58
+    "archive": 65
    },
-   "backrefs": 88,
-   "lines": 482
+   "backrefs": 93,
+   "lines": 510
   },
   "plugins/pantheon/lib/autoclose.py": {
    "C901": {
@@ -597,7 +637,7 @@
    "PLR0915": {
     "fetch": 55
    },
-   "lines": 1076
+   "lines": 1137
   },
   "plugins/pantheon/lib/awake.py": {
    "C901": {
@@ -609,18 +649,21 @@
    "PLR0915": {
     "inbox_wake": 104
    },
-   "backrefs": 81,
-   "lines": 766
+   "backrefs": 82,
+   "lines": 772
   },
   "plugins/pantheon/lib/batch.py": {
-   "backrefs": 14,
-   "lines": 270
+   "backrefs": 16,
+   "lines": 309
   },
   "plugins/pantheon/lib/batchsuggest.py": {
-   "lines": 393
+   "lines": 401
   },
   "plugins/pantheon/lib/bench.py": {
    "lines": 597
+  },
+  "plugins/pantheon/lib/bgrun.py": {
+   "lines": 18
   },
   "plugins/pantheon/lib/boardmd.py": {
    "lines": 166
@@ -641,7 +684,7 @@
    "PLR0912": {
     "lines": 15
    },
-   "lines": 706
+   "lines": 730
   },
   "plugins/pantheon/lib/brew_req.py": {
    "PLR0912": {
@@ -652,28 +695,41 @@
   },
   "plugins/pantheon/lib/browser.py": {
    "C901": {
-    "act": 31,
-    "check_req": 17,
+    "act": 32,
+    "check_req": 19,
     "classify": 18,
-    "download": 28,
     "eval_skeleton": 19,
-    "execute": 16
+    "execute": 17,
+    "parse": 16
    },
    "PLR0912": {
-    "act": 31,
-    "check_req": 16,
+    "act": 32,
+    "check_req": 18,
     "classify": 17,
-    "download": 28,
-    "execute": 16,
-    "parse": 15
+    "execute": 17,
+    "parse": 16
    },
    "PLR0915": {
-    "act": 92,
-    "download": 106,
+    "act": 96,
     "eval_skeleton": 51
    },
-   "backrefs": 77,
-   "lines": 2843
+   "backrefs": 79,
+   "lines": 3108
+  },
+  "plugins/pantheon/lib/browser_script.py": {
+   "backrefs": 1,
+   "lines": 161
+  },
+  "plugins/pantheon/lib/captcha.py": {
+   "backrefs": 2,
+   "lines": 162
+  },
+  "plugins/pantheon/lib/cardcheck.py": {
+   "backrefs": 15,
+   "lines": 123
+  },
+  "plugins/pantheon/lib/checkextra.py": {
+   "lines": 186
   },
   "plugins/pantheon/lib/claude_merge.py": {
    "lines": 649
@@ -689,8 +745,8 @@
    "PLR0915": {
     "ff_main": 55
    },
-   "backrefs": 52,
-   "lines": 972
+   "backrefs": 57,
+   "lines": 1087
   },
   "plugins/pantheon/lib/consent.py": {
    "C901": {
@@ -703,7 +759,7 @@
     "consent": 52
    },
    "backrefs": 28,
-   "lines": 848
+   "lines": 849
   },
   "plugins/pantheon/lib/core_review.py": {
    "PLR0912": {
@@ -724,24 +780,27 @@
    "PLR0915": {
     "reap": 64
    },
-   "backrefs": 33,
-   "lines": 913
+   "backrefs": 39,
+   "lines": 1004
   },
   "plugins/pantheon/lib/deferral.py": {
    "PLR0912": {
     "ask_answer": 13
    },
-   "backrefs": 8,
-   "lines": 274
+   "backrefs": 9,
+   "lines": 282
   },
   "plugins/pantheon/lib/denials.py": {
-   "lines": 374
+   "lines": 419
   },
   "plugins/pantheon/lib/deploy_exec.py": {
    "PLR0912": {
     "_manifests": 13
    },
    "lines": 218
+  },
+  "plugins/pantheon/lib/dircheck.py": {
+   "lines": 71
   },
   "plugins/pantheon/lib/executors.py": {
    "PLR0912": {
@@ -751,10 +810,14 @@
    "PLR0915": {
     "_exec_locked": 60
    },
-   "lines": 1120
+   "lines": 1123
   },
   "plugins/pantheon/lib/fullsuite.py": {
    "lines": 86
+  },
+  "plugins/pantheon/lib/ghost_ask.py": {
+   "backrefs": 54,
+   "lines": 488
   },
   "plugins/pantheon/lib/gitout.py": {
    "backrefs": 18,
@@ -770,8 +833,12 @@
    "PLR0915": {
     "process": 90
    },
-   "backrefs": 18,
-   "lines": 1465
+   "backrefs": 19,
+   "lines": 1494
+  },
+  "plugins/pantheon/lib/hookd_svc.py": {
+   "backrefs": 8,
+   "lines": 85
   },
   "plugins/pantheon/lib/instructions.py": {
    "C901": {
@@ -796,8 +863,8 @@
     "jobs_show": 69,
     "run_job": 66
    },
-   "backrefs": 108,
-   "lines": 293
+   "backrefs": 123,
+   "lines": 402
   },
   "plugins/pantheon/lib/knowledge_save.py": {
    "backrefs": 20,
@@ -809,14 +876,21 @@
   },
   "plugins/pantheon/lib/limit_req.py": {
    "backrefs": 15,
-   "lines": 232
+   "lines": 239
   },
   "plugins/pantheon/lib/limit_runs.py": {
-   "backrefs": 7,
-   "lines": 161
+   "backrefs": 15,
+   "lines": 248
   },
   "plugins/pantheon/lib/live_subagent.py": {
    "lines": 192
+  },
+  "plugins/pantheon/lib/load_gate.py": {
+   "backrefs": 7,
+   "lines": 51
+  },
+  "plugins/pantheon/lib/logs_backup.py": {
+   "lines": 455
   },
   "plugins/pantheon/lib/map_tick.py": {
    "backrefs": 26,
@@ -829,29 +903,32 @@
   "plugins/pantheon/lib/merge.py": {
    "C901": {
     "cmd_request": 20,
-    "gate": 25,
-    "process": 22,
-    "process_batch": 31
+    "finger": 16,
+    "gate": 27,
+    "process": 26,
+    "process_batch": 32
    },
    "PLR0912": {
     "ci_verdict": 14,
     "cmd_request": 20,
     "cmd_run": 13,
-    "finger": 15,
-    "gate": 24,
-    "process": 21,
-    "process_batch": 32
+    "finger": 16,
+    "gate": 26,
+    "light_pr": 13,
+    "process": 26,
+    "process_batch": 33
    },
    "PLR0915": {
-    "gate": 63,
-    "process_batch": 66
+    "gate": 68,
+    "process": 53,
+    "process_batch": 68
    },
-   "backrefs": 110,
-   "lines": 3285
+   "backrefs": 112,
+   "lines": 3400
   },
   "plugins/pantheon/lib/merge_stuck.py": {
-   "backrefs": 17,
-   "lines": 307
+   "backrefs": 18,
+   "lines": 338
   },
   "plugins/pantheon/lib/metrics.py": {
    "C901": {
@@ -863,29 +940,68 @@
    "PLR0915": {
     "usage_for": 73
    },
-   "lines": 922
+   "lines": 1027
+  },
+  "plugins/pantheon/lib/metrics_gate.py": {
+   "lines": 77
+  },
+  "plugins/pantheon/lib/metrics_load.py": {
+   "lines": 41
+  },
+  "plugins/pantheon/lib/metrics_outcome.py": {
+   "lines": 70
+  },
+  "plugins/pantheon/lib/metrics_owner.py": {
+   "lines": 205
+  },
+  "plugins/pantheon/lib/metrics_speed.py": {
+   "lines": 152
+  },
+  "plugins/pantheon/lib/metrics_spend.py": {
+   "lines": 187
+  },
+  "plugins/pantheon/lib/metrics_tools.py": {
+   "lines": 98
   },
   "plugins/pantheon/lib/mmv.py": {
    "lines": 263
   },
   "plugins/pantheon/lib/moved.py": {
-   "lines": 495
+   "lines": 544
   },
   "plugins/pantheon/lib/night.py": {
    "PLR0912": {
-    "cap_read": 13,
     "gate": 13,
     "watch": 14
    },
-   "backrefs": 146,
-   "lines": 2074
+   "backrefs": 98,
+   "lines": 1452
+  },
+  "plugins/pantheon/lib/night_caps.py": {
+   "PLR0912": {
+    "cap_read": 13
+   },
+   "backrefs": 8,
+   "lines": 209
+  },
+  "plugins/pantheon/lib/night_packs.py": {
+   "backrefs": 28,
+   "lines": 311
   },
   "plugins/pantheon/lib/night_park.py": {
    "lines": 47
   },
+  "plugins/pantheon/lib/night_share.py": {
+   "backrefs": 3,
+   "lines": 158
+  },
+  "plugins/pantheon/lib/night_snap.py": {
+   "backrefs": 15,
+   "lines": 259
+  },
   "plugins/pantheon/lib/nightly_tick.py": {
    "backrefs": 25,
-   "lines": 331
+   "lines": 332
   },
   "plugins/pantheon/lib/notify.py": {
    "C901": {
@@ -898,13 +1014,17 @@
    "PLR0915": {
     "Policy._ping_decisions": 64
    },
-   "lines": 581
+   "lines": 584
+  },
+  "plugins/pantheon/lib/notify_now.py": {
+   "backrefs": 7,
+   "lines": 127
   },
   "plugins/pantheon/lib/nowfact.py": {
    "lines": 126
   },
   "plugins/pantheon/lib/ondemand.py": {
-   "lines": 245
+   "lines": 594
   },
   "plugins/pantheon/lib/outside.py": {
    "C901": {
@@ -912,7 +1032,7 @@
     "cmd_request": 33,
     "cmd_stop": 16,
     "rerun_plan": 21,
-    "run_serve": 33,
+    "run_serve": 29,
     "run_test": 67,
     "wait_proc": 16
    },
@@ -923,22 +1043,25 @@
     "live_test": 15,
     "requests": 16,
     "rerun_plan": 20,
-    "run_serve": 31,
+    "run_serve": 27,
     "run_test": 65,
     "wait_proc": 17,
     "workspaces": 13
    },
    "PLR0915": {
     "cmd_request": 95,
-    "run_serve": 115,
+    "run_serve": 110,
     "run_test": 184
    },
-   "backrefs": 81,
-   "lines": 4689
+   "backrefs": 79,
+   "lines": 4732
   },
   "plugins/pantheon/lib/outside_auth.py": {
    "backrefs": 7,
    "lines": 350
+  },
+  "plugins/pantheon/lib/outside_browser.py": {
+   "lines": 175
   },
   "plugins/pantheon/lib/outside_data.py": {
    "backrefs": 2,
@@ -947,9 +1070,21 @@
   "plugins/pantheon/lib/outside_env.py": {
    "lines": 121
   },
+  "plugins/pantheon/lib/outside_load.py": {
+   "backrefs": 1,
+   "lines": 41
+  },
   "plugins/pantheon/lib/outside_login.py": {
    "backrefs": 5,
-   "lines": 563
+   "lines": 571
+  },
+  "plugins/pantheon/lib/outside_migrate.py": {
+   "backrefs": 10,
+   "lines": 317
+  },
+  "plugins/pantheon/lib/outside_overdue.py": {
+   "backrefs": 5,
+   "lines": 102
   },
   "plugins/pantheon/lib/outside_run.py": {
    "backrefs": 9,
@@ -959,9 +1094,13 @@
    "backrefs": 10,
    "lines": 448
   },
+  "plugins/pantheon/lib/outside_serve.py": {
+   "backrefs": 9,
+   "lines": 321
+  },
   "plugins/pantheon/lib/outside_watchdog.py": {
-   "backrefs": 8,
-   "lines": 180
+   "backrefs": 9,
+   "lines": 201
   },
   "plugins/pantheon/lib/owner_edit.py": {
    "C901": {
@@ -972,7 +1111,17 @@
     "process": 15
    },
    "backrefs": 40,
-   "lines": 1499
+   "lines": 1648
+  },
+  "plugins/pantheon/lib/owner_log_keep.py": {
+   "lines": 89
+  },
+  "plugins/pantheon/lib/owner_word.py": {
+   "backrefs": 4,
+   "lines": 65
+  },
+  "plugins/pantheon/lib/packdue.py": {
+   "lines": 71
   },
   "plugins/pantheon/lib/packs_local.py": {
    "lines": 297
@@ -984,61 +1133,62 @@
     "board_archive": 22,
     "board_drift": 17,
     "check": 41,
-    "check_moved": 16,
+    "check_moved": 17,
     "direction_init": 31,
-    "main": 93,
+    "main": 90,
     "pack_snapshot_make": 22,
-    "parse_command": 20,
-    "plugin_map_load": 16,
+    "parse_command": 18,
+    "plugin_map_load": 18,
     "roles_build": 38,
-    "sandbox_build": 38,
-    "status": 48,
+    "sandbox_build": 39,
+    "sandbox_build.one": 16,
+    "status": 46,
     "tick": 29,
     "unwrap_rule": 17
    },
    "PLR0912": {
+    "_resume_session": 13,
     "_role_apply": 18,
     "_services_sync": 19,
     "board_archive": 14,
     "board_drift": 16,
     "check": 46,
     "check_coordinators": 14,
-    "check_moved": 16,
+    "check_moved": 17,
     "direction_init": 28,
-    "domains_build": 13,
+    "domains_build": 15,
     "grants_load": 13,
     "lock": 14,
-    "main": 95,
+    "main": 91,
     "pack_snapshot_make": 21,
-    "parse_command": 19,
-    "plugin_map_load": 16,
+    "parse_command": 17,
+    "plugin_map_load": 19,
     "reconcile_agents": 13,
     "roles_build": 37,
     "sandbox_build": 24,
-    "sandbox_build.one": 16,
-    "status": 51,
+    "sandbox_build.one": 17,
+    "status": 49,
     "tick": 29,
     "unwrap_rule": 16
    },
    "PLR0915": {
     "_role_apply": 59,
-    "_services_sync": 61,
+    "_services_sync": 60,
     "board_archive": 65,
     "board_owner_sync": 55,
-    "check": 120,
-    "direction_check": 51,
+    "check": 124,
     "direction_init": 76,
-    "domains_build": 56,
+    "domains_build": 61,
     "lock": 52,
-    "main": 135,
+    "main": 124,
     "pack_snapshot_make": 67,
     "roles_build": 104,
-    "sandbox_build": 202,
-    "sandbox_build.one": 64,
-    "status": 180,
-    "tick": 95
+    "sandbox_build": 206,
+    "sandbox_build.one": 68,
+    "status": 178,
+    "tick": 96
    },
-   "lines": 10750
+   "lines": 10922
   },
   "plugins/pantheon/lib/pconfig.py": {
    "lines": 116
@@ -1057,20 +1207,20 @@
    "lines": 854
   },
   "plugins/pantheon/lib/plancheck.py": {
-   "lines": 283
+   "lines": 284
   },
   "plugins/pantheon/lib/platform_macos.py": {
-   "lines": 85
+   "lines": 63
   },
   "plugins/pantheon/lib/plugin_map.py": {
-   "lines": 208
+   "lines": 219
   },
   "plugins/pantheon/lib/plugins.py": {
    "PLR0912": {
     "_plugin_install": 13
    },
-   "backrefs": 78,
-   "lines": 410
+   "backrefs": 74,
+   "lines": 361
   },
   "plugins/pantheon/lib/pr_out.py": {
    "C901": {
@@ -1083,10 +1233,10 @@
    "lines": 333
   },
   "plugins/pantheon/lib/private_extract.py": {
-   "lines": 261
+   "lines": 342
   },
   "plugins/pantheon/lib/procsnap.py": {
-   "lines": 320
+   "lines": 355
   },
   "plugins/pantheon/lib/qmd.py": {
    "C901": {
@@ -1096,8 +1246,8 @@
     "load": 17,
     "where": 13
    },
-   "backrefs": 21,
-   "lines": 453
+   "backrefs": 29,
+   "lines": 593
   },
   "plugins/pantheon/lib/quarantine.py": {
    "C901": {
@@ -1114,23 +1264,27 @@
   },
   "plugins/pantheon/lib/read.py": {
    "C901": {
-    "process": 19,
+    "process": 20,
     "read_parts": 24,
-    "resolve_all": 17,
     "take_one": 16
    },
    "PLR0912": {
-    "process": 18,
+    "process": 19,
     "read_parts": 25,
-    "resolve_all": 16,
     "take_one": 17
    },
    "PLR0915": {
-    "read_parts": 97,
-    "resolve_all": 55
+    "process": 52,
+    "read_parts": 97
    },
-   "backrefs": 49,
-   "lines": 1958
+   "backrefs": 41,
+   "lines": 1838
+  },
+  "plugins/pantheon/lib/read_ask.py": {
+   "lines": 145
+  },
+  "plugins/pantheon/lib/read_pick.py": {
+   "lines": 637
   },
   "plugins/pantheon/lib/release_tick.py": {
    "PLR0912": {
@@ -1138,6 +1292,10 @@
    },
    "backrefs": 18,
    "lines": 283
+  },
+  "plugins/pantheon/lib/restart_owner.py": {
+   "backrefs": 35,
+   "lines": 219
   },
   "plugins/pantheon/lib/review.py": {
    "C901": {
@@ -1153,11 +1311,11 @@
     "review_cmd": 101
    },
    "backrefs": 51,
-   "lines": 904
+   "lines": 921
   },
   "plugins/pantheon/lib/review_rules.py": {
    "backrefs": 5,
-   "lines": 341
+   "lines": 487
   },
   "plugins/pantheon/lib/rolecmd.py": {
    "backrefs": 15,
@@ -1166,39 +1324,43 @@
   "plugins/pantheon/lib/run.py": {
    "lines": 68
   },
+  "plugins/pantheon/lib/sandbox_walk.py": {
+   "lines": 145
+  },
   "plugins/pantheon/lib/sessions.py": {
    "C901": {
-    "_start_session": 18,
+    "_start_session": 19,
     "_wake": 17,
-    "start": 28
+    "start": 30
    },
    "PLR0912": {
-    "_start_session": 17,
+    "_fresh_start": 14,
+    "_start_session": 18,
     "_wake": 18,
-    "start": 26,
+    "start": 28,
     "start_at": 13,
     "take_start_requests": 13,
     "wake_lead": 13
    },
    "PLR0915": {
-    "_start_session": 54,
+    "_start_session": 57,
     "_wake": 62,
-    "start": 72
+    "start": 76
    },
-   "backrefs": 258,
-   "lines": 1737
+   "backrefs": 269,
+   "lines": 1771
   },
   "plugins/pantheon/lib/setup.py": {
    "C901": {
     "step_backup": 21
    },
    "PLR0912": {
-    "step_backup": 22
+    "step_backup": 21
    },
    "PLR0915": {
-    "step_backup": 67
+    "step_backup": 58
    },
-   "lines": 558
+   "lines": 642
   },
   "plugins/pantheon/lib/skills_lint.py": {
    "C901": {
@@ -1212,28 +1374,34 @@
   "plugins/pantheon/lib/statelen.py": {
    "lines": 33
   },
+  "plugins/pantheon/lib/status_words.py": {
+   "lines": 90
+  },
   "plugins/pantheon/lib/supabase_migrate.py": {
-   "lines": 600
+   "lines": 676
+  },
+  "plugins/pantheon/lib/tailfiles.py": {
+   "lines": 210
   },
   "plugins/pantheon/lib/taskcli.py": {
    "C901": {
-    "_task_cmd": 82
+    "_task_cmd": 81
    },
    "PLR0912": {
-    "_task_cmd": 83
+    "_task_cmd": 82
    },
    "PLR0915": {
-    "_task_cmd": 205
+    "_task_cmd": 206
    },
-   "backrefs": 78,
-   "lines": 785
+   "backrefs": 80,
+   "lines": 867
   },
   "plugins/pantheon/lib/taskcost.py": {
-   "lines": 534
+   "lines": 554
   },
   "plugins/pantheon/lib/tasknote.py": {
-   "backrefs": 17,
-   "lines": 328
+   "backrefs": 18,
+   "lines": 338
   },
   "plugins/pantheon/lib/tasks.py": {
    "C901": {
@@ -1259,13 +1427,17 @@
     "task_new": 17
    },
    "PLR0915": {
-    "_task_set_locked": 52,
-    "board_sync": 269,
+    "_task_set_locked": 53,
+    "board_sync": 268,
     "check_head": 68,
     "render_card": 77,
-    "task_new": 52
+    "task_new": 53
    },
-   "lines": 4791
+   "lines": 4755
+  },
+  "plugins/pantheon/lib/ticklog.py": {
+   "backrefs": 5,
+   "lines": 29
   },
   "plugins/pantheon/lib/traces.py": {
    "lines": 114
@@ -1275,7 +1447,7 @@
     "autostart": 65,
     "oneshots": 18,
     "restart": 32,
-    "worktrees": 24,
+    "worktrees": 23,
     "wt_one": 24
    },
    "PLR0912": {
@@ -1283,13 +1455,13 @@
     "autostart": 71,
     "infra_check": 17,
     "oneshots": 19,
-    "owner_logs": 14,
+    "owner_logs": 13,
     "pause": 13,
+    "plugins_respawn": 14,
     "respawn_busy": 13,
     "restart": 32,
-    "sandbox_clean": 15,
-    "sessions": 14,
-    "worktrees": 23,
+    "sandbox_clean": 14,
+    "worktrees": 22,
     "wt_cmd": 13,
     "wt_one": 24
    },
@@ -1297,14 +1469,13 @@
     "autostart": 178,
     "infra_check": 68,
     "oneshots": 57,
-    "owner_logs": 58,
     "restart": 97,
     "worktrees": 71,
     "wt_cmd": 54,
     "wt_one": 67
    },
-   "backrefs": 747,
-   "lines": 5473
+   "backrefs": 724,
+   "lines": 5265
   },
   "plugins/pantheon/lib/whocanvas.py": {
    "C901": {
@@ -1322,17 +1493,23 @@
    "PLR0912": {
     "pack_problems": 13
    },
-   "lines": 396
+   "lines": 397
   },
   "plugins/pantheon/lib/worktree.py": {
    "backrefs": 33,
-   "lines": 506
+   "lines": 511
+  },
+  "plugins/pantheon/lib/wt_safe.py": {
+   "lines": 323
+  },
+  "plugins/pantheon/lib/wt_storm.py": {
+   "lines": 70
   },
   "plugins/pantheon/lib/zeus_tail.py": {
    "lines": 159
   },
   "plugins/pantheon/packs/_bin/env_from.py": {
-   "lines": 172
+   "lines": 193
   },
   "plugins/pantheon/packs/_bin/in_repo.py": {
    "C901": {
@@ -1355,14 +1532,12 @@
    },
    "PLR0912": {
     "main": 20,
-    "parse": 13,
-    "run_all": 15
+    "parse": 13
    },
    "PLR0915": {
-    "main": 61,
-    "run_all": 63
+    "main": 61
    },
-   "lines": 540
+   "lines": 595
   },
   "plugins/pantheon/scripts/baseline.py": {
    "C901": {
@@ -1392,7 +1567,7 @@
    "PLR0912": {
     "check_settings": 18
    },
-   "lines": 736
+   "lines": 881
   },
   "plugins/pantheon/scripts/decision-map-check.py": {
    "C901": {
@@ -1422,48 +1597,48 @@
    "lines": 713
   },
   "plugins/pantheon/scripts/quarantine_ttl.py": {
-   "lines": 59
+   "lines": 65
   },
   "plugins/pantheon/scripts/revert_check.py": {
-   "lines": 398
+   "lines": 403
   },
   "plugins/pantheon/scripts/run-tests.py": {
    "C901": {
     "main": 40,
-    "parse": 19
+    "parse": 17
    },
    "PLR0912": {
     "main": 40,
-    "parse": 20
+    "parse": 18
    },
    "PLR0915": {
     "main": 121
    },
-   "lines": 1506
+   "lines": 1543
   },
   "plugins/pantheon/scripts/shard-times.py": {
    "lines": 112
   },
   "plugins/pantheon/scripts/usage.py": {
    "C901": {
-    "main": 24
+    "main": 25
    },
    "PLR0912": {
-    "main": 24
+    "main": 25
    },
    "PLR0915": {
-    "main": 95
+    "main": 98
    },
-   "lines": 208
+   "lines": 211
   },
   "plugins/pantheon/tests/_claude_git.py": {
    "lines": 75
   },
   "plugins/pantheon/tests/_merge_common.py": {
-   "lines": 637
+   "lines": 646
   },
   "plugins/pantheon/tests/_outside_common.py": {
-   "lines": 595
+   "lines": 605
   },
   "plugins/pantheon/tests/_outside_kit.py": {
    "lines": 28
@@ -1487,13 +1662,16 @@
    "lines": 227
   },
   "plugins/pantheon/tests/test_alert_repeat.py": {
-   "lines": 294
+   "lines": 372
   },
   "plugins/pantheon/tests/test_alert_route.py": {
    "PLR0915": {
     "batch_cases": 56
    },
-   "lines": 407
+   "lines": 429
+  },
+  "plugins/pantheon/tests/test_allow_stop.py": {
+   "lines": 64
   },
   "plugins/pantheon/tests/test_archive_alerts.py": {
    "lines": 185
@@ -1511,7 +1689,7 @@
     "test_fetch_keeps_rows_on_error": 67,
     "test_lists_and_checked": 55
    },
-   "lines": 1273
+   "lines": 1497
   },
   "plugins/pantheon/tests/test_awake.py": {
    "PLR0915": {
@@ -1523,10 +1701,10 @@
    "lines": 332
   },
   "plugins/pantheon/tests/test_batch.py": {
-   "lines": 420
+   "lines": 488
   },
   "plugins/pantheon/tests/test_batch_suggest.py": {
-   "lines": 326
+   "lines": 395
   },
   "plugins/pantheon/tests/test_bench.py": {
    "lines": 475
@@ -1542,7 +1720,7 @@
    "lines": 1186
   },
   "plugins/pantheon/tests/test_board_drift.py": {
-   "lines": 298
+   "lines": 342
   },
   "plugins/pantheon/tests/test_board_links.py": {
    "PLR0915": {
@@ -1551,7 +1729,7 @@
    "lines": 271
   },
   "plugins/pantheon/tests/test_board_lock.py": {
-   "lines": 222
+   "lines": 320
   },
   "plugins/pantheon/tests/test_board_md.py": {
    "lines": 611
@@ -1560,22 +1738,22 @@
    "lines": 145
   },
   "plugins/pantheon/tests/test_board_owners.py": {
-   "lines": 376
+   "lines": 377
   },
   "plugins/pantheon/tests/test_board_speed.py": {
    "lines": 208
   },
   "plugins/pantheon/tests/test_board_status.py": {
-   "lines": 417
+   "lines": 422
   },
   "plugins/pantheon/tests/test_board_sync.py": {
    "lines": 361
   },
   "plugins/pantheon/tests/test_board_text.py": {
-   "lines": 474
+   "lines": 540
   },
   "plugins/pantheon/tests/test_board_time.py": {
-   "lines": 233
+   "lines": 284
   },
   "plugins/pantheon/tests/test_board_view.py": {
    "PLR0912": {
@@ -1588,7 +1766,7 @@
    "lines": 509
   },
   "plugins/pantheon/tests/test_brew_req.py": {
-   "lines": 311
+   "lines": 322
   },
   "plugins/pantheon/tests/test_browser.py": {
    "C901": {
@@ -1597,7 +1775,7 @@
    "PLR0912": {
     "Daemon.transport": 17
    },
-   "lines": 933
+   "lines": 940
   },
   "plugins/pantheon/tests/test_browser_acts.py": {
    "C901": {
@@ -1606,16 +1784,25 @@
    "PLR0912": {
     "Daemon.transport": 18
    },
-   "lines": 1651
+   "lines": 1669
+  },
+  "plugins/pantheon/tests/test_browser_captcha.py": {
+   "lines": 268
   },
   "plugins/pantheon/tests/test_browser_download.py": {
-   "lines": 477
+   "lines": 807
+  },
+  "plugins/pantheon/tests/test_browser_script.py": {
+   "lines": 232
   },
   "plugins/pantheon/tests/test_card_link.py": {
    "lines": 94
   },
+  "plugins/pantheon/tests/test_cardcheck.py": {
+   "lines": 236
+  },
   "plugins/pantheon/tests/test_chat_answer.py": {
-   "lines": 1013
+   "lines": 1029
   },
   "plugins/pantheon/tests/test_check_skills.py": {
    "PLR0915": {
@@ -1625,6 +1812,9 @@
   },
   "plugins/pantheon/tests/test_check_traces.py": {
    "lines": 100
+  },
+  "plugins/pantheon/tests/test_checkextra.py": {
+   "lines": 288
   },
   "plugins/pantheon/tests/test_claude_rules.py": {
    "lines": 165
@@ -1639,13 +1829,13 @@
    "lines": 98
   },
   "plugins/pantheon/tests/test_config_check.py": {
-   "lines": 278
+   "lines": 373
   },
   "plugins/pantheon/tests/test_config_edit.py": {
-   "lines": 704
+   "lines": 884
   },
   "plugins/pantheon/tests/test_consent_note.py": {
-   "lines": 461
+   "lines": 474
   },
   "plugins/pantheon/tests/test_coord_switch.py": {
    "PLR0915": {
@@ -1653,8 +1843,14 @@
    },
    "lines": 372
   },
+  "plugins/pantheon/tests/test_core_windows.py": {
+   "PLR0915": {
+    "swap_cases": 63
+   },
+   "lines": 329
+  },
   "plugins/pantheon/tests/test_criteria_probe.py": {
-   "lines": 567
+   "lines": 583
   },
   "plugins/pantheon/tests/test_criteria_tick.py": {
    "PLR0915": {
@@ -1678,16 +1874,16 @@
    "PLR0915": {
     "auto_set": 69
    },
-   "lines": 649
+   "lines": 707
   },
   "plugins/pantheon/tests/test_data_guard.py": {
    "lines": 217
   },
   "plugins/pantheon/tests/test_defer_limit.py": {
-   "lines": 220
+   "lines": 248
   },
   "plugins/pantheon/tests/test_denials.py": {
-   "lines": 295
+   "lines": 383
   },
   "plugins/pantheon/tests/test_direction.py": {
    "PLR0915": {
@@ -1696,6 +1892,9 @@
     "test_init_life": 54
    },
    "lines": 473
+  },
+  "plugins/pantheon/tests/test_direction_debts.py": {
+   "lines": 185
   },
   "plugins/pantheon/tests/test_executor_field.py": {
    "lines": 63
@@ -1710,7 +1909,10 @@
    "PLR0915": {
     "tests": 424
    },
-   "lines": 908
+   "lines": 909
+  },
+  "plugins/pantheon/tests/test_ghost_ask.py": {
+   "lines": 489
   },
   "plugins/pantheon/tests/test_gitout.py": {
    "lines": 433
@@ -1731,16 +1933,16 @@
    "lines": 311
   },
   "plugins/pantheon/tests/test_handoff.py": {
-   "lines": 1577
+   "lines": 1615
   },
   "plugins/pantheon/tests/test_handoff_service.py": {
-   "lines": 297
+   "lines": 298
   },
   "plugins/pantheon/tests/test_heavy_full.py": {
    "PLR0915": {
     "main": 93
    },
-   "lines": 376
+   "lines": 378
   },
   "plugins/pantheon/tests/test_heavy_outside.py": {
    "lines": 235
@@ -1758,7 +1960,7 @@
    "lines": 358
   },
   "plugins/pantheon/tests/test_hooks.py": {
-   "lines": 1380
+   "lines": 1528
   },
   "plugins/pantheon/tests/test_hq_commands.py": {
    "C901": {
@@ -1790,11 +1992,14 @@
   "plugins/pantheon/tests/test_layout.py": {
    "lines": 163
   },
+  "plugins/pantheon/tests/test_limit_repeat.py": {
+   "lines": 141
+  },
   "plugins/pantheon/tests/test_limit_reset.py": {
    "lines": 413
   },
   "plugins/pantheon/tests/test_limit_runs.py": {
-   "lines": 349
+   "lines": 620
   },
   "plugins/pantheon/tests/test_limit_zones.py": {
    "lines": 358
@@ -1814,11 +2019,20 @@
   "plugins/pantheon/tests/test_live_subagent.py": {
    "lines": 166
   },
+  "plugins/pantheon/tests/test_load_gate.py": {
+   "lines": 152
+  },
+  "plugins/pantheon/tests/test_logs_backup.py": {
+   "lines": 453
+  },
   "plugins/pantheon/tests/test_managed_compare.py": {
    "lines": 123
   },
   "plugins/pantheon/tests/test_map_cache.py": {
    "lines": 296
+  },
+  "plugins/pantheon/tests/test_map_retry.py": {
+   "lines": 118
   },
   "plugins/pantheon/tests/test_map_tick.py": {
    "lines": 465
@@ -1834,10 +2048,10 @@
     "test_ci_required_names": 61,
     "test_request_refusals": 51
    },
-   "lines": 804
+   "lines": 806
   },
   "plugins/pantheon/tests/test_merge_batch.py": {
-   "lines": 692
+   "lines": 768
   },
   "plugins/pantheon/tests/test_merge_ci.py": {
    "PLR0915": {
@@ -1853,10 +2067,10 @@
    "lines": 120
   },
   "plugins/pantheon/tests/test_merge_env.py": {
-   "lines": 287
+   "lines": 303
   },
   "plugins/pantheon/tests/test_merge_light.py": {
-   "lines": 204
+   "lines": 244
   },
   "plugins/pantheon/tests/test_merge_method.py": {
    "lines": 82
@@ -1865,7 +2079,7 @@
    "lines": 243
   },
   "plugins/pantheon/tests/test_merge_stuck.py": {
-   "lines": 507
+   "lines": 601
   },
   "plugins/pantheon/tests/test_merge_summary.py": {
    "lines": 99
@@ -1878,10 +2092,13 @@
   },
   "plugins/pantheon/tests/test_metrics.py": {
    "PLR0915": {
-    "cli": 63,
-    "unit": 83
+    "cli": 64,
+    "unit": 84
    },
-   "lines": 607
+   "lines": 899
+  },
+  "plugins/pantheon/tests/test_metrics_outcome.py": {
+   "lines": 254
   },
   "plugins/pantheon/tests/test_migrate_batches.py": {
    "PLR0915": {
@@ -1897,10 +2114,10 @@
   },
   "plugins/pantheon/tests/test_moved.py": {
    "PLR0915": {
-    "edge_cases": 60,
-    "main": 130
+    "edge_cases": 72,
+    "main": 151
    },
-   "lines": 501
+   "lines": 670
   },
   "plugins/pantheon/tests/test_night.py": {
    "PLR0915": {
@@ -1909,8 +2126,11 @@
    },
    "lines": 1738
   },
+  "plugins/pantheon/tests/test_night_share.py": {
+   "lines": 182
+  },
   "plugins/pantheon/tests/test_nightly_tick.py": {
-   "lines": 416
+   "lines": 425
   },
   "plugins/pantheon/tests/test_no_parent.py": {
    "lines": 333
@@ -1919,19 +2139,22 @@
    "PLR0915": {
     "review_case": 65
    },
-   "lines": 595
+   "lines": 598
   },
   "plugins/pantheon/tests/test_notify_hang.py": {
-   "lines": 66
+   "lines": 130
   },
   "plugins/pantheon/tests/test_notify_offscreen.py": {
    "lines": 125
   },
   "plugins/pantheon/tests/test_outside.py": {
-   "lines": 2361
+   "lines": 2473
   },
   "plugins/pantheon/tests/test_outside_auth.py": {
    "lines": 409
+  },
+  "plugins/pantheon/tests/test_outside_browser.py": {
+   "lines": 231
   },
   "plugins/pantheon/tests/test_outside_cancel.py": {
    "lines": 367
@@ -1949,10 +2172,16 @@
    "lines": 452
   },
   "plugins/pantheon/tests/test_outside_login.py": {
-   "lines": 626
+   "lines": 648
+  },
+  "plugins/pantheon/tests/test_outside_migrate.py": {
+   "lines": 627
   },
   "plugins/pantheon/tests/test_outside_narrow.py": {
-   "lines": 440
+   "lines": 452
+  },
+  "plugins/pantheon/tests/test_outside_overdue.py": {
+   "lines": 87
   },
   "plugins/pantheon/tests/test_outside_owner.py": {
    "PLR0915": {
@@ -1964,7 +2193,7 @@
    "lines": 226
   },
   "plugins/pantheon/tests/test_outside_rerun.py": {
-   "lines": 622
+   "lines": 648
   },
   "plugins/pantheon/tests/test_outside_run.py": {
    "lines": 452
@@ -1972,14 +2201,20 @@
   "plugins/pantheon/tests/test_outside_secret.py": {
    "lines": 237
   },
+  "plugins/pantheon/tests/test_outside_serve.py": {
+   "lines": 393
+  },
   "plugins/pantheon/tests/test_outside_serve_env.py": {
    "lines": 144
   },
   "plugins/pantheon/tests/test_outside_stop.py": {
-   "lines": 334
+   "lines": 346
+  },
+  "plugins/pantheon/tests/test_outside_stuck.py": {
+   "lines": 351
   },
   "plugins/pantheon/tests/test_outside_test_keys.py": {
-   "lines": 606
+   "lines": 642
   },
   "plugins/pantheon/tests/test_outside_tree.py": {
    "lines": 445
@@ -1988,40 +2223,40 @@
    "lines": 231
   },
   "plugins/pantheon/tests/test_owner_cap.py": {
-   "lines": 835
+   "lines": 888
   },
   "plugins/pantheon/tests/test_owner_edit.py": {
-   "lines": 1651
+   "lines": 1753
   },
   "plugins/pantheon/tests/test_owner_log_gap.py": {
-   "lines": 286
+   "lines": 299
   },
   "plugins/pantheon/tests/test_owner_log_midturn.py": {
-   "lines": 407
+   "lines": 457
   },
   "plugins/pantheon/tests/test_path_clean.py": {
    "lines": 96
   },
   "plugins/pantheon/tests/test_perm.py": {
-   "lines": 897
+   "lines": 915
   },
   "plugins/pantheon/tests/test_plancheck.py": {
    "lines": 324
   },
   "plugins/pantheon/tests/test_plugin_map.py": {
-   "lines": 568
+   "lines": 596
   },
   "plugins/pantheon/tests/test_plugins_update.py": {
    "C901": {
-    "main": 28
+    "main": 23
    },
    "PLR0912": {
-    "main": 27
+    "main": 24
    },
    "PLR0915": {
-    "main": 344
+    "main": 298
    },
-   "lines": 697
+   "lines": 635
   },
   "plugins/pantheon/tests/test_pr_out.py": {
    "lines": 472
@@ -2033,41 +2268,53 @@
    "lines": 253
   },
   "plugins/pantheon/tests/test_private_extract.py": {
-   "lines": 321
+   "lines": 481
   },
   "plugins/pantheon/tests/test_probes.py": {
    "lines": 208
   },
   "plugins/pantheon/tests/test_procsnap.py": {
-   "lines": 175
+   "lines": 272
   },
   "plugins/pantheon/tests/test_project_registry.py": {
    "PLR0915": {
-    "main": 75
+    "main": 74
    },
-   "lines": 221
+   "lines": 279
   },
   "plugins/pantheon/tests/test_py311_isolation.py": {
    "lines": 328
   },
   "plugins/pantheon/tests/test_pyfind.py": {
-   "lines": 176
+   "lines": 195
   },
   "plugins/pantheon/tests/test_qmd.py": {
-   "lines": 641
+   "lines": 788
   },
   "plugins/pantheon/tests/test_read.py": {
    "PLR0915": {
     "test_full_flow": 51,
     "test_parts_stop_conditions": 51
    },
-   "lines": 2162
+   "lines": 2119
+  },
+  "plugins/pantheon/tests/test_read_ask.py": {
+   "lines": 226
+  },
+  "plugins/pantheon/tests/test_read_cards.py": {
+   "lines": 174
+  },
+  "plugins/pantheon/tests/test_read_deliver.py": {
+   "lines": 107
+  },
+  "plugins/pantheon/tests/test_read_pick.py": {
+   "lines": 609
   },
   "plugins/pantheon/tests/test_release_tick.py": {
    "lines": 331
   },
   "plugins/pantheon/tests/test_revert_check.py": {
-   "lines": 459
+   "lines": 498
   },
   "plugins/pantheon/tests/test_review.py": {
    "PLR0915": {
@@ -2075,7 +2322,7 @@
     "report_tests": 108,
     "run_all": 194
    },
-   "lines": 793
+   "lines": 845
   },
   "plugins/pantheon/tests/test_review_loop.py": {
    "lines": 125
@@ -2091,31 +2338,31 @@
   },
   "plugins/pantheon/tests/test_roles.py": {
    "C901": {
-    "main": 39
+    "main": 43
    },
    "PLR0912": {
-    "main": 35
+    "main": 38
    },
    "PLR0915": {
-    "main": 301
+    "main": 323
    },
-   "lines": 1159
+   "lines": 1276
   },
   "plugins/pantheon/tests/test_roles_harness.py": {
    "lines": 111
   },
   "plugins/pantheon/tests/test_roster.py": {
-   "lines": 188
+   "lines": 215
   },
   "plugins/pantheon/tests/test_run_tests.py": {
-   "lines": 1482
+   "lines": 1571
   },
   "plugins/pantheon/tests/test_sandbox_size.py": {
    "PLR0915": {
     "home_whitelist": 72,
     "main": 146
    },
-   "lines": 446
+   "lines": 447
   },
   "plugins/pantheon/tests/test_saved_hq.py": {
    "lines": 145
@@ -2128,33 +2375,39 @@
   },
   "plugins/pantheon/tests/test_setup.py": {
    "PLR0915": {
-    "main": 200
+    "main": 198
    },
-   "lines": 544
+   "lines": 679
+  },
+  "plugins/pantheon/tests/test_setup_brew.py": {
+   "lines": 110
   },
   "plugins/pantheon/tests/test_stale_pr.py": {
    "lines": 151
   },
   "plugins/pantheon/tests/test_start.py": {
    "C901": {
-    "main": 43
+    "main": 44
    },
    "PLR0912": {
-    "main": 22
+    "main": 23
    },
    "PLR0915": {
-    "main": 987
+    "main": 1011
    },
-   "lines": 1733
+   "lines": 1766
   },
   "plugins/pantheon/tests/test_start_request.py": {
-   "lines": 766
+   "lines": 771
+  },
+  "plugins/pantheon/tests/test_status_words.py": {
+   "lines": 183
   },
   "plugins/pantheon/tests/test_story.py": {
    "PLR0915": {
     "unit_checks": 77
    },
-   "lines": 309
+   "lines": 372
   },
   "plugins/pantheon/tests/test_story_callouts.py": {
    "lines": 74
@@ -2163,7 +2416,7 @@
    "lines": 70
   },
   "plugins/pantheon/tests/test_story_links.py": {
-   "lines": 171
+   "lines": 194
   },
   "plugins/pantheon/tests/test_structure.py": {
    "PLR0915": {
@@ -2172,7 +2425,7 @@
    "lines": 320
   },
   "plugins/pantheon/tests/test_supabase_migrate.py": {
-   "lines": 968
+   "lines": 1049
   },
   "plugins/pantheon/tests/test_supabase_migrate_url.py": {
    "lines": 201
@@ -2181,27 +2434,28 @@
    "PLR0915": {
     "test_install_and_upgrade": 51
    },
-   "lines": 412
+   "lines": 602
   },
   "plugins/pantheon/tests/test_svc_ondemand.py": {
    "C901": {
     "test_proxy_inproc": 20
    },
    "PLR0915": {
+    "test_never_up": 53,
     "test_proxy": 56,
     "test_proxy_inproc": 117,
     "test_tick": 55
    },
-   "lines": 783
+   "lines": 1338
   },
   "plugins/pantheon/tests/test_sync_quarantine.py": {
-   "lines": 578
+   "lines": 580
   },
   "plugins/pantheon/tests/test_tail_alerts.py": {
    "PLR0915": {
-    "main": 142
+    "main": 146
    },
-   "lines": 444
+   "lines": 627
   },
   "plugins/pantheon/tests/test_task_checklist.py": {
    "lines": 187
@@ -2214,42 +2468,45 @@
   },
   "plugins/pantheon/tests/test_task_keep.py": {
    "PLR0915": {
-    "main": 340
+    "main": 370
    },
-   "lines": 678
+   "lines": 760
   },
   "plugins/pantheon/tests/test_task_note_foreign.py": {
-   "lines": 455
+   "lines": 513
   },
   "plugins/pantheon/tests/test_task_origin.py": {
    "PLR0915": {
     "split_checks": 62
    },
-   "lines": 284
+   "lines": 342
   },
   "plugins/pantheon/tests/test_task_overlap.py": {
    "PLR0915": {
     "cli": 125
    },
-   "lines": 451
+   "lines": 602
   },
   "plugins/pantheon/tests/test_template.py": {
    "lines": 41
   },
   "plugins/pantheon/tests/test_text_executor.py": {
    "PLR0915": {
-    "hook_tests": 80
+    "hook_tests": 84
    },
-   "lines": 481
+   "lines": 587
   },
   "plugins/pantheon/tests/test_tick.py": {
    "C901": {
     "main": 17
    },
    "PLR0915": {
-    "main": 431
+    "main": 438
    },
-   "lines": 1126
+   "lines": 1130
+  },
+  "plugins/pantheon/tests/test_tick_len.py": {
+   "lines": 73
   },
   "plugins/pantheon/tests/test_tick_plist.py": {
    "lines": 54
@@ -2258,13 +2515,13 @@
    "lines": 243
   },
   "plugins/pantheon/tests/test_tmp_rules.py": {
-   "lines": 166
+   "lines": 165
   },
   "plugins/pantheon/tests/test_traces.py": {
    "lines": 172
   },
   "plugins/pantheon/tests/test_usage.py": {
-   "lines": 96
+   "lines": 125
   },
   "plugins/pantheon/tests/test_usage_ro.py": {
    "lines": 150
@@ -2276,17 +2533,20 @@
    "lines": 247
   },
   "plugins/pantheon/tests/test_wait_owner.py": {
-   "lines": 307
+   "lines": 475
   },
   "plugins/pantheon/tests/test_watch.py": {
    "PLR0915": {
     "test_autostart_goal_released_on_handover_0631": 99,
     "test_session_waits_reaches_you": 56
    },
-   "lines": 672
+   "lines": 720
   },
   "plugins/pantheon/tests/test_watch_agents.py": {
    "lines": 424
+  },
+  "plugins/pantheon/tests/test_watch_debts.py": {
+   "lines": 414
   },
   "plugins/pantheon/tests/test_watch_ghost.py": {
    "lines": 800
@@ -2296,19 +2556,19 @@
     "test_infra_check_managed_mode": 56,
     "test_who_is_who_memo": 68
    },
-   "lines": 771
+   "lines": 818
   },
   "plugins/pantheon/tests/test_watch_nudge.py": {
    "lines": 479
   },
   "plugins/pantheon/tests/test_watch_oneshot.py": {
-   "lines": 502
+   "lines": 503
   },
   "plugins/pantheon/tests/test_watch_respawn.py": {
    "lines": 943
   },
   "plugins/pantheon/tests/test_watch_sandbox.py": {
-   "lines": 497
+   "lines": 568
   },
   "plugins/pantheon/tests/test_watch_sandbox_du.py": {
    "PLR0915": {
@@ -2324,10 +2584,10 @@
   },
   "plugins/pantheon/tests/test_watch_zeus.py": {
    "PLR0915": {
-    "test_restart_only_one_window_1122": 59,
+    "test_restart_only_one_window_1122": 63,
     "test_zeus_clean_0136": 83
    },
-   "lines": 1116
+   "lines": 1144
   },
   "plugins/pantheon/tests/test_who_canvas.py": {
    "lines": 631
@@ -2338,10 +2598,10 @@
   "plugins/pantheon/tests/test_window_pack.py": {
    "PLR0915": {
     "bad_pack": 86,
-    "main": 155,
+    "main": 196,
     "migration": 67
    },
-   "lines": 967
+   "lines": 1032
   },
   "plugins/pantheon/tests/test_window_ports.py": {
    "lines": 102
@@ -2351,26 +2611,27 @@
     "excluded_no_worktree_write": 63,
     "main": 86
    },
-   "lines": 563
+   "lines": 564
   },
   "plugins/pantheon/tests/test_window_threats.py": {
    "C901": {
     "execs": 16
    },
    "PLR0912": {
+    "class_f_hooks": 14,
     "execs": 16
    },
    "PLR0915": {
-    "class2": 53,
+    "class2": 55,
     "class2_pack_hooks": 71,
-    "class_f_hooks": 63,
+    "class_f_hooks": 92,
     "class_g5_alert": 66,
     "class_g5_hashes": 60,
     "class_g6_hashes": 89,
     "class_g_debts": 52,
     "class_g_pull": 105
    },
-   "lines": 2366
+   "lines": 2451
   },
   "plugins/pantheon/tests/test_window_tools.py": {
    "lines": 112
@@ -2382,10 +2643,13 @@
    "lines": 260
   },
   "plugins/pantheon/tests/test_worktree.py": {
-   "lines": 651
+   "lines": 694
+  },
+  "plugins/pantheon/tests/test_wt_archive.py": {
+   "lines": 354
   },
   "plugins/pantheon/tests/test_wt_cleanup.py": {
-   "lines": 1035
+   "lines": 1424
   },
   "plugins/project-tools/lib/mcp_probe.py": {
    "C901": {
@@ -2395,22 +2659,22 @@
   },
   "plugins/project-tools/lib/project_tools.py": {
    "C901": {
-    "make_plan": 54
+    "make_plan": 56
    },
    "PLR0912": {
     "cmd_install": 14,
-    "make_plan": 55
+    "make_plan": 57
    },
    "PLR0915": {
-    "make_plan": 169
+    "make_plan": 180
    },
-   "lines": 1200
+   "lines": 1271
   },
   "plugins/project-tools/tests/test_mcp_probe.py": {
    "lines": 401
   },
   "plugins/project-tools/tests/test_project_tools.py": {
-   "lines": 750
+   "lines": 900
   }
  },
  "imports": {
@@ -2425,10 +2689,12 @@
    "plugins/guard/hooks/merge_gate.py",
    "plugins/guard/hooks/owner_path.py",
    "plugins/guard/hooks/protect_config.py",
-   "plugins/guard/hooks/spend_gate.py"
+   "plugins/guard/hooks/spend_gate.py",
+   "plugins/guard/hooks/tg_secret.py"
   ],
   "plugins/guard/hooks/merge_gate.py": [
-   "plugins/guard/hooks/guard_rules.py"
+   "plugins/guard/hooks/guard_rules.py",
+   "plugins/guard/hooks/migration_gate.py"
   ],
   "plugins/guard/hooks/owner_copy.py": [
    "plugins/guard/hooks/guard_rules.py",
@@ -2437,6 +2703,9 @@
   ],
   "plugins/guard/hooks/protect_config.py": [
    "plugins/guard/hooks/guard_rules.py"
+  ],
+  "plugins/guard/hooks/taint.py": [
+   "plugins/guard/hooks/taint_rules.py"
   ],
   "plugins/pantheon/hooks/ctx.py": [
    "plugins/pantheon/lib/answers.py",
@@ -2471,6 +2740,17 @@
    "plugins/pantheon/lib/pantheon.py"
   ],
   "plugins/pantheon/lib/browser.py": [
+   "plugins/pantheon/lib/browser_script.py",
+   "plugins/pantheon/lib/captcha.py",
+   "plugins/pantheon/lib/pantheon.py"
+  ],
+  "plugins/pantheon/lib/browser_script.py": [
+   "plugins/pantheon/lib/pantheon.py"
+  ],
+  "plugins/pantheon/lib/captcha.py": [
+   "plugins/pantheon/lib/pantheon.py"
+  ],
+  "plugins/pantheon/lib/cardcheck.py": [
    "plugins/pantheon/lib/pantheon.py"
   ],
   "plugins/pantheon/lib/claude_sync.py": [
@@ -2499,11 +2779,17 @@
   "plugins/pantheon/lib/executors.py": [
    "plugins/pantheon/lib/pconfig.py"
   ],
+  "plugins/pantheon/lib/ghost_ask.py": [
+   "plugins/pantheon/lib/pantheon.py"
+  ],
   "plugins/pantheon/lib/gitout.py": [
    "plugins/pantheon/lib/pantheon.py"
   ],
   "plugins/pantheon/lib/handoff.py": [
    "plugins/pantheon/lib/deploy_exec.py",
+   "plugins/pantheon/lib/pantheon.py"
+  ],
+  "plugins/pantheon/lib/hookd_svc.py": [
    "plugins/pantheon/lib/pantheon.py"
   ],
   "plugins/pantheon/lib/instructions.py": [
@@ -2524,6 +2810,12 @@
   "plugins/pantheon/lib/limit_runs.py": [
    "plugins/pantheon/lib/pantheon.py"
   ],
+  "plugins/pantheon/lib/load_gate.py": [
+   "plugins/pantheon/lib/pantheon.py"
+  ],
+  "plugins/pantheon/lib/logs_backup.py": [
+   "plugins/pantheon/lib/owner_log_keep.py"
+  ],
   "plugins/pantheon/lib/map_tick.py": [
    "plugins/pantheon/lib/pantheon.py"
   ],
@@ -2538,12 +2830,28 @@
    "plugins/pantheon/lib/pantheon.py"
   ],
   "plugins/pantheon/lib/metrics.py": [
+   "plugins/pantheon/lib/metrics_owner.py",
    "plugins/pantheon/scripts/usage.py"
   ],
   "plugins/pantheon/lib/night.py": [
    "plugins/pantheon/lib/pantheon.py"
   ],
+  "plugins/pantheon/lib/night_caps.py": [
+   "plugins/pantheon/lib/pantheon.py"
+  ],
+  "plugins/pantheon/lib/night_packs.py": [
+   "plugins/pantheon/lib/pantheon.py"
+  ],
+  "plugins/pantheon/lib/night_share.py": [
+   "plugins/pantheon/lib/pantheon.py"
+  ],
+  "plugins/pantheon/lib/night_snap.py": [
+   "plugins/pantheon/lib/pantheon.py"
+  ],
   "plugins/pantheon/lib/nightly_tick.py": [
+   "plugins/pantheon/lib/pantheon.py"
+  ],
+  "plugins/pantheon/lib/notify_now.py": [
    "plugins/pantheon/lib/pantheon.py"
   ],
   "plugins/pantheon/lib/outside.py": [
@@ -2557,7 +2865,16 @@
   "plugins/pantheon/lib/outside_data.py": [
    "plugins/pantheon/lib/pantheon.py"
   ],
+  "plugins/pantheon/lib/outside_load.py": [
+   "plugins/pantheon/lib/pantheon.py"
+  ],
   "plugins/pantheon/lib/outside_login.py": [
+   "plugins/pantheon/lib/pantheon.py"
+  ],
+  "plugins/pantheon/lib/outside_migrate.py": [
+   "plugins/pantheon/lib/pantheon.py"
+  ],
+  "plugins/pantheon/lib/outside_overdue.py": [
    "plugins/pantheon/lib/pantheon.py"
   ],
   "plugins/pantheon/lib/outside_run.py": [
@@ -2566,11 +2883,17 @@
   "plugins/pantheon/lib/outside_secret.py": [
    "plugins/pantheon/lib/pantheon.py"
   ],
+  "plugins/pantheon/lib/outside_serve.py": [
+   "plugins/pantheon/lib/pantheon.py"
+  ],
   "plugins/pantheon/lib/outside_watchdog.py": [
    "plugins/pantheon/lib/pantheon.py"
   ],
   "plugins/pantheon/lib/owner_edit.py": [
    "plugins/pantheon/lib/agent_ok.py",
+   "plugins/pantheon/lib/pantheon.py"
+  ],
+  "plugins/pantheon/lib/owner_word.py": [
    "plugins/pantheon/lib/pantheon.py"
   ],
   "plugins/pantheon/lib/pantheon.py": [
@@ -2581,20 +2904,23 @@
    "plugins/pantheon/lib/awake.py",
    "plugins/pantheon/lib/batch.py",
    "plugins/pantheon/lib/batchsuggest.py",
+   "plugins/pantheon/lib/bgrun.py",
    "plugins/pantheon/lib/boardmd.py",
    "plugins/pantheon/lib/boardmerged.py",
    "plugins/pantheon/lib/boardstatus.py",
    "plugins/pantheon/lib/boardtext.py",
    "plugins/pantheon/lib/brew_req.py",
    "plugins/pantheon/lib/browser.py",
+   "plugins/pantheon/lib/cardcheck.py",
    "plugins/pantheon/lib/config_edit.py",
    "plugins/pantheon/lib/consent.py",
    "plugins/pantheon/lib/core_review.py",
    "plugins/pantheon/lib/culprits.py",
-   "plugins/pantheon/lib/denials.py",
+   "plugins/pantheon/lib/dircheck.py",
    "plugins/pantheon/lib/executors.py",
    "plugins/pantheon/lib/gitout.py",
    "plugins/pantheon/lib/handoff.py",
+   "plugins/pantheon/lib/hookd_svc.py",
    "plugins/pantheon/lib/instructions.py",
    "plugins/pantheon/lib/jobs.py",
    "plugins/pantheon/lib/knowledge_save.py",
@@ -2608,6 +2934,7 @@
    "plugins/pantheon/lib/night.py",
    "plugins/pantheon/lib/nightly_tick.py",
    "plugins/pantheon/lib/notify.py",
+   "plugins/pantheon/lib/notify_now.py",
    "plugins/pantheon/lib/outside.py",
    "plugins/pantheon/lib/owner_edit.py",
    "plugins/pantheon/lib/perm.py",
@@ -2628,6 +2955,7 @@
    "plugins/pantheon/lib/taskcli.py",
    "plugins/pantheon/lib/tasknote.py",
    "plugins/pantheon/lib/tasks.py",
+   "plugins/pantheon/lib/ticklog.py",
    "plugins/pantheon/lib/traces.py",
    "plugins/pantheon/lib/watch.py",
    "plugins/pantheon/lib/whocanvas.py",
@@ -2656,6 +2984,9 @@
   "plugins/pantheon/lib/release_tick.py": [
    "plugins/pantheon/lib/pantheon.py"
   ],
+  "plugins/pantheon/lib/restart_owner.py": [
+   "plugins/pantheon/lib/pantheon.py"
+  ],
   "plugins/pantheon/lib/review.py": [
    "plugins/pantheon/lib/pantheon.py"
   ],
@@ -2672,6 +3003,7 @@
    "plugins/pantheon/lib/pantheon.py"
   ],
   "plugins/pantheon/lib/taskcli.py": [
+   "plugins/pantheon/lib/owner_word.py",
    "plugins/pantheon/lib/pantheon.py",
    "plugins/pantheon/lib/taskcost.py"
   ],
@@ -2680,7 +3012,12 @@
   ],
   "plugins/pantheon/lib/tasks.py": [
    "plugins/pantheon/lib/deferral.py",
-   "plugins/pantheon/lib/review_rules.py"
+   "plugins/pantheon/lib/packdue.py",
+   "plugins/pantheon/lib/review_rules.py",
+   "plugins/pantheon/lib/tailfiles.py"
+  ],
+  "plugins/pantheon/lib/ticklog.py": [
+   "plugins/pantheon/lib/pantheon.py"
   ],
   "plugins/pantheon/lib/watch.py": [
    "plugins/pantheon/lib/pantheon.py",
