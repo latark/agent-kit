@@ -525,14 +525,42 @@ def close_card(st, result, key="pick_card"):
 
 
 def close_cards():
-    """Закрыть карточки из очереди. Не вышло — файл остаётся, следующий проход повторит; заявку это не роняет."""
+    """Закрыть карточки из очереди. Не вышло — файл остаётся, следующий проход повторит, а сбой виден тревогой
+    (metis-1629, п. 17); заявку это не роняет."""
     d = R.P.path(CLOSE_DIR)
     for tid in sorted(os.listdir(d)) if os.path.isdir(d) else ():
-        with contextlib.suppress(Exception):
+        try:
             with open(os.path.join(d, tid), encoding="utf-8") as fh:
                 result = fh.read()
             finish_card(tid, result, result)
             os.remove(os.path.join(d, tid))
+        except Exception as e:  # noqa: BLE001 — любой сбой одной карточки: остальные и заявка идут дальше
+            close_failed(tid, e, "следующий проход повторит")
+        else:
+            with contextlib.suppress(OSError):
+                R.P.clear_once(f"read-close-{tid}")
+
+
+def close_failed(tid, e, then):
+    """Тревога «карточка не закрыта», одна на вид сбоя. Текст исключения не выводим — только его вид."""
+    with contextlib.suppress(Exception):   # не записалась и тревога — проход всё равно идёт дальше
+        R.P.alert_once(f"read-close-{tid}", type(e).__name__,
+                       f"чтение переписки: карточка {tid} не закрыта ({type(e).__name__}) — {then}", "read")
+
+
+def close_delivered(tid, n):
+    """Карточка разбора после доставки n пунктов → done; закрытую Зевсом (dropped) finish_card не трогает
+    (metis-1629, п. 17). → "" или хвост к итогу доставки: карточка не закрыта. Доставку сбой не роняет."""
+    if not tid:
+        return ""
+    try:
+        close_card({"card": tid}, f"Передано пунктов: {n}", "card")
+    except OSError as e:   # очередь не записалась — повторить некому
+        close_failed(tid, e, "закройте её сами")
+        return f"; карточка {tid} не закрыта — закройте её сами"
+    if os.path.lexists(os.path.join(R.P.path(CLOSE_DIR), tid)):
+        return f"; карточка {tid} не закрыта — следующий проход повторит"
+    return ""
 
 
 def finish_card(tid, result, note):

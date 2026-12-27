@@ -347,6 +347,15 @@ check("gh_text: `gh api --allow-escape-sequences <endpoint>` — лог с ANSI-
 check("parse: ANSI-коды и BOM сняты — FAIL, карантин и итог из лога с цветом",
       NT.parse(text or "") == (["guard/test_a.py"], ["pantheon/test_q.py"],
                                ["итого: файлов 2, ok 0, FAIL 1, карантин 1; проверок 3; 2 с"]), NT.parse(text or ""))
+OSC = "\x1b]8;;https://e.x/a\x07"
+check("[1121] parse: OSC (ссылка до BEL и до ESC \\) и одиночные ESC сняты — в списки и тревогу не доходят",
+      NT.parse(STAMP + "\x1b]0;заголовок\x1b\\" + "FAIL guard/test_a.py · 2.0 с · код 1\n" + STAMP + "\x1b(B" + OSC
+               + "итого: файлов 1, ok 0, FAIL 1; 2 с\x1b]8;;\x07\x1b7\n")
+      == (["guard/test_a.py"], [], ["итого: файлов 1, ok 0, FAIL 1; 2 с"]))
+_sum = NT.summarize({"repo": REPO, "sha": "a" * 40, "night": "n", "url": "u", "conclusion": "failure",
+                     "fails": ["guard/test_a.py"], "total": [], "why": "лог части не прочитать — full-shard (2/3)"})
+check("[1121] красный с упавшим файлом и непрочитанной частью: в тревоге и файл, и «неполно» с причиной",
+      "guard/test_a.py" in _sum[1] and "неполно: лог части не прочитать — full-shard (2/3)" in _sum[1], _sum)
 
 # --- [без итога] ----------------------------------------------------------------------------------------------------
 NOTOTAL = STAMP + "ok   guard/test_a.py · 1.0 с · проверок 3\n"
