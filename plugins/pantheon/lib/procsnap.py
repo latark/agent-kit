@@ -8,8 +8,10 @@
 возраст. Вне окна список берётся сразу, а не вышло (песочница без PANTHEON_TMP) — тоже из снимка.
 Аргументов и окружения процессов здесь нет вовсе: у ps просим только имя исполняемого файла (ucomm, от него basename);
 cwd (lsof) нужен, чтобы назвать направление и worktree, сам путь не выводится и не сохраняется.
-Каждый вызов — строка JSON в журнале (время, режим, код; без аргументов процессов): в окне роли —
-<кэш окна>/ps/calls.jsonl, вне окна — <state>/logs/ps.jsonl; выше 400 тыс. байт остаётся хвост (trim_log).
+Заявок outside с одной папки — не больше MAX_REQ, остальные только числом: иначе снимок вырос бы за 1 МБ чтения.
+Каждый вызов, и упавший тоже, — строка JSON в журнале (время, режим, код; без аргументов процессов): в окне —
+<кэш окна>/ps/calls.jsonl (кэш — по PANTHEON_TMP, а в окнах hq и hestia без него — по XDG_CACHE_HOME),
+вне окна — <state>/logs/ps.jsonl; выше 400 тыс. байт остаётся хвост (trim_log).
 Коды: 0 — показано или записано; 1 — список процессов, снимок или журнал не прочитан или не записан; 2 — ошибка вызова;
 75 — в окне роли снимка нет или он старше STALE: плановый проход не идёт (pantheon jobs).
 """
@@ -23,6 +25,7 @@ import time
 
 TOP = 40
 STALE = 15 * 60
+MAX_REQ = 20  # заявок outside с одной папки в снимке
 PS_ARGV = ["ps", "-axo", "pid=,ppid=,etime=,rss=,ucomm="]  # ucomm — имя файла; args и command сюда не добавлять
 SLOTS = ("heavy-cmd-1", "heavy-cmd-2", "heavy-server", "heavy-full")  # как bin/heavy
 ACTIVE = ("queued", "preparing", "running")
@@ -56,7 +59,7 @@ def _read_json(path):
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return None
         data = json.loads(os.read(fd, 1 << 20).decode("utf-8", "replace"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):  # RecursionError: глубоко вложенный JSON в пределах 1 МБ
         return None
     finally:
         os.close(fd)
@@ -172,18 +175,33 @@ def queues(state, home):
             seen.add(rid)
             runs.append({"id": rid, "state": r["state"], "kind": _clean(r.get("kind") or "?"),
                          "window": _clean(window) if window != "outside" else ""})
-    cache = os.path.join(home, "Library", "Caches", "pantheon-sandbox")
+    more = _requests(state, home, runs, seen)
+    return {"busy": busy, "waiting": waiting, "outside": runs, "more": more}
+
+
+def _sandbox_caches(home):
+    return os.path.join(home, "Library", "Caches", "pantheon-sandbox")
+
+
+def _requests(state, home, runs, seen):
+    """Дописывает в runs заявки из очередей, не больше MAX_REQ с папки. → {окно: сколько не вошло}."""
+    cache, more = _sandbox_caches(home), {}
     qdirs = [(os.path.join(state, "outside", "queue"), "")]
     qdirs += [(os.path.join(cache, w, "outside"), w) for w in _names(cache)]
     for d, window in qdirs:
+        taken = 0
         for n in _names(d):
             rid = n[:-len(".req.json")]
-            if n.endswith(".req.json") and RID_RE.fullmatch(rid) and rid not in seen:
-                r = _read_json(os.path.join(d, n)) or {}
-                seen.add(rid)
-                runs.append({"id": rid, "state": "заявка", "kind": _clean(r.get("kind") or "?"),
-                             "window": _clean(window)})
-    return {"busy": busy, "waiting": waiting, "outside": runs}
+            if not (n.endswith(".req.json") and RID_RE.fullmatch(rid)) or rid in seen:
+                continue
+            if taken >= MAX_REQ:
+                more[_clean(window)] = more.get(_clean(window), 0) + 1
+                continue
+            taken += 1
+            r = _read_json(os.path.join(d, n)) or {}
+            seen.add(rid)
+            runs.append({"id": rid, "state": "заявка", "kind": _clean(r.get("kind") or "?"), "window": _clean(window)})
+    return more
 
 
 def collect(cu, state, home):
@@ -232,8 +250,10 @@ def render(snap, note, every):
         rest = sum(p["mem"] for p in procs[len(shown):])
         lines.append(f"ещё {len(procs) - len(shown)} процессов, {rest} МБ всего (--all)")
     lines.append(f"очередь heavy: занято {', '.join(q['busy']) or 'ничего'}; ждут места: {q['waiting']}")
-    lines.append(f"очередь outside: {len(q['outside']) or 'пусто'}")
+    more = q.get("more") or {}
+    lines.append(f"очередь outside: {len(q['outside']) + sum(more.values()) or 'пусто'}")
     lines += [f"  {r['id']} {r['kind']} {r['state']} {r['window'] or '—'}" for r in q["outside"]]
+    lines += [f"  ещё {n} заявок {w or '—'} не показаны (в снимке до {MAX_REQ} с папки)" for w, n in more.items()]
     return "\n".join(lines)
 
 
@@ -244,7 +264,7 @@ def _show_snapshot(path, every, why=""):
         age = max(0, _now() - snap["time"])
         stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(snap["time"]))
         text = render(snap, f"{why}снимок планового прохода: {_age(age)} назад ({stamp})", every)
-    except (KeyError, TypeError, ValueError):
+    except (AttributeError, KeyError, TypeError, ValueError):
         print(f"pantheon ps: {why}снимка нет или он не читается — плановый проход пишет его раз в 5 мин (pantheon jobs)")
         return 75, None
     print(text)
@@ -260,9 +280,19 @@ def _window_dir():
     return os.path.dirname(os.path.realpath(tmp)) if tmp else None
 
 
-def journal(state, row, trim):
-    """Строка в журнал вызовов; trim (pantheon.trim_log) держит его в пределе. → None или причина отказа."""
+def _journal_window(home):
+    """Кэш окна для журнала: по PANTHEON_TMP, а нет его (hq, hestia) — родитель XDG_CACHE_HOME, если это окно
+    pantheon-sandbox (state/logs таким окнам закрыт). None — мы вне окна."""
     win = _window_dir()
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    if win or not xdg:
+        return win
+    win = os.path.dirname(os.path.realpath(xdg))
+    return win if os.path.dirname(win) == os.path.realpath(_sandbox_caches(home)) else None
+
+
+def journal(state, row, trim, win):
+    """Строка в журнал вызовов; trim (pantheon.trim_log) держит его в пределе. → None или причина отказа."""
     path = os.path.join(win, "ps", "calls.jsonl") if win else os.path.join(state, "logs", "ps.jsonl")
     try:
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
@@ -308,13 +338,16 @@ def _call(argv, cu, state, home):
 
 def main(argv, cu, state, home):
     """cu — lib/culprits.py с подключённым ядром: разбор etime и top, корни направлений, список сессий."""
-    mode, code, age = _call(argv, cu, state, home)
-    row = {"time": round(_now()), "mode": mode, "code": code, "ppid": os.getppid(),
-           "window": _clean(os.path.basename(_window_dir() or "")), "role": _clean(os.environ.get("PANTHEON_ROLE") or "")}
-    if age is not None:
-        row["snapshot_age"] = round(age)
-    bad = journal(state, row, cu.P.trim_log)
-    if bad:
-        print(f"pantheon ps: вызов не записан в журнал ({bad})")
-        return code or 1
-    return code
+    mode, code, age = "error", 1, None
+    try:
+        mode, code, age = _call(argv, cu, state, home)
+    finally:  # упавший вызов тоже в журнале
+        win = _journal_window(home)
+        row = {"time": round(_now()), "mode": mode, "code": code, "ppid": os.getppid(),
+               "window": _clean(os.path.basename(win or "")), "role": _clean(os.environ.get("PANTHEON_ROLE") or "")}
+        if age is not None:
+            row["snapshot_age"] = round(age)
+        bad = journal(state, row, cu.P.trim_log, win)
+        if bad:
+            print(f"pantheon ps: вызов не записан в журнал ({bad})")
+    return code or 1 if bad else code

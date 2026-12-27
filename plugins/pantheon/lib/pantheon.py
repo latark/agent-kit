@@ -1104,12 +1104,11 @@ def parse_command(cmd):
             return None  # install (claude mcp add уровня пользователя) и прочее — только руками
         if argv[1] == "plugins" and (argv[2:3] != ["update"] or any(a != "--quiet" for a in argv[3:])):
             return None
-        if argv[1] == "batch-suggest" and argv[2:] != ["run"]:
-            return None  # задача прохода — только `batch-suggest run`; --force и task batch-suggest --apply — руками
-        if argv[1] == "read" and argv[2:] != ["run"]:
-            return None  # заявку подаёт окно, а не задача прохода; проход — только `read run`
-        if argv[1] == "reap" and argv[2:] != ["--auto"]:
-            return None  # проход гасит только брошенное (`reap --auto`, metis-0617); --apply и --pid — руками и Гестия
+        # проходу — только эти аргументы: batch-suggest --force и reap --apply/--pid — руками (metis-0617), заявку read
+        # подаёт окно, а ps проход только пишет снимок (metis-1586)
+        only = {"batch-suggest": ["run"], "read": ["run"], "reap": ["--auto"], "ps": ["--snapshot"]}
+        if argv[2:] != only.get(argv[1], argv[2:]):
+            return None
         return [os.path.join(PLUGIN, "bin", "pantheon")] + argv[1:]
     if argv[0] == "claude":
         if argv[1:2] != ["-p"]:
