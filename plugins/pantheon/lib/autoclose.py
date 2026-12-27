@@ -141,20 +141,22 @@ def gh_text(args, env=None, timeout=90):
 
 
 def merged_day(iso):
-    """'2026-10-19T21:05:00Z' → '2026-10-20' (день слияния по часам этого Mac). Не разобрать — None."""
+    """'2026-10-19T21:05:00Z' → '2026-10-20' (день слияния по часам этого Mac). Не разобрать или
+    дата у края календаря (0001, 9999: сдвиг пояса выводит за него, metis-0456) — None."""
     try:
         d = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
-    except ValueError:
+        return (d.astimezone() if d.tzinfo else d).strftime("%Y-%m-%d")
+    except (ValueError, OverflowError, OSError):
         return None
-    return (d.astimezone() if d.tzinfo else d).strftime("%Y-%m-%d")
 
 
 def merged_ts(iso):
+    """Время слияния меткой; не разобрать или край календаря — None, как у merged_day."""
     try:
         d = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
-    except ValueError:
+        return d.timestamp() if d.tzinfo else d.astimezone().timestamp()
+    except (ValueError, OverflowError, OSError):
         return None
-    return d.timestamp() if d.tzinfo else d.astimezone().timestamp()
 
 
 def plugin_versions(diff_text):

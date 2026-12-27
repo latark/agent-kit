@@ -9792,7 +9792,7 @@ def _owner_answered(qid, since):
         try:
             rec = json.loads(line)
             t = time.mktime(time.strptime(rec.get("time", "")[:19], "%Y-%m-%dT%H:%M:%S"))
-        except (ValueError, TypeError, AttributeError):
+        except (ValueError, TypeError, AttributeError, OverflowError):  # год 0001 mktime не берёт
             continue
         q, a = rec.get("question"), rec.get("answer")
         if rec.get("kind") == "answer" and rec.get("id") == qid and t >= since and isinstance(q, str) \
@@ -9832,8 +9832,8 @@ def board_drift(T, tasks, cache, inbox):
     out += batch_outside(T, tasks, cache, metrics_ctx().repos)
     for tid, (_, h, _) in sorted(tasks.items()):
         if h.get("status") == "waiting" and h.get("waiting_on") == "human":
-            since = T.ts_of(h.get("question_at")) or T.ts_of(h.get("created")) or 0
-            if _owner_answered(tid, since):
+            since = T.ts_of(h.get("question_at"))  # пусто — неизвестно, на какой вопрос ответ: молчим (metis-0456)
+            if since is not None and _owner_answered(tid, since):
                 out.append((tid, "владелец ответил на вопрос, а задача ещё в «От меня нужно» (waiting)"))
     for cid, it in sorted(inbox.items()):
         d = os.path.join(os.path.dirname(it["path"]), "done")
@@ -10721,7 +10721,8 @@ def main(argv):
     if cmd == "layout":
         return layout_cmd(rest)
     if cmd == "check":
-        return check([a for a in rest if not a.startswith("-")] or None, quiet="--quiet" in rest)
+        rc = check([a for a in rest if not a.startswith("-")] or None, quiet="--quiet" in rest)
+        return _plugin_map_mod("checkextra").run(rc, rest, PANTHEON, STATE, alert_once, clear_once, (PLUGIN_ROLES, AGENTS), verified_record, bool(browser_mod().window_cache()))
     if cmd == "task":
         return task_cmd(rest)
     if cmd == "executors":
