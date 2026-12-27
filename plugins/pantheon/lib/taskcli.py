@@ -512,6 +512,10 @@ def _task_cmd(rest):
             if err:
                 print(err, file=sys.stderr)
                 return 2
+            if opt("--why") is not None and not opt("--why").strip():  # metis-0511: из пробелов — не причина
+                print("pantheon task new: --why пустой или из одних пробелов — назовите причину вопроса; ничего не "
+                      "записано", file=sys.stderr)
+                return 2
             if body_text is None and opt("--question") and not T.is_full_question(
                     {"question": opt("--question"), "why": opt("--why"), "options": opt("--option", True)}):
                 # metis-0402, argus a: без текста суть карточки вопроса — в её полях, поэтому они должны быть полными

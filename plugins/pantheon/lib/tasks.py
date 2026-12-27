@@ -4366,7 +4366,7 @@ def created_ts(head, body):
 def is_full_question(head):
     """Вопрос владельцу, суть которого в полях: question, why и не меньше двух вариантов (writing.part)."""
     opts = [o for o in head.get("options") or [] if str(o).strip()]  # пустые --option "" не варианты (argus b2)
-    return bool(head.get("question") and head.get("why") and len(opts) >= 2)
+    return bool(str(head.get("question") or "").strip() and str(head.get("why") or "").strip() and len(opts) >= 2)
 
 
 def bodyless_tasks(tasks, t, hours=NO_BODY_HOURS):
