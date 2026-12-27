@@ -92,6 +92,17 @@ def test_journal_home_prefix():
     check(cells[1:2] == [home + "2/repo"] and cells[-1] == f"~/a {home}2/a", f"тильда в журнале: {r.stdout!r} {r.stderr}")
 
 
+def test_wt_done_path_home_link():
+    """metis-1624: HOME — ссылка, копия названа настоящим путём — «wt done» всё равно пишет её от «~»."""
+    e, folder, g = repo()
+    wt = copy(folder, g, "w-short")
+    age(wt, 3600)
+    link = os.path.join(e.tmp, "home-link")
+    os.symlink(os.path.realpath(e.home), link)
+    r = e.run("wt", "done", wt, "--dry-run", t=T0, extra={"HOME": link})
+    check(r.stdout.startswith("~/projects/g-dir/.claude/worktrees/w-short: "), f"путь копии не от «~»: {r.stdout!r} {r.stderr!r}")
+
+
 def test_squash_merged_pr_cache():
     """Копия после squash-слияния: HEAD не предок main (в main — один общий коммит вместо двух), PR её ветки слит по
     кэшу gh → убрана через сутки, ветка осталась. Та же копия без строки в кэше — неслитая, ждёт WORKTREE_DAYS."""
