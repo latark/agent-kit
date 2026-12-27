@@ -5465,7 +5465,7 @@ def infra_check():
         P.clear_once("hooks-python-no-tomllib")
     else:
         P.alert_once("hooks-python-no-tomllib", "1", HOOKS_NO_TOMLLIB, "watch")
-    add(*_setup_python_line())
+    res.extend([_setup_python_line(), *P.culprits_mod().daemon_role_lines()])  # daemon_role_lines — metis-0336
     lines = [("готово  " if ok else "НЕТ     ") + text for ok, text in res]
     return all(ok for ok, _ in res), lines
 
