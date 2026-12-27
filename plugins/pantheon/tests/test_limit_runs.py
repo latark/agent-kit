@@ -179,6 +179,14 @@ def test_nonzero_exit_but_window_up_1603():
             with contextlib.suppress(OSError):
                 run("dir-alpha", start)
             check(spent() == left, f"старт → {got!r}, потом {after}: списано {spent()}, ждали {left}")
+
+        def boom():
+            raise OSError("claude agents")
+        fresh(95.0, CAP90 + allow())
+        P.agents_all = lambda: []
+        check(gate("dir-alpha"), "шлюз закрыт")
+        P.agents_all = boom
+        check(run("dir-alpha", lambda: 1) == 1 and spent() == 0, f"claude agents не ответил: списано {spent()}, ждали 0")
     finally:
         P.agents_all = real
 
