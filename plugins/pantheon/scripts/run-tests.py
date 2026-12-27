@@ -218,7 +218,7 @@ WINDOW_FS = {
     "pantheon/test_outside_tree.py", "pantheon/test_outside_cancel.py",   # части test_outside.py (metis-0750)
     "pantheon/test_outside_test_keys.py",   # ключи тестов outside (metis-1016): git init в _outside_common
     "pantheon/test_outside_secret.py",   # pantheon secret (metis-1135): git init в _outside_common
-    "pantheon/test_outside_run.py",   # run --env (metis-1287): git init в _outside_common
+    "pantheon/test_outside_run.py", "pantheon/test_outside_migrate.py",   # metis-1287, 1133: git init в _outside_common
     "pantheon/test_watch_zeus.py", "pantheon/test_watch_stop.py", "pantheon/test_watch_oneshot.py",   # части test_watch.py
     "pantheon/test_watch_sandbox.py", "pantheon/test_watch_infra.py", "pantheon/test_watch_nudge.py",   # (план 1.0, Т2)
     "pantheon/test_watch_respawn.py", "pantheon/test_watch_ghost.py", "pantheon/test_watch_agents.py",

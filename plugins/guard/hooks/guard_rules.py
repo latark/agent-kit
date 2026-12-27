@@ -78,7 +78,7 @@ PostToolUse (Bash:
                  (metis-1225); репозиторий и путь проверяет сама команда (lib/worktree.py пантеона);
   git-out      — `pantheon git push|fetch` (мимо песочницы) — только строкой целиком из простых слов; в окне
                  (кроме hestia) голый git push|fetch|pull — отказ с подсказкой обёртки (metis-0972);
-  supabase-migrate-cmd — `pantheon supabase migrate` (мимо песочницы окна направления) — только строкой
+  supabase-migrate-cmd — `pantheon supabase migrate` (заявка плановому проходу, metis-1133) — только строкой
                  `pantheon supabase migrate <файл> [--dry-run]`: путь относительный, из букв, цифр и . _ - /, без ..,
                  цепочек, кавычек, присваивания и обёрток (metis-1295); файл и SQL проверяет сама команда;
   batch-pr-cmd — `pantheon batch pr` (мимо песочницы окна направления: Связка закрыта, gh в ней без входа) —
@@ -5262,14 +5262,14 @@ def check_git_out(event, tool, tool_input):
     return None
 
 
-# supabase-migrate-cmd (metis-1295, вариант А владельца 20.11, consent metis-1295-net). Окну направления `pantheon
-# supabase migrate` выпущен мимо песочницы (excludedCommands, SUPABASE_MIGRATE_OUT в pantheon.py): в ней ssh к origin
-# и psql к базе не ходят. Файл, ветку по умолчанию origin и SQL проверяет сама команда (lib/supabase_migrate.py); guard
+# supabase-migrate-cmd (metis-1295). `pantheon supabase migrate` в окне — заявка плановому проходу (metis-1133, «Вне
+# окна», владелец 13.11): команда идёт в песочнице, базу и ключ видит только проход (lib/outside_migrate.py). Файл,
+# ветку по умолчанию origin и SQL проверяет он же (lib/supabase_migrate.py); правило формы оставлено как было: guard
 # держит форму строки, как worktree-cmd: строка целиком `pantheon supabase migrate <файл> [--dry-run]` (--dry-run и до
 # файла), файл — относительный путь по шаблону _SBF (буквы, цифры, `. _ -`, `/` между частями, звено не с точки, без
 # `..`). Всё остальное — отказ: `&&`, `;`, `|`, `&`, перенаправления, подстановки, кавычки, присваивание, обёртки, путь
-# к пульту, лишние флаги. Иначе соседняя команда ушла бы мимо песочницы вместе с ней. Прочий `pantheon supabase` идёт
-# в песочнице, правило его не трогает. Сырая проверка и нормализация — те же, что у worktree-cmd (_wt_norm).
+# к пульту, лишние флаги. PANTHEON_WINDOW с такой строкой не снять, и у заявки всегда один вид. Прочий `pantheon
+# supabase` правило не трогает. Сырая проверка и нормализация — те же, что у worktree-cmd (_wt_norm).
 _SBF = r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*"
 SUPABASE_MIGRATE_LINE = re.compile(r"[ \t]*pantheon[ \t]+supabase[ \t]+migrate[ \t]+(?:--dry-run[ \t]+" + _SBF
                                    + r"|" + _SBF + r"(?:[ \t]+--dry-run)?)[ \t]*\Z")
@@ -5298,7 +5298,7 @@ def check_supabase_migrate_cmd(event, tool, tool_input):
             return None
     if SUPABASE_MIGRATE_LINE.match(cmd) and ".." not in cmd:
         return None
-    return ("Правило supabase-migrate-cmd: `pantheon supabase migrate` идёт мимо песочницы, поэтому только одной "
+    return ("Правило supabase-migrate-cmd: `pantheon supabase migrate` — заявка плановому проходу, только одной "
             "строкой `pantheon supabase migrate <файл> [--dry-run]` (metis-1295): путь к файлу относительный, из букв, "
             "цифр и . _ - (/ между частями, без ..), без кавычек, `&&`, `;`, `|`, перенаправлений, подстановок, "
             "префикса присваивания и обёрток. Папка — отдельным `cd`.")
