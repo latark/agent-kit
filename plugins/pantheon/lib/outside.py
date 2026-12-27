@@ -35,7 +35,7 @@
                                          если он равен ветке по умолчанию origin; --merge — слить её SHA (lib/claude_sync.py)
   pantheon outside status [ID]           итог заявки: состояние, код, адрес, хвост журнала (без ID — последние)
   pantheon outside stop ID [--wait С]    снять свою заявку и дождаться итога (20 с): сервер гаснет раньше срока,
-                                         тест в очереди своего окна снимается сразу (итог stopped только в своей
+                                         тест или миграция в очереди снимается сразу (итог stopped только в своей
                                          папке, STATE окно не пишет), идущий тест гасит проход (TERM, через 5 с KILL
                                          группе; место heavy освобождается) — итог stopped, записи tests и строки
                                          full.jsonl нет. Чужую заявку — нет: код 1 «не из этого окна» (metis-0873)
@@ -3924,7 +3924,7 @@ def pending_serve():
 
 def pending_env(kind="run-env"):   # заявки `run --env` (metis-1287) и `supabase migrate` (metis-1133)
     return bool(_queued_ids((kind,)))
-def pending_migrate(): return pending_env("supabase-migrate") or os.path.lexists(root("migrate-live.json"))   # прерван
+def pending_migrate(): return sub_mod("migrate").pending()   # заявка, прерванная или потерянная (metis-1596)
 
 
 def pending():
@@ -4505,8 +4505,8 @@ def _known(q, rid):
     return (res if isinstance(res, dict) else None), rid in servers(), rid in {r for r, _ in _queued_ids()}
 
 
-def _cancel_queued_test(q, rid):
-    """Тест, ещё лежащий заявкой в своей папке q, снимается: заявка удалена, итог stopped (metis-0706). Окно пишет итог
+def _cancel_queued_test(q, rid, kind="test"):
+    """Тест (или заявка вида kind) в очереди своей папки q снимается: удалён, итог stopped (metis-0706). Окно пишет итог
     только в свой qdir: STATE окну закрыт, в нём пишет один проход (metis-0873); терминал владельца — save_result.
     True — снят; False — не тест, не здесь или проход уже взял (тогда снимает метка «стоп»); None — итог не записать
     (STATE закрыт), заявка возвращена и осталась в очереди, причина выведена."""
@@ -4515,9 +4515,9 @@ def _cancel_queued_test(q, rid):
         return False
     try:
         req = _parse(_read_in(dfd, rid + ".req.json"))
-        if not isinstance(req, dict) or req.get("kind") != "test" or not _take_in(dfd, rid + ".req.json"):
+        if not isinstance(req, dict) or req.get("kind") != kind or not _take_in(dfd, rid + ".req.json"):
             return False
-        res = {"state": "stopped", "kind": "test", "why": "отменена до запуска", "record": False,
+        res = {"state": "stopped", "kind": kind, "why": "отменена до запуска", "record": False,
                **{k: req[k] for k in ("sha", "dir") if req.get(k)}}
         if q == root("queue"):
             try:
@@ -4534,7 +4534,7 @@ def _cancel_queued_test(q, rid):
     finally:
         os.close(dfd)
     log_event(id=rid, kind="stop", why="отменена до запуска")
-    print(f"{rid}: тест был в очереди — снят, итог stopped")
+    print(f"{rid}: {'тест был в очереди — снят' if kind == 'test' else 'миграция в очереди снята'}, итог stopped")
     return True
 
 
@@ -4571,7 +4571,7 @@ def cmd_stop(args):
     if not _mine(q, rid):   # metis-0873: снимает только своё окно и терминал владельца; чужую метку проход не возьмёт
         print(f"{rid}: заявка не из этого окна — снять её может только окно, подавшее заявку, или владелец")
         return 1
-    cancelled = _cancel_queued_test(q, rid) if queued else False
+    cancelled = sub_mod("migrate").stop(q, rid, res, queued)   # тест или миграция в очереди (metis-1596)
     if cancelled is None:
         return 1
     if cancelled:

@@ -81,7 +81,8 @@ while [ $# -gt 0 ]; do
     shift
 done
 if [ -n "$file" ]; then
-    [ "${FAKE_APPLY_FAIL:-}" = 1 ] && { echo "ERROR: postgresql://postgres.proj:$PGPASSWORD@$PGHOST" >&2; exit 3; }
+    [ -n "${FAKE_APPLY_FAIL:-}" ] && { echo "ERROR: postgresql://postgres.proj:$PGPASSWORD@$PGHOST" >&2
+        [ -n "$FAKE_DUMP_FAIL" ] && : > "$FAKE_DUMP_FAIL"; exit "$FAKE_APPLY_FAIL"; }
     cat "$file" >> "$FAKE_SCHEMA"
     [ -n "$FAKE_DUMP_FAIL" ] && : > "$FAKE_DUMP_FAIL"
     exit 0
@@ -330,7 +331,7 @@ with env(FAKE_COUNT="1"):
 check("версия уже в schema_migrations — отказ, запись не шла", "уже применена" in res.get("why", "")
       and "--single-transaction" not in read(LOG), res)
 fresh()
-with env(FAKE_APPLY_FAIL="1"):
+with env(FAKE_APPLY_FAIL="3"):
     res, rid = ask(MIG2)
 check("psql упал с ключом в stderr: failed, код в причине, ключ вырезан отовсюду", res.get("state") == "failed"
       and "psql упал (код 3)" in res.get("why", "") and leaked(PW) == [], (res, leaked(PW)))
@@ -369,12 +370,47 @@ def broken(phase):
     return f
 
 
-for phase, words in (("check", "база не изменена"), ("apply", "неизвестно")):
+for phase, words, alarms in (("check", "база не изменена", 0), ("apply", "неизвестно", 1)):
     S.run_sql = broken(phase)
-    res, _ = ask(MIG)
+    ALERTS.clear()
+    res, rid = ask(MIG)
+    check(f"сбой прохода (фаза {phase}): тревог {alarms} — только когда запись началась (metis-1596)",
+          len(ALERTS) == alarms and all(rid in x and PW not in x for x in ALERTS), ALERTS)
     check(f"сбой с ключом в исключении (фаза {phase}): наружу только класс и что с базой", "ValueError" in res.get("why", "")
           and words in res["why"] and leaked(PW) == [], res)
 S.run_sql = real_run
+
+
+def fail(code, dump=False):
+    """Миграция, на которой psql упал с кодом code (dump — и снимок схемы после не снят) → (итог, тревоги)."""
+    fresh()
+    ALERTS.clear()
+    mark = os.path.join(_ROOT, f"dump-{code}-{len(os.listdir(_ROOT))}")
+    with env(FAKE_APPLY_FAIL=str(code), FAKE_DUMP_FAIL=mark if dump else None):
+        res = ask(MIG)[0]
+    if dump:
+        os.unlink(mark)
+    return res, list(ALERTS)
+
+
+for code, dump, words, alarms in ((3, False, "транзакция откатилась", 0), (2, False, "исход неизвестен", 1),
+                                  (3, True, "до повтора проверь", 0), (2, True, "до повтора проверь", 1)):
+    res, got = fail(code, dump)
+    check(f"psql упал с кодом {code}{', снимка после нет' if dump else ''}: «{words}», тревог {alarms}",
+          res.get("state") == "failed" and words in res.get("why", "") and len(got) == alarms
+          and all("неизвест" in x or "проверь" in x for x in got), (res, got))
+
+
+def timed_out(cmd, db, run, rel, hide):
+    raise S.Unknown(f"{rel}: psql прерван (TimeoutExpired) — исход неизвестен")
+
+
+real_write, S._write = S._write, timed_out
+ALERTS.clear()
+res, _ = ask(MIG)
+S._write = real_write
+check("таймаут psql: роль видит «неизвестен», дежурный — тревогу", "исход неизвестен" in res.get("why", "")
+      and len(ALERTS) == 1, (res, ALERTS))
 
 fresh()
 for n, (phase, words, alarms) in enumerate((("check", "подай заново", 0), ("apply", "неизвестно", 1))):
@@ -397,6 +433,75 @@ with open(M.live_file(), "w") as fh:
     fh.write("{битый")
 run_pass()
 check("битый файл живой заявки снят — проход не зовётся каждый тик", not O.pending_migrate())
+
+# проход убит между снятием заявки и phase("check"): заявки нет, migrate-live.json нет, итог — вечный queued (metis-1596)
+def orphan(age):
+    """Заявка окна, снятая проходом, который тут же убит; её итогу age секунд → ID."""
+    rid = O.ID_RE.search(cli(A, "migrate", MIG)[1]).group()
+    taken = O.requests((M.KIND,), limit=1)
+    assert [x[4] for x in taken] == [rid], taken
+    t = P.now() - age
+    os.utime(os.path.join(q(W), rid + ".result.json"), (t, t))
+    return rid
+
+
+def drop(rid):
+    os.unlink(os.path.join(q(W), rid + ".result.json"))
+
+
+fresh()
+rid = orphan(0)
+idle = not O.pending_migrate()
+run_pass()
+check("снятая только что заявка потерянной не считается: её проход ещё может идти", idle
+      and O.load_result(q(W), rid)["state"] == "queued", O.load_result(q(W), rid))
+drop(rid)
+rid = orphan(O.LOST_AFTER + 60)
+wake = O.pending_migrate()
+ALERTS.clear()
+run_pass()
+res = O.load_result(q(W), rid) or {}
+check("потерянная заявка: тик зовёт проход, итог failed «подай заново», базу не звали, тревоги нет, второй раз не зовёт",
+      wake and res.get("state") == "failed" and "заявка потеряна" in res.get("why", "") and "подай заново" in res["why"]
+      and read(LOG) == "" and not ALERTS and not O.pending_migrate()
+      and events(rid, M.KIND)[-1]["event"] == "recovered", (wake, res, ALERTS))
+
+
+# `outside stop` (metis-1596): заявка в очереди снимается, взятую проходом миграцию стоп не прерывает
+def stop(rid, window=W):
+    out, er = io.StringIO(), io.StringIO()
+    with env(PANTHEON_WINDOW=window, PANTHEON_TMP=os.path.join(CACHE, window, "tmp") if window else None), \
+            contextlib.redirect_stdout(out), contextlib.redirect_stderr(er):
+        rc = O.main(["stop", rid, "--wait", "0"])
+    return rc, out.getvalue(), er.getvalue()
+
+
+def lies(rid, ext):
+    return any(os.path.lexists(os.path.join(d, rid + ext)) for d, _ in O.queue_dirs())
+
+
+for window, who in ((W, "окно"), (None, "терминал владельца")):
+    fresh()
+    rid = O.ID_RE.search(cli(A, "migrate", MIG)[1]).group()
+    rc, out, er = stop(rid, window)
+    run_pass()
+    check(f"stop миграции в очереди ({who}): снята, итог stopped, проход базу не звал", rc == 0 and "снята" in out
+          and (O.load_result(q(W), rid) or {}).get("state") == "stopped" and not lies(rid, ".stop") and read(LOG) == "",
+          (rc, out, er, O.load_result(q(W), rid)))
+rid = O.ID_RE.search(cli(A, "migrate", MIG)[1]).group()
+rc, out, er = stop(rid, ALIEN)
+check("stop чужого окна — код 1, заявка цела", rc == 1 and lies(rid, ".req.json"), (rc, out, er))
+stop(rid)
+rid = orphan(0)
+for state in ("queued", "running"):
+    if state == "running":
+        O.save_result(q(W), rid, {"kind": M.KIND, "state": state})
+    rc, out, er = stop(rid)
+    check(f"stop миграции, уже взятой проходом ({state}): код 1 и причина, метки «стоп» нет", rc == 1
+          and "проход уже взял миграцию" in er and not lies(rid, ".stop"), (rc, out, er))
+O.save_result(q(W), rid, {"kind": M.KIND, "state": "done", "code": 0})
+rc, out, er = stop(rid)
+check("stop готовой миграции — «уже done», код 0", rc == 0 and "уже done" in out, (rc, out, er))
 
 # --- 7: кто что может запустить ----------------------------------------------------------------------------------------
 rid = put(W)
@@ -457,11 +562,61 @@ check("мутант без сверки sha256 применил бы чужой 
 res = under(mutant("    sm.own_repo(P.STATE, req[\"dir\"], window)\n", ""), lambda: forged(dir=B))
 check("мутант без own_repo пустил бы репозиторий соседа — случай «чужого направления» его ловит",
       res and res["state"] == "done", res)
-with env(FAKE_APPLY_FAIL="1"):
+with env(FAKE_APPLY_FAIL="3"):
     # без маски в журнале: пароль лежит в psql.log
     res = under(mutant("lambda t: O.redact(t, keys)", "str"), lambda: forged(path=MIG2, sha256=hashlib.sha256(
         b"create table t2 (id int);\n").hexdigest()))
 check("мутант без маски журнала оставил бы пароль — случай «psql упал» его ловит", res and leaked(PW) != [], res)
+
+
+def alerts_of(code):
+    return len(fail(code)[1])
+
+
+check("мутант без тревоги на неизвестный исход — случай «код 2» его ловит", under(mutant(
+    "isinstance(e, S().Unknown)", "False"), lambda: alerts_of(2)) == 0)
+check("мутант с тревогой на любой отказ — случай «код 3» его ловит", under(mutant(
+    "isinstance(e, S().Unknown)", "True"), lambda: alerts_of(3)) == 1)
+
+
+def crashed():
+    S.run_sql = broken("apply")
+    ALERTS.clear()
+    try:
+        ask(MIG)
+    finally:
+        S.run_sql = real_run
+    return len(ALERTS)
+
+
+check("мутант без тревоги на сбой после начала записи — случай «фаза apply» его ловит", under(mutant(
+    '        unknown = live["phase"] == "apply"\n', ""), crashed) == 0)
+
+
+def orphan_state(age):
+    rid = orphan(age)
+    run_pass()
+    state = O.load_result(q(W), rid)["state"]
+    drop(rid)
+    return state
+
+
+check("мутант без recover_lost оставил бы вечный queued — случай «потерянная заявка» его ловит", under(mutant(
+    "        recover_lost()\n", ""), lambda: orphan_state(O.LOST_AFTER + 60)) == "queued")
+check("мутант без срока счёл бы потерянной свежую заявку — случай «снятая только что» его ловит", under(mutant(
+    "st_mtime > O.LOST_AFTER", "st_mtime > -10**9"), lambda: orphan_state(0)) == "failed")
+
+
+def stop_queued():
+    rid = O.ID_RE.search(cli(A, "migrate", MIG)[1]).group()
+    out = stop(rid)
+    state = (O.load_result(q(W), rid) or {}).get("state")
+    run_pass()
+    return out[0], state
+
+
+check("мутант без снятия миграции из очереди — случай «stop в очереди» его ловит", under(mutant(
+    "O._cancel_queued_test(d, rid, KIND)", "False"), stop_queued) == (1, "queued"))
 
 print(f"{TOTAL[0] - len(FAILS)}/{TOTAL[0]} прошли")
 sys.exit(1 if FAILS else 0)
