@@ -491,14 +491,13 @@ def batch_suggest_cmd(T, args, opt):
     предложения «в существующую пачку» с пометкой «уверенно»."""
     bad = [a for i, a in enumerate(args) if a not in ("--json", "--apply", "--direction")
            and not (i and args[i - 1] == "--direction")]
-    if bad or (("--direction" in args) and not opt("--direction")):
+    if bad or ("--direction" in args and (opt("--direction") or "--").startswith("--")):  # «--direction --apply» — не имя
         print(f"pantheon task batch-suggest: не понял «{' '.join(bad) or '--direction'}» — допустимы "
               "--direction D, --json, --apply", file=sys.stderr)
         return 2
     B = P.batchsuggest_mod()
     tasks = T.load_tasks(P.PANTHEON, T.WORK_TYPES)
-    dirs = [opt("--direction")] if opt("--direction") else sorted(
-        {h.get("direction") for _, h, _ in tasks.values() if h.get("type") == "task" and h.get("direction")})
+    dirs = [opt("--direction")] if opt("--direction") else B.directions(tasks)
     results = [B.suggest(tasks, d) for d in dirs]
     applied, skipped = [], []
     if "--apply" in args:

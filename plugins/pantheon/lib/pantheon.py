@@ -9424,7 +9424,7 @@ def batch_suggest_run(rest):
         return 0
     T, B = tasks_mod(), batchsuggest_mod()
     tasks = T.load_tasks(PANTHEON, T.WORK_TYPES)
-    dirs = sorted({h.get("direction") for _, h, _ in tasks.values() if h.get("type") == "task" and h.get("direction")})
+    dirs = B.directions(tasks)
     results = [B.suggest(tasks, d) for d in dirs]
     applied, skipped = [], []
     for res in results:  # «уверенно» прикрепляет сам проход (metis-0940); журнал задачи и пачки пишет task_attach
