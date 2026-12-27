@@ -169,7 +169,7 @@ STATE/outside/queue. Имя окна проход берёт из места п�
   дорожке. Запись в runs/ несёт lane: «заход прерван», сторож и уборка копий test --sha берут только свою дорожку
   (запись без lane — full); взятая заявка перед снятием получает новое время итога — проход другой дорожки не сочтёт
   её потерянной. Сторож (-1), тревоги «принять» (2) и уборка (3) — только у full. Каждый проход:
-  -1. Сторож (watchdog, до замка, metis-0723; тик зовёт его и отдельно, `outside run --watch`, metis-1093): running дольше WATCH_RUNNING (TEST_TIMEOUT + 30 мин)
+  -1. Сторож (watchdog, до блокировки, metis-0723; тик зовёт его и отдельно, `outside run --watch`, metis-1093): running дольше WATCH_RUNNING (TEST_TIMEOUT + 30 мин)
      при живом заходе — заход (SIGKILL) и его группы процессов гаснут, итог failed «сторож: дольше N мин — снято»,
      тревога; держателя замка не определить — только тревога. queued с лежащей .req.json дольше WATCH_QUEUED (4 ч) —
      одна тревога на заявку (метка runs/<ID>.alerted), без снятия. outside status показывает итог.
@@ -3958,7 +3958,7 @@ def pending_serve():
 
 def pending_env(kind="run-env"):   # заявки `run --env` (metis-1287) и `supabase migrate` (metis-1133)
     return bool(_queued_ids((kind,)))
-def pending_watch(): return bool(_watch_due())   # сторожу, пока замок дорожки занят (metis-1093)
+def pending_watch(): return bool(_watch_due())   # сторожу, пока блокировка дорожки занята (metis-1093)
 def pending_migrate(): return sub_mod("migrate").pending()   # заявка, прерванная или потерянная (metis-1596)
 
 
@@ -4123,7 +4123,7 @@ def cmd_run(lane="full"):
     if _in_claude():
         return 2
     if lane == "full":
-        sub_mod("watchdog").guarded()   # до замка: живой заход с зависшим running виден только отсюда (metis-0723)
+        sub_mod("watchdog").guarded()   # до блокировки: живой заход с зависшим running виден только отсюда (metis-0723)
     with P.lock(LANES[lane], block=False) as got:
         if not got:
             return 0

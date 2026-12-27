@@ -500,6 +500,38 @@ write(os.path.join(ws, "merge-queue", "latark__app__12.json"), json.dumps({"repo
 fp2 = subprocess.run([PY311, "-I", "-c", fp_probe], env=fenv, capture_output=True, text=True, timeout=120).stdout
 check("0829: заявка в очереди слияния меняет отпечаток входов доски — проход не пропускается", fp1 and fp2 and fp1 != fp2,
       (fp1, fp2))
+
+
+def fp_now():
+    r = subprocess.run([PY311, "-I", "-c", fp_probe], env=fenv, capture_output=True, text=True, timeout=120)
+    return r.stdout or f"сбой: {r.stderr[-300:]}"
+
+
+# metis-1238: планы направлений — вход сводки («План …: расхождений N»), их правка меняет отпечаток. athena-x — план из
+# поля plans, hermes-y — свежий plan-*.md с разделом-пачкой, найденный сам; proteus-z — свежий, но без пачек
+PLAN = "# План\n\n## 1. Пачка А «Проба»\n\n| задача |\n| --- |\n| athena-0001 |\n"
+fclock = float(fenv.get("PANTHEON_NOW") or T0)
+plan_a = os.path.join(wp, "directions", "athena-x", "roadmap.md")
+plan_h = os.path.join(wp, "directions", "hermes-y", "plan-1.0.md")
+plan_z = os.path.join(wp, "directions", "proteus-z", "plan-1.0.md")
+fenv["PANTHEON_NOW"] = str(int(fclock))
+for plan, body in ((plan_a, PLAN), (plan_h, PLAN), (plan_z, "# Заметка\n")):
+    write(plan, body, fclock - 3600)
+write(os.path.join(wp, "directions.toml"), '[[direction]]\nname = "athena-x"\nplans = ["directions/athena-x/roadmap.md"]\n'
+      '[[direction]]\nname = "hermes-y"\n[[direction]]\nname = "proteus-z"\n', fclock - 3600)
+base = fp_now()
+check("1238: ничего не менялось — отпечаток board-auto тот же", len(base.strip()) > 20 and fp_now() == base, base)
+write(plan_z, "# Заметка, правленая\n", fclock - 3600)
+check("1238: файл без разделов-пачек — не вход, отпечаток тот же", fp_now() == base)
+for plan, what in ((plan_a, "план из поля plans"), (plan_h, "план, найденный по имени")):
+    write(plan, PLAN + "| athena-0002 |\n", fclock - 3600)
+    new = fp_now()
+    check(f"1238: {what} правлен — отпечаток board-auto другой", new.startswith("'") and new != base, new)
+    base = new
+toml = os.path.join(wp, "directions.toml")
+write(toml, read(toml) + "# правка реестра, список планов прежний\n", fclock - 3600)
+new = fp_now()
+check("1238: directions.toml правлен — отпечаток board-auto другой", new.startswith("'") and new != base, new)
 check("0829: кэша PR нет → PR не показаны, карточки — да", "PR #" not in B.waiting_render(
     B.waiting(wp, ws, wtasks, is_own, None)["hermes-y"], T0) and "Ничего не ждёт" in B.waiting_render(
     B.waiting(wp, ws, wtasks, is_own, None)["hermes-y"], T0))

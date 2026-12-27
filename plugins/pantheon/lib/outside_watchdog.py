@@ -1,7 +1,7 @@
 """Сторож заявок test `pantheon outside` (metis-0723, metis-0736; вынесен из outside.py, metis-1504).
 
-Зовётся своим проходом `outside run --watch` (замок outside-watch, metis-1093) и из cmd_run до замка дорожки full. Свой
-проход нужен потому, что тик не зовёт проход дорожки, пока её замок занят: зависший заход сам держал сторожа выключенным.
+Зовётся своим проходом `outside run --watch` (блокировка outside-watch, metis-1093) и из cmd_run до блокировки дорожки full. Свой
+проход нужен потому, что тик не зовёт проход дорожки, пока её блокировка занята: зависший заход сам держал сторожа выключенным.
 running дольше WATCH_RUNNING при живом заходе снимается (заход и его
 потомки — SIGKILL), queued дольше WATCH_QUEUED — одна тревога. Поведение прежнее; общее ядро (константы, чтение и
 запись заявок, журнал) — через O (lib/outside.py) в момент вызова, поэтому подмены O._born, O._run_holder,
@@ -20,7 +20,7 @@ def set_core(p, o):
 
 
 def guarded():
-    """watchdog под замком outside-watch: два сторожа сразу не идут, занят — этот молча кончает. Сбой сторожа (битая
+    """watchdog под блокировкой outside-watch: два сторожа сразу не идут, занят — этот молча кончает. Сбой сторожа (битая
     запись runs/) не роняет вызвавшего: событие watchdog-error (metis-0736)."""
     with P.lock("outside-watch", block=False) as got:
         if got:
@@ -31,7 +31,7 @@ def guarded():
 
 
 def cmd_watch():
-    """`outside run --watch` — проход сторожа, замков дорожек не берёт (metis-1093). → код; из окна Claude Code — 2."""
+    """`outside run --watch` — проход сторожа, блокировок дорожек не берёт (metis-1093). → код; из окна Claude Code — 2."""
     if O._in_claude():
         return 2
     guarded()
