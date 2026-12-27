@@ -1545,6 +1545,31 @@
   `AGENTS.md` проекта нет строки «Отказ: <инструмент> — причина»; код выхода она не меняет. Запись реестра
   `planned = true` (направление ещё не заведено) check показывает как «запланировано», а не как ошибку (metis-1043).
 
+## Touch ID: аварийный путь
+
+Что делать, когда путь Touch ID не сработал: окно не показать, владельца нет у Mac, палец не проходит. «Да» —
+ответ владельца в окне вопросов Зевса на вопрос из заявки дословно. «Нет» — другого пути в коде нет: заявка ждёт или
+подаётся заново. Отказ в самом окне («Не сливать» и т. п.) — это ответ, а не сбой: путь ниже им не открывается.
+
+| Вид заявки | Аварийный путь |
+| --- | --- |
+| `pantheon merge request`, PR вне ядра | окна и так нет: сливает координатор metis-pantheon шлюзом guard или фраза «слей #N» |
+| `pantheon merge request`, PR ядра или с `--restart` | у ядра фраза не действует: `gh pr merge` в собственном терминале владельца, вне Claude Code (перезапуск окна `--restart` тогда не делается) |
+| `pantheon merge request`, пачка из нескольких PR | фраза не действует; те же пути для каждого PR по отдельности |
+| обновление управляемых настроек guard (окно прав администратора) | команда `sudo install …` из карточки «Руками» |
+| `pantheon owner-edit propose`, `policy set`, `packs approve-agent`, `gate core-review` | «да» |
+| `pantheon config request` | «да» |
+| `pantheon handoff touch worktree-remove` | нет |
+| `pantheon handoff touch deploy` | нет (окна нет только у выкладки с действующим закреплением) |
+| `pantheon handoff touch cdp-restart` | нет |
+| `pantheon handoff touch service-restart` | нет |
+| `pantheon browser allow` | «да» |
+| `pantheon browser submit`, `delete` (один элемент) | «да» на вопрос с кодом этой отправки |
+| `pantheon outside run --env … --approve` или `--pr N` | нет: повторить, когда владелец у Mac |
+| `pantheon secret ask` | `pantheon secret put <направление> <ИМЯ>` в терминале владельца |
+
+Без Touch ID вовсе, только «да»: `pantheon brew request`, `pantheon limit request`, удаление пачки в браузере.
+
 ## Проверки
 
     heavy python3 -I plugins/pantheon/scripts/run-tests.py plugins/guard plugins/pantheon plugins/project-tools  # все сразу; полный набор — только локально (outside test), на GitHub PR гонят лишь затронутое на Linux
