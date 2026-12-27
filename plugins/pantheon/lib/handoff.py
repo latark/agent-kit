@@ -762,7 +762,7 @@ def facts_service(name, win):
     if not win:
         raise Refuse("bad", "service-restart — только из окна направления: по окну видно, чья служба")
     try:
-        reg = P.merge_mod().policy_doc(strict=True).get("services") if P is not None else None
+        reg = P.merge_mod().policy_doc(quiet=FileNotFoundError).get("services") if P is not None else None
     except (OSError, ValueError) as e:
         raise Refuse("bad", f"реестр не читается: policy.toml битый или недоступен ({type(e).__name__}); "
                      "чинит владелец") from None

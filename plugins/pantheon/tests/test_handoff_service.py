@@ -278,7 +278,7 @@ MUTANTS = (
      FAILED),
     ("метка не показана в окне", "(launchd {label}) направления", "направления",
      "метка сменилась, пока окно открыто → снято после пальца"),
-    ("битый policy.toml — как пустой реестр", "policy_doc(strict=True)", "policy_doc()", "отказ: policy.toml не TOML"),
+    ("битый policy.toml — как пустой реестр", "policy_doc(quiet=FileNotFoundError)", "policy_doc()", "отказ: policy.toml не TOML"),
 )
 for i, (what, old, new, scenario) in enumerate(MUTANTS):
     if CODE.count(old) != 1:
