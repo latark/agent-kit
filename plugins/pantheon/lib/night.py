@@ -123,7 +123,8 @@ answer_at, answers_seen, pack_jobs, spent, last_used, resets_at, closed, last_ni
 
   [limits.allow]
   pct = 30                 # пока неделя < pct % и t < until: зона не красная и не жёлтая
-                           # (линия недели, warn_pp, red_pct и hard_pct не мешают); на pct — стоп, как потолок
+                           # (линия недели, warn_pp, red_pct и hard_pct не мешают); на pct — стоп, как потолок,
+                           # до until или до сброса недели — что раньше (cap_stop)
   until = "2026-11-14 23:59"  # обязателен: дата (по конец суток), «ГГГГ-ММ-ДД ЧЧ:ММ» или дата-время TOML; после него
                            # правило не действует само, owner_cap не трогается
   decision = "owner-word-ref"  # строка-ссылка на слово владельца
@@ -299,9 +300,17 @@ def cap_hit(m, cap, t):
             and m["used"] >= cap["pct"])
 
 
+def cap_stop(m, cap):
+    """Докуда стоит стоп по cap: разрешение, кончающееся раньше сброса, — до его until (metis-1130), иначе до сброса."""
+    if cap.get("until") and cap["until"] < m["resets"]:
+        return cap["scope"].removeprefix("разрешение ")  # «до ГГГГ-ММ-ДД ЧЧ:ММ»
+    return f"до сброса недели ({when(m['resets'])})"
+
+
 def cap_why(m, cap):
     return (f"недельный потолок владельца {num(cap['pct'])} % достигнут: неделя {num(m['used'])} %"
-            + (f" (решение {cap['decision']})" if cap["decision"] else "") + jump_note(m, cap["pct"]))
+            + (f" (решение {cap['decision']})" if cap["decision"] else "")
+            + (f", {cap['scope']}" if cap.get("until") else "") + jump_note(m, cap["pct"]))
 
 
 def jump_only(m, pct):
@@ -344,7 +353,7 @@ def cap_notice(t, m, cap):
     if m.get("mark_at") is not None:  # после досрочного сброса новое превышение — новый вопрос
         key += f"-{m['mark_at']:.0f}"
     why = cap_why(m, cap)
-    reset = when(m["resets"])
+    stop = cap_stop(m, cap)
     up = min(100.0, cap["pct"] + 10)
     tid = None
     with P.lock("owner-cap"):
@@ -352,8 +361,8 @@ def cap_notice(t, m, cap):
         cards = _limit_runs().cap_cards(P.read_json(sp, {}))
         if key in cards:
             return cards[key].get("card_id")
-        title = f"Решить: стоять до сброса недели или поднять потолок до {num(up)} %"
-        stay = f"А — стоять до сброса недели ({reset}): новых запусков и исполнителей нет, идущие доделывают шаг"
+        title = f"Решить: стоять {stop.split(' (')[0]} или поднять потолок до {num(up)} %"
+        stay = f"А — стоять {stop}: новых запусков и исполнителей нет, идущие доделывают шаг"
         raise_ = (f"Б — поднять потолок до {num(up)} %: потолок перестанет закрывать запуски раньше {num(up)} % недели; "
                   f"самозапуск и подъём окон при этом открыты, пока неделя ниже порога красной зоны, исполнители окон — до "
                   f"{num(up)} %. Цена: меньше запаса до сброса")
@@ -366,15 +375,14 @@ def cap_notice(t, m, cap):
                      "новые исполнители и argus из окон координаторов стоят; начатое не прерывается."),
                 options=[stay, raise_], recommend=stay.split(" — ")[0] + " — так вы решили" + (
                     f" [{cap['decision']}]" if cap["decision"] else ""),
-                if_no_answer=f"Без ответа новые запуски стоят до сброса недели ({reset}); на новой неделе потолок "
-                             "снова действует.", actor="плановый проход")
+                if_no_answer=f"Без ответа новые запуски стоят {stop}.", actor="плановый проход")
         except Exception as e:  # noqa: BLE001 — шлюз не падает из-за карточки; повтор — следующим проходом
             P.alert_daily("owner-cap-card", f"карточку о потолке владельца не завести: {type(e).__name__}: "
                                             f"{str(e)[:120]}", "night")
         else:
             new = {"card_id": tid, "at": P.stamp(t), "pct": cap["pct"], "used": m["used"]}  # прошлые недели не копим:
             P.write_json(sp, {"cards": {**{k: v for k, v in cards.items() if int(k.split("-")[0]) >= round(m["resets"] / 3600)}, key: new}})
-    text = f"{why} — новые запуски стоят до сброса недели ({reset})" + (f", вопрос владельцу {tid}" if tid else "")
+    text = f"{why} — новые запуски стоят {stop}" + (f", вопрос владельцу {tid}" if tid else "")
     P.alert_once(f"owner-cap-{key}", key, text, "night", note=text, group="owner-cap")
     return tid
 
@@ -1296,11 +1304,11 @@ def agent_gate(t=None):
     ask = ("число проверяет проба, вопрос ему — если подтвердится." if jump_quiet(m, cap["pct"], t) else
            "вопрос ему уже на доске.")
     if role == "hq":  # Зевс — он: отвечает владельцу сам, без субагентов
-        return (f"Пантеон: {cap_why(m, cap)}. Субагентов не запускай до сброса недели ({when(m['resets'])}) или "
+        return (f"Пантеон: {cap_why(m, cap)}. Субагентов не запускай {cap_stop(m, cap)} или "
                 "нового слова владельца: отвечай владельцу сам, без них. Поднять потолок может только владелец — "
                 + ask)
-    return (f"Пантеон: {cap_why(m, cap)}. Новых исполнителей, лидов и argus не запускай до сброса недели "
-            f"({when(m['resets'])}) или нового слова владельца: доделай текущий шаг без них, запиши в файл состояния, "
+    return (f"Пантеон: {cap_why(m, cap)}. Новых исполнителей, лидов и argus не запускай "
+            f"{cap_stop(m, cap)} или нового слова владельца: доделай текущий шаг без них, запиши в файл состояния, "
             "где остановилась и что ждёт запуска. Поднять потолок может только владелец — " + ask)
 
 
@@ -1320,7 +1328,7 @@ def launch_cap(origin, over=False, t=None, target=None):
             return None
         cap_notice(t, m, cap)
         quiet = jump_quiet(m, cap["pct"], t)
-        why = f"{cap_why(m, cap)}, новые запуски стоят до сброса недели ({when(m['resets'])})"
+        why = f"{cap_why(m, cap)}, новые запуски стоят {cap_stop(m, cap)}"
     except Exception as e:  # noqa: BLE001 — потолок не проверен: запуск идёт, сбой виден
         text = f"потолок владельца не проверен ({type(e).__name__}: {str(e)[:120]}) — запуск идёт без него"
         print(f"pantheon: {text}", file=P.sys.stderr)

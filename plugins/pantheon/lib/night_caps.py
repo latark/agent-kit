@@ -205,5 +205,5 @@ def owner_cap(t, m=None, target=None):
     cap = cap_read(t, m)[0]
     al = allow_for(t, target)
     if al and (cap is None or al["pct"] < cap["pct"] or (al["targets"] and al["pct"] != cap["pct"])):
-        return {"pct": al["pct"], "decision": al["decision"], "scope": f"разрешение до {P.stamp(al['until'])}"}
+        return {"pct": al["pct"], "decision": al["decision"], "scope": f"разрешение до {P.stamp(al['until'])}", "until": al["until"]}
     return cap
