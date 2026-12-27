@@ -6,10 +6,13 @@
 Всё во временных папках: HOME, PANTHEON_HOME, PANTHEON_STATE, PANTHEON_VIEW подменены; задачи заводит `pantheon task new`.
 """
 import atexit
+import contextlib
+import io
 import os
 import shutil
 import subprocess
 import sys
+import types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _py311 import PY311, mkroot  # noqa: E402
@@ -135,6 +138,8 @@ with open(path, encoding="utf-8") as fh:
 s.write(os.path.join(s.tasks, "alpha-0009.md"), "текст без шапки\n")
 s.card("alpha-0009")  # битый файл — тоже файл: карточка не «без файла»
 s.card("alpha-0077", name="Сирота")
+s.write(os.path.join(s.tasks, "alpha-0010.md"), "---\nстрока без ключа\n")  # шапка не читается
+s.card("alpha-0010")
 s.write(os.path.join(s.board, "Новая.md"), "просто текст\n")
 s.card("alpha-0088", name="Сводка")
 a = s.quiet()
@@ -143,7 +148,8 @@ check("карточка без файла", "карточка «Сирота» �
 check("файл без шапки", "alpha-0009.md — файл без шапки" in text, a)
 check("второй файл с тем же id", f"тот же id {tid}" in text, a)
 check("новая карточка и сводка — не находки",
-      bool(text) and "alpha-0088" not in text and "Новая" not in text and "файла задачи alpha-0009" not in text, a)
+      bool(text) and "alpha-0088" not in text and "Новая" not in text and "файла задачи alpha-0009" not in text
+      and "файла задачи alpha-0010" not in text, a)
 
 # больше 12 находок: остальные — следующим проходом
 s = Stand("many")
@@ -176,6 +182,29 @@ os.makedirs(os.path.join(s.state, "cardcheck.json"))
 a = s.quiet()
 check("cardcheck.json не записать: тревоги нет, причина в выводе", not a and "cardcheck.json не записан" in s.out(),
       (a, s.out()))
+
+# пробный прогон без тревог не запоминает названное
+s = Stand("dry")
+s.card("alpha-0077")
+del s.env["PANTHEON_ALERTS_IN_DRYRUN"]
+s.run("check", "--quiet")
+check("пробный прогон: cardcheck.json не пишется",
+      PHRASE in s.last.stdout and not os.path.exists(os.path.join(s.state, "cardcheck.json")), s.out())
+
+
+# расписание не читается — причина в выводе, check идёт дальше
+def broken_schedule():
+    raise ValueError("битый toml")
+
+
+sys.path.insert(0, os.path.dirname(RUN_PY))
+import cardcheck  # noqa: E402 — из lib, путь добавлен строкой выше
+
+cardcheck.P = types.SimpleNamespace(load_schedule=broken_schedule)
+err = io.StringIO()
+with contextlib.redirect_stderr(err):
+    cardcheck.cards_check(None, True)
+check("битый schedule.toml: сверка пропущена с причиной", "сверка карточек пропущена" in err.getvalue(), err.getvalue())
 
 print(f"{sum(results)}/{len(results)} прошли")
 sys.exit(0 if all(results) else 1)
