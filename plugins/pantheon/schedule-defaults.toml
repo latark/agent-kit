@@ -12,3 +12,13 @@ class = "light"
 hosts = "all"
 timeout = 300
 notify = false
+
+[[job]]
+name = "ps"
+description = "Снимок процессов для `pantheon ps` из окна роли (metis-1561)"
+command = "pantheon ps --snapshot"
+every = 5
+class = "light"
+hosts = "all"
+timeout = 120
+notify = false
