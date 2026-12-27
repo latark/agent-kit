@@ -1606,10 +1606,10 @@ def run_failed(text):
     """Вывод run-tests.py → (метки ok, метки FAIL, метки карантина), отсортированные; None — итог не разобрать.
     Карантин — упавшие файлы из QUARANTINE раннера (metis-1050): не ok и не FAIL, код прогона они не портят. Строки
     файлов — только до хвостов упавших («===== …»: там вывод самих файлов, и в нём бывают свои ok/FAIL), последняя
-    непустая строка — итог, и числа в нём сходятся со строками: прерванный, убитый по таймауту или чужой вывод даёт
+    непустая строка (не считая «run-tests: красный: …» после него) — итог, и числа в нём сходятся со строками: прерванный, убитый по таймауту или чужой вывод даёт
     None, а не пустой список упавших."""
     lines = text.splitlines()
-    last = next((ln.strip() for ln in reversed(lines) if ln.strip()), "")
+    last = next((ln.strip() for ln in reversed(lines) if ln.strip() and not ln.startswith("run-tests: красный: ")), "")
     m = TOTAL_RE.match(last)
     if not m:
         return None

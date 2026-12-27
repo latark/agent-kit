@@ -152,6 +152,9 @@ p = mkplugin({"test_exit.py": "import os\nprint('ok a')\nos._exit(3)\n",
 r = run([p])
 check("os._exit(3) и SIGKILL файла — раннер не 0", r.returncode != 0 and "код 3" in r.stdout and "сигнал 9" in r.stdout,
       r.stdout)
+last = r.stdout.strip().splitlines()[-1]
+check("двое упавших: последняя строка — первый файл с причиной и «и ещё 1» (metis-1616)",
+      re.fullmatch(r"run-tests: красный: \S+/test_(exit|kill)\.py — (код 3|сигнал 9); и ещё 1", last) is not None, last)
 
 # --- код 0 без строки итога и итог без проверок ---
 p = mkplugin({"test_bare.py": "print('ok   раз')\nprint('ok   два')\n"})
@@ -203,8 +206,8 @@ p4 = mkplugin({"test_bare.py": "print('3/3')\n"})
 r = run([p4])
 last = r.stdout.strip().splitlines()
 check("«3/3» без единой строки ok — раннер не 0, причина в итоге (metis-1616)",
-      r.returncode == 1 and "строк ok только 0" in r.stdout and R.checks("3/3\n")[2] == "итог «3/3» — строк ok только 0",
-      r.stdout)
+      r.returncode == 1 and last[-1].startswith("run-tests: красный: ")
+      and last[-1].endswith("/test_bare.py — итог «3/3» — строк ok только 0"), r.stdout)
 
 # --- таймаут: файл висит, его внук тоже; оба погашены, раннер не 0 ---
 gp = os.path.join(_ROOT, "gpid-timeout")
