@@ -39,6 +39,29 @@ def check(name, ok, detail=""):
     print(("ok  " if ok else "FAIL") + " " + name + ("" if ok or not detail else f"  [{detail}]"))
 
 
+def edge_dates():
+    """metis-0456: дата слияния у края календаря — None или день, но не исключение, в любом поясе; обычная — как была."""
+    old = os.environ.get("TZ")
+    try:
+        for tz in ("Asia/Bangkok", "America/New_York", "UTC"):
+            os.environ["TZ"] = tz
+            time.tzset()
+            for iso in ("0001-01-01T00:00:00Z", "9999-12-31T23:59:59Z", "0001-01-01T00:00:00", "9999-12-31T23:59:59"):
+                try:
+                    d, ts = A.merged_day(iso), A.merged_ts(iso)
+                    ok, got = (d is None or d == iso[:10]) and (ts is None or isinstance(ts, float)), (d, ts)
+                except (ValueError, OverflowError, OSError) as e:
+                    ok, got = False, repr(e)
+                check(f"край календаря {iso}, {tz}: без исключения (metis-0456)", ok, got)
+            check(f"обычная дата, {tz}: разобрана", A.merged_ts("2026-10-19T21:05:00Z") == 1792443900.0
+                  and A.merged_day("2026-10-19T21:05:00Z") == ("2026-10-20" if tz == "Asia/Bangkok" else "2026-10-19"))
+    finally:
+        os.environ.pop("TZ", None)
+        if old is not None:
+            os.environ["TZ"] = old
+        time.tzset()
+
+
 def day(t):
     return time.strftime("%Y-%m-%d", time.localtime(t))
 
@@ -1310,6 +1333,7 @@ def main():
     test_run_calls_backfill()
     test_board_problems_unit()
     test_board_problems_old_closed()
+    edge_dates()
     test_attention_on_card()
     test_close_criteria()
     test_tick()
