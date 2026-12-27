@@ -915,6 +915,10 @@ def main():
               bool(sect) and all(x in sect for x in anchors))
 
     for f in ("hephaestus-demo.md", "apollo-demo.md", "domain-coordinator.md"):
+        check(f"{f}: argus остановлен пределом ходов — продолжить тот же вызов (metis-0517)",
+              all(x in flat.get(f, "") for x in ("argus остановлен пределом ходов (maxTurns, metis-0517)",
+                                                 "продолжи тот же вызов через SendMessage («доведи до вердикта»)")))
+    for f in ("hephaestus-demo.md", "apollo-demo.md", "domain-coordinator.md"):
         check(f"{f}: долг из ревью — настоящие поля task new и кто собирает пачку долгов (metis-0458)",
               all(x in flat.get(f, "") for x in ("pantheon task new --from ревью --source <owner/repo>#<N> --touches",
                                                  "Пачку собирает координатор направления: `pantheon task batch-suggest")))
