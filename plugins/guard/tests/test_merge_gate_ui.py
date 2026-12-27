@@ -110,7 +110,21 @@ def t_serve_sha(h):
           d == "deny" and f"pantheon outside serve --sha {sha} --wait 120" in why, why)
 
 
-CASES = [t_ui_outside, t_ui_inside, t_ui_no_section, t_ui_unsure, t_ui_alerts_stay, t_serve_sha]
+def t_ui_glob(h):
+    """metis-1151: смысл шаблонов [merge_client_ui] — `*` и `?` не переходят «/», `**/` берёт и нулевую глубину,
+    путь с переводом строки не выпадает из `**`."""
+    mg = _load_merge_gate("merge_gate_glob")
+
+    def hit(pat, path):
+        return mg._ui_glob(pat).fullmatch(path) is not None
+    for pat, path, want in (("app/*.ts", "app/a.ts", True), ("app/*.ts", "app/x/a.ts", False),
+                            ("app/?.ts", "app//.ts", False), ("**/AGENTS.md", "AGENTS.md", True),
+                            ("**/AGENTS.md", "a/b/AGENTS.md", True), ("**/AGENTS.md", "xAGENTS.md", False),
+                            ("app/**", "app/a\nb/c.ts", True), ("app.ts", "appxts", False)):
+        check(f"glob {pat!r} и {path!r} — {want}", hit(pat, path) is want, mg._ui_glob(pat).pattern)
+
+
+CASES = [t_ui_glob, t_ui_outside, t_ui_inside, t_ui_no_section, t_ui_unsure, t_ui_alerts_stay, t_serve_sha]
 
 
 if __name__ == "__main__":

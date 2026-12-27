@@ -11,8 +11,67 @@ import sys
 import time
 
 __all__ = [
-    "service_run", "run_job", "run_direction_job", "next_run", "jobs_show",
+    "service_run", "run_job", "run_direction_job", "next_run", "jobs_show", "svc_unknown", "svc_forget", "tail_hold",
 ]
+
+SVC_UNKNOWN_PASSES = 3  # столько проходов подряд без ответа launchctl — тревога
+TAIL_HOLD_PASSES = 3  # столько проходов подряд файл хвостов не читается — тревога
+
+
+def _counts(name):
+    """(путь счётчиков проходов, что в файле, годные счётчики): не словарь или не число — пусто, файл перезапишется."""
+    p = P.path(name)
+    raw = P.read_json(p, {})
+    good = {k: v for k, v in raw.items() if isinstance(v, int)} if isinstance(raw, dict) else {}
+    return p, raw, good
+
+
+def tail_hold(failed):
+    """failed — что не прочитал проход хвостов; TAIL_HOLD_PASSES проходов подряд — одна тревога на этот набор."""
+    p, raw, seen = _counts("tail-hold.json")
+    now = {f: min(seen.get(f, 0) + 1, TAIL_HOLD_PASSES) for f in failed}
+    if now != raw:
+        P.write_json(p, now)
+    stuck = [f for f, n in now.items() if n >= TAIL_HOLD_PASSES]
+    if not stuck:
+        P.clear_once("tail-hold")
+        return
+    more = f" и ещё {len(stuck) - 5}" if len(stuck) > 5 else ""
+    P.alert_once("tail-hold", "\n".join(stuck), f"хвосты: не читается {TAIL_HOLD_PASSES} прохода подряд — "
+                 f"{', '.join(stuck[:5])}{more}; тревоги по этому придержаны — проверить права и ссылки",
+                 "pantheon-tick")
+
+
+def svc_unknown(name, state):
+    """True — launchctl print не ответил (state == SVC_UNKNOWN): сверка службы пропускается. SVC_UNKNOWN_PASSES раз
+    подряд — одна тревога (metis-1463): иначе нужная служба тихо не поднимается, след — только строка stderr."""
+    p, raw, seen = _counts("svc-unknown.json")
+    unknown = state == P.SVC_UNKNOWN
+    n = min(seen.get(name, 0) + 1, SVC_UNKNOWN_PASSES) if unknown else 0
+    new = {**seen, name: n} if n or name in seen else seen
+    if new != raw:
+        P.write_json(p, new)
+    if not unknown:
+        P.clear_once("svc-unknown-" + name)
+        return False
+    print(f"pantheon: служба {name}: launchctl print не ответил — сверка пропущена", file=sys.stderr)
+    if n >= SVC_UNKNOWN_PASSES:
+        P.alert_once("svc-unknown-" + name, "unknown", f"служба {name}: состояние не узнать {n} прохода подряд "
+                     "(launchctl print не отвечает) — она может не работать; проверить: launchctl print "
+                     f"gui/{os.getuid()}/{P.SVC_PREFIX}{name}", "pantheon-tick",
+                     note=f"Служба {name}: состояние не узнать")
+    return True
+
+
+def svc_forget(want):
+    """Имена служб расписания (want); счёт «не узнать» выбывших сбрасывается — вернётся служба, считать заново."""
+    p, _, seen = _counts("svc-unknown.json")
+    kept = {k: v for k, v in seen.items() if k in want}
+    if kept != seen:
+        P.write_json(p, kept)
+        for name in seen.keys() - kept.keys():
+            P.clear_once("svc-unknown-" + name)
+    return set(want)
 
 
 def service_run(name):

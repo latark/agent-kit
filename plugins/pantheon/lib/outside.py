@@ -878,11 +878,17 @@ def owner_channels(h):
     """Каналы, через которые код прогона сказал бы «от владельца» (metis-1026, модель угроз К1, К6): ключи демона Claude
     Code (~/.claude/daemon — control.key и roster.json дают ввод в PTY любой сессии, то есть строку в owner-log),
     вход в аккаунт (~/.claude/.credentials*), ключи IDE (~/.claude/ide) и terminal-notifier (NOTIFIER_PATHS: по
-    щелчку выполняет команду от имени владельца вне песочницы). Правила file-read* для профиля."""
+    щелчку выполняет команду от имени владельца вне песочницы). Правила file-read* для профиля. Профиль сверяет
+    настоящий путь, поэтому у каждого — и он, и цель ссылки (metis-1276: ~/.claude или daemon ссылкой)."""
     claude = os.path.join(h, ".claude")
-    return [f"(subpath {_q(os.path.join(claude, 'daemon'))})", f"(subpath {_q(os.path.join(claude, 'ide'))})",
-            f'(regex #"^{re.escape(os.path.join(claude, ".credentials"))}")'] + \
-           [f"(subpath {_q(x)})" for x in P.NOTIFIER_PATHS]
+
+    def both(paths):
+        return dict.fromkeys(x for p in paths for x in (p, os.path.realpath(p)))
+
+    subpaths = both([os.path.join(claude, "daemon"), os.path.join(claude, "ide"), *P.NOTIFIER_PATHS])
+    creds = os.path.join(claude, ".credentials")
+    logins = both([creds, os.path.join(os.path.realpath(claude), ".credentials"), creds + ".json"])
+    return [f"(subpath {_q(x)})" for x in subpaths] + [f'(regex #"^{re.escape(x)}")' for x in logins]
 
 
 def private_read(h):

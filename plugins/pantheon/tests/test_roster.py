@@ -7,6 +7,7 @@
 updatedAt, а значения ключей в вывод не попадают.
 """
 import atexit
+import fcntl
 import importlib
 import json
 import os
@@ -169,6 +170,11 @@ except AssertionError as e:
     check("4. снимок свежий и тот же — не переписывается каждый тик", False, e)
 finally:
     P.write_json = write
+stale = time.time() - P.ROSTER_SNAPSHOT_TTL / 3 - 5
+os.utime(SNAP, (stale, stale))
+P.roster_snapshot()   # тот же реестр, но снимку больше TTL/3 — переписать, иначе при живом тике он устареет (metis-1061)
+check("4. снимок тот же, но старше TTL/3 — mtime обновлён", time.time() - os.stat(SNAP).st_mtime < 60,
+      time.time() - os.stat(SNAP).st_mtime)
 P.HOME = home("changed4", {"updatedAt": 3_000, "workers": {"new9": {"pid": 99, "startedAt": 2_000}}})
 P.roster_snapshot()   # снимок свежий, но реестр сменился (respawn) — переписать сразу, а не через TTL/3
 check("4. реестр сменился — свежий снимок переписан", json.load(open(SNAP)) == P.roster_safe(), open(SNAP).read())
@@ -183,6 +189,27 @@ for tag, roster in (("missing4", None), ("broken4", "{not json")):
     meta = {}
     check(f"4. реестр {tag} (не отказ в чтении), свежий снимок есть — снимок не подставляется",
           P.roster_safe(meta) is None and not meta, meta)
+
+# capacity.jsonl (metis-1624): дописывание и обрезка — под одним flock
+P.STATE = os.path.join(ROOT, "state-cap")
+held, real_trim = [], P.trim_log
+
+
+def trim_probe(path, **kw):
+    with open(path, "a") as other:
+        try:
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held.append(False)
+        except OSError:
+            held.append(True)
+
+
+P.trim_log = trim_probe
+try:
+    P.capacity_log({"a": 1})
+finally:
+    P.trim_log = real_trim
+check("capacity_log: обрезка идёт под flock файла", held == [True], held)
 
 print(f"\n{sum(results)} из {len(results)} прошли")
 sys.exit(0 if all(results) else 1)

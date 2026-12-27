@@ -479,6 +479,17 @@ def class2_chdir(tmp):
     check("класс 2: env_from.py --chdir — node в папке проекта по абсолютному звену PATH: не запущен, выход 1",
           r.returncode == 1 and not os.path.exists(planted) and got is None and "папке --chdir" in r.stderr,
           (r.returncode, got, os.path.exists(planted), r.stderr[-400:]))
+    # metis-1242: шим-ссылка (volta, mise) выбирает по argv[0]; настройки версий папки проекта не читаются
+    shims, seen = os.path.join(tmp, "shims"), os.path.join(tmp, "shim-cwd")
+    put(os.path.join(shims, "multi-shim"), "#!/bin/sh\ncase \"$0\" in */node) ;; *) exit 9;; esac\npwd >> %s\n"
+        "exec %s \"$@\"\n" % (shlex.quote(seen), shlex.quote(os.path.realpath(shutil.which("node")))))
+    os.chmod(os.path.join(shims, "multi-shim"), 0o755)
+    os.symlink("multi-shim", os.path.join(shims, "node"))
+    r, got, _ = run(["--chdir", proj, "--", "npx", "-y", "fakeui@1.2.3"], good, shims + os.pathsep)
+    at = open(seen).read().split() if os.path.exists(seen) else []
+    check("класс 2: env_from.py --chdir — node-шим ссылкой запущен по пути which и только из «/», сервер встал",
+          r.returncode == 0 and isinstance(got, dict) and got["cwd"] == os.path.realpath(proj) and at == ["/"],
+          (r.returncode, got, at, r.stderr[-400:]))
     inj, dotenv = os.path.join(tmp, "chdir-injected"), os.path.join(tmp, "chdir-dotenv")
     put(dotenv, "X=1\n")
     for name, args in (("без точной версии", ["--chdir", proj, "--", "npx", "-y", "fakeui"]),

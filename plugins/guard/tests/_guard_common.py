@@ -315,6 +315,8 @@ def run(home, pdir, role, tool, tool_input, sub=False, cwd=None, raw=False, tuid
         out += f"\n[код {r.returncode}] {r.stderr}"
     if raw:
         return out
+    if r.returncode not in (0, 2):
+        return f"код {r.returncode}"  # не решение: случай с ожидаемым allow обязан краснеть (metis-1166)
     return "deny" if '"deny"' in out else "allow"
 
 

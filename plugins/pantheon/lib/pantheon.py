@@ -1791,7 +1791,7 @@ def svc_idle(svc):
     v = svc.get("idle_min", SVC_IDLE_MIN)
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 24 * 60:
         raise ValueError(f"idle_min: нужно число минут от 0 (постоянная) до суток, а не {v!r}")
-    return float(v) * 60
+    return 60.0 * max(v, 1) if v else 0.0  # меньше минуты — минута: int() дал бы 0, «постоянная»
 
 
 def svc_persistent(svc):
@@ -2105,7 +2105,7 @@ def _services_sync(sched, only):
     have = set()
     with contextlib.suppress(OSError):
         have = {f[len(SVC_PREFIX):-6] for f in os.listdir(agents) if f.startswith(SVC_PREFIX) and f.endswith(".plist")}
-    for name in sorted(have | set(want)):
+    for name in sorted(have | svc_forget(want)):
         if only and name != only:
             continue
         plist = _svc_plist(name)
@@ -2129,8 +2129,7 @@ def _services_sync(sched, only):
         except OSError:
             same = False
         state = svc_running(name)
-        if state == SVC_UNKNOWN:
-            print(f"pantheon: служба {name}: launchctl print не ответил — сверка пропущена", file=sys.stderr)
+        if svc_unknown(name, state):  # launchctl не ответил — сверка пропущена
             continue
         if not same:
             os.makedirs(agents, exist_ok=True)
@@ -9964,13 +9963,12 @@ def check(paths=None, quiet=False):
         unlinked = None if any(x is None for x in srcs) else T.unlinked_decisions(
             tasks_now, srcs[0], srcs[1], srcs[2].splitlines(), now())
         stuck = board_merged_open(T, now(), "merged_stuck")  # metis-1255; None — сбой, ключи «сверки» держит tail_alert
+        files, hold = T.file_tails(tasks_now, os.path.join(AI_HOME, "knowledge", "inbox"), PANTHEON, now(), stuck)
         tails = ([("хвост", f"{i}:{hashlib.sha1(ln.encode()).hexdigest()[:10]}", f"{i}: «{ln[:140]}»")
                   for i, ln in T.tail_lines(tasks_now, now())]
-                 + [("отчёт", p, f"{p}:{n}") for p, n in T.inbox_orphans(tasks_now, os.path.join(AI_HOME, "knowledge", "inbox"), now())]
-                 + [("ревью", p, f"{p}:{n}") for p, n in T.review_debts(tasks_now, PANTHEON, now())]
+                 + files
                  + [("часть", f"{i}:{hashlib.sha1(ln.encode()).hexdigest()[:10]}", f"{i}: «{ln[:140]}»")
                     for i, ln in T.part_stalled(tasks_now, now())]
-                 # metis-1255: PR слит, задача висит дольше 3 суток — одна тревога на задачу, со списком пунктов
                  + [("сверка", k, w) for _, k, w in stuck or []]
                  # metis-0615: «часть» без неотмеченных пунктов — остаток не записан; сразу, не через сутки
                  + [("часть-пусто", f"{i}:{hashlib.sha1(ln.encode()).hexdigest()[:10]}",
@@ -9978,6 +9976,7 @@ def check(paths=None, quiet=False):
                  # metis-0868 п. 5: время строки журнала ставит код; строка «из будущего» дописана руками на глаз
                  + [("время", f"{i}:{hashlib.sha1(ln.encode()).hexdigest()[:10]}",
                      f"{i}: строка журнала позже часов системы — «{ln[:140]}»") for i, ln in T.journal_future(tasks_now, now())])
+        tails = T.plain_tails(tails)
         stall = T.stalled(tasks_now, now())  # metis-0583: doing/review без записи в журнале дольше 2 суток — без тревоги
         # metis-0572: расхождения доски («ответил, а waiting», «PR слит, а задача открыта») — в Хвосты.md и на карточку
         off = [("доска", k, f"{k}: {text}") for k, text in board_drift(T, tasks_now, read_json(path("autoclose-prs.json"), {}),
@@ -10054,7 +10053,7 @@ def check(paths=None, quiet=False):
         else:
             clear_once("check-nobody")
         unlinked_alert(T, unlinked)
-        tail_alert(T, tails, hold=("сверка",) if stuck is None else ())
+        tail_alert(T, tails, hold=hold)
         if not paths:
             pack_check(quiet=True)
         return 0
@@ -10167,14 +10166,13 @@ def tails_board(items):
         write_atomic(pp, text)
 
 
-def tail_alert(T, items, hold=()):
+def tail_alert(T, items, hold=None):
     """Тревоги «хвосты не теряются» (metis-0504): items — [(вид, ключ, место)], вид хвост | отчёт | ревью, место — id
-    задачи и строка журнала либо файл:строка. Стиль unlinked_alert: один раз на ключ, только о новых. Первый проход
-    (файла STATE/tail-seen.json нет или он испорчен) запоминает всё и даёт одну сводную тревогу — сколько хвостов
-    уже есть по видам и где список (Доска/Хвосты.md), без перечня: молча старые хвосты не пропадают (metis-0572), а
-    сотня строк не становится шумом. Записи о том, чего в наборе
-    больше нет (хвост поправили, задачу завели), из файла уходят; по виду называется не больше TAIL_SHOWN. hold — виды,
-    чей источник в этот проход не прочитан (metis-1255): их прежние ключи остаются, тревог по ним нет."""
+    задачи и строка журнала либо файл:строка; один раз на ключ, только о новых. Первый проход (STATE/tail-seen.json нет
+    или испорчен) запоминает всё и даёт одну сводную тревогу без перечня (metis-0572). Чего в наборе больше нет — из
+    файла уходит; по виду называется не больше TAIL_SHOWN. hold — tailfiles.Hold, что не прочиталось (metis-1255,
+    metis-0541): у придержанных ключей прежние остаются, тревог по ним нет."""
+    tail_hold((hold := hold or tasks_mod().Hold()).failed)  # без hold — ничего не придержано
     p = path("tail-seen.json")
     try:
         with open(p, encoding="utf-8") as fh:
@@ -10183,13 +10181,13 @@ def tail_alert(T, items, hold=()):
             raise ValueError("не словарь")
     except (OSError, ValueError):
         seen = None
+    if seen is None and hold.whole:  # первый проход без целого источника — нет: непрочитанное потом придёт пачкой
+        return
     t = now()
     keep, shown_all = {}, set()
     for kind in TAIL_TEXT:
-        if kind in hold:
-            keep.update({k: v for k, v in (seen or {}).items() if k.startswith(kind + "|")})
-            continue
-        mine = [(f"{kind}|{k}", where) for kd, k, where in items if kd == kind]
+        keep.update({k: v for k, v in (seen or {}).items() if k.startswith(kind + "|") and hold(k)})
+        mine = [(f"{kind}|{k}", where) for kd, k, where in items if kd == kind and not hold(f"{kind}|{k}")]
         fresh = [(k, w) for k, w in mine if k not in seen] if seen is not None else []
         shown = fresh[:TAIL_SHOWN]
         if shown:

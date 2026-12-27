@@ -17,7 +17,8 @@ releases.json каталога у всех плагинов PR версия но
 (PR #N → коммит)», номер — версия при слиянии плюс один (первый выпуск после него). updated не двигает.
 Пустой actual у уже закрытой по слиянию задачи (сбой второй правки close_done) дописывает backfill_actual (metis-1401).
 В теле PR «часть <id>» или «часть №<номер>» — PR закрывает только часть задачи: его задачи не закрываются (и close_checked,
-metis-0660). Слово «часть» без номера рядом («личная часть карты») не в счёт (metis-1193, PART_RE).
+metis-0660). Слово «часть» без номера рядом («личная часть карты») не в счёт (metis-1193, PART_RE). «часть #482» —
+номер PR: PR частичный, но задачи с таким числом он не называет (metis-1241).
 Неотмеченные пункты «Готово, когда» (задачи с T.CRITERIA_FROM, metis-0503): слитый PR без «часть» ставит review и
 строку «слит, неотмечено N (пункты …)», а не done — хвосты не теряются; закрыть — отметить пункты, `pantheon task split` или --force.
 С metis-1255 он же заполняет пустой next (UNCHECKED_NEXT: какие пункты сверить; вписанный не трогает), а задача, висящая так дольше 3 суток, — хвост
@@ -34,7 +35,8 @@ metis-0660). Слово «часть» без номера рядом («лич�
 «часть» только не даёт закрыть. Догон (tick_backlog): каждый проход по новому кэшу отмечает принятые на head слияния
 пункты задач doing/review/waiting, у которых слитый PR в журнале, — и для PR, обработанных раньше, и для «принять»,
 записанного уже после слияния; отмечено всё — закрывает close_checked. Пункты
-задачи не из Closes (metis-1193, tick_named) — так же, если тело PR их называет: «пункт 3 metis-1050». Для этого
+задачи не из Closes (metis-1193, tick_named) — так же, если тело PR их называет: «пункт 3 metis-1050»; догон
+(tick_backlog) отмечает принятые argus пункты и без этого — по «PR #N» в журнале задачи. Для этого
 fetch кладёт в строку слитого PR head (headRefOid), base (baseRefName) и core (задето ли ядро, merged_core). Ядро по
 обоим путям переименования; переименование без старого пути и список файлов, обрезанный gh (больше 100), — ядро.
 Открытый PR, который так же закрывает задачу (без «часть»), ставит задаче todo/doing/waiting её направления review — один
@@ -59,7 +61,7 @@ from datetime import datetime
 _spec = importlib.util.spec_from_file_location("pantheon_review_rules_autoclose", os.path.join(os.path.dirname(os.path.abspath(__file__)), "review_rules.py"))
 _rules = importlib.util.module_from_spec(_spec)  # ядро (metis-1260): файл рядом, путь импорта под -I не нужен
 _spec.loader.exec_module(_rules)
-ID_RE, PART_RE, ITEM_RE = _rules.ID_RE, _rules.PART_RE, _rules.ITEM_RE
+ID_RE, PART_RE, ITEM_RE, part_matches = _rules.ID_RE, _rules.PART_RE, _rules.ITEM_RE, _rules.part_matches
 find_ids, closing_ids, is_part, named_items = _rules.find_ids, _rules.closing_ids, _rules.is_part, _rules.named_items
 
 
@@ -68,6 +70,7 @@ REPO_BUDGET = 75       # секунд на один репозиторий (meti
 FIRST_LOOKBACK = 48 * 3600  # первый проход (нет состояния) смотрит назад на столько: старые упоминания задач не трогаем
 KEEP = 500             # отметок обработанных PR в состоянии
 LIMIT = 100
+BODY_MAX = 65536  # тело PR в кэше — целиком (предел GitHub): «часть» и «Closes» после обрезки терялись (metis-0701)
 NO_METRIC = "нет замера"
 REVIEW_MARK = "открыт → review"  # строка журнала задачи, которой открытый PR поставил review (тот же текст в boardstatus.py)
 VERSION_RE = re.compile(r'^\+\s*"version"\s*:\s*"([^"]+)"')
@@ -78,11 +81,11 @@ def part_refs(body):
     """Задачи, названные после «часть» (metis-1235): (id с префиксом, голые номера) — «часть metis-1221» → id,
     «часть №1221» → число 1221. Отмечать принятые argus пункты PR «часть» должен и для них, а не только для Closes."""
     ids, nums = [], []
-    for m in PART_RE.finditer(body or ""):
+    for m in part_matches(body):
         got = ID_RE.search(m.group(0))
         if got:
             ids.append(got.group(0))
-        else:
+        elif "№" in m.group(0) or "задачи" in m.group(0).lower():   # «часть #482» — номер PR, не задачи (metis-1241)
             nums += [int(x) for x in re.findall(r"\d{3,}", m.group(0))[-1:]]
     return find_ids(*ids), nums
 
@@ -491,7 +494,7 @@ def fetch(cache_file, state_file, t, repos, env=None, budget=FETCH_BUDGET, core=
         for pr in data:
             if not isinstance(pr, dict):
                 continue
-            row = {"number": pr.get("number"), "headRefName": pr.get("headRefName") or "", "body": (pr.get("body") or "")[:4000],
+            row = {"number": pr.get("number"), "headRefName": pr.get("headRefName") or "", "body": (pr.get("body") or "")[:BODY_MAX],
                    "createdAt": pr.get("createdAt"), "mergedAt": pr.get("mergedAt"), "oid": ((pr.get("mergeCommit") or {}).get("oid") or ""),
                    "cross": pr.get("isCrossRepository") is not False}  # PR из форка (или gh не сказал) — не PR пачки
             # path null у файла слитого PR — пропустить, а не упасть на endswith (metis-0674)

@@ -57,6 +57,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import traceback
 
 TEST_PREFIX = "plugins/"
 DROP_ENV = ("PANTHEON_", "FORCE_COLOR", "CLICOLOR_FORCE")
@@ -385,6 +386,10 @@ def main(argv=None):
         status, lines, final = "прервано", [], f"job отменён ({e}) — итога нет; это не «не ловит», нужен перезапуск"
     except (RuntimeError, OSError, tarfile.TarError) as e:
         status, lines, final = "сбой", [], f"{e}"
+    except Exception as e:  # metis-1198: без итога код 1 в gh pr checks читается как «не ловит»
+        traceback.print_exc()
+        POOL.kill_all()
+        status, lines, final = "сбой", [], f"{type(e).__name__}: {e}".split("\n")[0]
     for s in (signal.SIGTERM, signal.SIGINT):
         signal.signal(s, signal.SIG_DFL)
     if lines:
