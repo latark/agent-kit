@@ -197,6 +197,29 @@ def _copies(fds, bad, whole):
     return [rows for (journal, _), rows in groups.items() if whole or journal]
 
 
+def _deny(fds, sub, st):
+    """unlink заведомо откажет: папка не даёт удалять или на файле либо папке флаг LOCKED — PermissionError."""
+    if not os.access(".", os.W_OK, dir_fd=fds[sub]):
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+    # st_flags есть на macOS и BSD, на Linux его нет
+    if (getattr(st, "st_flags", 0) | getattr(os.fstat(fds[sub]), "st_flags", 0)) & LOCKED:
+        raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+
+
+def _stuck(fds, copies, limit):
+    """Копии старше limit, которые удалить нельзя (_deny) → (байт, [почему]); пара идёт в счёт целиком."""
+    size, why = 0, []
+    for rows in copies:
+        if all(_old(st, limit) for _, _, st in rows):
+            try:
+                for sub, name, st in rows:
+                    _deny(fds, sub, st)
+            except OSError as e:
+                size += sum(st.st_size for _, _, st in rows)
+                why.append(f"{clean(os.path.join(sub, name))}: {e.strerror}")
+    return size, why
+
+
 def _remove(fds, rows):
     """Удалить файлы одной группы → ([удалённые байты по файлу], [что не вышло]). Файл подменён после осмотра, папка не
     даёт удалять или на файле либо папке флаг LOCKED — целы все; не удалился первый — второй не трогаем."""
@@ -206,11 +229,7 @@ def _remove(fds, rows):
             now = os.stat(name, dir_fd=fds[sub], follow_symlinks=False)
             if (now.st_ino, now.st_ctime_ns, now.st_size) != (st.st_ino, st.st_ctime_ns, st.st_size):
                 return gone, []
-            if not os.access(".", os.W_OK, dir_fd=fds[sub]):
-                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
-            # st_flags есть на macOS и BSD, на Linux его нет
-            if (getattr(now, "st_flags", 0) | getattr(os.fstat(fds[sub]), "st_flags", 0)) & LOCKED:
-                raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+            _deny(fds, sub, now)
         for sub, name, st in rows:
             os.unlink(name, dir_fd=fds[sub])
             gone.append(st.st_size)
@@ -237,13 +256,16 @@ def expire(base, t, days=ARCHIVE_DAYS):
 
 def shrink(base, t, remove=True, cap=ARCHIVE_MAX_MB * 1024 * 1024):
     """Архив копий больше cap байт — удалить самые старые копии, пока не войдёт (metis-1583): патч и tar.gz вместе,
-    журналы дней в предел не входят; моложе ARCHIVE_MIN_AGE и с неясным возрастом (_old) остаются. remove=False — только
-    посчитать. → (сколько удалено, байт удалено, байт осталось, [что не вышло])."""
+    журналы дней в предел не входят; моложе ARCHIVE_MIN_AGE и с неясным возрастом (_old) остаются. Неудаляемое само
+    больше cap (_stuck) — предел недостижим, не удаляется ничего (metis-1680). remove=False — только посчитать. → (сколько удалено, байт удалено, байт осталось, [что не вышло])."""
     sizes = []
     with _dirs(base) as (fds, bad, whole):
         copies = [rows for rows in _copies(fds, bad, whole) if rows[0][0]]
         copies.sort(key=lambda rows: max(max(st.st_mtime, st.st_ctime) for _, _, st in rows))
         total = left = sum(st.st_size for rows in copies for _, _, st in rows)
+        stuck, why = _stuck(fds, copies, t - ARCHIVE_MIN_AGE) if remove else (0, [])
+        if stuck > cap:
+            bad, remove = bad + why, False
         for rows in copies if remove else ():
             if left <= cap:
                 break
