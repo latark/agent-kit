@@ -249,8 +249,25 @@ res = O.load_result(q, rid) or {}
 check("скрипта нет: отказ", res.get("state") == "failed" and "нет скрипта" in res.get("why", ""), res)
 rc, q, rid = role_request("athena-x", APP, "test", "--script", "lint")
 before_recs = len(gate_records())
-run_pass()
+_save, _saved = O.save_result, []
+O.save_result = lambda qd, r, data, *a: (_saved.append(dict(data)), _save(qd, r, data, *a))[1]
+try:
+    run_pass()
+finally:
+    O.save_result = _save
 res = O.load_result(q, rid) or {}
+# metis-0761 (j3): идущий --script lint несёт script — иначе live_test примет обычный test за его дубль, а новый
+# --script lint дубля не увидит. Запись running прогона кладём в папку заявок и спрашиваем live_test
+_run = [r for r in _saved if r.get("state") == "running"]
+_fake = "20260101-000000-abcabc"
+_save(q, _fake, _run[-1] if _run else {})
+_plain_hit = O.live_test(APP, res.get("sha"))
+_lint_hit = O.live_test(APP, res.get("sha"), "lint")
+os.remove(os.path.join(q, _fake + ".result.json"))
+os.remove(O.root("runs", _fake + ".json"))
+check("идущий --script lint: в итоге running есть script, дубль он только для --script lint",
+      bool(_run) and _run[-1].get("script") == "lint" and (_plain_hit or ("", ""))[1] != _fake
+      and (_lint_hit or ("", ""))[1] == _fake, (_run, _plain_hit, _lint_hit))
 check("--script: прогон есть, код 0, записи tests нет", res.get("state") == "done" and res.get("code") == 0
       and res.get("record") is False and "только у проверки проекта" in res.get("note", "")
       and len(gate_records()) == before_recs, res)
@@ -615,7 +632,32 @@ rc, q, rid = role_request("athena-x", APP, "serve", "--script", "slow")
 serve_pass()
 res = O.load_result(q, rid) or {}
 check("порт не открылся: failed, процесс погашен", res.get("state") == "failed" and "не открылся" in res.get("why", "")
-      and not O.servers() and not os.path.exists(work_of(rid)), res)
+      and "за 2 с" in res.get("why", "") and not O.servers() and not os.path.exists(work_of(rid)), res)
+# metis-1604: порт ждут max(READY_SEC, --wait). Клиент тут не ждёт итога: прохода, кроме serve_pass ниже, нет
+_wait_result, _sweep_every, _mem = O.wait_result, O.SWEEP_EVERY, O.SERVER_MEM_MB
+O.wait_result = lambda *a: 0
+try:
+    rc, q, rid = role_request("athena-x", APP, "serve", "--script", "late", "--wait", "60")
+    serve_pass()
+    res = O.load_result(q, rid) or {}
+    check("--wait больше READY_SEC: порт открылся позже READY_SEC — сервер живёт", res.get("state") == "serving"
+          and rid in O.servers() and port_open(res.get("port") or 0), res)
+    kill_all_servers()
+    for _w, _secs in (("3", 3), ("1", 2)):
+        rc, q, rid = role_request("athena-x", APP, "serve", "--script", "slow", "--wait", _w)
+        serve_pass()
+        res = O.load_result(q, rid) or {}
+        check(f"--wait {_w} при READY_SEC 2: отказ называет срок {_secs} с", res.get("state") == "failed"
+              and f"не открылся за {_secs} с" in res.get("why", "") and not O.servers(), res)
+    O.SWEEP_EVERY, O.SERVER_MEM_MB = 0.2, 0
+    rc, q, rid = role_request("athena-x", APP, "serve", "--script", "slow", "--wait", "30")
+    serve_pass()
+    res = O.load_result(q, rid) or {}
+    check("память больше лимита в ожидании порта: отказ «память», процесс погашен, копия снята",
+          res.get("state") == "failed" and "память" in res.get("why", "") and not O.servers()
+          and not os.path.exists(work_of(rid)), res)
+finally:
+    O.wait_result, O.SWEEP_EVERY, O.SERVER_MEM_MB = _wait_result, _sweep_every, _mem
 O.READY_SEC = 15
 rc, _, _ = role_request("athena-x", APP, "serve", "--minutes", "500")
 check("срок больше 120 минут: код 2", rc == 2)
@@ -1545,6 +1587,9 @@ _fmt = "%Y-%m-%dT%H:%M:%S%z"
 _ok = {"v": 1, "id": "r1", "kind": "serve", "dir": "/x", "wait": 5}
 check("check_request: время сейчас — принята",
       O.check_request({**_ok, "time": time.strftime("%Y-%m-%d %H:%M")}, "r1") is None)
+check("check_request: испорченное ожидание в заявке — отказ (metis-1604)",
+      all(O.check_request({**_ok, "wait": w, "time": time.strftime("%Y-%m-%d %H:%M")}, "r1")
+          for w in (O.WAIT_MAX + 1, -1, "600", None, True)))
 check("check_request: время на час вперёд — отклонена (формат P.stamp)",
       O.check_request({**_ok, "time": time.strftime("%Y-%m-%d %H:%M", time.localtime(time.time() + 3600))}, "r1"))
 check("check_request: время на час вперёд — отклонена (формат с секундами и поясом)",

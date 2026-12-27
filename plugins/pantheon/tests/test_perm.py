@@ -733,6 +733,7 @@ def taint_silent(m):
         fh.write('{"source": "test"}')
     rc, dec, _s, _e = finish(start(env, run_py=m))
     return rc == 0 and (dec or {}).get("behavior") == "deny" and "Telegram" in (dec or {}).get("message", "") \
+        and "снимает следующее сообщение владельца в окне этой сессии" in (dec or {}).get("message", "") \
         and not glob.glob(os.path.join(env["PANTHEON_STATE"], "perm", "*"))
 
 

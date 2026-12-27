@@ -149,6 +149,7 @@ def new_root(with_uv=False, with_claude=True, with_notifier=False, with_crypt=Tr
     env = {"PATH": stubs + ":/usr/bin:/bin", "HOME": home, "PANTHEON_HOME": os.path.join(home, "ai", "pantheon"),
            "PANTHEON_STATE": os.path.join(root, "state"), "PANTHEON_VIEW": os.path.join(root, "view"),
            "PANTHEON_DRYRUN": "1", "PANTHEON_NO_NOTIFY": "1", "TMPDIR": root, "STUB_LOG": log, "GH_LOGGED": "1",
+           "PANTHEON_BREW_DIRS": os.path.join(root, "nobrew"),  # настоящие папки Homebrew пробе не видны
            "LANG": "en_US.UTF-8", "GC_KEY": GC_KEY, "KC_FILE": os.path.join(root, "keychain"),
            "GH_REMOTE": os.path.join(root, "remote.git"), "GH_URL": "file://" + os.path.join(root, "remote.git")}
     return root, env, stubs

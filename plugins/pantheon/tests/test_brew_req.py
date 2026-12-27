@@ -305,6 +305,17 @@ check("1552: кривой взятый файл убран, brew нет", calls(
 fresh()
 check("pending: пусто → False, заявка → True", B.pending() is False and (request("install", "jq") and B.pending() is True))
 
+# metis-1520: подмена любого поля заявки (всё, что входит в номер) делает её невалидной
+fresh()
+request("install", "jq")
+req = reqs()[0]
+other = {"verb": "upgrade", "name": "wget", "cask": True, "task": "metis-9999", "why": "другое", "role": "x",
+         "nonce": "0" * 16}
+name = f"{req['id']}.req.json"
+check("1520: заявка сама по себе годится", B.valid(req, name), req)
+for key in sorted(set(req) - {"id", "created"}):
+    check(f"1520: подмена поля {key} — невалидна", key in other and not B.valid(dict(req, **{key: other[key]}), name), req)
+
 print(f"\n{'FAIL: ' + ', '.join(FAILS) if FAILS else 'всё прошло'}")
 print(f"{TOTAL[0] - len(FAILS)}/{TOTAL[0]} прошли")
 sys.stdout.flush()

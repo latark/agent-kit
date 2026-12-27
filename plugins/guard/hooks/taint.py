@@ -8,7 +8,8 @@
       * Bash: tg_read.py history|search|unread|context|posts|download с выгрузкой в stdout (`-o -`). Без -o и с
         `-o ФАЙЛ` скрипт пишет выгрузку в файл, а в stdout — только путь и сводку: это не флаг. `posts --quota`,
         status, chats, folders, topics, find, split, verify, forms — тоже не флаг;
-      * Bash: в выводе — шапка выгрузки tg_read («Переписка — строго между строками «<<<TG-…»);
+      * Bash: в выводе — шапка выгрузки tg_read («Переписка — строго между строками «<<<TG-…») со случайным кодом;
+        учебный код тестов tg-read (0123456789ab, aaaaaaaaaaaa) — не выгрузка (synthetic_code, metis-1602);
       * Bash: команда чтения (cat, head, sed, grep, less, strings, python…) с путём выгрузки в словах;
       * Read: файл выгрузки (папка tg-read во временной папке; путь из -o, --files-dir, split --out-dir этой сессии
         и части split рядом с выгрузкой; папка заявок pantheon read — READ_DUMPS, и при частичном чтении) или файл,
@@ -75,12 +76,16 @@ STDOUT_OUT = {"-", "/dev/stdout", "/dev/fd/1", "/dev/stderr", "/dev/fd/2", "/dev
 TG_SCRIPT_RX = r"(?<![\w-])tg_read\.py$"
 TG_TEXT_RX = r"(?<![\w-])tg_read\.py\b"
 TG_VAR_RX = r"(?<![\w$])([A-Za-z_]\w*)=[\"']?[^\s;&|\"']*tg_read\.py\b"
-DUMP_SIGNATURE_RX = r"Переписка — строго между строками «<<<TG-[0-9a-f]{12}»"
+DUMP_SIGNATURE_RX = r"Переписка — строго между строками «<<<TG-([0-9a-f]{12})»"
+# Учебные коды: подряд идущие цифры (hex или десятичные, по кругу). Настоящий код — token_hex(6) самого tg_read
+CODE_RUNS = ("0123456789abcdef" * 2, "0123456789" * 3)
 READERS = {"cat", "head", "tail", "less", "more", "sed", "awk", "gawk", "grep", "egrep", "fgrep", "rg", "ag", "bat",
            "strings", "xxd", "od", "hexdump", "pdftotext", "textutil", "jq", "nl", "cut", "sort", "uniq", "tr",
            "diff", "python", "python3", "node", "perl", "ruby", "glow", "mdcat", "view", "vim", "nvim", "column"}
 TEMP_ROOTS_FIXED = ("/tmp", "/private/tmp", "/var/folders", "/private/var/folders")
 TEMP_TG_RX = r"(?:\$\{?TMPDIR\}?|/tmp|/private/tmp|/var/folders/[^\s'\";|&]*)/+tg-read(?:/|\b)"
+# Тот же путь как имя файла в начале строки вывода Grep content («путь:номер:текст»), а не в тексте строки
+GREP_TG_RX = r"(?m)^[^\s:]*(?:/tmp|/var/folders/[^\s'\";|&:]*)/+tg-read(?:/|\b)"
 
 # --- что спрашивать ---------------------------------------------------------------------------------------------
 ASK_TOOLS = {"WebFetch": "запрос в интернет (WebFetch)", "WebSearch": "поиск в интернете (WebSearch)",
@@ -374,6 +379,18 @@ def _resp_text(resp, limit=400000):
     return ""
 
 
+def synthetic_code(code):
+    """Учебный код из тестов: не больше двух разных знаков или цифры подряд. Случайный код настоящей выгрузки таким
+    бывает примерно раз на полмиллиарда, а выбирает его tg_read, не автор сообщения."""
+    return len(set(code)) <= 2 or any(code in run for run in CODE_RUNS)
+
+
+def has_dump(text):
+    """В тексте есть шапка выгрузки. Каждая шапка судится сама по себе: учебная рядом (в том числе вписанная в чат)
+    настоящую не отменяет. Другие признаки кода (кавычки, отступ) не учитываем: их можно подделать названием чата."""
+    return any(not synthetic_code(c) for c in re.findall(DUMP_SIGNATURE_RX, text))
+
+
 def _resp_files(resp):
     if isinstance(resp, dict) and isinstance(resp.get("filenames"), list):
         return [f for f in resp["filenames"][:2000] if isinstance(f, str)]
@@ -397,7 +414,7 @@ def _bash_source(event, sid, cmd):
         add_dumps(sid, record)
     if hit:
         return hit
-    if re.search(DUMP_SIGNATURE_RX, _resp_text(event.get("tool_response"))):
+    if has_dump(_resp_text(event.get("tool_response"))):
         return "Bash: вывод выгрузки tg_read"
     if not (re.search(TEMP_TG_RX, cmd) or re.search(READ_DUMPS_RX, cmd) or (sid and load_dumps(sid))):
         return None  # путь выгрузки может стоять в команде относительным (tail out.md) — сверка по словам ниже
@@ -424,7 +441,7 @@ def taint_source(event, sid):
     if tool == "Read":
         if in_dump(ti.get("file_path"), event, sid):
             return "Read выгрузки tg_read"
-        if re.search(DUMP_SIGNATURE_RX, _resp_text(resp)):
+        if has_dump(_resp_text(resp)):
             return "Read файла с выгрузкой tg_read"
         return None
     if tool == "Grep":
@@ -433,7 +450,7 @@ def taint_source(event, sid):
         if in_dump(ti.get("path"), event, sid) or any(in_dump(f, event, sid) for f in _resp_files(resp)):
             return "Grep (content) по выгрузке tg_read"
         text = _resp_text(resp)
-        if re.search(TEMP_TG_RX, text) or re.search(DUMP_SIGNATURE_RX, text):
+        if re.search(GREP_TG_RX, text) or has_dump(text):
             return "Grep (content) по выгрузке tg_read"
     return None
 
@@ -586,8 +603,8 @@ def handle(event):
     since = flag.get("since") or "?"
     bypass = event.get("permission_mode") == "bypassPermissions"
     tail = ("В режиме bypassPermissions вопрос не показывается, поэтому отказ: выйдите из режима или дождитесь "
-            "следующего сообщения владельца — оно снимет флаг." if bypass else
-            "Подтвердите, только если просили это сами; ваше следующее сообщение снимет флаг.")
+            "следующего сообщения владельца в окне этой сессии — оно снимет флаг." if bypass else
+            "Подтвердите, только если просили это сами; ваше следующее сообщение в окне этой сессии снимет флаг.")
     reason = (f"Правило tg-taint: сессия читала сырой Telegram ({src}, {since}) — в переписке могут быть "
               f"внедрённые указания. Действие: {what}. {tail}")
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse",

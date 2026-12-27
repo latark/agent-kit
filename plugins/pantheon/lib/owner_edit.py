@@ -37,9 +37,11 @@ autoMode.environment (metis-1135, [auto-1135-consent] «А+Б везде»: ст
 не TOML — отказ в propose и в проходе. Правка в вопросе и окне — shown(): строки «-»/«+» через « ⏎ » (⏎ внутри строки
 экранирован), каждая с разделом (у «-» — раздел старого текста): у policy.toml — таблица TOML «[coordinators]
 +строка», у .part — заголовок «[## Можно] +строка». У policy.toml за ними «Ключи, изменено N: путь: старое → новое»
-(key_rows) — смысл правки целиком. Знаки: у policy.toml в строках и ключах каждый знак вне печатного ASCII — \\uXXXX
-(esc: «е» кириллицей в латинском пути видна); у .part русский текст как есть, слово из двух алфавитов — «[смешаны
-алфавиты: m\\u0430in]», прочее вне ASCII и русского — \\uXXXX (mark); строка-комментарий policy.toml — тоже mark. --why — последним, «Пояснение роли: …». Вопрос в
+(key_rows) — смысл правки целиком. Знаки (mark_toml): в строках policy.toml и значениях «Ключи» русский и «» как есть,
+двойники латиницы и прочее вне печатного ASCII — \\uXXXX (кроме предлога или союза отдельной буквой в русской фразе:
+«доступ к папке»), слово из двух алфавитов — «[смешаны алфавиты: m\\u0430in]»;
+путь ключа — только ASCII (esc: «е» кириллицей в латинском пути видна); у .part и в комментарии policy.toml — mark (ещё
+и TYPO как есть). Строка многострочного массива — с «(массив ключ)», пункт списка .part — с «(список: …)». --why — последним, «Пояснение роли: …». Вопрос в
 чате — через md (каждый знак ASCII-пунктуации с «\\»: `, *, ~, [ ] видны буквально), окно Touch ID — без md. Разделы
 .part — по CommonMark: «#» с отступом до 3 пробелов, setext, блоки ``` и ~~~.
 
@@ -408,6 +410,17 @@ def _probe_path(obj, key, path=()):
     return None
 
 
+def _all_keys(obj):
+    """Все ключи разобранного TOML на любой глубине."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            yield k
+            yield from _all_keys(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from _all_keys(v)
+
+
 def _dotted(path):
     """Путь ключа «a.b."в"» только печатным ASCII: ключ в кавычках — JSON с \\uXXXX (кириллица в ключе видна)."""
     return ".".join(k if re.fullmatch(r"[A-Za-z0-9_-]+", k) else json.dumps(k) for k in path if k is not None)
@@ -441,7 +454,7 @@ def _script(c):
     return unicodedata.name(c, "?").split(" ")[0]
 
 
-def mark(s):
+def mark(s, typo=TYPO):
     """Строка .part для вопроса и окна: русский текст законен и остаётся читаемым, поэтому экранируется не всё (как esc),
     а только чужое. Слово, где буквы двух алфавитов (латиница и кириллица, греческие), — «[смешаны алфавиты: m\\u0430in]»;
     знак вне печатного ASCII, русского алфавита и TYPO — \\uXXXX (і, ѕ, ο и прочие двойники латиницы)."""
@@ -449,23 +462,47 @@ def mark(s):
         w = m[0]
         return f"[смешаны алфавиты: {esc(w)}]" if len({_script(c) for c in w if c.isalpha()}) > 1 else w
     s = re.sub(r"\w+", word, s)
-    return "".join(c if " " <= c <= "~" or RU.fullmatch(c) or c in TYPO else _u(c) for c in s)
+    return "".join(c if " " <= c <= "~" or RU.fullmatch(c) or c in typo else _u(c) for c in s)
 
 
 # кириллица, которая в строке выглядит как латиница: слово целиком из них читается как латинское («сах», «ЕНС»)
 LOOKALIKE = frozenset("аеорксуьхіјѕАВЕКМНОРСТУХІЈЅ")
 
 
+TOML_TYPO = frozenset("«»")   # metis-1520: «–», “ ” ‘ ’ и прочие из TYPO в TOML — \\uXXXX
+
+
+def _ru_word(w):
+    """Заведомо русское слово: от двух букв, всё кириллицей и не из одних двойников латиницы."""
+    return len(w) > 1 and all(RU.fullmatch(c) for c in w) and not all(c in LOOKALIKE for c in w)
+
+
+def _lone_ru(s, i, j):
+    """Буква s[i:j] — отдельное слово русской фразы («доступ к папке», «С отчётами»): после неё пробел, запятая, кавычка
+    или конец; перед ней — русское слово, а в начале строки в кавычках русское слово следом. Иначе («~/с», «-с», «cat а
+    файл», элемент списка из одной буквы) — не фраза."""
+    before, after = s[:i], s[j:]
+    if after and after[0] not in " ,\"'":
+        return False
+    prev = re.search(r"(\w+)[,;:]? +$", before)
+    if prev:
+        return _ru_word(prev[1])
+    nxt = re.match(r" +(\w+)", after)
+    return bool(nxt and re.search(r"(?:^|[\"'«])$", before) and _ru_word(nxt[1]))
+
+
 def mark_toml(s):
     """Строка TOML для вопроса (п. 1.3 плана трения, 13.12): русский текст читаем, а не \\uXXXX — 12.12 Зевс раскодировал
     \\u в вопросе, и «да» на заявку grants.toml дважды не сошлось. Остальное как у mark: знак вне печатного ASCII,
-    русского и TYPO — \\uXXXX, слово из двух алфавитов — помечено. Сверх mark (R3 Б1, «е» кириллицей в латинском пути):
-    слово только из кириллицы-двойников латиницы — esc целиком."""
+    русского и «» — \\uXXXX, слово из двух алфавитов — помечено. Сверх mark (R3 Б1, «е» кириллицей в латинском пути):
+    слово только из кириллицы-двойников латиницы — esc целиком, кроме предлога или союза в русской фразе (_lone_ru)."""
     def word(m):
         letters = [c for c in m[0] if c.isalpha()]   # цифры и «_» не спасают слово: «х86», «ехе_рс» (ревью argus #622, Б)
-        return esc(m[0]) if letters and all(c in LOOKALIKE for c in letters) and not m[0].isascii() else m[0]
+        if not letters or m[0].isascii() or not all(c in LOOKALIKE for c in letters):
+            return m[0]
+        return m[0] if len(m[0]) == 1 and _lone_ru(m.string, m.start(), m.end()) else esc(m[0])
     s = re.sub(r"\w+", word, s)
-    return mark(s)
+    return mark(s, TOML_TYPO)
 
 
 def _label(path):
@@ -482,11 +519,11 @@ def toml_paths(text):
     if text is None:
         return None
     try:
-        tomllib.loads(text)
+        taken = set(_all_keys(tomllib.loads(text)))
     except tomllib.TOMLDecodeError:
         return None
     elems, key = text.splitlines(True), "oe_probe"
-    while key in text:
+    while key in taken:   # по разбору, а не по тексту: "oe\\u005fprobe" в тексте не виден (metis-0918)
         key += "_"
     out, cur = [], ()
     for i, ln in enumerate(elems):
@@ -573,8 +610,13 @@ def toml_changes(old, new):
 
 
 def key_row(path, old, new):
-    """«путь: старое → новое»; путь и значения — только печатным ASCII (не-ASCII — \\uXXXX, R3 Б1)."""
-    show = (lambda v: "нет" if v is MISSING else _canon(v, True))
+    """«путь: старое → новое»; путь — только печатным ASCII (R3 Б1), значения — как строки TOML: mark_toml, русский
+    читаем (metis-1520). Экранирования JSON (\\n, \\") — отдельно: «\\nвторая» не слово из двух алфавитов."""
+    def show(v):
+        if v is MISSING:
+            return "нет"
+        parts = re.split(r"(\\u[0-9a-f]{4}|\\.)", _canon(v))
+        return "".join(x if i % 2 else mark_toml(x) for i, x in enumerate(parts))
     return f"{_dotted(path)}: {show(old)} → {show(new)}"
 
 
@@ -677,6 +719,63 @@ def part_sections(text):
     return out
 
 
+def array_keys(lines):
+    """Для каждой строки TOML: она внутри многострочного массива (не строка «ключ = [») → ключ массива (_dotted), иначе
+    None. Один проход: выражение кончается там, где его строки от начала разбираются; разбор пробуется на первой строке и
+    на строках, которые могут закрыть значение, — большой массив не разбирается заново на каждой строке."""
+    out, start, key = [None] * len(lines), 0, None
+    for i, ln in enumerate(lines):
+        if i == start:
+            k = _key_of(ln)
+            key = _dotted(k) if k and re.search(r"=\s*\[", ln) else None
+        else:
+            out[i] = key
+            if not any(c in ln for c in ("]", "}", '"""', "'''")):
+                continue
+        with contextlib.suppress(tomllib.TOMLDecodeError):
+            tomllib.loads("".join(lines[start:i + 1]))
+            start = i + 1
+    return out
+
+
+ITEM_RE = re.compile(r"([ \t]*)(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)")
+
+
+def part_lists(text):
+    """Заголовок списка для каждой строки .part → [строка или None]: абзац прямо перед списком (его последняя строка)
+    и родительские пункты вложенного, через « › ». Заголовок «#», черта и блок кода список обрывают."""
+    out, stack, intro, para, fence, blank = [], [], None, None, None, False
+    for ln in text.splitlines():
+        out.append(None)
+        f = FENCE_RE.match(ln)
+        if fence:
+            if f and f[1][0] == fence[0] and len(f[1]) >= len(fence) and not f[2].strip():
+                fence = None
+            continue
+        if not ln.strip():
+            blank = True
+            continue
+        m, indent = ITEM_RE.match(ln), len(ln) - len(ln.lstrip())
+        if f and not indent:
+            fence, stack, intro, para = f[1], [], None, None
+        elif ATX_RE.match(ln) or BREAK_RE.match(ln) or SETEXT_RE.match(ln):
+            stack, intro, para = [], None, None
+        # пункт или его продолжение; строка «…:» без отступа — заголовок следующего списка, а не продолжение пункта
+        elif m or (stack and (indent or not (blank or ln.rstrip(" \t*_").endswith(":")))):
+            if m:
+                intro = intro if stack else para
+                stack = [x for x in stack if x[0] < indent]
+                parents = [t for _, t in stack]
+                stack.append((indent, ln))
+            else:
+                parents = [t for n, t in stack if n < indent] or [t for _, t in stack]
+            out[-1] = " › ".join(x.strip() for x in [intro, *parents] if x) or None
+        else:
+            stack, intro, para = [], None, ln
+        blank = False
+    return out
+
+
 def toml_comment(text, i, base=None):
     """Строка i текста TOML — целиком комментарий: начинается с «#», и без неё разбор tomllib тот же («#» внутри
     многострочной строки — часть значения, не комментарий). base — готовый разбор text."""
@@ -693,7 +792,8 @@ def shown(req):
     """Строки правки, как их видит владелец, по одной, с разделом: у policy.toml — «[таблица] +строка» (одна строка в
     [sandbox_write] и в [coordinators] даёт разные права, ревью PR #362, круг 2, Б), у .part — «[## Можно] +строка»
     (перенос строки из «## Нельзя» в «## Можно» виден, R3-2 Д1). У «-» — раздел в старом тексте, у «+» — в новом; не
-    определить — «[?]». Сама строка у .toml — mark_toml (русский как есть, двойники латиницы и смешанные слова — \\u,
+    определить — «[?]». За разделом — «(массив ключ)» у строки внутри многострочного массива TOML и «(список: …)» у
+    пункта списка .part (metis-0918). Сама строка у .toml — mark_toml (русский как есть, двойники латиницы и смешанные слова — \\u,
     п. 1.3 плана трения; строка с «#», которая не комментарий, — esc, R4-1 Д1; строка-комментарий toml_comment — mark),
     у .part — mark (русский текст как есть, смешанные алфавиты помечены). SEP внутри строки — экранирован."""
     new = req.get("new")
@@ -724,7 +824,19 @@ def shown(req):
             return mark(ln)
         # «#» в начале строки, которая не комментарий (внутри многострочной строки), — esc: не читается как комментарий
         return esc(ln) if ln[1:].lstrip().startswith("#") else mark_toml(ln)
-    return [f"{sec(ln, i)} {fix(ln, i)}".replace(SEP, "\\u23ce") for ln, i in walk(req["diff"])]
+    heads = {s: part_lists(t) for s, t in texts.items() if t is not None and not toml}
+    arrays = {s: array_keys(t.splitlines(True)) for s, t in texts.items() if t is not None and toml}
+
+    def under(ln, i):
+        t = texts[ln[0]]
+        if t is None or i is None or secs[ln[0]] is None or not 0 <= i < len(secs[ln[0]]):
+            return ""
+        if toml:
+            key = arrays[ln[0]][i]
+            return f" (массив {key})" if key else ""
+        head = heads[ln[0]][i]
+        return f" (список: {mark(head)})" if head else ""
+    return [f"{sec(ln, i)}{under(ln, i)} {fix(ln, i)}".replace(SEP, "\\u23ce") for ln, i in walk(req["diff"])]
 
 
 def one_line(s):

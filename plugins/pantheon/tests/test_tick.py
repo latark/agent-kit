@@ -912,6 +912,20 @@ def main():
           and mem_p in load("athena-shop")["sandbox"]["filesystem"]["allowWrite"]
           and mem_p in load("hq")["sandbox"]["filesystem"]["allowWrite"])
 
+    # metis-1344: новая ~/.config/<проект>-dev — пересборка и без других изменений. mtime ~/.config — в будущем: тогда
+    # сборку вызывает только наблюдение за ней
+    cfg = os.path.join(tmp, ".config")
+    fresh = os.path.join(cfg, "fresh-dev")
+    os.makedirs(fresh)
+    later = json.load(open(os.path.join(state, "domains.json")))["built_ts"] + 20
+    os.utime(cfg, (later, later))
+    subprocess.run([PY311, "-I", RUN_PY, "domains", "build", "--if-changed"], env=env, capture_output=True)
+    check("новая ~/.config/<проект>-dev: --if-changed пересобрал, папка закрыта окну (metis-1344)",
+          fresh in load("athena-shop")["sandbox"]["filesystem"]["denyRead"])
+    _shutil.rmtree(fresh)
+    past = json.load(open(os.path.join(state, "domains.json")))["built_ts"] - 60
+    os.utime(cfg, (past, past))   # следующая проверка пересборки — не из-за ~/.config
+
     # ревью 90a, п.4: обновили плагин (installed_plugins.json новее сборки) — окна пересобираются на новый путь guard
     t1 = json.load(open(os.path.join(state, "domains.json")))["built_ts"]
     inst = os.path.join(tmp, ".claude", "plugins", "installed_plugins.json")
