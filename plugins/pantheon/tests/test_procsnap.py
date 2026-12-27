@@ -22,9 +22,11 @@ atexit.register(shutil.rmtree, ROOT, True)
 PLUGIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RUN_PY = os.path.join(PLUGIN, "lib", "run.py")
 FAILS = []
+TOTAL = [0]
 
 
 def check(cond, what):
+    TOTAL[0] += 1
     print(("ok   " if cond else "FAIL ") + what)
     if not cond:
         FAILS.append(what)
@@ -160,6 +162,6 @@ check(code == 0, "задача ps в schedule-defaults.toml каждые 5 ми�
 
 os.close(held)
 if FAILS:
-    print(f"\nFAILED {len(FAILS)}")
-    sys.exit(1)
-print("\nOK")
+    print("\nупали: " + "; ".join(FAILS))
+print(f"\n{TOTAL[0] - len(FAILS)}/{TOTAL[0]} прошли")
+sys.exit(1 if FAILS else 0)
