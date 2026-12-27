@@ -9546,8 +9546,8 @@ STATE_FILE_LIMIT = statelen_mod().STATE_FILE_LIMIT
 
 
 def _check_long_state(quiet):
-    """STATUS.md направлений и board.md штаба длиннее STATE_FILE_LIMIT знаков (символов, не байт): одна строка на
-    файл. Без --quiet — печать; с ним (тик) — alert_daily: не чаще раза в сутки на файл, размер не в счёт."""
+    """STATUS.md и board.md длиннее STATE_FILE_LIMIT знаков: печать, в тике (--quiet) — alert_daily раз в сутки."""
+    check_big_files(quiet)  # и файлы больше BIG_BYTES, только печать (metis-1544)
     sl = statelen_mod()
     for f in sl.state_files(PANTHEON):
         n = sl.length(f)
