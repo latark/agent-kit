@@ -9553,12 +9553,15 @@ def metrics_pass(T):
     cost_pass(T)
 
 
-def trim_log(log_path, limit=400_000, keep=200_000):
-    """Журнал дописывается; выше предела остаётся хвост в keep символов."""
+def trim_log(log_path, limit=400_000, keep=200_000, whole_lines=False):
+    """Журнал дописывается; выше предела остаётся хвост в keep символов. whole_lines — без обрезанной первой строки
+    (JSONL, metis-0378)."""
     try:
         if os.path.getsize(log_path) > limit:
             with open(log_path, encoding="utf-8", errors="ignore") as fh:
                 data = fh.read()[-keep:]
+            if whole_lines:
+                data = data[data.find("\n") + 1:]
             with open(log_path, "w", encoding="utf-8") as fh:
                 fh.write(data)
     except OSError:

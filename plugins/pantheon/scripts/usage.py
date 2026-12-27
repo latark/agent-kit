@@ -1,6 +1,6 @@
 """Расход токенов Claude Code по локальным транскриптам: только поля usage, без текста переписки.
 Стоимость — в эквиваленте цен API (USD за 1M токенов, platform.claude.com/docs/en/about-claude/pricing, дата — PRICE_DATE)."""
-import glob, json, math, os, re, sys, time
+import calendar, glob, json, math, os, re, sys, time
 from collections import defaultdict
 
 PRICE_DATE = '27.12.2026'  # когда таблица сверена со страницей цен; единственное место с ценами
@@ -105,6 +105,9 @@ def main():
             skipped += 1
             continue
         files.append(f)
+    if skipped and not files:  # все за период закрыты — нули читались бы как «расхода не было» (metis-0539)
+        print(f'usage: расход не посчитан — все транскрипты за период недоступны ({skipped})', file=sys.stderr)
+        sys.exit(2)
 
     agg = defaultdict(lambda: defaultdict(float))       # (kind, model, effort) -> sums
     sess_ctx = defaultdict(list)                         # main session -> context sizes per request
@@ -135,7 +138,7 @@ def main():
                 continue
             ts = d.get('timestamp', '')
             try:
-                if time.mktime(time.strptime(ts[:19], '%Y-%m-%dT%H:%M:%S')) < since:
+                if calendar.timegm(time.strptime(ts[:19], '%Y-%m-%dT%H:%M:%S')) < since:  # timestamp — в UTC
                     continue
             except ValueError:
                 pass
