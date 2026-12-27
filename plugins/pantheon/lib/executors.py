@@ -111,11 +111,14 @@ PROTECTED_ANY = (".claude/", ".codex/", "agents/", "policy.toml", "settings*.jso
 PROTECTED_ROOT = (".github/workflows/", ".github/scripts/", "plugins/guard/", "plugins/*/hooks/", "plugins/pantheon/roles/",
                   "plugins/pantheon/lib/merge.py", "plugins/pantheon/lib/merge_stuck.py",
                   "plugins/pantheon/lib/window_rules.py",
-                  "plugins/pantheon/lib/plugin_map.py", "plugins/pantheon/plugins-by-role.toml")
-# песочница и правила окон в pantheon.py (sandbox_build и всё, что он записывает): защищены строки диффа с этими словами
+                  "plugins/pantheon/lib/plugin_map.py", "plugins/pantheon/plugins-by-role.toml",
+                  "plugins/pantheon/packs/")
+# песочница и правила окон в pantheon.py (sandbox_build и всё, что он записывает, и запуск окна window_launch):
+# защищены строки диффа с этими словами
 WINDOW_FILE = "plugins/pantheon/lib/pantheon.py"
 WINDOW_WORDS = re.compile(r"autoMode|permissions|allowWrite|denyWrite|denyRead|allowRead|defaultMode|"
-                          r"sandbox_build|excludedCommands|[A-Z]+_EXCLUDED\b|additionalDirectories|disallowedTools|"
+                          r"sandbox_build|window_launch|excludedCommands|[A-Z]+_EXCLUDED\b|EXCLUDED_|window_excluded|"
+                          r"WINDOW_KEY_COPIES|nested_over|launch_swapped|additionalDirectories|disallowedTools|"
                           r"allowedTools")
 
 

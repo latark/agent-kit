@@ -51,6 +51,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import time
 import types
 import unicodedata
@@ -263,6 +264,8 @@ def class2(tmp, env, P):
         '"~/projects/other/mailbox"]\n[[direction]]\nname = "god-proj"\nfolders = ["~/projects/god-proj"]\n')
     for src, name in (("god-mail", "metis-pantheon"), ("god-proj", "god-proj")):  # пакеты пользователя — из образцов
         shutil.copytree(os.path.join(FIXTURES, src), os.path.join(P.PACKS, name))
+    put(os.path.join(home, ".claude", "pantheon", "policy.toml"),
+        '[excluded]\nmetis-pantheon = ["~/.local/bin/mailkeeper"]\n')
     r = run(env, "domains", "build")
     check("класс 2: сборка окон с пакетами из ~/.claude/pantheon/packs прошла", r.returncode == 0, r.stderr)
     for name in ("metis-pantheon", "god-proj"):
@@ -315,8 +318,9 @@ def class2(tmp, env, P):
         # в работе общий код пакетов _bin лежит в кэше плагинов: ~/.claude/plugins/cache/<маркетплейс>/pantheon/<версия>
         prod = os.path.join(home, ".claude/plugins/cache/agent-kit/pantheon/0.0.1/packs/_bin")
         out += [(p.replace(PACKS_BIN, prod), why + " (из кэша плагинов)") for p, why in out if p.startswith(PACKS_BIN)]
-        mine = set(P.window_excluded(name))
-        check(f"класс 2: {name} — excludedCommands окна от пакета — только константа ядра WINDOW_EXCLUDED",
+        with open(os.path.join(home, ".claude", "pantheon", "policy.toml"), "rb") as fh:
+            mine = set(P.window_excluded(name, tomllib.load(fh)))
+        check(f"класс 2: {name} — excludedCommands окна от пакета — только [excluded] policy.toml",
               mine <= set(win["sandbox"].get("excludedCommands", [])), sorted(mine))
         for c in win["sandbox"].get("excludedCommands", []):
             first = c.split(" ", 1)[0]
