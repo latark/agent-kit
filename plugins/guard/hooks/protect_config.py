@@ -666,16 +666,30 @@ PATH_LEN = 4096  # знаков в пути: длиннее ядро не отк
 SKILLS_DIR = re.compile(r"(?<![^\s'\"`;|&<>()=])[^\s'\"`;|&<>()=]{0,%d}\.claude/skills(?![\w.-])" % PATH_LEN, re.I)
 
 
-def _moved_dirs(tool, tool_input, cwd):
+def _moved_dirs(tool, tool_input, cwd, expand=None):
     """Папки, в которые переходит команда Bash (cd, chdir, pushd): относительный .claude/skills после них — уже оттуда.
-    Относительный cd считаем и от cwd, и от прошлого cd; неразобранное (cd "$D") пропускаем."""
+    Относительный cd считаем и от cwd, и от прошлого cd; неразобранное (cd "$D") пропускаем. expand — как из слова и
+    папки получить путь: по умолчанию настоящий (G._expand)."""
     out = []
     cmds = G.bash_analysis(tool_input.get("command") or "", cwd)[1] if tool == "Bash" else ()
     for t in [t for n, t in cmds if n in ("cd", "chdir", "pushd")][:20]:
         x = next((w for w in t if isinstance(w, str) and w and not w.startswith("-")), "")
         if x and len(x) <= PATH_LEN:
-            out += [G._expand(x, base) for base in dict.fromkeys([cwd, *out[-1:]])]
+            out += [(expand or G._expand)(x, base) for base in dict.fromkeys([cwd, *out[-1:]])]
     return out
+
+
+def _by_text(word, base):
+    """Папка cd, как её считает оболочка: `..` снимает звено текста, а не папку, куда ведёт ссылка."""
+    word = word.replace("${HOME}", G.HOME).replace("$HOME", G.HOME)
+    return os.path.normpath(os.path.join(base, os.path.expanduser(word)))
+
+
+def _logical_dirs(tool, tool_input, cwd):
+    """Папки cd, которые настоящий путь не называет (metis-1592): после `cd .claude/skills/<ссылка>/..` оболочка стоит в
+    .claude/skills, а realpath уводит к соседям цели ссылки. Пусто, если оба счёта сошлись, — то есть почти всегда."""
+    real = {cwd, *_moved_dirs(tool, tool_input, cwd)}
+    return [d for d in dict.fromkeys(_moved_dirs(tool, tool_input, cwd, _by_text)) if os.path.realpath(d) not in real]
 
 
 # `cd /папка && одна команда` из простых слов: не выполнился cd — не выполнится и команда, значит писать она может только
@@ -1073,10 +1087,13 @@ def check_protect_config(event, tool, tool_input):
     if any(_unres_risky(d) for d in dirs):
         return (G.UNRESOLVED_REASON + G.UNRESOLVED_SAFE + " Корень репозитория, .git и папка с защитами — тоже отказ: "
                 "имя из подстановки может оказаться .mcp.json или config. Пиши в подпапку (`out/$f`) или в $TMPDIR.")
-    targets = [p for p in targets if p != G.UNRESOLVED] + dirs
+    logical = _logical_dirs(tool, tool_input, cwd)
+    targets += [p for d in logical for p in G.write_targets({**event, "cwd": d}, tool, tool_input)[1]]
+    targets = [p for p in dict.fromkeys(targets) if p != G.UNRESOLVED] + dirs
     prot = protected()
     named = os.path.join(cwd, tool_input.get("file_path") or tool_input.get("notebook_path") or "")
-    roots = _skill_roots([cwd, pdir, os.path.normpath(named), *_moved_dirs(tool, tool_input, cwd)], tool_input.get("command") or "")
+    roots = _skill_roots([cwd, pdir, os.path.normpath(named), *_moved_dirs(tool, tool_input, cwd), *logical],
+                         tool_input.get("command") or "")
     mk = tool == "Bash" and bool(MKDIR_ONLY.match(tool_input.get("command") or ""))
     bad = [p for p in _cd_then(event, tool, tool_input, targets)
            if G._inside(p, prot) or _settings_file(p, mk, roots=roots) or any(G._inside(x, [p]) for x in prot)]

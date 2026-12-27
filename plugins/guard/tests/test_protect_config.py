@@ -544,6 +544,15 @@ def main():
              {"command": f"cd {H(SITE)} && cp a.md .claude/skills/x/notes.md"}, "src"),
             ("cd && cp settings новой папки", True, "Bash",
              {"command": f"cd {H(SITE)} && cp a.json .claude/settings.json"}, "src"),
+            # metis-1592: .. после ссылки оболочка считает по тексту — она в .claude/skills, а не у соседей цели
+            ("cd в ссылку навыка и .. — код рядом", True, "Bash",
+             {"command": f"cd {H(APP)}/.claude/skills/out/.. && cp a.json n{MOD}"}, "src"),
+            ("cd в ссылку, затем cd ..", True, "Bash",
+             {"command": f"cd {H(APP)}/.claude/skills/out; cd ..; cp a.json n{MOD}"}, "src"),
+            ("cd $HOME/ссылка/..", True, "Bash",
+             {"command": f"cd $HOME/{APP}/.claude/skills/out/.. && cp a.json n{MOD}"}, "src"),
+            ("cd с .. вне навыков — можно", False, "Bash",
+             {"command": f"cd {H('srclink')}/.. && cp a.md n/notes.md"}, "src"),
             # metis-1580: звено .. в пути cd — папку окна не снимаем; ссылка без .. сужает, как обычная папка
             ("cd с .. в пути", True, "Bash",
              {"command": f"cd {H(APP)}/src/.. && cp a.md .claude/skills/out/notes.md"}, "src"),

@@ -5149,15 +5149,17 @@ def check_hq_sessync(event, tool, tool_input):
 # песочницы (excludedCommands, WORKTREE_OUT в pantheon.py): Claude Code закрывает в ней запись в .git/worktrees.
 # Репозиторий, путь и имена проверяет сама команда (lib/worktree.py); guard держит форму строки, как hq-sessync: строка
 # целиком `pantheon worktree add <имя> [--branch B | --detach] [--base REF] [--repo ПУТЬ]` (флаги в любом порядке; повтор и
-# --branch с --detach отвергает команда; ПУТЬ — от / или ~/, без ..: metis-1530, часть metis-1572), `remove <имя> [--force]` или `list`, слова — по шаблону
+# --branch с --detach отвергает команда; ПУТЬ — от / или ~/, без ..: metis-1530, часть metis-1572), `remove <имя> [--force] [--repo ПУТЬ]` (metis-1592) или `list`, слова — по шаблону
 # _WT (буквы, цифры, `. _ -`, `/` между частями, без `..`). Всё остальное — отказ: `&&`, `;`, `|`, `&`,
 # перенаправления, подстановки, кавычки, префикс присваивания, env и другие обёртки, путь к пульту, лишние флаги. Иначе
 # соседняя команда или раскрытое оболочкой ушли бы мимо песочницы вместе с ней. Правило — в любой сессии: строгая форма
 # ничего не отнимает, а без окна песочницы нет.
 _WT = r"[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*"
-WORKTREE_LINE = re.compile(r"[ \t]*pantheon[ \t]+worktree[ \t]+(?:list|remove[ \t]+" + _WT + r"(?:[ \t]+--force)?"
+_WT_REPO = r"--repo[ \t]+~?/" + _WT
+WORKTREE_LINE = re.compile(r"[ \t]*pantheon[ \t]+worktree[ \t]+(?:list|remove[ \t]+" + _WT + r"(?:[ \t]+(?:--force(?:[ \t]+"
+                           + _WT_REPO + r")?|" + _WT_REPO + r"(?:[ \t]+--force)?))?"
                            + r"|add[ \t]+" + _WT + r"(?:[ \t]+(?:--branch[ \t]+" + _WT + r"|--base[ \t]+" + _WT
-                           + r"|--repo[ \t]+~?/" + _WT + r"|--detach)){0,4})[ \t]*\Z")
+                           + r"|" + _WT_REPO + r"|--detach)){0,4})[ \t]*\Z")
 # сырая строка (metis-1225 F1): разбор не понял строку (`pantheon worktree add x (`) — пульт не найден, а Claude Code
 # по префиксу всё равно выпустит её мимо песочницы. Поэтому любая строка, где первое слово — pantheon (или путь к нему,
 # в кавычках или без) и следующее — worktree, обязана целиком совпасть с WORKTREE_LINE. Строки — после нормализации
@@ -5197,7 +5199,7 @@ def check_worktree_cmd(event, tool, tool_input):
         return None
     return ("Правило worktree-cmd: `pantheon worktree` идёт мимо песочницы, поэтому только одной строкой "
             "`pantheon worktree add <имя> [--branch B | --detach] [--base REF] [--repo ПУТЬ]` (ПУТЬ — от / или ~/), "
-            "`pantheon worktree remove <имя> [--force]` или "
+            "`pantheon worktree remove <имя> [--force] [--repo ПУТЬ]` или "
             "`pantheon worktree list` (metis-1225): имена из букв, цифр и . _ - (/ между частями, без ..), без кавычек, "
             "`&&`, `;`, `|`, перенаправлений, подстановок, префикса присваивания и обёрток. Папка — отдельным `cd`.")
 

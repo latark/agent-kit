@@ -1,7 +1,7 @@
 """Пантеон: worktree окна направления (metis-1225, вариант Б владельца 15.11).
 
-`pantheon worktree add <имя> [--branch B | --detach] [--base REF] [--repo ПУТЬ]`, `pantheon worktree remove <имя> [--force]`,
-`pantheon worktree list`.
+`pantheon worktree add <имя> [--branch B | --detach] [--base REF] [--repo ПУТЬ]`,
+`pantheon worktree remove <имя> [--force] [--repo ПУТЬ]`, `pantheon worktree list`.
 Claude Code (2.1.325) в песочнице закрывает запись в .git/worktrees, кроме worktree своей сессии, а EnterWorktree
 с name окнам направлений закрыт (guard worktree-own) — `git worktree add|remove` из Bash окна падает EPERM на полпути.
 Копию заводит эта команда, а коммитить в ней окно может после EnterWorktree с path (вариант А владельца 15.11): запись в
@@ -9,8 +9,8 @@ Claude Code (2.1.325) в песочнице закрывает запись в .
 песочницы окна идут только add и remove этой команды (WORKTREE_OUT в pantheon.py), поэтому всё, что они могут,
 ограничивает сама команда, а форму строки — guard (правило worktree-cmd, одна команда в строке):
 
-- репозиторий — тот, где стоит Bash (основная копия или его worktree; cwd — внутри основной копии), а у add с
-  --repo — названный (metis-1572: папка оболочки субагента сбрасывается): абсолютный путь или ~/…, ровно корень
+- репозиторий — тот, где стоит Bash (основная копия или его worktree; cwd — внутри основной копии), а у add и
+  remove с --repo — названный (metis-1572, metis-1592: папка оболочки субагента сбрасывается между вызовами): абсолютный путь или ~/…, ровно корень
   основной копии. В окне
   направления (PANTHEON_WINDOW из domains.json) — только папка своего направления: самая глубокая папка направлений
   над репозиторием — его;
@@ -71,7 +71,8 @@ SAFE_KEYS = ("$schema", "model", "includeCoAuthoredBy", "attribution", "cleanupP
 SAFE_PERMISSIONS = ("deny", "ask")
 SAFE_SANDBOX = ("autoAllowBashIfSandboxed", "failIfUnavailable", "enabled")
 SETTINGS = ("settings.json", "settings.local.json")
-USAGE = ("pantheon worktree add <имя> [--branch B | --detach] [--base REF] [--repo ПУТЬ] | remove <имя> [--force] | list — "
+USAGE = ("pantheon worktree add <имя> [--branch B | --detach] [--base REF] [--repo ПУТЬ] | remove <имя> [--force] [--repo ПУТЬ] | "
+         "list — "
          "worktree репозитория "
          "из --repo или текущей папки в <репозиторий>/.claude/worktrees/<имя>")
 
@@ -173,14 +174,17 @@ def _branch_exists(repo, b):
     return _git(["rev-parse", "--verify", "--quiet", "refs/heads/" + b], repo).returncode == 0
 
 
+def _remove_line(repo, name, named, force=False):
+    """Готовая команда remove для подсказки; named — репозиторий назван --repo: папка оболочки могла быть другой."""
+    where = f" --repo {shlex.quote(repo)}" if named else ""
+    return f"`pantheon worktree remove {name}{where}{' --force' if force else ''}`"
+
+
 def _add(repo, name, branch, base, named=False):
     """branch None — копия без ветки (--detach) от base или HEAD; named — репозиторий из --repo."""
     target = _target(repo, name, create=False)
     if os.path.lexists(target):
-        how = f"`pantheon worktree remove {name}`"
-        if named:   # remove без --repo берёт репозиторий папки оболочки, а guard пускает одну команду в строке
-            how = f"`cd {shlex.quote(repo)}`, затем отдельной командой {how}"
-        raise Refuse(f"{P.tilde(target)} уже есть — другое имя или {how}")
+        raise Refuse(f"{P.tilde(target)} уже есть — другое имя или {_remove_line(repo, name, named)}")
     if branch is None:
         if _git(["rev-parse", "--verify", "--quiet", (base or "HEAD") + "^{commit}"], repo).returncode != 0:
             raise Refuse(f"база «{base or 'HEAD'}» — не коммит")
@@ -419,7 +423,7 @@ def _settled(repo, gd, target):
     return None
 
 
-def _remove(repo, name, force=False):
+def _remove(repo, name, force=False, named=False):
     target = _target(repo, name, create=False)
     if not os.path.isdir(target) or os.path.islink(target):
         raise Refuse(f"{P.tilde(target)} — нет такой папки worktree")
@@ -451,7 +455,7 @@ def _remove(repo, name, force=False):
                 return 0
     if r.returncode != 0:
         mine = detached and os.path.isfile(os.path.join(gd, DETACH_MARK))
-        hint = (" — своя копия без ветки: `pantheon worktree remove " + name + " --force`") if mine else \
+        hint = (" — своя копия без ветки: " + _remove_line(repo, name, named, force=True)) if mine else \
             " (без --force: незакоммиченное не удаляется)"
         print(f"pantheon worktree remove: git worktree remove не прошёл{hint}: {r.stderr.strip()[-400:]}"
               + (f"; без --force не убрана: {why}" if why else ""), file=sys.stderr)
@@ -480,20 +484,29 @@ def _parse_add(rest):
     return name, branch, opts.get("--base"), opts.get("--repo")
 
 
+def _parse_remove(rest):
+    if not rest:
+        raise Refuse("нужно имя worktree")
+    name, opts, it = _ok_name(rest[0], "имя"), {}, iter(rest[1:])
+    for a in it:
+        if a not in ("--force", "--repo") or a in opts:
+            raise Refuse(f"лишнее слово «{a}» — только --force и --repo ПУТЬ, по разу")
+        opts[a] = True if a == "--force" else next(it, None)
+        if opts[a] is None:
+            raise Refuse(f"после {a} нужно значение")
+    return name, "--force" in opts, opts.get("--repo")
+
+
 def worktree_cmd(rest, cwd=None):
     sub, rest = (rest[0], rest[1:]) if rest else ("", [])
     try:
         cwd = cwd or os.getcwd()
-        if sub == "add":
-            name, branch, base, path = _parse_add(rest)
+        if sub in ("add", "remove"):
+            parse, do = (_parse_add, _add) if sub == "add" else (_parse_remove, _remove)
+            name, *opts, path = parse(rest)
             repo = _repo(cwd) if path is None else _named_repo(path)
             _own(repo)
-            return _add(repo, name, branch, base, named=path is not None)
-        if sub == "remove" and (len(rest) == 1 or (len(rest) == 2 and rest[1] == "--force")):
-            name = _ok_name(rest[0], "имя")
-            repo = _repo(cwd)
-            _own(repo)
-            return _remove(repo, name, force=len(rest) == 2)
+            return do(repo, name, *opts, named=path is not None)
         if sub == "list" and not rest:
             repo = _repo(cwd)
             base = os.path.join(repo, ".claude", "worktrees")
