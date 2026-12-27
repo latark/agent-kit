@@ -10,7 +10,7 @@ import os
 import signal
 import subprocess
 
-P = None  # модуль pantheon (lib/pantheon.py) — ставит pantheon._attach
+# P — модуль pantheon: его ставит загрузчик pantheon._attach до выполнения файла, «P = None» здесь затёр бы его.
 
 __all__ = ["_hookd_install", "_hookd_pin_id", "_hookd_settled"]
 WATCH = 'read -r pg && { read -r _; kill -9 "-$pg"; }'  # вторая read кончается, только когда прохода больше нет
