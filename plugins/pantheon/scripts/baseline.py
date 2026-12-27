@@ -460,7 +460,7 @@ def p1_stats(convs, start, stop):
 
         def record(t0, kind, wait, taken):
             if start <= t0 < stop and kind in ("owner", "peer"):
-                waits[(group, kind)].append((max(wait, 0), taken))
+                waits[(group, kind)].append((max(wait, 0), taken))  # noqa: B023 — record зовётся в том же проходе
         for op, t, kind, h in c["queue"]:
             if op == "enqueue" and t:
                 queue.append((t, kind, h))

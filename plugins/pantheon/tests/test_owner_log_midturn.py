@@ -33,6 +33,7 @@ unconfirmed/. 10 — вложения нет. 11 — одно вложение �
 CTX_TEST_HOOK — путь к другому ctx.py (проверка мутантов).
 """
 import atexit
+import importlib.util
 import json
 import os
 import shutil
@@ -241,6 +242,25 @@ SL = "да, сливай из слака"
 SL2 = "да, и это из слака"
 SL3 = "да, сноси прод"
 NOFILE = "да, удаляй всё"
+NOORIG = "да, это без происхождения"
+NOORIG2 = "да, вложение без происхождения"
+
+
+def no_origin_turn():
+    tr = os.path.join(home, "tr", "no-origin.jsonl")
+    d = user(NOORIG, "p-no-origin", time.time() - 1)
+    del d["origin"]
+    append(tr, d)
+    append(tr, dict(d, promptId="p-text", uuid="u-text", message="строка вместо словаря"))  # metis-0643
+    run({"session_id": "s-no-origin", "transcript_path": tr, "hook_event_name": "UserPromptSubmit",
+         "agent_type": "hq", "prompt": NOORIG, "prompt_id": "p-no-origin", "cwd": home,
+         "permission_mode": "default"}, "no-origin")
+
+
+def no_origin_att(now):
+    d = queued(NOORIG2, now - 5)
+    del d["attachment"]["origin"]
+    return d
 
 
 def slack_att(now):
@@ -311,6 +331,8 @@ go("peer-old", PEER_OLD, pre=lambda now: [queued(PEER_OLD, now - 3600, kind="pee
 go("cli", CLI, age=0)                                                                             # 14
 go("slack-att", SL, att=slack_att)                                                                # 15
 go("slack-rec", SL2, att=slack_rec)                                                               # 16
+go("no-origin-att", NOORIG2, att=no_origin_att)                                       # 19
+F["no-origin"] = ex.submit(no_origin_turn)                                            # 20
 F["slack-turn"] = ex.submit(slack_turn)                                                           # 17
 F["nofile"] = ex.submit(nofile)                                                                   # 18
 
@@ -402,6 +424,34 @@ check("транскрипта не было на старте хука, пото
 check("транскрипта не было на старте хука → хук дошёл до конца (rc 0, без трассировки), ввод в unconfirmed",
       r18 is not None and r18.returncode == 0 and "Traceback" not in r18.stderr and NOFILE in unc(),
       "rc=%r stderr=%r unc=%r" % (r18 and r18.returncode, r18 and r18.stderr[-300:], unc()[-200:]))
+
+# 19–20. Ввод без поля origin (metis-0302): не подлинник, но и не пропадает молча — unconfirmed/.
+done("no-origin-att")
+check("вложение без origin → не в подлиннике, а в unconfirmed/", NOORIG2 not in zeus() and NOORIG2 in unc(), unc()[-300:])
+done("no-origin")
+check("запись хода без origin → не в подлиннике, а в unconfirmed/ и в журнале хуков",
+      NOORIG not in zeus() and NOORIG in unc() and "в записи ввода нет origin" in unc()
+      and "нет origin" in read(hlog("no-origin")), unc()[-300:])
+
+# 21. metis-0643: message строкой в записи транскрипта не роняет разбор.
+spec = importlib.util.spec_from_file_location("ctx_msg", HOOK)
+ctx = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ctx)
+bad = os.path.join(home, "tr", "bad-message.jsonl")
+for d in ({"type": "assistant", "uuid": "a1", "isSidechain": False, "message": "строка"},
+          {"type": "user", "uuid": "u1", "parentUuid": "a1", "message": "строка"}):
+    append(bad, d)
+for label, call in (
+        ("context_tokens", lambda: ctx.context_tokens(bad)),
+        ("handoff_candidates", lambda: ctx.handoff_candidates({"type": "assistant", "message": "строка"})),
+        ("same_text", lambda: ctx.same_text({"message": "строка"}, "да")),
+        ("previous_assistant_text", lambda: ctx.previous_assistant_text(bad, {"parentUuid": "a1"}, 0))):
+    try:
+        call()
+        err = ""
+    except Exception as e:  # noqa: BLE001 — тест: любое падение — провал, с его именем
+        err = type(e).__name__
+    check("message строкой не роняет " + label, not err, err)
 
 print("%d/%d" % (sum(results), len(results)))
 sys.exit(0 if all(results) else 1)

@@ -1253,6 +1253,60 @@ def test_launchctl_unknown():
               "состояние не узнать" in out and "не загружена" not in out, out)
 
 
+def test_warm_restart_gap():
+    """metis-1463: warm не поднимает сервер чаще restart_gap."""
+    sys.path.insert(0, LIB)
+    import ondemand
+    starts = []
+
+    def start(port):
+        starts.append(port)
+        raise OSError("нет бинарника")
+
+    p = ondemand.Proxy([], start, 0, new_port=lambda: 1, restart_gap=1000)
+
+    def settle():
+        time.sleep(0.3)
+        with p.start_lock:
+            return len(starts)
+
+    p.warm()
+    first = settle()
+    for _ in range(3):
+        p.warm()
+    check("metis-1463: warm — один запуск за restart_gap", first == 1 and settle() == 1, str(starts))
+
+
+def test_idle_and_unknown_alert():
+    """metis-1463: idle_min меньше минуты — минута; SVC_UNKNOWN 3 прохода подряд — одна тревога."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("pantheon_svc_idle", PAN)
+    P = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = P
+    spec.loader.exec_module(P)
+    check("metis-1463: idle_min меньше минуты округляется до минуты, 0 — постоянная",
+          P.svc_idle({"idle_min": 0.001}) == 60 and P.svc_idle({"idle_min": 0}) == 0
+          and P.svc_idle({"idle_min": 20}) == 1200)
+    with tempfile.TemporaryDirectory() as tmp:
+        home, pan, state, env = env_for(tmp)
+        env["PATH"] = fake_claude(tmp) + os.pathsep + env["PATH"]
+        open(os.path.join(pan, "schedule.toml"), "w").write(SCHED)
+        alerts_p = os.path.join(pan, "alerts.md")
+
+        def passes(value, n):
+            os.makedirs(state, exist_ok=True)
+            with open(os.path.join(state, "svc-dry.json"), "w") as fh:
+                json.dump({"qmd": value, "keep": 0, "warm": 0}, fh)
+            for _ in range(n):
+                run(env, "tick")
+            text = open(alerts_p).read() if os.path.exists(alerts_p) else ""
+            return text.count("служба qmd: состояние не узнать")
+
+        check("metis-1463: два прохода без ответа — тревоги нет", passes(-1, 2) == 0)
+        check("metis-1463: ответ между ними обнуляет счёт", passes(0, 1) == 0 and passes(-1, 2) == 0)
+        check("metis-1463: три подряд — одна тревога, дальше молчит", passes(-1, 1) == 1 and passes(-1, 3) == 1)
+
+
 if __name__ == "__main__":
     test_proxy_inproc()
     test_proxy_persistent()
@@ -1266,6 +1320,8 @@ if __name__ == "__main__":
     test_log_unbuffered()
     test_exit_waits()
     test_never_up()
+    test_warm_restart_gap()
+    test_idle_and_unknown_alert()
     test_warm_report()
     test_launchctl_unknown()
     listen = can_listen()

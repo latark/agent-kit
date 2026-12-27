@@ -438,5 +438,15 @@ check("полный: упал только файл карантина — ко�
       rqf.get("code") == 0 and rqf.get("record") and eq.get("failed") == [] and eq.get("quarantine") == ["kit/test_c.py"]
       and "cause" not in eq, (rqf, eq))
 
+# metis-1276: ~/.claude/daemon ссылкой в HOME с дефисом — профиль сверяет настоящий путь, нужны оба
+H2 = os.path.join(_ROOT, "home-with-dash")
+ELSE = os.path.join(_ROOT, "dot-files", "daemon")
+os.makedirs(os.path.join(H2, ".claude"))
+os.makedirs(ELSE)
+os.symlink(ELSE, os.path.join(H2, ".claude", "daemon"))
+rules = O.owner_channels(H2)
+check("owner_channels: у ссылки закрыты и сам путь, и цель",
+      f'(subpath "{ELSE}")' in rules and f'(subpath "{os.path.join(H2, ".claude", "daemon")}")' in rules, rules)
+
 print(f"{TOTAL[0] - len(FAILS)} из {TOTAL[0]} прошли")
 sys.exit(1 if FAILS else 0)

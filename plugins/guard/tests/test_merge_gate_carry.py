@@ -579,7 +579,131 @@ def t_prints_late(h):
               got is want and (any("срок хука" in w for w in fp.why) if want else fp.why == []), (got, fp.why))
 
 
-CASES = [t_carry_gate, t_carry_opus, t_carry_product, t_request_decision, t_decision_deadline, t_prints_late,
+def t_verdict_oracle(h):
+    """metis-0467: независимый эталон правил вердиктов (по docstring _lifts, _held, _floor, _carried, head_verdicts) —
+    перебор цепочек и случайные; инвариант: каждое засчитанное «принять» записано позже каждого неснятого самим
+    рецензентом «вернуть» PR."""
+    import itertools
+    import random
+    mg = _load_merge_gate("merge_gate_oracle")
+    S, P, Q = "a" * 40, "b" * 40, "c" * 40
+    X, Y = ("aaaa1111bbbb", "cccc2222dddd"), ("eeee3333ffff", "99998888aaaa")
+    PAIR = {X: "aaaa1111/cccc2222", Y: "eeee3333/99998888"}
+
+    def variants(heads, fields):
+        out = []
+        for head, who in itertools.product(heads, (X, Y)):
+            base = {"repo_": None, "head": head, "who": who}
+            out.append(dict(base, kind="reject"))
+            out.extend(dict(base, kind="accept", field=f) for f in fields)
+        return out
+
+    def record(v):
+        r = rec(v["kind"], "latark/agent-kit", 7, v["head"], agent_id=v["who"][0], session=v["who"][1],
+                **({"checklist": None} if v.get("field") == "nolist" else {}))
+        other = Y if v["who"] == X else X
+        if v.get("field") in ("noreport", "report"):
+            r["returned"] = [PAIR[other]]
+            r["reported"] = [PAIR[other]] if v["field"] == "report" else []
+        return r
+
+    class World:
+        def __init__(self, prints, merged):
+            self.prints, self._m = prints, merged
+
+        def __call__(self, head):
+            return self.prints[head]
+
+        def merged(self, head):
+            return self._m[head]
+
+    def world(rng):
+        return World({x: rng.choice([("c1", "m1"), ("c1", "m1"), ("c2", "m1"), ("c3", "m1"), ("c2", "m2"), None])
+                      for x in (S, P, Q)}, {x: rng.choice([True, False, False, None]) for x in (S, P, Q)})
+
+    # эталон
+    def full(r):
+        return r["kind"] == "accept" and r.get("checklist") is not None
+
+    def who(r):
+        return r["by"]["agent_id"], r["by"]["session_id"]
+
+    def self_lift(a, r):
+        return full(a) and who(a) == who(r) and a["sha"] == r["sha"]
+
+    def lifts(a, r, w):
+        if not full(a):
+            return False
+        if self_lift(a, r):
+            return True
+        same = who(a) == who(r)
+        rep = "returned" not in a or PAIR[who(r)] in a["reported"]
+        fa, fr, fs = w(a["sha"]), w(r["sha"]), w(S)
+        differs = bool(fr and fs) and fr[0] != fs[0] and w.merged(r["sha"]) is False  # код S — точно не код r
+        if a["sha"] == S:
+            return r["sha"] != S and (same or rep and differs)
+        if r["sha"] == S or a["sha"] == r["sha"]:
+            return False
+        if same and fa and fs and (fa[0] == fs[0] or w.merged(a["sha"]) is True) and differs:
+            return True
+        return (same or rep) and bool(fa) and differs and fr[1] == fa[1] and fr[0] != fa[0]
+
+    def judge(chain, w):
+        rejects = [i for i, r in enumerate(chain) if r["kind"] == "reject"]
+        held = [i for i in rejects if not any(lifts(a, chain[i], w) for a in chain[i + 1:] if a["kind"] == "accept")]
+        hard = [i for i in rejects if not any(self_lift(a, chain[i]) for a in chain[i + 1:] if a["kind"] == "accept")]
+        floor = max(hard, default=-1)
+        latest = {who(r): i for i, r in enumerate(chain) if r["sha"] == S}
+        direct = sorted(i for i in latest.values() if chain[i]["kind"] == "accept" and i > floor)
+        fs = w(S)
+        carried = [i for i, a in enumerate(chain) if not direct and fs and full(a) and a["sha"] != S and i > floor
+                   and w(a["sha"]) and (w(a["sha"])[0] == fs[0] or w.merged(a["sha"]) is True)]
+        return held, floor, direct, carried, hard
+
+    def real(chain, w):
+        pos = {id(r): i for i, r in enumerate(chain)}
+        _, direct, _ = mg.head_verdicts(chain, S)
+        carried = [] if direct else mg._carried(chain, S, w, [], w.merged)
+        return ([pos[id(r)] for r in mg._held(chain, S, w)], mg._floor(chain), sorted(pos[id(r)] for r in direct),
+                [pos[id(r)] for r in carried])
+
+    seen, diff, broken, passed_ = 0, [], [], 0
+
+    def one(chain, w):
+        nonlocal seen, passed_
+        seen += 1
+        *want, hard = judge(chain, w)
+        got = real(chain, w)
+        if tuple(want) != got and len(diff) < 3:
+            diff.append(([(r["kind"], r["sha"][0], who(r)[0][:1], r.get("returned"), r.get("reported")) for r in chain],
+                         w.prints, w._m, want, got))
+        counted = got[2] + got[3]
+        passed_ += bool(counted and not got[0])
+        if any(a <= r for a in counted for r in hard) and len(broken) < 3:
+            broken.append((counted, hard))
+
+    rng = random.Random(467)
+    worlds = [World({S: ("c1", "m1"), P: ("c2", "m1"), Q: ("c1", "m1")}, {S: True, P: False, Q: True}),
+              World({S: ("c1", "m1"), P: ("c2", "m1"), Q: ("c3", "m1")}, {S: True, P: False, Q: False})]
+    worlds += [world(rng) for _ in range(2)]
+    # цепочки до 3 записей — полный набор вариантов; из 4 — без полей «вернули»
+    for alphabet, sizes in ((variants((S, P, Q), ("plain", "noreport", "report", "nolist")), (1, 2, 3)),
+                            (variants((S, P, Q), ("plain",)), (4,))):
+        recs = [record(v) for v in alphabet]
+        for n in sizes:
+            for combo in itertools.product(recs, repeat=n):
+                chain = [dict(r) for r in combo]
+                for w in (worlds if n < 4 else worlds[:2]):
+                    one(chain, w)
+    recs = [record(v) for v in variants((S, P, Q), ("plain", "noreport", "report", "nolist"))]
+    for _ in range(20000):
+        one([dict(rng.choice(recs)) for _ in range(rng.choice((5, 6)))], world(rng))
+    check(f"0467: эталон и шлюз сходятся на {seen} цепочках", not diff, diff)
+    check("0467: засчитанное «принять» позже каждого неснятого «вернуть»", not broken, broken)
+    check("0467: перебор не пустой — проходящие цепочки есть", passed_ > 1000, passed_)
+
+
+CASES = [t_verdict_oracle, t_carry_gate, t_carry_opus, t_carry_product, t_request_decision, t_decision_deadline, t_prints_late,
          t_carry_rej, t_same_reviewer_code, t_two_bases]
 
 

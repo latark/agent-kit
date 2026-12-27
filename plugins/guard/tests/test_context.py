@@ -5,9 +5,9 @@ configure() модуля и пересчитывается заново — guar
 Запуск: python3 -I plugins/guard/tests/test_context.py   (код выхода 0 — все прошли)
 - разбор AST hooks/*.py: чтений sys.argv, os.environ, os.getenv, os.path.expanduser при загрузке модуля (строки
   модуля, тела классов, значения по умолчанию и декораторы) вне configure() и блока `if __name__ == "__main__"` нет;
-  копий `from guard_rules|taint|guard import <имя контекста>` в плагинах нет. Сам разбор проверен на образцах с
+  копий `from guard_rules|taint|taint_rules|guard import <имя контекста>` в плагинах нет. Сам разбор проверен на образцах с
   нарушениями;
-- значения: после set_context в загруженном процессе имена контекста guard, guard_rules и taint — те же, что у нового
+- значения: после set_context в загруженном процессе имена контекста guard, guard_rules, taint и taint_rules — те же, что у нового
   процесса с этими argv и окружением (по каждому контексту, подряд в одном процессе);
 - решения: набор событий в нескольких контекстах (plugin, --managed, --strict; два HOME; TMPDIR и без него;
   GUARD_OFF; роль окна) — новый процесс через hooks/python.sh против одного долгоживущего процесса с fork на событие
@@ -134,14 +134,14 @@ def test_ast():
     check("разбор AST ловит чтения окружения при загрузке и пропускает configure(), функции и __main__ (образцы)",
           not bad, bad)
     files = sorted(f for f in os.listdir(HOOKS) if f.endswith(".py"))
-    check("hooks/*.py — guard.py, guard_rules.py, merge_gate.py, protect_config.py, taint.py на месте",
-          {"guard.py", "guard_rules.py", "merge_gate.py", "protect_config.py", "taint.py"} <= set(files), files)
+    check("hooks/*.py — guard.py, guard_rules.py, merge_gate.py, protect_config.py, taint.py, taint_rules.py на месте",
+          {"guard.py", "guard_rules.py", "merge_gate.py", "protect_config.py", "taint.py", "taint_rules.py"} <= set(files), files)
     for f in files:
         src = open(os.path.join(HOOKS, f), encoding="utf-8").read()
         got = import_time_reads(src)
         check(f"{f}: нет чтений argv и окружения при загрузке вне configure()", not got, got)
     names = {}
-    for m in ("guard", "guard_rules", "taint"):
+    for m in ("guard", "guard_rules", "taint", "taint_rules"):
         names[m] = context_names(os.path.join(HOOKS, m + ".py"))
         check(f"{m}.py: configure() есть и пересчитывает HOME", "HOME" in names[m], sorted(names[m]))
     check("guard_rules.configure: MODE, OFF, FAIL_LOG, TEMP_ROOTS, STATE_DIR, PANTHEON, MARKET_GUARD",
@@ -162,7 +162,7 @@ def test_ast():
                     hit = [a.name for a in n.names if a.name in names[n.module] or a.name == "*"]
                     if hit:
                         copies.append(f"{os.path.relpath(p, PLUGINS)}:{n.lineno} {n.module} {hit}")
-    check("нет копий имён контекста `from guard_rules|taint|guard import …` в плагинах", not copies, copies)
+    check("нет копий имён контекста `from guard_rules|taint|taint_rules|guard import …` в плагинах", not copies, copies)
 
 
 # --- значения и решения -------------------------------------------------------------------------------------------

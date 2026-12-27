@@ -51,7 +51,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: tests-${{ github.event.pull_request.number || github.ref }}
+  # новый head PR отменяет прежний прогон; расписание и ручной запуск — каждый в своей группе, прогоны main не отменяются
+  group: tests-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
