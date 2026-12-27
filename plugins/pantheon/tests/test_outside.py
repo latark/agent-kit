@@ -1308,15 +1308,16 @@ check("стоп своего окна при занятом проходе те�
       rc == 0 and "stopped" in out and dt <= 10 * _slack and th_t.is_alive() and state(q, rid_t) == "running",
       (rc, out, round(dt, 1), round(_slack, 1)))
 def stop_left(port, pids, rid, sec):
-    """Что ещё не ушло после «стоп», с ожиданием до sec секунд → список строк, пустой — всё снято. Итог stopped проход
-    пишет ДО снятия копии (снимать node_modules — секунды), поэтому `stop` возвращается, пока копия ещё на диске."""
-    def left():
-        alive = [p for p in pids if pid_alive(p, 0)]
-        return [why for why, bad in (("порт отвечает", port_open(port)), (f"живы процессы {alive}", alive),
-                                     ("запись в servers.json", rid in O.servers()),
-                                     ("копия на диске", os.path.exists(work_of(rid)))) if bad]
-    wait_for(lambda: not left(), sec)
-    return left()
+    """Что ещё не ушло после «стоп» → список строк, пустой — всё снято. До sec секунд ждём только копию: sweep гасит
+    процессы (kill_group, reap сами ждут их конца) и снимает запись servers.json ДО итога stopped, поэтому к возврату
+    `stop` порт обязан быть свободен, — ждать его значило бы простить серверу жизнь после «погашен» (metis-1629).
+    Копию sweep снимает после итога (node_modules — секунды). Секунда у pid_alive — убитого сироту забирает launchd."""
+    left = ["порт отвечает"] if port_open(port) else []
+    alive = [p for p in pids if pid_alive(p, 1)]
+    left += [f"живы процессы {alive}"] if alive else []
+    left += ["запись в servers.json"] if rid in O.servers() else []
+    gone = wait_for(lambda: not os.path.exists(work_of(rid)), sec)
+    return left if gone else [*left, "копия на диске"]
 
 
 _left = stop_left(port, pids + [srvpid], rid_s, 30)

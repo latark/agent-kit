@@ -1403,6 +1403,15 @@
   `<клон>/.git/worktrees/<имя>/` (окну закрыты только `.git/config` и `.git/hooks`) и между проверкой и git теста может
   переписать там `commondir`. Это намеренный обход, а не ошибка агента, и граница здесь — песочница (модель угроз —
   README guard). Разбор не наращивается.
+  E2e вне окна (metis-1650): `pantheon outside test --script e2e [--app ИМЯ]` — только со своим браузером Playwright:
+  без `channel`, `headless: true`, браузер ставит `playwright install --only-shell chromium` (chromium headless shell).
+  Установленные Chrome и Edge (`channel: "chrome"`, `"msedge"`) под профилем падают на старте — LaunchServices закрыты
+  (metis-1291) — и показывают владельцу окна о сбое. Поэтому такой прогон не начинается: итог `failed` называет файл
+  настройки, причину и совет (`lib/outside_browser.py`: скрипт и вложенные скрипты `package.json`, `playwright.config.*`
+  или `--config`). Чего отказ не видит — `--project`, `channel` в самих тестах или по условию, turbo, `cd …`, — держит
+  профиль: запуск этих браузеров закрыт, тест падает обычной ошибкой запуска, без окна. Нужен именно установленный
+  браузер — e2e идут в CI или в выкладке проекта, не через outside. Не проверено: Chromium Playwright проходил под
+  профилем до 27.11, до закрытия LaunchServices; после него живой пробы headless shell ещё не было.
   Автопрогонов нет (решение владельца 03.11): после «принять» argus проход тесты сам не гоняет — заявку на итоговый head
   подаёт роль. Проход лишь тревожит дежурного: «принять» без записи tests дольше часа на head, который ещё открыт у PR,
   — одна тревога на (repo, SHA) с номером PR. Запись tests шлюза слияния (`by.agent_type` = `pantheon-outside`) пишет
@@ -1774,6 +1783,7 @@
     python3 -I plugins/pantheon/tests/test_outside_cancel.py # outside, часть 3: окно снимает свой прогон, проход снимает прогон ушедшего head (metis-0873)
     python3 -I plugins/pantheon/tests/test_heavy_outside.py # heavy в окне роли: проверка проекта — заявкой outside test на HEAD (metis-1188)
     python3 -I plugins/pantheon/tests/test_outside_load.py # outside под нагрузкой: ожидание спада load, один повтор после таймаутов, heavy вне TEST_TIMEOUT
+    python3 -I plugins/pantheon/tests/test_outside_browser.py # outside и установленный Chrome: отказ до запуска по channel Playwright, запрет запуска в профиле (metis-1650)
     python3 -I plugins/pantheon/tests/test_read.py    # чтение переписки: папка, список, имена, согласие на список чатов, пределы
     python3 -I plugins/pantheon/tests/test_watch.py   # дежурный: самозапуск, сбои, паузы, стоп, техперезапуск, журналы, пересмотры; разрезан на части (план 1.0, Т2): test_watch_{zeus,stop,oneshot,sandbox,infra,nudge,respawn,ghost,debts}.py, общее — tests/_watch_common.py
     python3 -I plugins/pantheon/tests/test_merge.py   # слияние по Touch ID (lib/merge.py): палец, шлюз, заявки; части — test_merge_{window,ci,env,batch}.py, общее — tests/_merge_common.py
