@@ -630,6 +630,13 @@ def test_read_paths():
             ("40 относительных cd", lambda h: bash(h, "cd a; " * 40 + f"cd {at(h)}; cat list.md", cwd=h)),
             ("шаблон — имя папки", lambda h: [os.makedirs(at(h)), os.makedirs(os.path.join(h, "projects"), exist_ok=True),
                                               bash(h, "grep -rn projects", cwd=h)][-1]),
+            ("find по маске заявок | xargs", lambda h: bash(
+                h, "find ~ -path '*/.local/state/pantheon/read/*' | xargs tail", cwd=h)),
+            ("переменная в пути перед xargs", lambda h: bash(
+                h, "echo $X/.local/state/pantheon/read/r1/list.md | xargs cat", cwd=h)),
+            ("маска tg-read перед xargs", lambda h: bash(h, "find / -path '/tmp/tg-read/*' | xargs head", cwd=h)),
+            ("цепочка cd длиннее предела", lambda h: bash(
+                h, "; ".join(f"cd d{n}" for n in range(200)) + "; cat notes.md", cwd=h)),
             ("grep -5r по предку", lambda h: [os.makedirs(at(h)), bash(h, "grep -5r Вера ~/.local")][-1]),
             ("grep -d recurse по предку", lambda h: [os.makedirs(at(h)),
                                                      bash(h, "grep -d recurse Вера ~/.local")][-1])):

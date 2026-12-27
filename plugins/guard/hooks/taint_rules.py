@@ -283,13 +283,22 @@ def _temp_roots(event):
     return out
 
 
-def _in_read(path):
+def _read_roots():
+    return [*READ_ROOTS, *map(os.path.realpath, READ_ROOTS)]  # по вызову: демон хуков живёт дольше ссылок
+
+
+def _in_read(path, roots=None):
     """Путь (абсолютный) или его настоящее место — внутри папки заявок pantheon read."""
-    roots = [*READ_ROOTS, *map(os.path.realpath, READ_ROOTS)]  # по вызову: демон хуков живёт дольше ссылок
+    roots = roots or _read_roots()
     return any(_under(p, r) for p in (path, os.path.realpath(path)) for r in roots)
 
 
-def in_dump(path, event, sid):
+def _dump_places(event, sid):
+    """Где лежат выгрузки: временные папки, пути этой сессии, папки заявок."""
+    return _temp_roots(event), load_dumps(sid) if sid else [], _read_roots()
+
+
+def in_dump(path, event, sid, places=None):
     """Путь — выгрузка tg_read или её часть: папка tg-read во временной папке, путь из -o/--files-dir/--out-dir, папка
     заявок pantheon read (READ_ROOTS) — по пути, без шапки в выводе: её нет при чтении с offset, tail и grep."""
     if not isinstance(path, str) or not path:
@@ -297,9 +306,8 @@ def in_dump(path, event, sid):
     p0 = os.path.normpath(os.path.expanduser(path))
     cands = {p0, os.path.realpath(p0)}
     homes = (HOME, os.path.realpath(HOME))
-    roots = _temp_roots(event)
-    dumps = load_dumps(sid) if sid else []
-    if _in_read(p0):
+    roots, dumps, reads = places or _dump_places(event, sid)
+    if _in_read(p0, reads):
         return True
     for p in cands:
         parts = p.split("/")
@@ -350,10 +358,10 @@ def _resp_files(resp):
 
 
 GREP_CMDS = {"grep", "egrep", "fgrep", "rg", "ag"}
-CD_BASES = 16  # от скольких папок считается относительный cd: первая и последние (иначе цепочка cd растёт вдвое)
+MAX_DIRS = 16  # папок от cd в команде; больше — разбор не досчитывает, и команда чтения считается помеченной
 
 
-def _grep_hits_read(text, cwds):
+def _grep_hits_read(text, cwds, roots=None):
     """Строка вывода поиска «путь:текст» или «путь-5-текст» называет файл заявки pantheon read: поиск над родительской
     папкой, и без filenames в ответе (metis-0623). Настоящее место — по папке, один раз на папку."""
     prefixes, folders = set(), {}
@@ -369,8 +377,8 @@ def _grep_hits_read(text, cwds):
                 continue
             folder = os.path.dirname(path)
             if folder not in folders:
-                folders[folder] = _in_read(folder)
-            if folders[folder] or (os.path.islink(path) and _in_read(path)):
+                folders[folder] = _in_read(folder, roots)
+            if folders[folder] or (os.path.islink(path) and _in_read(path, roots)):
                 return True
     return False
 
@@ -442,9 +450,12 @@ def _bash_more(event, sid, cmd):
     text = _resp_text(event.get("tool_response"))
     tg_vars = _tg_vars(cmd)
     segs = segments(cmd)
+    places = _dump_places(event, sid)  # один раз на событие
 
     def read_from(words):
-        return any(in_dump(_abs(_home(w), d), event, sid) for w in dict.fromkeys(words) for d in cwds)
+        words = dict.fromkeys(words)
+        return any(re.search(TEMP_TG_RX, w) or re.search(READ_DUMPS_RX, w) for w in words) \
+            or any(in_dump(_abs(_home(w), d), event, sid, places) for w in words for d in cwds)
 
     for seg in segs:
         if any(_is_tg_word(w, tg_vars) for w in seg):
@@ -452,10 +463,10 @@ def _bash_more(event, sid, cmd):
         name, i = head(seg)
         args = seg[i + 1:]
         if name in ("cd", "pushd"):
-            to = next((_home(w) for w in args if not w.startswith("-")), None)
-            bases = cwds if len(cwds) <= CD_BASES else [cwds[0], *cwds[1 - CD_BASES:]]
-            new = [_abs(to, d) for d in bases] if to else [HOME]
-            cwds += [d for d in dict.fromkeys(new) if d and d not in cwds]
+            if len(cwds) <= MAX_DIRS:
+                to = next((_home(w) for w in args if not w.startswith("-")), None)
+                new = [_abs(to, d) for d in cwds] if to else [HOME]
+                cwds += [d for d in dict.fromkeys(new) if d and d not in cwds]
             continue
         if name not in READERS:
             continue
@@ -463,9 +474,10 @@ def _bash_more(event, sid, cmd):
         # xargs берёт имена файлов со stdin: их называет другая команда той же строки (ls read/r1 | xargs cat);
         # в папке выгрузки xargs и любой grep читают её и без путей
         xargs = "xargs" in seg[:i]
-        if read_from([w for s in segs for w in s] if xargs else args) \
-                or ((xargs or search) and any(in_dump(d, event, sid) for d in cwds)) \
-                or (search and (_searches_over_read(name, args, cwds) or _grep_hits_read(text, cwds))):
+        if len(cwds) > MAX_DIRS \
+                or read_from([w for s in segs for w in s] if xargs else args) \
+                or ((xargs or search) and any(in_dump(d, event, sid, places) for d in cwds)) \
+                or (search and (_searches_over_read(name, args, cwds) or _grep_hits_read(text, cwds, places[2]))):
             return f"Bash: {name} по выгрузке tg_read"
     return None
 
