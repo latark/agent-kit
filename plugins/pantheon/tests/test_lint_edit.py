@@ -182,6 +182,35 @@ def js_cases(tmp):
     check("нет eslint — молча", quiet(run(tmp, bad)))
 
 
+def biome_cases(tmp):
+    repo = os.path.join(tmp, "bio")
+    os.makedirs(os.path.join(repo, ".git"))
+    app = os.path.join(repo, "app")
+    bad = write(os.path.join(app, "src", "bad.ts"), "BAD\n")
+    top = write(os.path.join(repo, "node_modules", ".bin", "biome"), FAKE_LINTER, 0o755)
+    check("biome без biome.json — молча", quiet(run(tmp, bad)))
+    write(os.path.join(repo, "biome.jsonc"), "{}")
+    check("biome: конфиг и версия корня", run(tmp, bad)[0] == 2 and os.path.exists(top + ".args"))
+    os.remove(top + ".args")
+    write(os.path.join(app, "biome.json"), "{}")
+    biome = write(os.path.join(app, "node_modules", ".bin", "biome"), FAKE_LINTER, 0o755)
+    rc, err, _ = run(tmp, bad)
+    check("biome: ошибка", rc == 2 and "Линтер (biome) по app/src/bad.ts:" in err and "E1 плохо" in err, (rc, err))
+    args = open(biome + ".args").read().splitlines()
+    check("biome: версия своего пакета, из папки конфига, без записи", args[:2] == [app, "lint"] and args[-2:] == ["--", bad]
+          and "--reporter=github" in args and not {"--write", "--fix"} & set(args) and not os.path.exists(top + ".args"), args)
+    check("biome: чистый файл — молча", quiet(run(tmp, write(os.path.join(app, "ok.ts"), "ok\n"))))
+    check("biome: .json", run(tmp, write(os.path.join(app, "a.json"), "BAD\n"))[0] == 2)
+    write(os.path.join(repo, "eslint.config.js"), "")
+    eslint = write(os.path.join(repo, "node_modules", ".bin", "eslint"), FAKE_LINTER, 0o755)
+    rc, err, _ = run(tmp, bad)
+    check("есть biome и eslint — идут оба", rc == 2 and "(biome)" in err and "(eslint)" in err, (rc, err))
+    os.remove(eslint + ".args")
+    slow = write(os.path.join(app, "slow.ts"), "SLEEP\n")
+    check("срок общий: biome его исчерпал — eslint не запускается",
+          quiet(run(tmp, slow, timeout=1)) and not os.path.exists(eslint + ".args"))
+
+
 def sandbox_case(tmp):
     """Настоящий sandbox-exec: код проекта из хука не пишет файлы и не читает чужое."""
     try:
@@ -336,6 +365,7 @@ def main():
         write(os.path.join(tmp, "box"), FAKE_BOX, 0o755)
         python_cases(tmp)
         js_cases(tmp)
+        biome_cases(tmp)
         link_cases(tmp)
         node_read_cases(tmp)
         sandbox_case(tmp)

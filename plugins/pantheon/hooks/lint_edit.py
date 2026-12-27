@@ -3,7 +3,8 @@
 
 Подключён в ролях dev-opus, dev-sonnet, dev-haiku (поле hooks: PostToolUse, matcher Write|Edit|MultiEdit). Нашёл
 ошибки — код 2 и они в stderr: Claude Code показывает это агенту, файл уже записан. Чисто — ни слова. .py — ruff
-(при конфиге ruff в проекте), .js/.ts — eslint проекта (при eslint.config.*). Только проверка, без исправлений.
+(при конфиге ruff в проекте), .js/.ts — eslint проекта (при eslint.config.*), они же и .json/.css — biome проекта (при
+biome.json); есть оба — идут оба, срок TIMEOUT у них общий. Только проверка, без исправлений.
 
 Хуки идут вне песочницы, а `.venv/bin/ruff`, `node_modules/.bin/eslint` и eslint.config.js разработчик может поменять:
 запуск их из хука как есть был бы выходом из песочницы (как у dev-stop-verify.py, находка 15.10). Поэтому любой
@@ -36,12 +37,16 @@ import time
 
 ROLES = {"dev-haiku", "dev-sonnet", "dev-opus"}
 JS_EXT = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}
-TIMEOUT = 10
+BIOME_EXT = JS_EXT | {".mts", ".cts", ".json", ".jsonc", ".css"}
+TIMEOUT = 10  # на все линтеры файла вместе
 MARK_DAYS = 7
 MAX_LINES = 30
 MAX_CHARS = 3000
 SANDBOX = "/usr/bin/sandbox-exec"
 ESLINT_CONFIGS = tuple(f"eslint.config.{e}" for e in ("js", "mjs", "cjs", "ts", "mts", "cts"))
+BIOME_CONFIGS = ("biome.json", "biome.jsonc", ".biome.json", ".biome.jsonc")
+# github — единственный вывод, где ошибки идут в stdout (проба на 2.4.14), а сбой и плохой конфиг оставляют его пустым
+BIOME_ARGS = ("lint", "--colors=off", "--no-errors-on-unmatched", "--files-ignore-unknown=true", "--reporter=github")
 # Два запрета в PROFILE (kern.proc* и process-info*) закрывают аргументы и переменные окружения чужих процессов
 # (KERN_PROCARGS2: там бывают токены). Держит только пара — поодиночке ни один (проба 27.12). Сведения о самом себе
 # открыты: без них uvx падает по сигналу.
@@ -204,15 +209,28 @@ def node_read(exe):
     return [prefix] if own else [exe]
 
 
-def plan_js(path, root):
-    dirs = list(upwards(os.path.dirname(path), root))
-    conf = next((d for d in dirs if any(os.path.isfile(os.path.join(d, n)) for n in ESLINT_CONFIGS)), None)
-    bins = (os.path.join(d, "node_modules", ".bin", "eslint") for d in dirs)
-    found = next((b for b in bins if os.path.lexists(b)), None)
+def plan_js(path, root, name, configs, args):
+    """name — eslint или biome из ближайшей node_modules, cwd — ближайшая папка с его конфигом."""
+    conf = next((d for d in upwards(os.path.dirname(path), root)
+                 if any(os.path.isfile(os.path.join(d, n)) for n in configs)), None)
+    found = nearest(path, root, "node_modules", ".bin", name)
     got = resolve(found, root) if conf and found else None
     if not got:
         return None
-    return "eslint", [got[0], "--no-warn-ignored", "--", path], conf, got[1], False
+    return name, [got[0], *args, "--", path], conf, got[1], False
+
+
+def plans_for(path, root):
+    """Линтеры файла по порядку; biome первым: он быстрый и почти не тратит общий срок."""
+    ext = os.path.splitext(path)[1].lower()
+    plans = []
+    if ext == ".py":
+        plans.append(plan_python(path, root))
+    if ext in BIOME_EXT:
+        plans.append(plan_js(path, root, "biome", BIOME_CONFIGS, BIOME_ARGS))
+    if ext in JS_EXT:
+        plans.append(plan_js(path, root, "eslint", ESLINT_CONFIGS, ("--no-warn-ignored",)))
+    return [p for p in plans if p]
 
 
 def clean_path(root):
@@ -278,13 +296,13 @@ def confine(cmd, root, extra, uvx):
     return [SANDBOX, *defines, "-p", profile, *cmd]
 
 
-def run(cmd, cwd, env):
-    """→ (код, начало stdout). Вывод — в файл: потомок линтера с открытой трубой не задержит хук дольше TIMEOUT."""
+def run(cmd, cwd, env, limit):
+    """→ (код, начало stdout). Вывод — в файл: потомок линтера с открытой трубой не задержит хук дольше limit."""
     with tempfile.TemporaryFile() as out:
         proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out,
                                 stderr=subprocess.DEVNULL, start_new_session=True)
         try:
-            code = proc.wait(timeout=TIMEOUT)
+            code = proc.wait(timeout=limit)
         finally:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)  # по таймауту и оставшиеся потомки группы
@@ -309,41 +327,39 @@ def target(ev):
     return path if os.path.isfile(path) else None
 
 
+def run_plan(ev, root, plan, end):
+    """Один линтер до срока end (time.monotonic) → его ошибки или None."""
+    name, cmd, cwd, read, uvx = plan
+    node = ("", []) if name == "ruff" else find_node(root)
+    boxed = confine(cmd, root, read + node[1], uvx) if node else None
+    mark = slow_mark(ev, root, name)
+    left = end - time.monotonic()
+    if not boxed or left <= 0 or (mark and os.path.exists(mark)):
+        return None
+    try:
+        code, out = run(boxed, cwd, child_env(node[0], root), left)
+    except subprocess.TimeoutExpired:
+        if mark:
+            slow_save(mark)
+        return None
+    # 1 — найдены ошибки; сбой самого линтера — не 1 или пустой stdout
+    return out if code == 1 and out else None
+
+
 def check(ev):
     """→ текст для агента или None."""
+    end = time.monotonic() + TIMEOUT
     if str(ev.get("agent_type") or "") not in ROLES:
         return None
     path = target(ev)
     root = git_root(path) if path else None
     if not root:
         return None
-    ext = os.path.splitext(path)[1].lower()
-    if ext == ".py":
-        plan = plan_python(path, root)
-    else:
-        plan = plan_js(path, root) if ext in JS_EXT else None
-    if not plan:
+    found = [(plan[0], run_plan(ev, root, plan, end)) for plan in plans_for(path, root)]
+    parts = [f"Линтер ({name}) по {os.path.relpath(path, root)}:\n{clip(out)}\n" for name, out in found if out]
+    if not parts:
         return None
-    name, cmd, cwd, read, uvx = plan
-    node = find_node(root) if name == "eslint" else ("", [])
-    if not node:
-        return None
-    boxed = confine(cmd, root, read + node[1], uvx)
-    if not boxed:
-        return None
-    mark = slow_mark(ev, root, name)
-    if mark and os.path.exists(mark):
-        return None
-    try:
-        code, out = run(boxed, cwd, child_env(node[0], root))
-    except subprocess.TimeoutExpired:
-        if mark:
-            slow_save(mark)
-        return None
-    if code != 1 or not out:  # 1 — найдены ошибки; сбой самого линтера — не 1 или пустой stdout
-        return None
-    return (f"Линтер ({name}) по {os.path.relpath(path, root)}:\n{clip(out)}\n"
-            "Проверен весь файл: часть ошибок могла быть и до правки, чужие не чини. Правка не закончена — продолжай, "
+    return ("".join(parts) + "Проверен весь файл: часть ошибок могла быть и до правки, чужие не чини. Правка не закончена — продолжай, "
             "это не запрет.")
 
 
