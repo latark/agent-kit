@@ -3917,7 +3917,7 @@ def start_new(name, text, origin):
     # Иначе `pantheon watch`, запущенный из окна Зевса, получал бы на --from tick отказ «только zeus», код 2.
     try:
         r = subprocess.run([os.path.join(P.PLUGIN, "bin", "pantheon"), "start", name, "--from", origin, text],
-                           capture_output=True, text=True, timeout=limit, env=P.claude_env())
+                           capture_output=True, text=True, timeout=limit, env=P.night_mod().child_env(name))
     except subprocess.TimeoutExpired:  # metis-0141 п. 1: без трассировки — строка в тревогах и код, как у задач тика
         P.alert(f"запуск {name}: pantheon start не уложился в {limit:.0f} с и остановлен — сессия могла и подняться; "
                 "не появится — следующий проход засчитает сбой", "watch")

@@ -366,6 +366,7 @@ _DIRECT_RESUME = r"""
 import importlib.util, json, os, sys
 spec = importlib.util.spec_from_file_location("pantheon_lib", sys.argv[1])
 P = importlib.util.module_from_spec(spec)
+sys.modules["pantheon_lib"] = P  # как в бою: resume_session грузит night через sys.modules (metis-1552)
 spec.loader.exec_module(P)
 a = json.loads(sys.argv[2])
 def recheck():

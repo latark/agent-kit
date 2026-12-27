@@ -17,6 +17,8 @@
   [проводка]  pantheon.release_ticks зовёт mcp_report_mod;
   [мутанты]   откат каждой ветки (сверка входа, сроки повтора, тот же итог, первый stdio, убранные серверы, PER_TICK,
               ссылка inbox, вход проверки, --probe, снятие тревоги) — мутант убит своим сценарием.
+metis-1200: ключи одобрения из ~/.claude.json и ~/.claude/settings.json — вход; подмена inbox ссылкой после проверки;
+тревога живёт до переданного итога; у fail причина не в счёт; нет поля servers — сбой.
 """
 import atexit
 import json
@@ -45,7 +47,10 @@ with open(os.environ["FAKE_PT_LOG"], "a") as fh:
     fh.write(" ".join(sys.argv[1:]) + "\\n")
 d = sys.argv[sys.argv.index("--dir") + 1]
 spec = json.load(open(os.path.join(d, ".fake.json")))
-sys.stdout.write(json.dumps({{"stacks": [], "missing": [], "servers": spec.get("servers", [])}}))
+out = {{"stacks": [], "missing": [], "servers": spec.get("servers", [])}}
+if spec.get("broke"):
+    del out["servers"]
+sys.stdout.write(json.dumps(out))
 sys.exit(spec.get("code", 0))
 """
 FAKE_CMD = os.path.join(_ROOT, "project-tools")
@@ -292,6 +297,115 @@ def s_symlink(mod):
             and "не записан" in out), (os.listdir(outside), w.alerts, out)
 
 
+def s_symlink_direction(mod):
+    w = World(mod)
+    real = os.path.join(w.root, "outside")
+    os.makedirs(real)
+    d = os.path.join(w.pantheon, "directions", "athena-x")
+    os.rmdir(d)
+    os.symlink(real, d)
+    w.servers("athena-x", [OK])
+    out = w.tick()
+    return not os.listdir(real) and out and "не записан" in out, (os.listdir(real), out)
+
+
+def s_race(mod):
+    """inbox подменён ссылкой наружу между проверкой и созданием файла — файл остаётся в проверенной папке."""
+    w = World(mod)
+    real = os.path.join(w.root, "outside")
+    os.makedirs(real)
+    ib = os.path.join(w.pantheon, "directions", "athena-x", "inbox")
+    os.makedirs(ib)
+    w.servers("athena-x", [OK])
+
+    def swapping(path, flags, *a, **kw):
+        if flags & os.O_CREAT and "-mcp-" in str(path) and not os.path.islink(ib):
+            os.rename(ib, ib + ".real")
+            os.symlink(real, ib)
+        return os.open(path, flags, *a, **kw)
+
+    fake = types.SimpleNamespace(**{k: getattr(os, k) for k in dir(os) if not k.startswith("__")})
+    fake.open = swapping
+    mod.os = fake
+    w.tick()
+    kept = os.listdir(ib + ".real") if os.path.isdir(ib + ".real") else []
+    return os.path.islink(ib) and not os.listdir(real) and len(kept) == 1, (os.listdir(real), kept)
+
+
+def s_claude_approvals(mod):
+    """Ключи enable*/disabled* из ~/.claude.json projects[корень] и ~/.claude/settings.json — вход проверки; прочее в этих
+    файлах — нет. Папка направления лежит внутри репозитория: ключ projects — его вершина."""
+    w = World(mod)
+    top = os.path.dirname(w.folders["athena-x"])
+    os.makedirs(os.path.join(top, ".git"))
+    w.servers("athena-x", [OK])
+
+    def put(rel, data):
+        p = os.path.join(w.home, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as fh:
+            json.dump(data, fh)
+
+    def cj(**keys):
+        put(".claude.json", {"projects": {top: keys}})
+
+    cj(lastCost=1)
+    w.tick()
+    steps = [lambda: cj(lastCost=2),
+             lambda: cj(lastCost=2, enabledMcpjsonServers=["ctx"]),
+             lambda: cj(disabledMcpjsonServers=["ctx"]),
+             lambda: cj(disabledMcpServers=["ctx"]),
+             lambda: cj(enableAllProjectMcpServers=True),
+             lambda: put(os.path.join(".claude", "settings.json"), {"model": "x"}),
+             lambda: put(os.path.join(".claude", "settings.json"), {"disabledMcpjsonServers": ["ctx"]})]
+    seen = []
+    for i, step in enumerate(steps, 1):
+        step()
+        w.tick(T + 600 * i)
+        seen.append(len(w.calls()))
+    return seen == [1, 2, 3, 4, 5, 5, 6], seen
+
+
+def s_alert_until_delivered(mod):
+    """Сбой записи файла: тревогу не снимает удачная проба — только переданный итог."""
+    w = World(mod)
+    ib = os.path.join(w.pantheon, "directions", "athena-x", "inbox")
+    with open(ib, "w") as fh:
+        fh.write("не папка")
+    w.servers("athena-x", [OK])
+    w.tick()
+    w.tick(T + mod.RETRY)
+    held = len(w.calls()) == 2 and len(w.alerts) == 2 and not w.cleared
+    os.remove(ib)
+    w.tick(T + 2 * mod.RETRY)
+    return held and len(w.inbox()) == 1 and w.cleared == ["mcp-report-athena-x"], (w.calls(), w.alerts, w.cleared)
+
+
+def s_fail_why(mod):
+    w = World(mod)
+    w.servers("athena-x", [FAIL])
+    w.tick()
+    w.servers("athena-x", [dict(FAIL, why="не подключается: время проверки вышло")], mcp=False)
+    w.tick(T + mod.RETRY)
+    same = len(w.calls()) == 2 and len(w.inbox()) == 1
+    w.servers("athena-x", [AUTH | {"name": "ctx"}], mcp=False)
+    w.tick(T + 2 * mod.RETRY)
+    return same and len(w.inbox()) == 2, (w.calls(), w.inbox())
+
+
+def s_no_servers_field(mod):
+    """project-tools при сбое пробы не отдаёт servers — это сбой, а не «серверы убраны»."""
+    w = World(mod)
+    w.servers("athena-x", [OK])
+    w.tick()
+    w.servers("athena-x", [OK])
+    w.put("athena-x", ".fake.json", json.dumps({"broke": True}))
+    out = w.tick(T + 600)
+    w.servers("athena-x", [OK], mcp=False)
+    w.tick(T + 600 + mod.RETRY)
+    return out and "нет поля servers" in out and len(w.inbox()) == 1, (out, w.inbox())
+
+
 def s_dryrun(mod):
     w = World(mod)
     w.servers("athena-x", [OK])
@@ -324,6 +438,13 @@ SCENARIOS = [
     ("[за проход] не больше PER_TICK проб, вторая папка — следующим проходом", s_per_tick),
     ("[сбой] project-tools упал — тревога, без файла, повтор через RETRY, успех снимает тревогу", s_error),
     ("[сбой] inbox — ссылка → мимо не пишет, тревога", s_symlink),
+    ("[сбой] направление — ссылка → мимо не пишет", s_symlink_direction),
+    ("[сбой] inbox подменён ссылкой после проверки → файл не уходит по ссылке", s_race),
+    ("[тот же] вход — enable*/disabled* из ~/.claude.json и ~/.claude/settings.json, прочее в них — нет",
+     s_claude_approvals),
+    ("[сбой] запись не удалась — тревогу снимает только переданный итог", s_alert_until_delivered),
+    ("[тот же] у fail сменилась только причина — без файла", s_fail_why),
+    ("[сбой] в ответе нет servers — сбой, а не «серверы убраны»", s_no_servers_field),
     ("[сбой] PANTHEON_DRYRUN — ничего", s_dryrun),
     ("[сбой] без .mcp.json — пробы нет", s_no_mcp),
 ]
@@ -349,15 +470,24 @@ MUTANTS = [
     ("сверка входа", 'or rec.get("key") != key:', "or False:", s_change_rows),
     ("повтор не раньше RETRY", "t - probed >= RETRY and", "True and", s_retry_early),
     ("повтор не дольше RETRY_FOR", "and t - since < RETRY_FOR", "and True", s_retry_stops),
-    ("тот же итог — без файла", 'if rows == new["reported"]:', "if False:", s_change_same_rows),
+    ("тот же итог — без файла", 'if outcome(rows) == outcome(new["reported"]):', "if False:", s_change_same_rows),
+    ("у fail причина не в счёт", 'None if r.get("state") == "fail" else r.get("why"))', 'r.get("why"))', s_fail_why),
     ("первый раз одни stdio — без файла", 'new["reported"] is None and not any(', "False and not any(", s_stdio_first),
     ("серверы убраны — без файла", "if not rows or (", "if (", s_removed),
     ("PER_TICK", "or probes >= PER_TICK:", "or False:", s_per_tick),
-    ("ссылка inbox", "if os.path.islink(ib) or (", "if (", s_symlink),
+    ("ссылка inbox и направления", " | os.O_NOFOLLOW\n    try:", "\n    try:", s_symlink),
+    ("файл — относительно дескриптора", "0o644, dir_fd=ib)",
+     '0o644) if not ib else os.open(os.path.join(P.PANTHEON, "directions", direction, "inbox", name), '
+     'os.O_WRONLY | os.O_CREAT, 0o644)', s_race),
+    ("вход — ключи ~/.claude.json", ', ("claude", approvals(folder))', "", s_claude_approvals),
+    ("корень репозитория", "proj = projects.get(_project_root(folder))", "proj = projects.get(folder)",
+     s_claude_approvals),
     ("вход — settings.local.json", ', os.path.join(".claude", "settings.local.json"))', ")", s_inputs),
-    ("вход — отпечатки project-tools", '+ [("approved", _read(approved_file()))]', "", s_inputs),
+    ("вход — отпечатки project-tools", '("approved", _read(approved_file())), ', "", s_inputs),
     ("--probe", '"--json", "--probe",', '"--json",', s_new),
-    ("снятие тревоги", "    P.clear_once(alert)\n", "", s_error),
+    ("снятие тревоги после записи", "    P.clear_once(alert)   # только после записи", "    pass  #", s_error),
+    ("тревога не снята до записи", '    new["rows"] = rows\n', '    new["rows"] = rows\n    P.clear_once(alert)\n',
+     s_alert_until_delivered),
     ("сбой проверки", "    if err:\n", "    if False:\n", s_error),
 ]
 for name, old, new, fn in MUTANTS:

@@ -432,6 +432,13 @@
   Пританея: правило domain её не ограничивает (`check_domain` в guard_rules.py), поэтому Зевс пишет в память любой такой роли
   и через Write/Edit (как и раньше), и обычной командой Bash (с 0.11.14). Субагенты в окне Пританея ограничены своей
   папкой, как везде. Граница та же, что у остальных папок окна: guard — защита от ошибок, а не от намеренного обхода.
+- `plugins/pantheon/lib/worktree.py` — `pantheon worktree add <имя> [--branch B | --detach] [--base REF]
+  [--repo ПУТЬ]`, `remove <имя> [--force]`, `list`: копии в `<репозиторий>/.claude/worktrees/<имя>`. Без `--repo`
+  репозиторий — тот, где стоит оболочка; `--repo` (metis-1572, только у `add`) называет его явно: абсолютный путь или
+  `~/…` на корень основной копии. У субагента папка оболочки между вызовами сбрасывается, поэтому без ключа копия
+  может лечь не туда; `add` всегда печатает, в каком репозитории создал копию. Окно направления и с `--repo`
+  ограничено своими папками. Строку с `--repo` guard в сессиях Claude Code пока отклоняет (правило `worktree-cmd`):
+  до его правки ключ работает только вне них.
 - `plugins/pantheon/lib/watch.py` — дежурный и управление сессиями (шаг 1.4): `pantheon watch [--dry-run]`, `agents`,
   `who`, `revisits`, `wake <имя>`, `stop|resume <имя>|--all`, `pause <имя>|--all --reason limit|swap|manual`,
   `restart --prepare|--status|--go|--cancel`, `saved`, `infra-check`, `wt done|plan`. Подключает его `pantheon.py`
@@ -1291,7 +1298,13 @@
   возвратов. Статус — первая строка «Статус: …» (можно пунктом «- » или через тире), упоминания ниже и в цитате не в
   счёт. Выключатель — `PANTHEON_CODEX_STOP_OFF=1`; каждое выключение — строка «off» в `runs.jsonl`.
 - `plugins/pantheon/hooks/text-stop-verify.py` — Stop исполнителя без кода palamedes (metis-0224): в отчёте строка
-  «Итог: <путь>», файл есть, таблица «утверждение → источник» заполнена, заглушек нет; не больше трёх возвратов. У palamedes список `tools:` — чтение, запись своего файла и MCP qmd;
+  «Итог: <путь>», файл есть и лежит в `~/ai/pantheon/directions/<имя>/drafts/`, таблица «утверждение → источник»
+  заполнена, нет заглушек и слов из `directions/<имя>/stop-words.txt` того же направления (слово или фраза на строку,
+  `#` — комментарий, целое слово без учёта регистра; файла нет — только встроенные); не больше трёх возвратов. Счётчик
+  возвратов недоступен — один возврат (по `stop_hook_active`), затем отпуск с «заблокировано» и строкой в
+  `logs/ctx-hooks.log` (metis-0481). Граница «palamedes пишет только свой черновик» держится не этим хуком, а guard
+  (`DRAFT_ONLY_ROLES`, правило draft-role, README guard) и закрытым Bash в шапке роли: без плагина guard это только
+  текст роли. У palamedes список `tools:` — чтение, запись своего файла и MCP qmd;
   Skill, Bash, веб и другие MCP закрыты. В шаблонах hephaestus и apollo `isolation` нет: координатор передаёт
   `isolation: "worktree"` в вызове лида, только если папка направления в git, иначе лид работает в своей worktree.
 - `plugins/pantheon/scripts/git-crypt-merge.sh` — слияние файлов под git-crypt как текста (для `~/ai/pantheon` и `me/`).
@@ -1327,7 +1340,8 @@
   `nightly-tick:` в `logs/tick.log`.
 - `plugins/pantheon/lib/mcp_report.py` — итог проверки серверов MCP координатору сам (metis-1047, часть 4). Плановый
   проход основного Mac сверяет у папок направлений из domains.json вход проверки: `.mcp.json`,
-  `.claude/settings*.json` и отпечатки project-tools. Сменился — `project-tools check --json --probe` (initialize и
+  `.claude/settings*.json`, отпечатки project-tools и ключи enable*/disabled* из `~/.claude.json` и
+  `~/.claude/settings.json`. Сменился — `project-tools check --json --probe` (initialize и
   tools/list для HTTP), и новый итог ложится файлом во входящие направления (`directions/<имя>/inbox/…-mcp-….md`,
   «От: плановый проход»): сервер подключается, нужен вход или не подключается — с советом. Так итог доходит при любом
   пути слияния и пулла, с `--restart` и без. Не подключился — повтор раз в час в течение суток; за проход одна проба;

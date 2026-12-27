@@ -11,6 +11,8 @@
 вне песочницы: только /opt/homebrew/bin/brew без оболочки, с таймаутом, окружение с нуля, лог — STATE/logs/brew-req/.
 Узко: только install и upgrade; имя — строгий шаблон (без флагов, путей, URL; tap только homebrew/core и homebrew/cask);
 --HEAD, --build-from-source и скрипты brew роль задать не может — флагов у команды нет, кроме --cask.
+Взятая проходом заявка — <id>.req.json.taken. Проход убит во время brew — файл остаётся: status его показывает, а
+следующий проход пишет итог failed «прерван» и второй раз brew не зовёт (metis-1552).
 """
 import contextlib
 import hashlib
@@ -37,6 +39,7 @@ REQ_TTL = 24 * 3600
 RESULT_TTL = 7 * 86400
 FINAL = ("done", "failed", "declined", "refused", "dropped")
 VERBS = ("install", "upgrade")
+TAKEN = ".taken"   # хвост имени заявки, которую взял проход
 NAME_RE = re.compile(r"(?:homebrew/(?:core|cask)/)?[A-Za-z0-9][A-Za-z0-9@.+_-]{0,79}")
 ID_RE = re.compile(r"br-[0-9a-f]{32}")   # 35 знаков: answers.QID — до 41
 
@@ -121,7 +124,7 @@ def load_req(fname, dir_fd=None):
         return None
     with contextlib.suppress(ValueError):
         req = json.loads(raw)
-        if valid(req, os.path.basename(fname)):
+        if valid(req, os.path.basename(fname).removesuffix(TAKEN)):
             return req
     return None
 
@@ -232,18 +235,22 @@ def read_result(d, rid):
     return None
 
 
+TAKEN_WHY = "выполняется (если проход прерван — итог запишет следующий)"
+
+
 def cmd_status(args):
     rows = []
     for d, win in queue_dirs() if not os.environ.get("PANTHEON_TMP") else [(own_dir(), E().who()[0])]:
         with contextlib.suppress(OSError):
             for n in sorted(os.listdir(d)):
-                m = re.fullmatch(r"(br-[0-9a-f]{32})\.(req|result)\.json", n)
+                m = re.fullmatch(r"(br-[0-9a-f]{32})\.(req|result)\.json(\.taken)?", n)
                 if not m or (args and m.group(1) != args[0]):
                     continue
                 if m.group(2) == "req":
                     req = load_req(os.path.join(d, n))
-                    if req:
-                        rows.append(f"{m.group(1)}  ждёт «да»  {win or 'вне окна'}  {command(req)}")
+                    if req and not (m.group(3) and read_result(d, m.group(1))):  # есть итог — его строка ниже
+                        rows.append(f"{m.group(1)}  {TAKEN_WHY if m.group(3) else 'ждёт «да»'}  {win or 'вне окна'}  "
+                                    f"{command(req)}")
                 else:
                     res = read_result(d, m.group(1)) or {}
                     rows.append(f"{m.group(1)}  {res.get('state')}  {win or 'вне окна'}  {str(res.get('note'))[:200]}")
@@ -297,7 +304,7 @@ def execute(req):
 
 
 def apply(dfd, name, req, evidence):
-    taken = f"{name}.taken"
+    taken = name + TAKEN
     try:
         os.rename(name, taken, src_dir_fd=dfd, dst_dir_fd=dfd)
     except OSError:
@@ -322,6 +329,19 @@ def drop(dfd, name, req, state, note):
     with contextlib.suppress(OSError):
         os.unlink(name, dir_fd=dfd)
     return finish(dfd, req, state, note)
+
+
+def recover(dfd, win, taken):
+    """Заявка, оставшаяся взятой от убитого прохода (замок brew-req-run у нас — другого прохода нет): итог failed, если
+    его ещё нет. Сам brew не повторяется: чем он кончился, неизвестно, а «да» — на одно исполнение (metis-1552)."""
+    req = load_req(taken, dir_fd=dfd)
+    if req and not finished(req["id"]):
+        req["window"] = win
+        log = P.path("logs", "brew-req", f"{req['id']}.log")
+        finish(dfd, req, "failed", f"{command(req)}: проход прерван во время brew, итог неизвестен; лог {log}; "
+               "проверь, стоит ли пакет, если нет — новая заявка")
+    with contextlib.suppress(OSError):
+        os.unlink(taken, dir_fd=dfd)
 
 
 def process(dfd, win, name):
@@ -363,7 +383,7 @@ def sweep(dfd):
 def pending():
     for d, _ in queue_dirs():
         with contextlib.suppress(OSError):
-            if any(n.endswith(".req.json") for n in os.listdir(d)):
+            if any(n.endswith((".req.json", ".req.json" + TAKEN)) for n in os.listdir(d)):
                 return True
     return False
 
@@ -383,9 +403,12 @@ def cmd_run():
             if dfd is None:
                 continue
             try:
-                for n in sorted(x for x in os.listdir(dfd) if x.endswith(".req.json")):
+                # взятые убитым проходом — первыми
+                names = sorted((x for x in os.listdir(dfd) if x.endswith((".req.json", ".req.json" + TAKEN))),
+                               key=lambda x: (not x.endswith(TAKEN), x))
+                for n in names:
                     try:
-                        process(dfd, win, n)
+                        (recover if n.endswith(TAKEN) else process)(dfd, win, n)
                     except Exception as e:  # noqa: BLE001 — одна заявка не останавливает остальные
                         rc = 1
                         P.alert_once("brew-req-run", type(e).__name__, f"brew: заявка {n} — {type(e).__name__}: {e}",

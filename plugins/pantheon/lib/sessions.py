@@ -131,21 +131,22 @@ def resume_session(name, a, text, origin, recheck=None):
         if not got_lock:
             P.start_log(f"resume-busy\t{name}\t{a.get('id')}\t{origin}")
             return P.skipped("другой процесс уже поднимает"), None
-        why = recheck() if recheck else None
-        if why:
-            P.start_log(f"resume-skip\t{name}\t{a.get('id')}\t{origin}\t{why}")
-            return P.skipped(why), None
-        # metis-0207: правило свежего старта (metis-0147 п. 2) действует на любом пути возобновления, а не только в
-        # resume_or_start и pantheon wake: ждущая сессия, после недельного лимита, техперезапуск, снятие паузы
-        fresh = P.fresh_reason(a)
-        if fresh:
-            rc = _fresh_start(name, a, fresh_text("свежий старт", name, a.get("id"), text), origin, fresh)
-            new = None
-        else:
-            rc, new = P._resume_session(name, a, text, origin)
-        if rc == 0:
-            P.night_mod().allow_spend(name)  # metis-1285: запуск по разрешению [limits.allow] с runs
-        return rc, new
+        # metis-1552: запуск по разрешению с runs берётся до повторной проверки — её шлюз видит его уже своим
+        return P.night_mod().one_run(name, lambda: _resume_locked(name, a, text, origin, recheck),
+                                     lambda why: (P.skipped(why), None))
+
+
+def _resume_locked(name, a, text, origin, recheck):
+    why = recheck() if recheck else None
+    if why:
+        P.start_log(f"resume-skip\t{name}\t{a.get('id')}\t{origin}\t{why}")
+        return P.skipped(why), None
+    # metis-0207: правило свежего старта (metis-0147 п. 2) действует на любом пути возобновления, а не только в
+    # resume_or_start и pantheon wake: ждущая сессия, после недельного лимита, техперезапуск, снятие паузы
+    fresh = P.fresh_reason(a)
+    if fresh:
+        return _fresh_start(name, a, fresh_text("свежий старт", name, a.get("id"), text), origin, fresh), None
+    return P._resume_session(name, a, text, origin)
 
 
 def transcript_path(a):
@@ -245,11 +246,16 @@ def fresh_start(name, a, text, origin, recheck=None, reason=None, goal=None, res
         if not got_lock:
             P.start_log(f"fresh-busy\t{name}\t{a.get('id')}\t{origin}")
             return P.skipped("другой процесс уже поднимает")
-        why = recheck() if recheck else None
-        if why:
-            P.start_log(f"fresh-skip\t{name}\t{a.get('id')}\t{origin}\t{why}")
-            return P.skipped(why)
-        return _fresh_start(name, a, text, origin, reason, goal, resume)
+        return P.night_mod().one_run(name, lambda: _fresh_locked(name, a, text, origin, recheck, reason, goal, resume),
+                                     P.skipped)  # metis-1552: раньше свежий старт запуск по runs не списывал
+
+
+def _fresh_locked(name, a, text, origin, recheck, *more):
+    why = recheck() if recheck else None
+    if why:
+        P.start_log(f"fresh-skip\t{name}\t{a.get('id')}\t{origin}\t{why}")
+        return P.skipped(why)
+    return _fresh_start(name, a, text, origin, *more)
 
 
 def _fresh_start(name, a, text, origin, reason=None, goal=None, resume=None):
@@ -1107,11 +1113,10 @@ def start(rest):
             print(f"pantheon start: {name} — блокировка имени не взята: уже запускается другой командой или запись блокировки "
                   f"подложена (строка выше)", file=sys.stderr)
             return 1
-        rc = _start_session(name, role, folder, window, default_task, rest, origin, dry, restart, win,
-                            over_cap=over, race_skip=(origin == "tick"))
-        if rc == 0 and not dry:
-            P.night_mod().allow_spend(name)  # metis-1285: запуск по разрешению [limits.allow] с runs
-        return rc
+        def go():
+            return _start_session(name, role, folder, window, default_task, rest, origin, dry, restart, win,
+                                  over_cap=over, race_skip=(origin == "tick"))
+        return go() if dry else P.night_mod().one_run(name, go, P.skipped)  # metis-1285, 1552: разрешение с runs
 
 
 def run_closed():

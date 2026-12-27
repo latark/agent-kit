@@ -128,7 +128,8 @@ answer_at, answers_seen, pack_jobs, spent, last_used, resets_at, closed, last_ni
                            # правило не действует само, owner_cap не трогается
   decision = "owner-word-ref"  # строка-ссылка на слово владельца
   runs = 2               # необязателен (metis-1285): сколько запусков названных открыто; (N+1)-й — отказ, счёт ведёт
-                           # allow_spend (limit-runs.json); decision с target — только [limit-…], другой [id] не открывает
+                           # lib/limit_runs.py (запуск берётся до старта, окну взявшего разрешение служит до until);
+                           # decision с target — только [limit-…], другой [id] не открывает
   target = "dir-alpha"   # необязателен (metis-1128): строка или список имён — разрешение только на запуск этих направлений
                            # (pantheon start, wake, самозапуск, разовый запуск и субагенты из окна с таким PANTHEON_SESSION);
                            # для них оно заменяет красную зону и потолок владельца — в том числе выше него
@@ -150,8 +151,8 @@ metis-0275 работал как разрешение). Достигнут — �
 Хук `pantheon night agent-gate` (hooks.json, PreToolUse Agent|Task): в окне координатора (PANTHEON_ROLE
 domain-coordinator или workshop, и у его субагентов — лидов) и в окне штаба (hq, metis-0444) при достигнутом потолке
 запуск субагента — отказ (permissionDecision deny) с причиной. Окна задач тика субагентов не зовут (agents.py), ваш
-терминал хук не трогает. Python не запускается, пока в schedule.toml нет owner_cap (проверка оболочкой). Сбой
-расчёта или битая запись — не отказ (как без потолка), код 1 и причина в stderr.
+терминал хук не трогает. Python не запускается, пока в schedule.toml нет ни owner_cap, ни limits.allow (проверка
+оболочкой). Сбой расчёта или битая запись — не отказ (как без потолка), код 1 и причина в stderr.
 
 Ручные запуски и окна тика (metis-0444, launch_cap): при достигнутом потолке отказ, код 2, с причиной получают
 `pantheon start <направление>|workshop`, `pantheon wake` (общий), `pantheon wake <имя>`, `wake <направление> --task`
@@ -387,7 +388,7 @@ def allow_read(t):
     runs = c.get("runs")
     if runs is not None and (isinstance(runs, bool) or not isinstance(runs, int) or runs < 1 or not targets):
         return None, "запись [limits.allow] не разобрана: runs — целое от 1 и только с target"
-    if runs is not None and _runs_spent(decision) >= runs:
+    if runs is not None and _limit_runs().runs_out(decision, runs):
         return _by_request(t, f"запуски по {decision} кончились ({runs} из {runs})")
     return {"pct": float(pct), "until": end, "targets": targets, "decision": decision, "runs": runs}, ""
 
@@ -402,13 +403,13 @@ def _by_request(t, note):
     return (g, "") if g else (None, note)
 
 
-_LR = []
+_LR, _RUNS = [], []
 
 
 class _NightRules:
     """Что lib/limit_req.py берёт из night: разбор until и счёт запусков (модуль загружен без sys.modules)."""
     _cap_moment = staticmethod(lambda u: _cap_moment(u))
-    _runs_spent = staticmethod(lambda d: _runs_spent(d))
+    runs_out = staticmethod(lambda d, n: _limit_runs().runs_out(d, n))
 
 
 def _limit_req():
@@ -419,28 +420,21 @@ def _limit_req():
     return _LR[0]
 
 
-def _runs_spent(decision):
-    """Сколько запусков уже взято по разрешению decision (файл limit-runs.json, пишет только allow_spend)."""
-    st = P.read_json(P.path("limit-runs.json"), {})
-    n = st.get(decision) if isinstance(st, dict) else 0
-    return n if isinstance(n, int) and n >= 0 else 0
+def _limit_runs():
+    if len(_RUNS) == 0:
+        _RUNS.append(_leaf("limit_runs"))
+        _RUNS[0].set_core(P)
+    return _RUNS[0]
 
 
-def allow_spend(target, t=None):
-    """Запуск target состоялся: списывает один из runs действующего [limits.allow] с target (metis-1285). Разрешение без
-    runs и чужой target не считаются. → True, если запуск списан."""
-    if os.environ.get("PANTHEON_DRYRUN") == "1":
-        return False
-    t = P.now() if t is None else t
-    al = allow_for(t, target)
-    if not al or not al.get("runs"):
-        return False
-    with P.lock("limit-runs"):
-        st = P.read_json(P.path("limit-runs.json"), {})
-        st = st if isinstance(st, dict) else {}
-        st[al["decision"]] = _runs_spent(al["decision"]) + 1
-        P.write_json(P.path("limit-runs.json"), st)
-    return True
+def one_run(name, start, lost, t=None):
+    """Старт окна name со списанием запуска по разрешению с runs (lib/limit_runs.py)."""
+    return _limit_runs().one_run(name, start, lost, allow_for, P.now() if t is None else t)
+
+
+def child_env(name):
+    """Окружение дочернего pantheon start name (watch.start_new): с пропуском шлюза по разрешению с runs."""
+    return _limit_runs().child_env(P.claude_env(), name)
 
 
 def allow_for(t, target=None):
@@ -1047,6 +1041,8 @@ def gate(kind, t, agents=None, registry=None, heavy=None, target=None, owner=Fal
     if cap_hit(m, cap, t):
         cap_notice(t, m, cap)
         return False, cap_why(m, cap)
+    _limit_runs().lean(target, allow_for(t, target), cap_hit(m, cap_read(t, m)[0], t) or (
+        not owner and m["known"] and m["used"] >= m["red_pct"]))  # metis-1552: пропуск держится на разрешении с runs
     if owner:  # план трения 13.12, п. 1.1: лимит придерживает только фоновую работу, начатую системой
         return True, ""
     if not m["known"]:
@@ -1937,9 +1933,13 @@ def agent_gate(t=None):
         return None
     t = P.now() if t is None else t
     m = measure(t)
-    cap = owner_cap(t, m, (os.environ.get("PANTHEON_SESSION") or "").strip() or None)  # окно названо в [limits.allow]
+    ses = (os.environ.get("PANTHEON_SESSION") or "").strip() or None
+    cap = owner_cap(t, m, ses)  # окно названо в [limits.allow]
     if not cap_hit(m, cap, t):
         return None
+    with _limit_runs().riding(ses):  # metis-1552: окно запущено по разрешению с runs — его субагенты до until и pct
+        if not cap_hit(m, owner_cap(t, m, ses), t):
+            return None
     ask = ("число проверяет проба, вопрос ему — если подтвердится." if jump_quiet(m, cap["pct"], t) else
            "вопрос ему уже на доске.")
     if role == "hq":  # Зевс — он: отвечает владельцу сам, без субагентов
@@ -1960,7 +1960,10 @@ def launch_cap(origin, over=False, t=None, target=None):
     try:
         m = measure(t)
         cap = owner_cap(t, m, target)
-        if not cap_hit(m, cap, t) or (over and origin == "owner"):
+        free = over and origin == "owner"
+        if not cap_hit(m, cap, t) or free:
+            if not free and cap_hit(m, cap_read(t, m)[0], t):  # иначе пропуск gate по красной зоне остаётся в силе
+                _limit_runs().lean(target, allow_for(t, target), True)
             return None
         cap_notice(t, m, cap)
         quiet = jump_quiet(m, cap["pct"], t)
