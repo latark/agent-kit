@@ -222,6 +222,7 @@ NO_AGENT_TRANSCRIPT = "транскрипт субагента argus не най
 # `pantheon review report` — agent8 или agent8/сессия8, от 4 знаков, как REVIEW_AGENT в lib/review.py (Д2 argus
 # #382). Поле — в любом регистре: «Вернули:» с заглавной выключало бы проверку (Д1 argus #382)
 RETURNED_FIELD = re.compile(r"вернули:[ \t]*([^\n»]*)", re.I)
+NO_RETURNS = re.compile(r"нет(?![\w-])", re.I)  # «вернули: нет …» — пар нет, что бы ни шло дальше в строке (metis-1018)
 RETURNED_PAIRS = re.compile(r"(?<![0-9a-f])[0-9a-f]{8,64}/[0-9a-f]{8,64}(?![0-9a-f])", re.I)
 RETURNED_PAIR = re.compile(r"[0-9a-f]{4,64}(?:/[0-9a-f]{4,64})?", re.I)
 # хвост `pantheon review report …` — перенаправление вывода: `2>&1`, `> файл`, `>> файл`, `2> файл` (Д2 argus #382)
@@ -995,14 +996,16 @@ def agent_rounds(event, repo, pr):
     """Поле «вернули» и взятые отчёты argus-субагента по его транскрипту (metis-0497, Д1 ревью PR #149 r2: поле —
     слово лида, а не факт продолжения) → (returned, reported) или None (не субагент, транскрипта нет).
     returned — пары agent8/сессия8 из последнего «вернули: …» в поручениях (_commission): сообщение лида по ходу
-    круга без поля повторный круг не отменяет; None — поля нет ни в одном поручении (свежий argus, полный круг). reported — пары успешных `pantheon review report <repo> <pr> <пара>` argus (результат без
+    круга без поля повторный круг не отменяет; None — поля нет ни в одном поручении (свежий argus, полный круг). «нет…»
+    в начале поля — пар нет ([]); «вернули: …» внутри «…» той же строки — цитата: пар не даёт и поле не заменяет, а если
+    кроме цитат поля нет — [] (повторный круг, строже, а не None) (metis-1018). reported — пары успешных `pantheon review report <repo> <pr> <пара>` argus (результат без
     is_error, metis-0602: новый argus взял отчёт вернувшего — его Б он видел)."""
     if not event.get("agent_id"):
         return None
     fd = _agent_transcript(event)
     if fd is None:
         return None
-    field, asked, done = None, {}, []
+    field, cited, asked, done = None, False, {}, []
     with os.fdopen(fd, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             try:
@@ -1011,8 +1014,13 @@ def agent_rounds(event, repo, pr):
                 continue
             if not isinstance(entry, dict):
                 continue
-            for m in RETURNED_FIELD.finditer(_commission(entry) or ""):
-                field = m.group(1)
+            text = _commission(entry) or ""
+            for m in RETURNED_FIELD.finditer(text):
+                head = text[text.rfind("\n", 0, m.start()) + 1:m.start()]
+                if head.count("«") > head.count("»"):
+                    cited = True
+                else:
+                    field = m.group(1)
             msg = entry.get("message")
             blocks = msg.get("content") if isinstance(msg, dict) else None
             for b in blocks if isinstance(blocks, list) else ():
@@ -1028,7 +1036,12 @@ def agent_rounds(event, repo, pr):
                     res = entry.get("toolUseResult")
                     if not (isinstance(res, dict) and _bg_id(res)):
                         done.append(asked.pop(b.get("tool_use_id")))
-    returned = None if field is None else sorted({m.group(0).lower() for m in RETURNED_PAIRS.finditer(field)})
+    if field is None:
+        returned = [] if cited else None
+    elif NO_RETURNS.match(field):
+        returned = []
+    else:
+        returned = sorted({m.group(0).lower() for m in RETURNED_PAIRS.finditer(field)})
     return returned, sorted(set(done))
 
 
@@ -2885,7 +2898,8 @@ def _unreported_hint(verdicts, repo, pr):
     return (f" «Принять» {'; '.join(out)} не снимает чужое «вернуть»: ни один `pantheon review report` этого argus не "
             f"засчитан. Что сделать: тот же argus берёт отчёт каждой пары — `pantheon review report {repo} {pr} <пара>` — "
             "отдельным вызовом Bash, не в фоне, без `cd`, `&&`, `;`, `|` и `echo`, — и повторяет `pantheon review accept` "
-            "(metis-1204).")
+            "(metis-1204). Отчёт взять нельзя (команда отказывает: в нём нет строки «Head:» или другой head) — позови "
+            "свежего argus без поля «вернули»: он ведёт полный круг и снимает «вернуть» на другом коде (metis-1265).")
 
 
 def returned_lifts(a, r):

@@ -63,6 +63,8 @@ def t_returned_unit(h):
                      ("«вернуть», а не «принять»", dict(ra, returned=["eeee3333/99998888"]))):
         got = mg._unreported_hint([ra, x], "latark/agent-kit", 7)
         check(f"_unreported_hint: {label} — пусто", got == "", got)
+    check("1265: _unreported_hint — выход без отчёта: свежий argus без поля", "свежего argus без поля «вернули»" in hint
+          and "metis-1265" in hint, hint)
     check("returned_lifts: поля «вернули» нет (свежий argus) — снимает", mg.returned_lifts(acc("b" * 40), ra))
     check("returned_lifts: поле есть, отчётов не брал — не снимает", not mg.returned_lifts(b, ra))
     check("returned_lifts: поле есть, reported не список — не снимает",
@@ -78,6 +80,8 @@ def t_returned_unit(h):
                             ("повторный круг с отчётом вернувшего", {"returned": [pa], "reported": [pa]}, True)):
         check(f"_lifts правило 2 (на sha, код другой): {label} — {want}", mg._lifts(acc(S, **kw), ra, S, fp) is want)
         check(f"_lifts правило 3 (третий head): {label} — {want}", mg._lifts(acc(T, **kw), ra, S, fp) is want)
+    same = {R: ("f-r", "m"), S: ("f-r", "m")}.get
+    check("1265: свежий argus на том же коде чужое «вернуть» не снимает", mg._lifts(acc(S), ra, S, same) is False)
     check("_lifts: сам вернувший с полем «вернули» без отчёта — снимает (правило 1, свой вердикт)",
           mg._lifts(acc(S, A, returned=[pa]), ra, S, fp))
 
@@ -161,6 +165,18 @@ def t_returned_unit(h):
                 bash("n9", rep_("bbbbbbb9")), dict(result("n9"), toolUseResult={"backgroundTaskId": "b1"}))
     check("0991 Д2/Д5: --out без пути, дважды, пара из 3 знаков, лишнее слово, |, $(), фон — не в reported",
           got == (None, []), got)
+    got = write(user(f"Повторный круг, вернули: нет, прошлый рецензент {pa} принял"))
+    check("1018: «вернули: нет …» — пар нет, круг повторный", got == ([], []), got)
+    got = write(user(f"вернули: {pa}; нет замечаний у других"))
+    check("1018: «нет» не в начале поля — пара берётся", got == ([pa], []), got)
+    got = write(user(f"вернули: {pa}\nВ прошлый раз писали «вернули: 12345678/9abcdef0» — это цитата"))
+    check("1018: цитата в «…» поле не заменяет", got == ([pa], []), got)
+    got = write(user(f"Полный круг. Формат поля — «вернули: {pa}»."))
+    check("1018: только цитата — пар нет, но и не свежий argus ([] — строже)", got == ([], []), got)
+    got = write(user(f"Отчёт «argus-1», вернули: {pa}"))
+    check("1018: закрытые «…» перед полем — не цитата", got == ([pa], []), got)
+    got = write(user(f"Прошлый «вердикт\nвернули: {pa}"))
+    check("1018: «» с прошлой строки не в счёт — пара берётся", got == ([pa], []), got)
     check("agent_rounds: главная сессия (без agent_id) — None",
           mg.agent_rounds(dict(event, agent_id=None), "latark/agent-kit", 7) is None)
     os.remove(path)
