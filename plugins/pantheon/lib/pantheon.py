@@ -2701,7 +2701,8 @@ SECRET_CONFIG_SUFFIX = "-dev"
 # Секретные файлы (К4 netrc и помощники git, К5 токен реестра в ~/.npmrc, К9 история оболочки): правило «x/**» файл не
 # закрывает, поэтому у файла своя форма — сам путь и в denyRead, и в Read(…)
 WINDOW_SECRET_FILES = tuple(os.path.join(HOME, f) for f in (
-    ".netrc", ".git-credentials", ".config/git/credentials", ".npmrc", ".zsh_history", ".bash_history"))
+    ".netrc", ".git-credentials", ".config/git/credentials", ".npmrc", ".zsh_history", ".bash_history")) + (
+    os.path.join(STATE, "outside", "run-allow.toml"),)  # список скриптов с ключом: окну он не виден (metis-1287)
 # Только инструментам Read, Grep, Glob (К11, К12): ~/.zshrc и ~/.claude.json хранят ключ context7, но Bash окна их
 # читает сам — снимок оболочки (PATH, alias) и `claude …` из песочницы; denyRead — после живой пробы
 WINDOW_READ_TOOL_FILES = tuple(os.path.join(HOME, f) for f in (".zshrc", ".claude.json"))

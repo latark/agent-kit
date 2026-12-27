@@ -744,7 +744,7 @@ answer и плановый проход, это скрипты, guard их не 
 - **Ключи в домашней папке закрыты каждому окну (metis-1333, класс К1).** Папкой (`SECRET_HOME_DIRS`): `~/.ssh`,
   `~/.config/gh`, `~/.codex`, `~/.config/configstore`, `~/.config/rclone`, `~/.gnupg`, `~/.zsh_sessions` (история
   Terminal). Файлом (`WINDOW_SECRET_FILES`): `~/.netrc`, `~/.git-credentials`, `~/.config/git/credentials`, `~/.npmrc`,
-  `~/.zsh_history`, `~/.bash_history`. Оба списка — в `denyRead` песочницы и в правилах Read; у файла правило своей
+  `~/.zsh_history`, `~/.bash_history`, `STATE/outside/run-allow.toml` (metis-1287). Оба списка — в `denyRead` песочницы и в правилах Read; у файла правило своей
   формы `Read(~/.npmrc)`: `Read(~/x/**)` одиночный файл не ловит (`secret_read_rules`). `~/.zshrc` и `~/.claude.json`
   закрыты только правилом Read (`WINDOW_READ_TOOL_FILES`): из Bash их читают оболочка и `claude`, закрыть песочницей —
   после живой пробы. В `env` окна `CONTEXT7_API_KEY` и `SSH_AUTH_SOCK` пусты (`WINDOW_SECRET_ENV`),
