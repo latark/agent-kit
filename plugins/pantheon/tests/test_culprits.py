@@ -648,7 +648,8 @@ def test_askpass_re_path_with_dash_1619():
     accept = ["/Users/a/Library/Obsidian - work/askpass.sh",
               "sh /Users/a/Library/Obsidian - work/askpass.sh Password for x",
               "/bin/sh -c /tmp/askpass.sh"]
-    reject = ["vim /tmp/askpass.sh", "grep askpass x", "ls -l - /a/askpass.sh", "/usr/bin/vim /tmp/askpass.sh"]
+    reject = ["vim /tmp/askpass.sh", "grep askpass x", "ls -l - /a/askpass.sh", "/usr/bin/vim /tmp/askpass.sh",
+              "/usr/bin/tail -f logs/askpass.log", "/usr/bin/python3 -I tests/test_askpass.py"]
     r = subprocess.run([PY311, "-I", "-c", code, os.path.join(ROOT, "lib", "culprits.py"), json.dumps(accept + reject)],
                        capture_output=True, text=True, timeout=30)
     got = json.loads(r.stdout or "null")
