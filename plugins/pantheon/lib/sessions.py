@@ -854,7 +854,7 @@ def _hestia_window_mark(tid):
 
 def _take_window_hestia(t):
     """Плановый проход (metis-1409): заявки Гестии из окон ролей — <кэш окна>/start-req/hestia.req. by — имя папки
-    кэша, слово владельца и свежесть — как у заявки Зевса, задача — только metis-pantheon или hq (_hestia_task_problem,
+    кэша, слово владельца и свежесть — как у заявки Зевса, задача — только metis-pantheon (_hestia_task_problem,
     metis-1422); иначе тревога без запуска. Файл снимается всегда."""
     base = os.path.join(P.HOME, "Library", "Caches", "pantheon-sandbox")
     out = []
@@ -888,11 +888,12 @@ def _take_window_hestia(t):
     return out
 
 
-HESTIA_WINDOW_DIRECTIONS = ("metis-pantheon", "hq")  # metis-1422: чьи задачи окно направления может дать Гестии
+# metis-1422: чьи задачи окно направления может дать Гестии. Зевса (hq) нет: задач с direction hq не бывает (metis-1427)
+HESTIA_WINDOW_DIRECTIONS = ("metis-pantheon",)
 
 
 def _hestia_task_problem(tid):
-    """metis-1422: заявка окна направления поднимает Гестию (права шире окна) только на задачу metis-pantheon или hq —
+    """metis-1422: заявка окна направления поднимает Гестию (права шире окна) только на задачу metis-pantheon —
     и по полю direction, и по папке карточки directions/<направление>/tasks. Своя карточка окна в своих tasks/ —
     отказ: ваше слово к задаче не привязано. → причина отказа или None."""
     path, head, _ = P.tasks_mod().load_tasks(P.PANTHEON).get(tid) or (None, None, None)
