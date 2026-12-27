@@ -69,5 +69,41 @@ with tempfile.TemporaryDirectory(prefix="tmp-setup-brew-") as root:
     out = notifier(inpath, dirs)
     check("программа в PATH — «уже стоит» без пути", "[ок] terminal-notifier: уже стоит\n" in out, out)
 
+# metis-1603 п. 4: gh и git-crypt вне PATH, в папке Homebrew — зовутся полным путём
+with tempfile.TemporaryDirectory(prefix="tmp-setup-brew-") as root:
+    empty, brewdir, pantheon = (os.path.join(root, n) for n in ("empty", "brew", "pantheon"))
+    os.makedirs(empty)
+    os.makedirs(os.path.join(pantheon, ".git"))
+    gh, crypt = stub(brewdir, "gh"), stub(brewdir, "git-crypt")
+    with open(crypt, "w") as f:
+        f.write("#!/bin/sh\nprintf key\n")
+    os.environ.update(PATH=empty, PANTHEON_BREW_DIRS=brewdir)
+    calls, asked = [], []
+    real_run = S.run
+
+    def spy(argv, **kw):
+        calls.append(list(argv))
+        return real_run(argv, **kw)
+
+    S.run, S.PANTHEON = spy, pantheon
+    S.pgit = lambda *a, **kw: S.subprocess.CompletedProcess(a, 1, "", "")
+    with contextlib.redirect_stdout(io.StringIO()):
+        S.ask = lambda q: True
+        S.step_github()
+    check("gh вне PATH — auth status и setup-git полным путём",
+          calls == [[gh, "auth", "status"], [gh, "auth", "setup-git"]], calls)
+
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        S.ask = lambda q: asked.append(q) and False
+        S.step_backup()
+    check("копия: gh и git-crypt вне PATH найдены — дошло до вопроса", len(asked) == 1, out.getvalue())
+
+    key = S.backup_key()
+    check("копия: git-crypt export-key вне PATH отдаёт ключ", key == S.base64.b64encode(b"key").decode(), key)
+    with open(os.path.join(LIB, "setup.py"), encoding="utf-8") as f:
+        src = f.read()
+    check("gh и git-crypt нигде не зовутся по голому имени",
+          not any(x in src for x in ('["gh"', '["git-crypt"', 'which("gh")', 'which("git-crypt")')))
+
 print(f"\n{sum(results)}/{len(results)} прошли")
 sys.exit(0 if all(results) else 1)
