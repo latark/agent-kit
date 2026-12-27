@@ -2439,14 +2439,17 @@ def dl_eval(browser, expr, win, timeout):
 
 
 def dl_first(browser, expr, win, cap, left):
-    """dl_eval запроса файла; не успели за DL_WHOLE — отказ называет канал, а не «демон не отвечает»."""
+    """dl_eval запроса файла; время вышло — отказ называет канал или сайт, а не «демон не отвечает»: DL_WHOLE — ответ на
+    первый запрос или всё тело без Range, иначе — один запрос с Range."""
     try:
         return dl_eval(browser, expr, win, min(cap, left))
     except Fail as e:
-        if cap != DL_WHOLE or "timed out" not in str(e):
+        if "timed out" not in str(e):
             raise
-        raise Fail(f"время вышло ({DL_WHOLE} с): файл не успел скачаться — сайт без кусков (Range) должен отдать "
-                   f"его целиком за это время (200 МБ — от 0,9 МБ/с), канал медленнее; в inbox ничего не легло")
+        why = (f"({DL_WHOLE} с): сайт не ответил на запрос или файл не успел скачаться целиком (без Range — 200 МБ "
+               f"от 0,9 МБ/с) — канал медленный или сайт завис" if cap == DL_WHOLE else
+               f"({cap} с): кусок файла (Range) не пришёл — канал медленный или сайт завис; подайте ту же ссылку снова")
+        raise Fail(f"время вышло {why}; в inbox ничего не легло")
 
 
 def _origin(u):

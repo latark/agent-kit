@@ -577,7 +577,7 @@ def _segments(command):
             else:
                 words.append(text)  # < файл и <<< строка — ввод команды
             redirect = None
-        elif "<" in op or (">" in op and not re.fullmatch(r"\d*>&\d*", op)):
+        elif "<" in op or (">" in op and not re.fullmatch(r"\d*>&\d+", op)):  # «>& файл» — запись, «2>&1» — нет
             redirect = op
         elif ">" not in op:
             out.append((words, targets))
@@ -630,8 +630,23 @@ def _segment_level(words, targets, aliases):
     return TOUCH
 
 
+# «\» с переносом склеивает строки везде, кроме комментария и одинарных кавычек
+JOINABLE = re.compile(r"""(?P<cont>\\\n)|\\.|'[^']*'|(?P<double>"(?:\\.|[^"\\])*")|(?<![^\s;|&()])#[^\n]*""", re.S)
+
+
+def _join_lines(command):
+    def one(m):
+        if m.group("cont"):
+            return ""
+        if m.group("double"):
+            return re.sub(r"(?<!\\)((?:\\\\)*)\\\n", r"\1", m[0])
+        return m[0]
+    return JOINABLE.sub(one, command)
+
+
 def bash_level(command, aliases):
     """Что команда Bash сделала с файлом: WRITE, TOUCH, READ или None (названа лишь похожая на него строка)."""
+    command = _join_lines(command)
     if not _mentions(command, aliases):
         return None
     bodies = []

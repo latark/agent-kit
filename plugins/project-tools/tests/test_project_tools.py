@@ -530,6 +530,17 @@ b_own = blanket("blanket-own", {".claude/settings.json": ALL, ".claude/settings.
 line, _ = hinted(b_own)
 check("1623 одобренный лично и отклонённый не названы", line == [], str(line))
 
+# 9h. metis-1624: сервер, одобренный только списком в settings.local.json из git, — тоже от репозитория: apply без
+# --accept не пишет ему отпечаток ни в первый, ни во второй раз
+b_list = blanket("local-list-tracked", {".claude/settings.local.json": {"enabledMcpjsonServers": ["grafana"]}})
+subprocess.run(["git", "-C", b_list, "add", "-f", ".claude/settings.local.json"], check=True, env=env_for(home))
+first = run(home, "apply", "--dir", b_list)
+run(home, "apply", "--dir", b_list)
+line, _ = hinted(b_list)
+check("1624 список в settings.local.json из git: отпечаток не записан, сервер назван",
+      "grafana" not in load(state).get(b_list, {}) and len(line) == 1 and "grafana" in line[0]
+      and "settings.local.json из git" in first.stdout, f"{load(state).get(b_list)} {line} {first.stdout}")
+
 # 9c. Отказы из ~/.claude.json, подмена HOME, оборванный блок Codex, сбой записи посередине, старый Python
 cjr = project(home, "cjr", {"package.json": pkg(next="16.0.0")})
 with open(os.path.join(home, ".claude.json"), "w") as fh:
