@@ -485,13 +485,18 @@ for window, who in ((W, "окно"), (None, "терминал владельца
     rid = O.ID_RE.search(cli(A, "migrate", MIG)[1]).group()
     rc, out, er = stop(rid, window)
     run_pass()
-    check(f"stop миграции в очереди ({who}): снята, итог stopped, проход базу не звал", rc == 0 and "снята" in out
+    check(f"stop миграции в очереди ({who}): снята, итог stopped, проход базу не звал", rc == 0 and "в очереди, снято" in out
           and (O.load_result(q(W), rid) or {}).get("state") == "stopped" and not lies(rid, ".stop") and read(LOG) == "",
           (rc, out, er, O.load_result(q(W), rid)))
 rid = O.ID_RE.search(cli(A, "migrate", MIG)[1]).group()
 rc, out, er = stop(rid, ALIEN)
 check("stop чужого окна — код 1, заявка цела", rc == 1 and lies(rid, ".req.json"), (rc, out, er))
 stop(rid)
+rid = put(W, kind="test")
+got = M.stop(O.root("queue"), rid, None, True)
+check("stop владельца по пути миграции не снимает тест из папки окна — его гасит метка «стоп»", got is False
+      and lies(rid, ".req.json"), got)
+os.unlink(os.path.join(q(W), rid + ".req.json"))
 rid = orphan(0)
 for state in ("queued", "running"):
     if state == "running":
@@ -616,7 +621,7 @@ def stop_queued():
 
 
 check("мутант без снятия миграции из очереди — случай «stop в очереди» его ловит", under(mutant(
-    "O._cancel_queued_test(d, rid, KIND)", "False"), stop_queued) == (1, "queued"))
+    "O._cancel_queued_test(d, rid, (KIND,))", "False"), stop_queued) == (1, "queued"))
 
 print(f"{TOTAL[0] - len(FAILS)}/{TOTAL[0]} прошли")
 sys.exit(1 if FAILS else 0)

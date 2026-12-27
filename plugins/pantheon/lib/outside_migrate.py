@@ -134,7 +134,7 @@ def stop(q, rid, res, queued):
     выведена), False — не миграция: дальше общий путь; заявки test снимает он же."""
     dirs = [d for d, _ in O.queue_dirs()] if q == O.root("queue") else [q]
     for d in dirs if queued else ():
-        done = O._cancel_queued_test(d, rid, KIND)
+        done = O._cancel_queued_test(d, rid, (KIND,))
         if done is not False:
             return done
     if isinstance(res, dict) and res.get("kind") == KIND and res.get("state") not in O.FINAL:

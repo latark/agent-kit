@@ -6,7 +6,9 @@
      её настоящие подпапки (ключ соседней папки вроде `agent-kit-old` — нет: в ключе «/» и «-» одинаковы, подпапку
      сверяет диск); папки старых worktree `<ключ>--claude-worktrees-<имя>`; для мастерской ещё ключи `<ключ>-<хвост>`,
      у которых папки нет ни на старом, ни на новом месте (удалённые задачи), если хвост не принадлежит живой соседней
-     папке. Ключ, где старый ключ стоит не в начале (вложенный `-Users-x--claude-projects--Users-x-…`), — нет. Новая
+     папке (в том числе под соседом вроде `workshop-keep`, чьей подпапки или worktree уже нет). Папка ключа, которая
+     сама ссылка, не переносится и названа в выводе (код 1), её memory/ не читается. Ключи удалённых задач заменяются
+     и в текстах. Ключ, где старый ключ стоит не в начале (вложенный `-Users-x--claude-projects--Users-x-…`), — нет. Новая
      папка уже есть — слияние по файлам: переносятся файлы и подпапки, которых там нет; файл с тем же именем не
      трогается («конфликт файл …», код 1); старая папка удаляется, только если опустела. --dry-run печатает план
      (папок, слияний, конфликтов) и ничего не меняет; без него — отказ, пока идёт sessync (`pgrep -f "sessync _run"`):
@@ -101,9 +103,49 @@ def _is_sub(d, rest, skip=()):
 
 def _ambiguous(key, sib):
     """Ключ может принадлежать живой соседней папке (…-agent-kit-old рядом с agent-kit): sib — {родитель: имя самой
-    папки}; имя папки при сверке пропускается."""
-    return any(key.startswith(keyify(par) + "-") and _is_sub(par, key[len(keyify(par)):], skip={own})
+    папки}; имя папки при сверке пропускается. Хватает и начала: сосед, чьё имя продолжает имя нашей папки, есть, а его
+    подпапки или worktree из ключа уже нет."""
+    return any(key.startswith(keyify(par) + "-")
+               and (_is_sub(par, key[len(keyify(par)):], skip={own}) or _under_neighbour(key, par, own))
                for par, own in sib.items())
+
+
+def _under_neighbour(key, par, own):
+    """Ключ — живой соседней папки вида <own>-… или под ней."""
+    try:
+        names = os.listdir(par)
+    except OSError:
+        return False
+    mine = keyify(os.path.join(par, own)) + "-"
+    for x in names:
+        p = os.path.join(par, x)
+        k = keyify(p)
+        if k.startswith(mine) and (key == k or key.startswith(k + "-")) and _is_dir(p):
+            return True
+    return False
+
+
+def _is_deleted(rest, old, new, sib):
+    """Хвост удалённой задачи: не worktree самой папки, подпапки нет ни на старом, ни на новом месте и живой соседней
+    папке он не принадлежит."""
+    return (not rest.startswith("--") and not any(_is_sub(b, rest) for b in (old, new))
+            and not any(_ambiguous(keyify(b) + rest, sib) for b in (old, new)))
+
+
+def deleted_tails(name, home):
+    """Хвосты ключей удалённых задач (DELETED_TASKS) для замены в текстах. Ключи берутся и по старому, и по новому
+    началу: после переноса папки истории уже под новым, а тексты могут помнить старый."""
+    projects = os.path.join(home, ".claude", "projects")
+    out = set()
+    if name not in DELETED_TASKS or not os.path.isdir(projects) or os.path.islink(projects):
+        return out
+    old, new = paths(name, home)
+    sib = {os.path.dirname(x): os.path.basename(x) for x in (old, new)}
+    for key in os.listdir(projects):
+        for pre in (keyify(old), keyify(new)):
+            if key.startswith(pre + "-") and _is_deleted(key[len(pre):], old, new, sib):
+                out.add(key[len(pre):])
+    return out
 
 
 def sub_keys(name, home):
@@ -131,9 +173,10 @@ def sub_keys(name, home):
 
 def rules(names, home, subs=None):
     """[(regex, замена)] по таблице: пути от ~, $HOME, /Users/<имя> и самого HOME; ключи истории -Users-<имя>-…
-    Конец пути — не буква, не «-» и не «.буква» (точка в конце фразы — конец пути). Ключ истории — целиком: сама папка
-    или её подпапка из subs ({перенос: хвосты}, по умолчанию sub_keys) или worktree (`<ключ>--claude-worktrees-<имя>`:
-    его папка истории переименовывается вместе), а не любой ключ с тем же началом."""
+    Конец пути — не буква, не «-» и не «.буква» (точка в конце фразы — конец пути). Ключ истории — целиком: сама папка,
+    её подпапка из subs ({перенос: хвосты}, по умолчанию sub_keys и deleted_tails) или worktree
+    (`<ключ>--claude-worktrees-<имя>`: его папка истории переименовывается вместе), а не любой ключ с тем же
+    началом."""
     homes = sorted({home, os.path.realpath(home)}, key=len, reverse=True)
     pre = "|".join([re.escape(h) for h in homes] + [r"~", r"\$HOME", r"\$\{HOME\}", r"/Users/[A-Za-z0-9._-]+"])
     kpre = "|".join([re.escape(keyify(h)) for h in homes] + [r"-Users-[A-Za-z0-9_-]+?"])
@@ -142,7 +185,8 @@ def rules(names, home, subs=None):
         old, new = MOVES[n]
         out.append((re.compile(rf"(?P<pre>{pre})/{re.escape('/'.join(old))}(?![\w-]|\.\w)"),
                     r"\g<pre>/" + "/".join(new)))
-        tails = sorted(subs[n] if subs is not None and n in subs else sub_keys(n, home), key=len, reverse=True)
+        found = subs[n] if subs is not None and n in subs else sub_keys(n, home) | deleted_tails(n, home)
+        tails = sorted(found, key=len, reverse=True)
         alts = [re.escape(WT_MARK) + "[A-Za-z0-9-]+"] + [re.escape(t) for t in tails]   # worktree и подпапки
         sub = "(?P<sub>" + "|".join(alts) + ")?"
         out.append((re.compile(rf"(?P<pre>{kpre}){re.escape(keyify('/' + '/'.join(old)))}{sub}(?![A-Za-z0-9_.-])"),
@@ -221,7 +265,7 @@ def files(home, personal=False):
     if os.path.isdir(projects) and not os.path.islink(projects):
         for key in sorted(os.listdir(projects)):
             mem = os.path.join(projects, key, "memory")
-            if os.path.islink(mem) or not os.path.isdir(mem):
+            if os.path.islink(os.path.dirname(mem)) or os.path.islink(mem) or not os.path.isdir(mem):
                 continue
             for d, dirs, names in os.walk(mem):
                 for x in sorted(names):
@@ -308,8 +352,7 @@ def history_renames(name, home):
             kind = "подпапка"
         elif rest.startswith(WT_MARK) and len(rest) > len(WT_MARK):
             kind = "worktree"
-        elif (name in DELETED_TASKS and not rest.startswith("--") and not any(_is_sub(b, rest) for b in (old, new))
-              and not _ambiguous(key, sib)):
+        elif name in DELETED_TASKS and _is_deleted(rest, old, new, sib):
             kind = "удалённая задача"
         else:
             continue
@@ -348,8 +391,12 @@ def _merge(src, dst, dry_run, out, projects, tally):
 
 
 def _history_one(src, dst, key, target, kind, dry_run, out, projects, t):
-    """Одна папка истории: переименование, слияние (новая уже есть) или конфликт (новая не папка)."""
-    if not os.path.lexists(dst):
+    """Одна папка истории: переименование, слияние (новая уже есть) или конфликт (папка ключа — ссылка; новая не
+    папка)."""
+    if os.path.islink(src):
+        out(f"конфликт история {key} → {target}: папка ключа — ссылка, не переношу")
+        t["conflicts"] += 1
+    elif not os.path.lexists(dst):
         out(f"история {key} → {target} ({kind})")
         t["renamed"] += 1
         if not dry_run:
@@ -402,6 +449,7 @@ def _claude_json_step(rs, home, dry_run, out):
     conflicts = []
     new, cj_n = _walk_json(data, rs, conflicts)
     for c in conflicts:
+        c = c.encode("utf-8", "backslashreplace").decode("utf-8")   # половина суррогатной пары не печатается
         out(f"конфликт ~/.claude.json: запись {c} уже есть — старая оставлена под прежним ключом")
         rc = 1
     if cj_n:
@@ -409,8 +457,9 @@ def _claude_json_step(rs, home, dry_run, out):
         if not dry_run:
             try:
                 # сверка — после fsync, прямо перед os.replace: окно гонки с записью Claude Code — микросекунды
-                if not _replace_file(cj_path, (json.dumps(new, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
-                                     expect=raw):
+                # backslashreplace: одиночная половина суррогатной пары уходит обратно как \udXXX, а не роняет запись
+                body = (json.dumps(new, ensure_ascii=False, indent=2) + "\n").encode("utf-8", "backslashreplace")
+                if not _replace_file(cj_path, body, expect=raw):
                     out("~/.claude.json изменился во время замены (пишет Claude Code) — не трогаю, "
                         "повтор при следующем запуске")
                     cj_n, rc = 0, 1   # замены не было: ручной migrate-paths не кончается кодом 0

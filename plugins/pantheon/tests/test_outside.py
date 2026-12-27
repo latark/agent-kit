@@ -26,6 +26,7 @@ import io
 import os
 import shutil
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -180,8 +181,9 @@ check("запись: repo по remote, pr null, by = проход, window",
       r0.get("repo") == [REPO] and r0.get("pr") is None and r0.get("by", {}).get("agent_type") == "pantheon-outside"
       and r0.get("by", {}).get("window") == "athena-x", r0)
 c = calls()[before:]
-check("прогон — под sandbox-exec с профилем STATE/outside/profile.sb",
-      len(c) == 1 and c[0]["profile"] == os.path.join(STATE, "outside", "profile.sb") and os.path.isfile(c[0]["profile"]), c)
+check("прогон — под sandbox-exec с профилем STATE/outside/profile-<хеш>.sb",
+      len(c) == 1 and os.path.dirname(c[0]["profile"]) == os.path.join(STATE, "outside")
+      and O.PROFILE_RE.fullmatch(os.path.basename(c[0]["profile"])) and os.path.isfile(c[0]["profile"]), c)
 env = c[0]["env"] if c else {}
 check("окружение с нуля: нет GH_TOKEN, есть CI=1, HEAVY_LOCAL_TESTS=1 (metis-1174) и свой TMPDIR",
       "GH_TOKEN" not in env and env.get("CI") == "1" and env.get("HEAVY_LOCAL_TESTS") == "1"
@@ -249,8 +251,25 @@ res = O.load_result(q, rid) or {}
 check("скрипта нет: отказ", res.get("state") == "failed" and "нет скрипта" in res.get("why", ""), res)
 rc, q, rid = role_request("athena-x", APP, "test", "--script", "lint")
 before_recs = len(gate_records())
-run_pass()
+_save, _saved = O.save_result, []
+O.save_result = lambda qd, r, data, *a: (_saved.append(dict(data)), _save(qd, r, data, *a))[1]
+try:
+    run_pass()
+finally:
+    O.save_result = _save
 res = O.load_result(q, rid) or {}
+# metis-0761 (j3): идущий --script lint несёт script — иначе live_test примет обычный test за его дубль, а новый
+# --script lint дубля не увидит. Запись running прогона кладём в папку заявок и спрашиваем live_test
+_run = [r for r in _saved if r.get("state") == "running"]
+_fake = "20260101-000000-abcabc"
+_save(q, _fake, _run[-1] if _run else {})
+_plain_hit = O.live_test(APP, res.get("sha"))
+_lint_hit = O.live_test(APP, res.get("sha"), "lint")
+os.remove(os.path.join(q, _fake + ".result.json"))
+os.remove(O.root("runs", _fake + ".json"))
+check("идущий --script lint: в итоге running есть script, дубль он только для --script lint",
+      bool(_run) and _run[-1].get("script") == "lint" and (_plain_hit or ("", ""))[1] != _fake
+      and (_lint_hit or ("", ""))[1] == _fake, (_run, _plain_hit, _lint_hit))
 check("--script: прогон есть, код 0, записи tests нет", res.get("state") == "done" and res.get("code") == 0
       and res.get("record") is False and "только у проверки проекта" in res.get("note", "")
       and len(gate_records()) == before_recs, res)
@@ -615,7 +634,36 @@ rc, q, rid = role_request("athena-x", APP, "serve", "--script", "slow")
 serve_pass()
 res = O.load_result(q, rid) or {}
 check("порт не открылся: failed, процесс погашен", res.get("state") == "failed" and "не открылся" in res.get("why", "")
-      and not O.servers() and not os.path.exists(work_of(rid)), res)
+      and "за 2 с" in res.get("why", "") and not O.servers() and not os.path.exists(work_of(rid)), res)
+# metis-1604: порт ждут max(READY_SEC, --wait). Клиент тут не ждёт итога: прохода, кроме serve_pass ниже, нет
+_wait_result, _sweep_every, _mem = O.wait_result, O.SWEEP_EVERY, O.SERVER_MEM_MB
+O.wait_result = lambda *a: 0
+try:
+    rc, q, rid = role_request("athena-x", APP, "serve", "--script", "late", "--wait", "60")
+    serve_pass()
+    res = O.load_result(q, rid) or {}
+    check("--wait больше READY_SEC: порт открылся позже READY_SEC — сервер живёт", res.get("state") == "serving"
+          and rid in O.servers() and port_open(res.get("port") or 0), res)
+    check("сервер помнит свой профиль — уборка его не тронет (metis-1516)",
+          os.path.isfile(O.servers().get(rid, {}).get("profile") or ""), O.servers().get(rid))
+    kill_all_servers()
+    for _w, _secs in (("3", 3), ("1", 2)):
+        rc, q, rid = role_request("athena-x", APP, "serve", "--script", "slow", "--wait", _w)
+        serve_pass()
+        res = O.load_result(q, rid) or {}
+        check(f"--wait {_w} при READY_SEC 2: отказ называет срок {_secs} с", res.get("state") == "failed"
+              and f"не открылся за {_secs} с" in res.get("why", "") and not O.servers(), res)
+    O.SWEEP_EVERY, O.SERVER_MEM_MB = 0.2, 0
+    rc, q, rid = role_request("athena-x", APP, "serve", "--script", "slow", "--wait", "30")
+    serve_pass()
+    res = O.load_result(q, rid) or {}
+    check("память больше лимита в ожидании порта: отказ «память», процесс погашен, копия снята",
+          res.get("state") == "failed" and "память" in res.get("why", "") and not O.servers()
+          and not os.path.exists(work_of(rid)), res)
+    check("память в ожидании порта: числа полями mem_mb/limit_mb (metis-1617)",
+          isinstance(res.get("mem_mb"), int) and res["mem_mb"] > 0 and res.get("limit_mb") == 0, res)
+finally:
+    O.wait_result, O.SWEEP_EVERY, O.SERVER_MEM_MB = _wait_result, _sweep_every, _mem
 O.READY_SEC = 15
 rc, _, _ = role_request("athena-x", APP, "serve", "--minutes", "500")
 check("срок больше 120 минут: код 2", rc == 2)
@@ -1259,10 +1307,26 @@ except OSError:
 check("стоп своего окна при занятом проходе тестов: stopped за ≤10 с (× нагрузка), `stop` дождался, код 0, тест идёт",
       rc == 0 and "stopped" in out and dt <= 10 * _slack and th_t.is_alive() and state(q, rid_t) == "running",
       (rc, out, round(dt, 1), round(_slack, 1)))
-check("стоп: порт свободен, погашены сервер, «turbo» и задача в своей группе, копия снята",
-      not port_open(port) and not any(pid_alive(p) for p in pids + [srvpid])
-      and rid_s not in O.servers() and not os.path.exists(work_of(rid_s)),
-      [(p, pid_alive(p, 0)) for p in pids + [srvpid]])
+def stop_left(port, pids, rid, sec):
+    """Что ещё не ушло после «стоп», с ожиданием до sec секунд → список строк, пустой — всё снято. Итог stopped проход
+    пишет ДО снятия копии (снимать node_modules — секунды), поэтому `stop` возвращается, пока копия ещё на диске."""
+    def left():
+        alive = [p for p in pids if pid_alive(p, 0)]
+        return [why for why, bad in (("порт отвечает", port_open(port)), (f"живы процессы {alive}", alive),
+                                     ("запись в servers.json", rid in O.servers()),
+                                     ("копия на диске", os.path.exists(work_of(rid)))) if bad]
+    wait_for(lambda: not left(), sec)
+    return left()
+
+
+_left = stop_left(port, pids + [srvpid], rid_s, 30)
+check("стоп: порт свободен, погашены сервер, «turbo» и задача в своей группе, копия снята", not _left, _left)
+with socket.socket() as _live:
+    _live.bind(("127.0.0.1", 0))
+    _live.listen()
+    _left = stop_left(_live.getsockname()[1], [os.getpid()], rid_s, 0.5)
+check("проба честная: живой сервер (порт слушает, процесс жив) после предела ожидания назван",
+      _left == ["порт отвечает", f"живы процессы {[os.getpid()]}"], _left)
 # сирота по папке копии ищется через /usr/sbin/lsof — путь macOS
 check_mac("стоп: сирота по папке копии (lsof) погашена", MAC and _gone(_orphan), _orphan.poll())
 th_s.join(15)
@@ -1545,6 +1609,9 @@ _fmt = "%Y-%m-%dT%H:%M:%S%z"
 _ok = {"v": 1, "id": "r1", "kind": "serve", "dir": "/x", "wait": 5}
 check("check_request: время сейчас — принята",
       O.check_request({**_ok, "time": time.strftime("%Y-%m-%d %H:%M")}, "r1") is None)
+check("check_request: испорченное ожидание в заявке — отказ (metis-1604)",
+      all(O.check_request({**_ok, "wait": w, "time": time.strftime("%Y-%m-%d %H:%M")}, "r1")
+          for w in (O.WAIT_MAX + 1, -1, "600", None, True)))
 check("check_request: время на час вперёд — отклонена (формат P.stamp)",
       O.check_request({**_ok, "time": time.strftime("%Y-%m-%d %H:%M", time.localtime(time.time() + 3600))}, "r1"))
 check("check_request: время на час вперёд — отклонена (формат с секундами и поясом)",
@@ -2345,8 +2412,52 @@ _pths = [threading.Thread(target=_pw) for _ in range(6)]
 [_t.join() for _t in _pths]
 O.profile_text = _pt
 check("write_profile из нескольких потоков: ни одной ошибки, профиль на месте (metis-1311)", not _perrs, _perrs[:2])
-_pleft = [x for x in os.listdir(O.root()) if x.startswith("profile.sb.")]
+_pleft = [x for x in os.listdir(O.root()) if ".sb." in x]
 check("write_profile: временных файлов profile.sb.* не остаётся (metis-1311)", not _pleft, _pleft)
+
+
+# --- 5e. metis-1516: у каждого набора прав свой профиль; уборка не трогает профиль живой дорожки и сервера ----------
+_sets = [[os.path.realpath(APP)], [os.path.realpath(OTHER)]]
+_texts = [O.profile_text(x) for x in _sets]
+_got = [O.write_profile(_sets[i]) for i in (0, 1, 0, 1, 1, 0)]   # подряд и вперемешку
+_seen = [open(x).read() for x in _got]   # читаем после всех записей: чужая запись не подменила файл дорожки
+check("профиль: два набора прав — два файла, один набор — один (metis-1516)",
+      _texts[0] != _texts[1] and _got[0] != _got[1] and _got == [_got[i] for i in (0, 1, 0, 1, 1, 0)], _got)
+check("профиль: каждая дорожка запускается со своим содержимым (metis-1516)",
+      _seen == [_texts[i] for i in (0, 1, 0, 1, 1, 0)], [len(x) for x in _seen])
+
+
+def _old_profile(name):
+    """Файл профиля старше PROFILE_TTL без держателя flock — как после умершего прохода."""
+    path = O.root(name)
+    if not os.path.exists(path):
+        with open(path, "w") as fh:
+            fh.write("(version 1)\n")
+    _past = time.time() - O.PROFILE_TTL - 60
+    os.utime(path, (_past, _past))
+    return path
+
+
+_dead = [_old_profile(n) for n in ("profile-0123456789abcdef.sb", "profile-db-0123456789abcdef.sb", "profile.sb",
+                                   "profile-db.sb", "profile-0123456789abcdef.sb.tmp_x1")]
+_served = _old_profile("profile-fedcba9876543210.sb")
+_lane = _old_profile(os.path.basename(_got[0]))   # держит этот процесс: write_profile выше
+_fresh = O.root("profile-00000000000000aa.sb")
+with open(_fresh, "w") as fh:
+    fh.write("(version 1)\n")
+_other = _old_profile("auto-keep.sbx")
+_srv_was = O.servers
+O.servers = lambda: {"x": {"profile": _served}}
+try:
+    O.prune()
+finally:
+    O.servers = _srv_was
+check("уборка: старые профили без держателя удалены, прежние общие имена и временные тоже (metis-1516)",
+      not any(os.path.exists(x) for x in _dead), [x for x in _dead if os.path.exists(x)])
+check("уборка: профиль живой дорожки не тронут (metis-1516)", os.path.isfile(_lane), _lane)
+check("уборка: профиль живого сервера не тронут (metis-1516)", os.path.isfile(_served), _served)
+check("уборка: свежий профиль и чужие файлы не тронуты (metis-1516)",
+      os.path.isfile(_fresh) and os.path.isfile(_other), (_fresh, _other))
 
 
 # --- 6. сироты (metis-0614): после всех серверов и стопов ни заглушки, ни задач «turbo» в живых --------------------
