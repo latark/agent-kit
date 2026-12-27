@@ -1465,8 +1465,9 @@
   `~/Library/Caches/pantheon-sandbox/<окно>/read/` (окно опознаётся по `PANTHEON_TMP`, а у окна Пританея hq, Гестии и job-* —
   по `XDG_CACHE_HOME`, metis-0821), её заводит `read run`; окно не опознано — отказ с причиной. Вопрос владельцу `[read-<rid>]` строит
   программа (`read_ask.py`, ниже); полный список чатов с id — `list.md` заявки, файл с шапкой выгрузки.
-  Ответ, истёкший срок и `read cancel` закрывают карточки вопросов (metis-1588): id встаёт в очередь
-  `STATE/read-close/`, сбой закрытия заявку не роняет и повторяется следующим проходом.
+  Ответ, истёкший срок и `read cancel` закрывают карточки вопросов (metis-1588), доставка пунктов — карточку разбора
+  (metis-1629; снятая Зевсом остаётся dropped): id встаёт в очередь `STATE/read-close/`, сбой закрытия заявку не
+  роняет, виден тревогой и в итоге доставки и повторяется следующим проходом. Тест — `tests/test_read_deliver.py`.
   Подходит несколько чатов — не отказ, а вопрос владельцу `[read-<rid>-chat]` карточкой (ниже, `read_pick.py`); отказ
   остаётся, когда неоднозначна папка или другое указание не нашлось: в карточке тогда только число, путь к
   `candidates.md` владелец получает уведомлением. Предела на охват — дни, чаты, сообщения, объём — нет (решение владельца 20.11, metis-1284).
@@ -1742,6 +1743,7 @@
     python3 -I plugins/pantheon/tests/test_watch.py   # дежурный: самозапуск, сбои, паузы, стоп, техперезапуск, журналы, пересмотры; разрезан на части (план 1.0, Т2): test_watch_{zeus,stop,oneshot,sandbox,infra,nudge,respawn,ghost,debts}.py, общее — tests/_watch_common.py
     python3 -I plugins/pantheon/tests/test_merge.py   # слияние по Touch ID (lib/merge.py): палец, шлюз, заявки; части — test_merge_{window,ci,env,batch}.py, общее — tests/_merge_common.py
     python3 -I plugins/pantheon/tests/test_wt_cleanup.py   # уборка копий .claude/worktrees: слитые, lock субагента, патч и архив, pantheon wt done, разрастание копий
+    python3 -I plugins/pantheon/tests/test_read_deliver.py   # карточка разбора после доставки: done, dropped, сбой закрытия
     python3 -I plugins/pantheon/tests/test_wt_archive.py   # архив уборки копий: .env* и папки сборки, срок хранения, git не ответил
     python3 -I plugins/pantheon/tests/test_culprits.py   # виновники памяти: тревога на эпизод и повтор, чей процесс, reap и reap --auto
     python3 -I plugins/pantheon/tests/test_probes.py  # замеры вне окна: плановый проход пишет probes.json, окно читает свежий, старый/битый — как раньше
