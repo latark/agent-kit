@@ -1327,7 +1327,8 @@
   `nightly-tick:` в `logs/tick.log`.
 - `plugins/pantheon/lib/mcp_report.py` — итог проверки серверов MCP координатору сам (metis-1047, часть 4). Плановый
   проход основного Mac сверяет у папок направлений из domains.json вход проверки: `.mcp.json`,
-  `.claude/settings*.json` и отпечатки project-tools. Сменился — `project-tools check --json --probe` (initialize и
+  `.claude/settings*.json`, отпечатки project-tools и ключи enable*/disabled* из `~/.claude.json` и
+  `~/.claude/settings.json`. Сменился — `project-tools check --json --probe` (initialize и
   tools/list для HTTP), и новый итог ложится файлом во входящие направления (`directions/<имя>/inbox/…-mcp-….md`,
   «От: плановый проход»): сервер подключается, нужен вход или не подключается — с советом. Так итог доходит при любом
   пути слияния и пулла, с `--restart` и без. Не подключился — повтор раз в час в течение суток; за проход одна проба;
