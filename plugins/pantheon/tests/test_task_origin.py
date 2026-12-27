@@ -263,6 +263,40 @@ def cli_checks(home, env):
     check("CLI task show остатка работает", r.returncode == 0 and "остаток" in r.stdout, r.stderr)
 
 
+def owner_word_checks(home, env):
+    """metis-0515: from=«слово владельца» без записи в журнале владельца — пометка."""
+    log = os.path.join(env["PANTHEON_STATE"], "owner-log")
+    os.makedirs(log, exist_ok=True)
+    mark = "не подтверждён"
+
+    def new(title, *extra):
+        r = run(env, "task", "new", "--direction", "athena-shop", "--title", title, "--text", "Цель.", *extra)
+        tid, rel = r.stdout.split()[:2]
+        return r, tid, rel
+
+    r, a, rel = new("Без записи", "--from", "слово владельца")
+    check("слово без записи: код 0, предупреждение и строка в журнале задачи",
+          r.returncode == 0 and mark in r.stderr and mark in read(home, rel), r.stderr)
+    r, _, rel = new("Отчёт", "--from", "отчёт")
+    check("from=отчёт: пометки нет", mark not in r.stderr + read(home, rel), r.stderr)
+    open(os.path.join(log, "zeus.md"), "w", encoding="utf-8").write(f"## 2026-12-27 10:00:00\n\nделай [{a}]\n")
+    r, _, rel = new("По записи", "--from", "слово владельца", "--source", a)
+    check("[id] источника в owner-log/*.md — пометки нет", r.returncode == 0 and mark not in r.stderr + read(home, rel),
+          r.stderr)
+    _, b, rel = new("Потом слово")
+    r = run(env, "task", "set", b, "from=слово владельца")
+    check("task set from=слово владельца без записи — пометка", r.returncode == 0 and mark in read(home, rel), r.stderr)
+    _, c, rel = new("С доски")
+    open(os.path.join(log, "board.jsonl"), "w", encoding="utf-8").write('[1]\nне json\n{"id": "%s"}\n' % c)
+    r = run(env, "task", "set", c, "from=слово владельца")
+    check("запись board.jsonl по id задачи — пометки нет", r.returncode == 0 and mark not in r.stderr + read(home, rel),
+          r.stderr)
+    os.makedirs(os.path.join(log, "closed.md"))
+    r, _, rel = new("Не прочитать", "--from", "слово владельца")
+    check("журнал не читается: код 0, пометка называет файл",
+          r.returncode == 0 and "прочитан не весь (closed.md" in r.stderr, r.stderr)
+
+
 def main():
     tmp, home, env = make()
     try:
@@ -272,6 +306,7 @@ def main():
         tmp2, home2, env2 = make()
         try:
             cli_checks(home2, env2)
+            owner_word_checks(home2, env2)
         finally:
             shutil.rmtree(tmp2, True)
     finally:
