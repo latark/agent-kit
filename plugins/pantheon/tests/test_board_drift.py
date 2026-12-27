@@ -115,10 +115,48 @@ check("2. ответ в журнале, задача waiting: сообщение
 with open(os.path.join(e.state, "owner-log", "zeus.md"), "w", encoding="utf-8") as fh:
     fh.write(f"## 2999-01-01 10:00:00 · окно вопросов\nвопрос: [{t}-other] Брать?\nответ: А — да\n")
 check("2. ответ на чужой вопрос — не ответ", e.drift()[1] == [], e.drift()[1])
+# metis-0456: в строке вопроса чужой номер, а свой — дальше ссылкой: вопрос чужой, ответ не этой задаче
+for q in (f"[{t}-other] Брать, как в [{t}]?", f"[{t}-other] Брать? см. вопрос: [{t}]", f"см. [{t}] и [{t}-other]"):
+    with open(os.path.join(e.state, "owner-log", "zeus.md"), "w", encoding="utf-8") as fh:
+        fh.write(f"## 2999-01-01 10:00:00 · окно вопросов\nвопрос: {q}\nответ: А — да\n")
+    check(f"2. чужой и свой номер в одной строке — не ответ: {q[-20:]}", e.drift()[1] == [], e.drift()[1])
+# metis-0456: дата записи у края календаря — без трассировки
+for y in ("0001-01-01 00:00:00", "9999-12-31 23:59:59"):
+    with open(os.path.join(e.state, "owner-log", "zeus.md"), "w", encoding="utf-8") as fh:
+        fh.write(f"## {y} · окно вопросов\nвопрос: [{t}-other] Брать?\nответ: А — да\n")
+    r = e.run(["check"])
+    check(f"2. запись zeus.md с датой {y[:4]}: код 0, без трассировки", r.returncode == 0 and "Traceback" not in r.stderr,
+          (r.returncode, r.stderr[-300:]))
+    os.remove(os.path.join(e.state, "owner-log", "zeus.md"))
+    with open(os.path.join(e.state, "owner-log", "board.jsonl"), "w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"time": y.replace(" ", "T"), "kind": "answer", "id": "x", "question": "q", "answer": "а"}) + "\n")
+    r = e.run(["check"])
+    check(f"2. запись board.jsonl с датой {y[:4]}: код 0, без трассировки", r.returncode == 0
+          and "Traceback" not in r.stderr, (r.returncode, r.stderr[-300:]))
+    os.remove(os.path.join(e.state, "owner-log", "board.jsonl"))
+# metis-0456: журнал есть, но не читается — назван с причиной, а не «ответов нет» молча
+for name in ("zeus.md", "board.jsonl"):
+    p = os.path.join(e.state, "owner-log", name)
+    with open(p, "wb") as fh:
+        fh.write(b"\xff\xfe\n")
+    r = e.run(["check"])
+    check(f"2. нечитаемый {name}: предупреждение с причиной, код 0", r.returncode == 0
+          and f"не прочитан owner-log/{name} (не UTF-8)" in r.stdout, (r.returncode, r.stdout[-300:], r.stderr[-300:]))
+    os.remove(p)
+    check(f"2. {name} нет — предупреждения нет", "не прочитан" not in e.run(["check"]).stdout)
 
 with open(os.path.join(e.state, "owner-log", "zeus.md"), "w", encoding="utf-8") as fh:
     fh.write(f"## 2000-01-01 10:00:00 · окно вопросов\nвопрос: [{t}] Брать?\nответ: А — да\n")
 check("2. ответ старше вопроса (до создания задачи) — не ответ", e.drift()[1] == [], e.drift()[1])
+# пустой question_at (шапку правили руками): к какому вопросу ответ, неизвестно — «ответил» не говорим (metis-0456)
+p = os.path.join(e.pan, "directions", DIR, "tasks", t + ".md")
+with open(p, encoding="utf-8") as fh:
+    kept = [ln for ln in fh if not ln.startswith("question_at:")]
+with open(p, "w", encoding="utf-8") as fh:
+    fh.writelines(kept)
+with open(os.path.join(e.state, "owner-log", "zeus.md"), "w", encoding="utf-8") as fh:
+    fh.write(f"## 2999-01-01 10:00:00 · окно вопросов\nвопрос: [{t}] Брать?\nответ: А — да\n")
+check("2. question_at пуст — «ответил» нет", "question_at:" not in "".join(kept) and e.drift()[1] == [], e.drift()[1])
 
 # 2б. задача ждёт агента (waiting_on не human), поле question осталось: это не «От меня нужно» (tasks.py, «Нужен ответ»)
 for who in ("zeus", "metis-pantheon"):
@@ -243,6 +281,12 @@ for i, c in enumerate(bad):
     r = e.run(["check"])
     check(f"8.{i} кэш неверной формы: без трассировки, код 0", r.returncode == 0 and "Traceback" not in r.stderr
           and "· доска ·" not in r.stdout, (r.returncode, r.stderr[-300:], r.stdout[-200:]))
+# 8а. mergedAt у края календаря (metis-0456): без трассировки, код 0
+for iso in ("0001-01-01T00:00:00Z", "9999-12-31T23:59:59Z", "0001-01-01T00:00:00", "9999-12-31T23:59:59"):
+    e.cache(open_prs={"o/r": []}, merged={"o/r": [{"number": 2, "headRefName": "a", "body": "", "mergedAt": iso}]})
+    r = e.run(["check"])
+    check(f"8а. mergedAt {iso}: без трассировки, код 0", r.returncode == 0 and "Traceback" not in r.stderr,
+          (r.returncode, r.stderr[-300:]))
 
 # 9. PR пачки (ветка batch/<id>) закрыл задачу с другим parent (metis-0799): предупреждение, parent не правится
 e = Env("batch-outside")
