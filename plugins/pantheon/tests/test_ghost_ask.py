@@ -52,9 +52,9 @@ def _said(item):
     return {"type": "assistant", "timestamp": _iso(T0 - 500), "message": {"role": "assistant", "content": [item]}}
 
 
-def _watch(e, run, t):
+def _watch(e, run, t, extra=None):
     """Проход дежурного до конца, без сбоя двух наших проверок. Код выхода не годится: он не 0 и от сбоя посторонней."""
-    r = e.run("watch", t=t, argv=[PY311, "-I", run])
+    r = e.run("watch", t=t, argv=[PY311, "-I", run], extra=extra)
     last = {}
     if os.path.exists(e.st("watch-last")):
         with open(e.st("watch-last"), encoding="utf-8") as fh:
@@ -69,6 +69,17 @@ def _cards(e):
         sys.path.insert(0, lib)
     import tasks
     return [h for _, h, _ in tasks.load_tasks(e.pantheon).values() if NAME in str(h.get("title"))]
+
+
+def _card_path(e):
+    from tasks import load_tasks   # путь к lib уже добавил _cards
+    return next(p for p, h, _ in load_tasks(e.pantheon).values() if NAME in str(h.get("title")))
+
+
+def _store(e):
+    """ghost-asks.json: открытые и решённые вопросы."""
+    with open(e.st("ghost-asks.json"), encoding="utf-8") as fh:
+        return json.load(fh)
 
 
 def _ask(e):
@@ -128,6 +139,47 @@ def case_plain_question(run):
     return _watch(e, run, T0) + _visible(e, "какую базу брать?", [RAISE, DROP])
 
 
+def case_live_then_ghost(run):
+    """Окно ждало живым, и Зевс об этом знает («claude attach»); процесс умер, id сессии тот же — вопрос с вариантами
+    всё равно уходит Зевсу, сразу и один раз."""
+    e = _env(_window_question())
+    e.agents([dict(_ghost(), pid=os.getpid()), ZEUS])
+    bad = _watch(e, run, T0) + _bad(("claude attach cccccccc" in _pushed(e), f"живое окно не передано: {_pushed(e)!r}"),
+                                    (not _cards(e), "живое окно принято за умершее"))
+    e.agents([_ghost(), ZEUS])
+    bad += _watch(e, run, T0 + 60) + _watch(e, run, T0 + 120)
+    zeus, ask = _pushed(e), _ask(e)
+    return bad + _bad((ask and ask in zeus and " | ".join([*OPTIONS, DROP]) in zeus, f"Зевсу не ушёл вопрос: {zeus!r}"),
+                      (ask and zeus.count(ask) == 1, "вопрос ушёл Зевсу не один раз"))
+
+
+def case_card_fail(run):
+    """Карточку не завести: тревога, вопрос всё равно у Зевса; причина ушла — карточка появляется следующим проходом."""
+    e = _env(_window_question())
+    os.makedirs(os.path.join(e.pantheon, "inbox"), exist_ok=True)
+    block = os.path.join(e.pantheon, "inbox", "tasks")   # файл на месте папки задач
+    if os.path.isdir(block):
+        os.rmdir(block)
+    with open(block, "w", encoding="utf-8") as fh:
+        fh.write("")
+    bad = _watch(e, run, T0) + _bad(("карточку с вопросом умершего окна" in e.alerts(), "о карточке нет тревоги"),
+                                    (QUESTION in _pushed(e), "без карточки вопрос не дошёл и до Зевса"))
+    os.remove(block)
+    return bad + _watch(e, run, T0 + 60) + _bad((len(_cards(e)) == 1, f"карточек {len(_cards(e))}, а не одна"))
+
+
+def case_store_fail(run):
+    """Запись вопроса не сохранить — карточки тоже нет, иначе каждый проход заводил бы новую."""
+    e = _env(_window_question())
+    os.makedirs(e.st("ghost-asks.json", "x"))   # папка на месте файла
+    for dt in (0, 60):
+        e.run("watch", t=T0 + dt, argv=[PY311, "-I", run])
+    bad = _bad((not _cards(e), f"карточек без записи: {len(_cards(e))}"))
+    os.rmdir(e.st("ghost-asks.json", "x"))
+    os.rmdir(e.st("ghost-asks.json"))
+    return bad + _watch(e, run, T0 + 120) + _bad((len(_cards(e)) == 1, "после сбоя карточка не появилась"))
+
+
 # --- п. 2: ответ владельца поднимает окно ------------------------------------------------------------------------------
 def _lifted(e, words):
     got, cards = _got(e), _cards(e)
@@ -152,6 +204,81 @@ def case_answer_chat_raise(run):
     bad = _watch(e, run, T0)
     _zeus_answer(e, T0 + 30, _ask(e), RAISE, mark="· ответ в чате")
     return bad + _watch(e, run, T0 + 60) + _lifted(e, ["Задай вопрос снова"])
+
+
+def case_answer_raise_note(run):
+    """«Поднять» с заметкой: это всё ещё не ответ на вопрос, а заметка доходит дословно."""
+    e = _env(why="какую базу брать?")
+    bad = _watch(e, run, T0)
+    _zeus_answer(e, T0 + 30, _ask(e), RAISE, note="после обеда")
+    return bad + _watch(e, run, T0 + 60) + _lifted(e, ["Задай вопрос снова", "после обеда"])
+
+
+def case_answer_not_drop(run):
+    """«Не поднимать цену» — ответ на вопрос окна, а не отказ поднять окно."""
+    e = _env(_window_question())
+    bad = _watch(e, run, T0)
+    _zeus_answer(e, T0 + 30, _ask(e), "Не поднимать цену")
+    return bad + _watch(e, run, T0 + 60) + _lifted(e, ["Не поднимать цену", "а не выбор варианта"])
+
+
+def case_drop_own_words(run):
+    """«Не поднимай окно» своими словами — отказ."""
+    e = _env(_window_question())
+    bad = _watch(e, run, T0)
+    _zeus_answer(e, T0 + 30, _ask(e), "Не поднимай окно.")
+    return bad + _watch(e, run, T0 + 60) + _bad((not _woke(e), "окно поднято против ответа"),
+                                               ([c.get("status") for c in _cards(e)] == ["done"], "карточка открыта"))
+
+
+def case_lift_fail(run):
+    """Подъём не вышел: тревога, ответ и карточка на месте, повтор не раньше 15 мин — и он поднимает."""
+    e = _env(_window_question())
+    bad = _watch(e, run, T0)
+    _zeus_answer(e, T0 + 30, _ask(e), "SQLite")
+    bad += _watch(e, run, T0 + 60, extra={"FAKE_RESPAWN_RC": "1", "FAKE_RESUME_RC": "1"})
+    n = len(_woke(e))
+    bad += _bad((n, "подъёма не было"), ("поднять не вышло" in e.alerts(), f"о сбое нет тревоги: {e.alerts()!r}"),
+                ([c.get("status") for c in _cards(e)] == ["waiting"], "карточка закрыта, хотя окно не поднято"),
+                (not os.path.exists(e.st("asks-answered", "cccccccc")), "метка пережила неудачу"))
+    bad += _watch(e, run, T0 + 120) + _bad((len(_woke(e)) == n, "повтор раньше 15 мин"))
+    bad += _watch(e, run, T0 + 1000)
+    return bad + _bad((len(_woke(e)) > n, "повтора нет"), ("дословно: «SQLite»" in _got(e), f"ответ потерян: {_got(e)!r}"),
+                      ([c.get("status") for c in _cards(e)] == ["done"], "после подъёма карточка открыта"))
+
+
+def case_card_deleted(run):
+    """Карточку удалили: закрывать нечего — запись решённого вопроса уходит, а не повторяет закрытие каждый проход."""
+    e = _env(_window_question())
+    bad = _watch(e, run, T0)
+    ask = _ask(e)
+    if not ask:
+        return [*bad, "карточки нет"]
+    os.remove(_card_path(e))
+    _zeus_answer(e, T0 + 30, ask, "SQLite")
+    bad += _watch(e, run, T0 + 60) + _bad((len(_woke(e)) == 1, "без карточки ответ не поднял окно"))
+    e.agents([ZEUS])
+    bad += _watch(e, run, T0 + 120) + _watch(e, run, T0 + 800)
+    return bad + _bad((_store(e) == {}, f"запись не завершена: {_store(e)}"))
+
+
+def case_card_broken(run):
+    """Шапка карточки сломана на время ответа: закрытие повторяется, когда её починили."""
+    e = _env(_window_question())
+    bad = _watch(e, run, T0)
+    ask = _ask(e)
+    if not ask:
+        return [*bad, "карточки нет"]
+    path = _card_path(e)
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read()
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("---\nсломано\n")
+    _zeus_answer(e, T0 + 30, ask, "SQLite")
+    bad += _watch(e, run, T0 + 60)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    return bad + _watch(e, run, T0 + 120) + _lifted(e, ["дословно: «SQLite»"])
 
 
 def case_answer_own_words(run):
@@ -234,7 +361,7 @@ def case_daily(run):
 # --- мутанты -----------------------------------------------------------------------------------------------------------
 G, W = "ghost_ask.py", "watch.py"
 MUTANTS = {   # что откатили: (файл, было, стало, случай, который краснеет)
-    "карточки нет": (G, 'rec["card"] = rec.get("card") or _card(rec, t)', 'rec["card"] = None', case_window_question),
+    "карточки нет": (G, 'rec["card"] = _card(rec, t)', 'rec["card"] = None', case_window_question),
     "Зевсу — claude attach": (W, 'GA.how(name, sid) if sid in ghosts else f"claude attach {sid}"',
                               'f"claude attach {sid}"', case_window_question),
     "варианты потеряны": (G, '"options": options if real else []', '"options": []', case_window_question),
@@ -242,22 +369,37 @@ MUTANTS = {   # что откатили: (файл, было, стало, слу
     "варианты выдуманы": (G, "else [RAISE, DROP]", 'else ["Да", DROP]', case_plain_question),
     "ответы не читаются": (W, "lambda: GA.answers(agents, reg, doms, t)", "lambda: None", case_answer_window),
     "повтор после подъёма": (G, "if rec and _settled(rec, sid, name, agents, t):", "if False:", case_answer_window),
-    "«поднять» как ответ": (G, "if ans == RAISE:", "if False:", case_answer_chat_raise),
-    "свои слова как выбор": (G, '"Продолжай по нему." if is_opt else', '"Продолжай по нему." if True else',
+    "«поднять» как ответ": (G, "if opt == RAISE:", "if False:", case_answer_chat_raise),
+    "«поднять» с заметкой как ответ": (G, "if opt == RAISE:", "if ans == RAISE:", case_answer_raise_note),
+    "заметка потеряна": (G, "note = ans[len(RAISE):].strip()", 'note = ""', case_answer_raise_note),
+    "передача живого окна засчитана": (G, '    _forget_relay(sid, rec["since"])\n', "", case_live_then_ghost),
+    "карточка раньше записи": (G, "    P.write_json(_path(), st)   # до карточки", "    # до карточки", case_store_fail),
+    "сбой карточки молчит": (G, 'P.alert_daily(f"ghost-card-{name}"', '(lambda *_: None)(f"ghost-card-{name}"',
+                             case_card_fail),
+    "сбой подъёма закрывает вопрос": (G, 'elif res.startswith("уже "):', "elif True:", case_lift_fail),
+    "повтор подъёма без паузы": (G, 'elif t >= (rec.get("next") or 0):', "elif True:", case_lift_fail),
+    "удалённая карточка закрывается вечно": (G, 'if any(os.path.basename(f) == rec["card"] + ".md" for f in '
+                                             "T.task_files(P.PANTHEON)):", "if True:", case_card_deleted),
+    "сломанная карточка забыта": (G, 'if any(os.path.basename(f) == rec["card"] + ".md" for f in '
+                                  "T.task_files(P.PANTHEON)):", "if False:", case_card_broken),
+    "«не поднимать цену» снимает вопрос": (G, "DROP_OWN.fullmatch(ans)", 're.match(r"не\\s+поднима", ans, re.I)',
+                                           case_answer_not_drop),
+    "отказ своими словами не понят": (G, "bool(DROP_OWN.fullmatch(ans))", "False", case_drop_own_words),
+    "свои слова как выбор": (G, '"Продолжай по нему." if opt else', '"Продолжай по нему." if True else',
                              case_answer_own_words),
     "ответ карточки не читается": (G, "opt = _on_board(rec, tasks, log)", "opt = None", case_answer_card),
     "request как ответ": (G, 'T.logged_for(head, log[card]).get("answer")',
                           "next(iter(T.logged_for(head, log[card]).values()), None)", case_answer_card),
     "чужой вопрос": (G, 's[2] == rec["ask"]', "True", case_foreign_answer),
     "старый ответ": (G, 's[0] >= int(rec["since"])', "True", case_foreign_answer),
-    "«не поднимать» поднимает": (G, "drop = opt == DROP or (opt is None and bool(DROP_OWN.match(ans)))", "drop = False",
+    "«не поднимать» поднимает": (G, "drop = opt == DROP or (opt is None and bool(DROP_OWN.fullmatch(ans)))", "drop = False",
                                  case_drop),
     "«остановлено вами» обойдено": (G, "why = HOLD(name) or (", "why = None or (", case_hold),
     "тревога каждый проход": (G, 'P.alert_daily(f"ghost-{key}", text', 'P.alert_daily(f"ghost-{key}-{int(t)}", text',
                               case_daily),
     "вопрос — на сессию": (G, '[name, q["question"], *q["options"]]', '[name, sid, q["question"], *q["options"]]',
                            case_daily),
-    "Зевсу каждый раз": (G, 'return t - (rec.get("relayed") or 0) >= DAY', "return True", case_daily),
+    "Зевсу каждый раз": (G, 'if t - (rec.get("relayed") or 0) < DAY:', "if False:", case_daily),
 }
 
 

@@ -5,14 +5,16 @@
 мигание записи давало тревогу снова и снова. Здесь вопрос — запись в STATE/ghost-asks.json:
 
 - seen()     — дежурный видит призрака с вопросом: карточка владельцу с вариантами, тревога не чаще раза в сутки на
-               вопрос (а не на сессию), одно уведомление; ответ — пора ли передать вопрос Зевсу (раз в сутки);
+               вопрос (а не на сессию), одно уведомление; ответ — пора ли передать вопрос Зевсу (раз в сутки;
+               передача ещё живого окна не в счёт);
 - how()      — что Зевсу сделать: спросить владельца окном вопросов дословно, с теми же вариантами;
 - answers()  — ответ владельца из журнала owner-log (окно вопросов и чат Зевса — zeus.md, доска — board.jsonl)
                поднимает окно с этим ответом.
 
 Согласие — только owner-log. Ответ засчитывается, если строка «вопрос:» записи дословно равна rec["ask"] (в ней номер
 [ghost-…] этого вопроса или собственный [id] окна) и запись не старше самого вопроса; ответ с чужого вопроса не
-переносится. Окно получает слова владельца как есть, а не их толкование. Отказ («остановлено вами», недельный потолок,
+переносится. Окно получает слова владельца как есть, а не их толкование; своими словами вопрос снимает только фраза
+«не поднимай окно» целиком. Отказ («остановлено вами», недельный потолок,
 другой вопрос того же окна) ответ не сжигает: следующий проход попробует снова.
 
 Файл ghost-asks.json пишет только плановый проход, а он один за раз, — своего замка нет. Модуль грузит watch.py;
@@ -32,7 +34,8 @@ LIFT = None   # LIFT(name, agents, registry, text, done) → исход слов
 GHOST_ASK = "ждёт вашего ответа — вопрос передан в окно Зевса"
 RAISE = "Поднять окно — пусть спросит снова"
 DROP = "Не поднимать окно — вопрос снят"
-DROP_OWN = re.compile(r"не\s+поднима", re.I)   # «не поднимай» своими словами
+# «не поднимай окно» своими словами — только целиком: «не поднимать цену» — ответ на вопрос окна, а не отказ его поднять
+DROP_OWN = re.compile(r"не\s+поднима(?:ть|й|йте)\s+(?:это\s+)?окно[.!]?", re.I)
 DAY = 86400
 GONE_AFTER = 600     # записи нет дольше — это не мигание claude agents
 SETTLE_AFTER = 900   # после подъёма призрак ещё виден столько — тогда вопрос задаётся заново
@@ -161,15 +164,18 @@ def _card(rec, t):
 
 
 def _close(rec, t, result):
-    """Закрыть карточку. Не вышло — итог остаётся в записи, settle() повторит."""
+    """Закрыть карточку. Не вышло — итог остаётся в записи, settle() повторит; карточку удалили — закрывать нечего."""
     rec.pop("close", None)
     if not rec.get("card"):
         return
+    T = P.tasks_mod()
     try:
-        P.tasks_mod().task_set(P.PANTHEON, t, rec["card"], {"status": "done", "result": result}, note=result,
-                               actor="плановый проход")
-    except (ValueError, OSError):
+        T.task_set(P.PANTHEON, t, rec["card"], {"status": "done", "result": result}, note=result, actor="плановый проход")
+    except OSError:
         rec["close"] = result
+    except ValueError:   # и «нет задачи», и битая шапка: различает файл
+        if any(os.path.basename(f) == rec["card"] + ".md" for f in T.task_files(P.PANTHEON)):
+            rec["close"] = result
 
 
 # --- дежурный видит призрака -------------------------------------------------------------------------------------------
@@ -222,20 +228,38 @@ def seen(a, name, sid, why, agents, t):
     if sid not in rec["sids"]:
         rec["sids"].append(sid)
     rec["why"] = why
-    rec["card"] = rec.get("card") or _card(rec, t)
-    P.write_json(_path(), st)
+    P.write_json(_path(), st)   # до карточки: запись не пишется — и карточки нет, иначе новая каждый проход
+    if not rec.get("card"):
+        rec["card"] = _card(rec, t)
+        P.write_json(_path(), st)
     P.alert_daily(f"ghost-{key}", text + (f", карточка {rec['card']}" if rec["card"] else ""), "watch")
     # ключ — вопрос, а не сессия: мигание записи не сбрасывает его, и уведомление одно
     P.notify_soon(f"ghost-{key}", f"{name} ждёт вас" + (f": {why[:80]}" if why else ""), group=f"session-{name}", once=True)
-    return t - (rec.get("relayed") or 0) >= DAY
+    if t - (rec.get("relayed") or 0) < DAY:
+        return False
+    _forget_relay(sid, rec["since"])
+    return True
+
+
+def _forget_relay(sid, since):
+    """Пора передать вопрос призрака — снять прежнюю запись relay.json этой сессии: удачную (срок здесь считает relayed,
+    а не она) и ту, что старше вопроса, — передачу ещё живого окна («claude attach»). Иначе relay_zeus принял бы вопрос
+    за уже переданный. Своя неудача остаётся: она держит паузу RELAY_EVERY."""
+    log = P.read_json(P.path("relay.json"), {})
+    old = log.get(sid) if isinstance(log, dict) else None
+    if old is None or (isinstance(old, dict) and not old.get("sent", True) and (old.get("t") or 0) >= since):
+        return
+    del log[sid]
+    P.write_json(P.path("relay.json"), log)
 
 
 def relayed(sids, t):
-    """После передачи Зевсу: отметить вопросы, которые ушли (relay.json пишет watch.relay_zeus)."""
+    """После передачи Зевсу: отметить вопросы, ушедшие в этом проходе (relay.json пишет watch.relay_zeus)."""
     if not sids or _dry():
         return
     log, st = P.read_json(P.path("relay.json"), {}), _load()
-    ok = {s for s in sids if isinstance(log, dict) and isinstance(log.get(s), dict) and log[s].get("sent")}
+    ok = {s for s in sids if isinstance(log, dict) and isinstance(log.get(s), dict) and log[s].get("sent")
+          and log[s].get("t") == t}
     for r in st.values():
         if ok & set(r["sids"]):
             r["relayed"] = t
@@ -305,7 +329,7 @@ def _choice(rec, ans):
 
 
 def _answered(st, t):
-    """→ {ключ: (когда, ответ, снят ли вопрос, вариант ли это)} по открытым вопросам, на которые владелец ответил."""
+    """→ {ключ: (когда, ответ с заметкой, снят ли вопрос, вариант или None)} по открытым вопросам, на которые владелец ответил."""
     T, said, out = P.tasks_mod(), _said(t), {}
     log = T.owner_answers_all(P.path("owner-log", "board.jsonl"))
     want = {r.get("card") for r in st.values() if not r.get("done")} & set(log)
@@ -317,26 +341,28 @@ def _answered(st, t):
         if mine:
             _, when, _, ans, note = mine[-1]
             opt = _choice(rec, ans)
-            drop = opt == DROP or (opt is None and bool(DROP_OWN.match(ans)))
-            out[key] = (when, (opt or ans) + (f" (заметка: {note})" if note else ""), drop, opt is not None)
+            drop = opt == DROP or (opt is None and bool(DROP_OWN.fullmatch(ans)))
+            out[key] = (when, (opt or ans) + (f" (заметка: {note})" if note else ""), drop, opt)
             continue
         opt = _on_board(rec, tasks, log)
         if opt:
-            out[key] = ("в карточке " + rec["card"], opt, opt == DROP, True)
+            out[key] = ("в карточке " + rec["card"], opt, opt == DROP, opt)
     return out
 
 
 def _text(items):
     """Что получит поднятое окно: вопрос и слова владельца как есть."""
     parts = []
-    for rec, (when, ans, _, is_opt) in items:
+    for rec, (when, ans, _, opt) in items:
         head = f"[Пантеон: ответ владельца ({when}) на вопрос твоего умершего окна] Вопрос: «{rec['question']}». "
-        if ans == RAISE:
-            parts.append(head + "Ответа на сам вопрос нет: владелец разрешил только поднять окно. Задай вопрос снова один "
-                                "раз; по догадке не продолжай.")
+        if opt == RAISE:
+            note = ans[len(RAISE):].strip()   # «(заметка: …)» — его слова, терять их нельзя
+            parts.append(head + "Ответа на сам вопрос нет: владелец разрешил только поднять окно. "
+                         + (f"Его слова дословно: «{note[:2000]}». " if note else "")
+                         + "Задай вопрос снова один раз; по догадке не продолжай.")
         else:
             parts.append(head + f"Ответ владельца дословно: «{ans[:2000]}». " + (
-                "Продолжай по нему." if is_opt else "Это его слова, а не выбор варианта: неясно — переспроси."))
+                "Продолжай по нему." if opt else "Это его слова, а не выбор варианта: неясно — переспроси."))
     return "\n".join(parts)
 
 
