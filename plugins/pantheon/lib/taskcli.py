@@ -27,10 +27,30 @@ TASK_NEW_VALUE_FLAGS = {"--direction", "--title", "--project", "--text", "--body
 TASK_NEW_BOOL_FLAGS = {"--risky"}
 TASK_SPLIT_VALUE_FLAGS = {"--title", "--done-when", "--text", "--mode", "--mode-why"}
 TASK_SET_VALUE_FLAGS = {"--note", "--option", "--body", "--body-file", "--force"}
+# `task set`: флаги ночного цикла — то же, что поле=значение. --wave — прежнее имя --release (metis-0069): выпуск
+# строкой «pantheon 0.11.50»
+TASK_SET_FIELD_FLAGS = {"--release": "release", "--wave": "release", "--batch": "batch", "--night": "night",
+                        "--estimate": "estimate", "--actual": "actual", "--acceptance": "acceptance", "--mode": "mode",
+                        "--mode-why": "mode_why", "--goal-metric": "goal_metric"}
+# Флаги со значением по подкомандам — для flag_pairs; у остальных подкоманд — TASK_OTHER_VALUE_FLAGS
+TASK_VALUE_FLAGS = {"new": TASK_NEW_VALUE_FLAGS, "split": TASK_SPLIT_VALUE_FLAGS,
+                    "set": TASK_SET_VALUE_FLAGS | set(TASK_SET_FIELD_FLAGS)}
+TASK_OTHER_VALUE_FLAGS = {"--direction", "--owner", "--by", "--hours", "--days"}
 # Повторяемые флаги — списки; любой другой повторённый флаг — отказ (argus b, круг 2): `opt()` берёт последнее
 # значение, и `--body "Цель" --body "Готово, когда"` молча терял бы первую часть. --wave — прежнее имя --release.
 TASK_REPEATABLE_FLAGS = {"--option", "--touches", "--depends-on", "--done-when"}
 TASK_FLAG_ALIASES = {"--wave": "--release"}
+
+
+def flag_pairs(args, value_flags):
+    """Аргументы → [(слово, значение или None)] слева направо: слово после флага со значением — его значение, даже если
+    похоже на флаг. `--note "--body"` не подменяет текст задачи словом, которое стоит после (metis-0490)."""
+    out, i = [], 0
+    while i < len(args):
+        val = args[i + 1] if args[i] in value_flags and i + 1 < len(args) else None
+        out.append((args[i], val))
+        i += 1 if val is None else 2
+    return out
 
 
 def task_repeat_error(sub, a, seen):
@@ -124,6 +144,28 @@ def task_body_arg(sub, opt, T):
     return text, None
 
 
+def task_new_error(T, opt, body_text):
+    """Отказ `task new` по тексту и вопросу или None — до записи. Закрытой сразу (--status done) задача с неотмеченными
+    пунктами «Готово, когда» не создаётся: то же правило, что у `task set status=done` (metis-0543 Д2)."""
+    full = T.is_full_question({"question": opt("--question"), "why": opt("--why"), "options": opt("--option", True)})
+    if opt("--why") is not None and not opt("--why").strip():  # metis-0511: из пробелов — не причина
+        return "--why пустой или из одних пробелов — назовите причину вопроса; ничего не записано"
+    if body_text is None and opt("--question") and not full:
+        # metis-0402, argus a: без текста суть карточки вопроса — в её полях, поэтому они должны быть полными
+        return ("вопрос без текста задачи — нужны --why и не меньше двух --option (или текст --text/--body/--body-file); "
+                "ничего не записано")
+    if body_text is None and not opt("--question"):
+        return ("нужен текст задачи — --text, --body или --body-file <путь> (цель и «готово, когда»); "
+                "задача без описания не создаётся (вопрос владельцу — с --question, --why и вариантами)")
+    left = [x for done, x in T.done_criteria(T.escape_desc(body_text)) if not done] + opt("--done-when", True)
+    left = [x for x in left if x.strip() and not T._is_stub(x)]
+    if opt("--status") == "done" and left:
+        return (f"--status done, а пунктов «{T.DONE_WHEN}» неотмечено: {len(left)} — отметьте их в тексте (- [x]) или "
+                "заведите задачу открытой и закройте: pantheon task set <id> status=done --force \"причина\"; "
+                "ничего не записано")
+    return None
+
+
 def _read_or_empty(p):
     try:
         with open(p, encoding="utf-8") as fh:
@@ -154,6 +196,7 @@ def task_new_notify(T, tid, direction, title, text):
 
 
 OVERLAP_GH_TIMEOUT = 30  # секунд на репозиторий: `task set status=doing` не должен висеть на сети
+OVERLAP_BUDGET = 60  # секунд на все репозитории вместе: медленный gh не умножается на их число (metis-0676)
 # свежий кэш планового прохода — основной источник открытых PR (metis-1333, К1): в песочнице окна Связка закрыта,
 # и gh там без входа (401). Старше часа или с ошибкой по репозиторию — сначала gh, как у outside before_test
 OVERLAP_CACHE_FRESH = 3600
@@ -190,7 +233,8 @@ def _pr_files(T, raw):
 def _pr_row(A, T, repo, pr, raw_files, branch):
     files, dropped = _pr_files(T, raw_files)
     return {"repo": repo, "number": pr.get("number"), "branch": branch, "files": files, "dropped": dropped,
-            "ids": A.find_ids(branch, _body(pr)), "closes": A.closing_ids(branch, _body(pr))}
+            "ids": A.find_ids(branch, _body(pr)), "closes": A.closing_ids(branch, _body(pr)),
+            "parts": A.part_keys(_body(pr))}
 
 
 def _body(pr):
@@ -212,68 +256,103 @@ def _cache_rows(A, T, repo, rows):
             out.append({"repo": repo, "number": r["number"], "branch": str(r.get("branch") or ""),
                         "files": files, "dropped": dropped,
                         "ids": [i for i in r.get("ids") or [] if isinstance(i, str) and A.ID_RE.fullmatch(i)],
-                        "closes": [i for i in r.get("closes") or [] if isinstance(i, str) and A.ID_RE.fullmatch(i)]})
+                        "closes": [i for i in r.get("closes") or [] if isinstance(i, str) and A.ID_RE.fullmatch(i)],
+                        "parts": [i for i in r.get("parts") or [] if isinstance(i, str)
+                                  and (A.ID_RE.fullmatch(i) or re.fullmatch(r"[0-9]{1,9}", i))]})
     return out
 
 
 def _no_files(rows):
-    return [r.get("number") for r in rows if isinstance(r, dict) and not isinstance(r.get("files"), list)]
+    """Номера PR кэша без списка файлов: «#1, #2» или пусто."""
+    return ", ".join(f"#{r.get('number')}" for r in rows if isinstance(r, dict) and not isinstance(r.get("files"), list))
 
 
-def overlap_open_prs(direction):
+def _cache_ts(x):
+    """Время из кэша → секунды или None: не число, не больше нуля или за краем календаря — как нет времени (metis-0676)."""
+    if not isinstance(x, (int, float)) or isinstance(x, bool) or not x > 0:
+        return None
+    try:
+        P.datetime.fromtimestamp(x)
+    except (OverflowError, ValueError, OSError):
+        return None
+    return x
+
+
+def _overlap_shared():
+    """Общее на одну сверку: срок всех вызовов gh (until), уже полученные PR по репозиториям (got, metis-0693) и
+    разобранный кэш планового прохода; битые поля — пустые."""
+    cache = P.read_json(P.path("autoclose-prs.json"), {})
+    cache = cache if isinstance(cache, dict) else {}  # кэш не словарь — как нет кэша
+    return {"until": time.monotonic() + OVERLAP_BUDGET, "got": {}, "fetched": _cache_ts(cache.get("fetched")),
+            **{k: cache[k] if isinstance(cache.get(k), dict) else {} for k in ("open_prs", "errors", "stale")}}
+
+
+def _gh_prs(A, T, repo, until):
+    """Открытые PR репозитория из gh → (строки сверки, None) или (None, почему нет). Ждёт не дольше OVERLAP_GH_TIMEOUT и
+    половины остатка до until: gh_json на обрыве сети повторяет вызов. Остатка нет — gh не зовётся."""
+    wait = min(OVERLAP_GH_TIMEOUT, (until - time.monotonic()) / 2)
+    if wait < 1:
+        return None, f"общее время сверки, {OVERLAP_BUDGET} с, вышло"
+    env = {k: v for k, v in os.environ.items() if k not in ("GH_REPO", "GH_HOST")}
+    data, gerr = A.gh_json(["pr", "list", "-R", repo, "--state", "open", "--limit", str(A.LIMIT), "--json",
+                            "number,headRefName,body,files"], env, timeout=wait)
+    if gerr or not isinstance(data, list):
+        return None, _one_line(gerr or "ответ gh — не список")
+    return [_pr_row(A, T, repo, pr, [f.get("path") for f in pr.get("files") or [] if isinstance(f, dict)],
+                    str(pr.get("headRefName") or ""))
+            for pr in data if isinstance(pr, dict) and isinstance(pr.get("number"), int)], None
+
+
+def _stale_note(repo, why, shared):
+    """gh не ответил: (годен ли прежний кэш, строка об этом)."""
+    key, by_hand = repo.lower(), f"проверь вручную: gh pr list -R {repo} --state open --json number,headRefName,files"
+    rows, at = shared["open_prs"].get(key), shared["fetched"]
+    if not isinstance(rows, list) or at is None:
+        return False, f"{repo}: gh не ответил ({why}), кэша планового прохода нет — {by_hand}"
+    if key in shared["errors"]:  # metis-0808: строки прежние, время — последнего успеха, не нынешнего прохода
+        at = _cache_ts(shared["stale"].get(key, at))
+        if at is None:
+            return False, f"{repo}: gh не ответил ({why}), в кэше планового прохода данных по репозиторию нет — {by_hand}"
+    when, nofiles = P.datetime.fromtimestamp(at).strftime("%d.%m %H:%M"), _no_files(rows)
+    return True, (f"{repo}: gh не ответил ({why}) — открытые PR из кэша планового прохода от {when}"
+                  + (f"; без списка файлов: {nofiles}" if nofiles else ""))
+
+
+def _repo_prs(A, T, repo, shared):
+    """Открытые PR одного репозитория → (prs, notes): свежий кэш, иначе gh, иначе прежний кэш."""
+    key, fetched = repo.lower(), shared["fetched"]
+    rows = shared["open_prs"].get(key)
+    if (isinstance(rows, list) and fetched is not None and key not in shared["errors"]
+            and 0 <= P.now() - fetched <= OVERLAP_CACHE_FRESH):
+        nofiles = _no_files(rows)
+        return _cache_rows(A, T, repo, rows), (
+            [f"{repo}: в кэше планового прохода без списка файлов: {nofiles}"] if nofiles else [])
+    prs, why = _gh_prs(A, T, repo, shared["until"])
+    if prs is not None:
+        return prs, []
+    usable, note = _stale_note(repo, why, shared)
+    return _cache_rows(A, T, repo, rows) if usable else [], [note]
+
+
+def overlap_open_prs(direction, shared=None):
     """Открытые PR репозиториев направления с файлами (metis-0665) → (prs, notes). Сначала свежий (до
     OVERLAP_CACHE_FRESH) кэш планового прохода autoclose-prs.json без ошибки по репозиторию (metis-1333: в песочнице
     окна Связка закрыта, gh там без входа); PR кэша без списка файлов — строкой. Кэша нет, он старше или с ошибкой —
     gh; не ответил — прежний кэш и строка, что взят кэш и почему; нет и его — строка «не проверено». Молча PR не
-    пропускаются: notes уходят в вывод."""
+    пропускаются: notes уходят в вывод. На все репозитории — общее время OVERLAP_BUDGET (metis-0676).
+    shared (_overlap_shared) — одна сверка на несколько направлений: репозиторий, что уже спрошен, — без второго gh и
+    без повтора его notes (metis-0693)."""
     A, T = P.autoclose_mod(), P.tasks_mod()
     repos, err = _merge_repos(direction)
     if not repos:
         return [], [err]
-    env = {k: v for k, v in os.environ.items() if k not in ("GH_REPO", "GH_HOST")}
-    cache = P.read_json(P.path("autoclose-prs.json"), {})
-    cache = cache if isinstance(cache, dict) else {}  # кэш не словарь — как нет кэша
-    cached = cache.get("open_prs") if isinstance(cache.get("open_prs"), dict) else {}
-    fetched = cache.get("fetched")
-    fetched = fetched if isinstance(fetched, (int, float)) and not isinstance(fetched, bool) else None
-    errs = cache.get("errors") if isinstance(cache.get("errors"), dict) else {}
-    stale = cache.get("stale") if isinstance(cache.get("stale"), dict) else {}
-    prs, notes = [], [err] if err else []
+    shared, prs, notes = shared or _overlap_shared(), [], [err] if err else []
     for repo in repos:
-        rows = cached.get(repo.lower())
-        if (isinstance(rows, list) and fetched is not None and repo.lower() not in errs
-                and 0 <= P.now() - fetched <= OVERLAP_CACHE_FRESH):
-            nofiles = _no_files(rows)
-            if nofiles:
-                notes.append(f"{repo}: в кэше планового прохода без списка файлов: "
-                             + ", ".join("#" + str(n) for n in nofiles))
-            prs += _cache_rows(A, T, repo, rows)
-            continue
-        data, gerr = A.gh_json(["pr", "list", "-R", repo, "--state", "open", "--limit", str(A.LIMIT), "--json",
-                                "number,headRefName,body,files"], env, timeout=OVERLAP_GH_TIMEOUT)
-        if not gerr and isinstance(data, list):
-            for pr in data:
-                if isinstance(pr, dict) and isinstance(pr.get("number"), int):
-                    files = [f.get("path") for f in pr.get("files") or [] if isinstance(f, dict)]
-                    prs.append(_pr_row(A, T, repo, pr, files, str(pr.get("headRefName") or "")))
-            continue
-        why = _one_line(gerr or "ответ gh — не список")
-        if not isinstance(rows, list) or fetched is None:
-            notes.append(f"{repo}: gh не ответил ({why}), кэша планового прохода нет — проверь вручную: "
-                         f"gh pr list -R {repo} --state open --json number,headRefName,files")
-            continue
-        at = fetched
-        if repo.lower() in errs:  # metis-0808: по репозиторию строки прежние, время — последнего успеха, не нынешнего прохода
-            at = stale.get(repo.lower(), fetched)
-            if not isinstance(at, (int, float)) or isinstance(at, bool) or at <= 0:
-                notes.append(f"{repo}: gh не ответил ({why}), в кэше планового прохода данных по репозиторию нет — "
-                             f"проверь вручную: gh pr list -R {repo} --state open --json number,headRefName,files")
-                continue
-        when = P.datetime.fromtimestamp(at).strftime("%d.%m %H:%M")
-        nofiles = _no_files(rows)
-        notes.append(f"{repo}: gh не ответил ({why}) — открытые PR из кэша планового прохода от {when}"
-                     + (f"; без списка файлов: {', '.join('#' + str(n) for n in nofiles)}" if nofiles else ""))
-        prs += _cache_rows(A, T, repo, rows)
+        key = repo.lower()
+        if key not in shared["got"]:
+            shared["got"][key], said = _repo_prs(A, T, repo, shared)
+            notes += said
+        prs += shared["got"][key]
     return prs, notes
 
 
@@ -302,19 +381,21 @@ def _warn_overlap(T, tid):
 
 def ready_overlap_lines(T, rows):
     """Для `task ready` (metis-0667): по строке на готовую задачу с touches, чьи области пересекаются с открытым PR →
-    "TID: пересечение с PR #N (файлы …)". Нет пересечений — пусто. Открытые PR берутся один раз на направление; нет
-    touches ни у кого — gh не зовётся. Строки «не проверено» (gh не ответил, нет policy) — один раз на направление."""
-    out, per_dir = [], {}
+    "TID: пересечение с PR #N (файлы …)". Нет пересечений — пусто. gh — один раз на репозиторий, даже общий
+    у направлений (metis-0693); нет touches ни у кого — не зовётся. Строки «не проверено» (gh не ответил) — тоже один
+    раз на репозиторий, «нет policy» — на направление."""
+    out, per_dir, shared = [], {}, _overlap_shared()
     for tid, h in rows:
         if not h.get("touches"):
             continue
         d = h.get("direction")
         if d not in per_dir:
-            per_dir[d] = overlap_open_prs(d)
+            per_dir[d] = overlap_open_prs(d, shared)
             out += [f"не проверено: {n}" for n in per_dir[d][1]]
         for pr, common in T.overlap_prs(tid, h, per_dir[d][0]):
             more = f" и ещё {len(common) - 6}" if len(common) > 6 else ""
-            out.append(f"{tid}: пересечение с PR #{pr.get('number')} (файлы {', '.join(common[:6])}{more}) — "
+            own = f", упоминает {tid}" if pr.get("mentions") else ""
+            out.append(f"{tid}: пересечение с PR #{pr.get('number')} (файлы {', '.join(common[:6])}{more}{own}) — "
                        f"до взятия: pantheon task overlap {tid}")
     return out
 
@@ -410,14 +491,13 @@ def batch_suggest_cmd(T, args, opt):
     предложения «в существующую пачку» с пометкой «уверенно»."""
     bad = [a for i, a in enumerate(args) if a not in ("--json", "--apply", "--direction")
            and not (i and args[i - 1] == "--direction")]
-    if bad or (("--direction" in args) and not opt("--direction")):
+    if bad or ("--direction" in args and (opt("--direction") or "--").startswith("--")):  # «--direction --apply» — не имя
         print(f"pantheon task batch-suggest: не понял «{' '.join(bad) or '--direction'}» — допустимы "
               "--direction D, --json, --apply", file=sys.stderr)
         return 2
     B = P.batchsuggest_mod()
     tasks = T.load_tasks(P.PANTHEON, T.WORK_TYPES)
-    dirs = [opt("--direction")] if opt("--direction") else sorted(
-        {h.get("direction") for _, h, _ in tasks.values() if h.get("type") == "task" and h.get("direction")})
+    dirs = [opt("--direction")] if opt("--direction") else B.directions(tasks)
     results = [B.suggest(tasks, d) for d in dirs]
     applied, skipped = [], []
     if "--apply" in args:
@@ -508,7 +588,7 @@ def _task_cmd(rest):
     sub, args = rest[0], rest[1:]
 
     def opt(name, many=False):
-        vals = [args[i + 1] for i, a in enumerate(args[:-1]) if a == name]
+        vals = [v for a, v in flag_pairs(args, TASK_VALUE_FLAGS.get(sub, TASK_OTHER_VALUE_FLAGS)) if a == name and v is not None]
         return vals if many else (vals[-1] if vals else None)
 
     try:
@@ -521,24 +601,14 @@ def _task_cmd(rest):
             if err:
                 print(err, file=sys.stderr)
                 return 2
-            if opt("--why") is not None and not opt("--why").strip():  # metis-0511: из пробелов — не причина
-                print("pantheon task new: --why пустой или из одних пробелов — назовите причину вопроса; ничего не "
-                      "записано", file=sys.stderr)
-                return 2
-            if body_text is None and opt("--question") and not T.is_full_question(
-                    {"question": opt("--question"), "why": opt("--why"), "options": opt("--option", True)}):
-                # metis-0402, argus a: без текста суть карточки вопроса — в её полях, поэтому они должны быть полными
-                print("pantheon task new: вопрос без текста задачи — нужны --why и не меньше двух --option "
-                      "(или текст --text/--body/--body-file); ничего не записано", file=sys.stderr)
+            err = task_new_error(T, opt, body_text)
+            if err:
+                print(f"pantheon task new: {err}", file=sys.stderr)
                 return 2
             if body_text is not None and opt("--question") and not T.is_full_question(
                     {"question": opt("--question"), "why": opt("--why"), "options": opt("--option", True)}):
                 print("предупреждение · вопрос владельцу без --why или без двух непустых --option: карточка выйдет "
                       "неполной (writing.part — суть, причина и варианты всегда)", file=sys.stderr)
-            if body_text is None and not opt("--question"):
-                print("pantheon task new: нужен текст задачи — --text, --body или --body-file <путь> (цель и «готово, когда»); "
-                      "задача без описания не создаётся (вопрос владельцу — с --question, --why и вариантами)", file=sys.stderr)
-                return 2
             fields = {"status": opt("--status"), "priority": int(opt("--priority")) if opt("--priority") else None,
                       "due": opt("--due"), "next": opt("--next"), "owner": opt("--owner"),
                       "release": opt("--release") or opt("--wave"), "batch": opt("--batch"),
@@ -548,7 +618,7 @@ def _task_cmd(rest):
                       "waiting_on": opt("--waiting-on"), "question": opt("--question"), "why": opt("--why"),
                       "recommend": opt("--recommend"), "if_no_answer": opt("--if-no-answer"),
                       "options": opt("--option", True) or None, "depends_on": opt("--depends-on", True) or None,
-                      "risky": True if "--risky" in args else None, "executor": opt("--executor"), "parent": opt("--parent"),
+                      "risky": True if ("--risky", None) in flag_pairs(args, TASK_NEW_VALUE_FLAGS) else None, "executor": opt("--executor"), "parent": opt("--parent"),
                       "from": opt("--from"), "source": opt("--source"), "goal_metric": opt("--goal-metric")}
             if not opt("--direction") or not opt("--title"):
                 print("pantheon task new: нужны --direction и --title", file=sys.stderr)
@@ -573,10 +643,7 @@ def _task_cmd(rest):
                 print(no_parent_hint(T, tid, opt("--direction"), opt("--mode")), file=sys.stderr)
         elif sub == "set" and args:
             tid, changes, note, i, seen, force = args[0], {}, None, 1, set(), None
-            # --wave — прежнее имя --release (metis-0069): выпуск строкой «pantheon 0.11.50»
-            night_flags = {"--release": "release", "--wave": "release", "--batch": "batch", "--night": "night", "--estimate": "estimate",
-                           "--actual": "actual", "--acceptance": "acceptance", "--mode": "mode", "--mode-why": "mode_why",
-                           "--goal-metric": "goal_metric"}  # ночной цикл: флаги как у --due
+            night_flags = TASK_SET_FIELD_FLAGS  # ночной цикл: флаги как у --due
             j = 1  # повтор одиночного флага — отказ до чтения --body-file и до записи; шаг — как в разборе ниже
             while j < len(args):
                 if args[j] in TASK_SET_VALUE_FLAGS | set(night_flags) and j + 1 < len(args):
@@ -763,7 +830,7 @@ def _task_cmd(rest):
             for tid, h in rows:
                 print(f"{tid}\t{T.PRIORITY.get(h.get('priority', 2), '')}\t{h.get('due') or '—'}\t{h.get('title')}")
             try:  # сверка — подсказка в stderr: список задач и код выхода она не меняет
-                warns = ready_overlap_lines(T, [r for r in rows if r[1].get("type", "task") == "task"])
+                warns = ready_overlap_lines(T, rows)  # пачек (story) в rows нет: T.ready берёт только type: task
             except Exception as e:  # noqa: BLE001
                 warns = [f"не проверено: сверка с открытыми PR не прошла ({type(e).__name__}: {e})"]
             for ln in warns:
