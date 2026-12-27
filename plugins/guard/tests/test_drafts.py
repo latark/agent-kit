@@ -14,6 +14,8 @@
     вместо латиницы), путь drafts как файл, drafts не на третьем месте пути;
   - domain: код проектов, ~/ai/knowledge, ~/.claude, память, временные папки — отказ, agent_extra из policy.toml не
     открывает ничего;
+  - .git, .gitattributes и .gitignore в drafts/ — отказ на любой глубине, всем ролям (metis-0496);
+  - $HOME в file_path — буквальное имя папки, а не домашняя: Write, Edit, MultiEdit — отказ (metis-0495);
   - вторая линия без draft-role (GUARD_OFF=draft-role): Bash и NotebookEdit в drafts/ — всё равно отказ.
 """
 import json
@@ -129,6 +131,29 @@ def main():
          W(P("handoff/athena-shop/drafts/x.md"))),
         ("drafts глубже: directions/athena-shop/plans/drafts/x.md — отказ", "deny", br, True,
          W(P("directions/athena-shop/plans/drafts/x.md"))),
+        # --- metis-0496: git и его служебные файлы в drafts/ — на любой глубине, всем ролям ---
+        *[(f"drafts/{rel} — отказ", "deny", br, True, W(D("athena-shop", rel))) for rel in (
+            ".git", ".git/config", ".gitattributes", ".gitignore", "sub/.git/hooks/pre-commit", "sub/.gitattributes",
+            "a/b/c/.gitignore")],
+        ("Edit drafts/sub/.gitattributes — отказ", "deny", br, True, E(D("athena-shop", "sub/.gitattributes"))),
+        ("окно Пританея: drafts/a/.gitattributes — отказ", "deny", hqdir, True,
+         W(D("hermes-site", "a/.gitattributes")), None, HQ),
+        ("координатор: свой drafts/a/.git/config — отказ", "deny", br, False, W(D("athena-shop", "a/.git/config")),
+         None, None, "domain-coordinator"),
+        ("координатор: Bash в свой drafts/a/.gitignore — отказ", "deny", br, False,
+         B(f"echo x > {D('athena-shop', 'a/.gitignore')}"), None, None, "domain-coordinator"),
+        ("координатор: свой drafts/a/x.md — можно", "allow", br, False, W(D("athena-shop", "a/x.md")),
+         None, None, "domain-coordinator"),
+        *([("регистр: drafts/a/.GitIgnore — отказ (macOS)", "deny", br, True, W(D("athena-shop", "a/.GitIgnore")))]
+          if IS_MAC else []),
+        ("имя с хвостом: drafts/a/.gitignore.md — можно", "allow", br, True, W(D("athena-shop", "a/.gitignore.md"))),
+        ("имя без точки: drafts/git/x.md — можно", "allow", br, True, W(D("athena-shop", "git/x.md"))),
+        # --- metis-0495: инструмент пишет file_path буквально — `$HOME/…` ляжет в <cwd>/$HOME/…, а не в drafts/ ---
+        *[(f"{t} {h}/…/drafts/x.md — отказ: $HOME инструмент не раскрывает", "deny", br, True,
+           f(f"{h}/ai/pantheon/directions/athena-shop/drafts/x.md"))
+          for h in ("$HOME", "${HOME}") for t, f in (("Write", W), ("Edit", E), ("MultiEdit", M))],
+        ("Write ~/…/drafts/x.md — можно: ~ инструмент раскрывает", "allow", br, True,
+         W("~/ai/pantheon/directions/athena-shop/drafts/x.md")),
         # --- остальная папка направления и ~/ai/pantheon ---
         ("свой STATUS.md — отказ", "deny", br, True, W(P("directions/athena-shop/STATUS.md"))),
         ("свой inbox/x.md — отказ", "deny", br, True, W(P("directions/athena-shop/inbox/x.md"))),

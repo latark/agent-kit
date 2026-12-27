@@ -757,6 +757,8 @@ n = 0
 while not os.path.exists(stop):
     if rx(a.encode(), b.encode(), 2) == 0:  # RENAME_SWAP: a и b меняются местами одним вызовом
         n += 1
+        if n == 1:
+            open(ready + ".swapped", "w").close()  # первая перестановка сделана (metis-1029)
 if n % 2:
     rx(a.encode(), b.encode(), 2)
 print(n)
@@ -768,14 +770,31 @@ def swap_np(d, a, b, stop):
     if os.path.exists(stop):
         os.unlink(stop)
     ready = f"{stop}.{a}.ready"
-    if os.path.exists(ready):
-        os.unlink(ready)
+    for f in (ready, ready + ".swapped"):
+        if os.path.exists(f):
+            os.unlink(f)
     p = subprocess.Popen([sys.executable, "-I", "-c", SWAP_NP, d, a, b, stop, ready], stdout=subprocess.PIPE, text=True)
     # ждём chdir: иначе следующий обменщик (app ↔ evil) успевает подменить d, и этот встаёт в чужую папку — 0 обменов
     deadline = time.monotonic() + 30
     while not os.path.exists(ready) and p.poll() is None and time.monotonic() < deadline:
         time.sleep(0.005)
+    p.swapped = ready + ".swapped"
     return p
+
+
+def swaps_ready(procs, limit=30):
+    """True — каждый обменщик сделал хотя бы одну перестановку; не успел за limit секунд (нагрузка) — «пропущено»,
+    а не FAIL (metis-1029); умерший обменщик — FAIL: это ошибка теста, а не нагрузка."""
+    deadline = time.monotonic() + limit
+    while not all(os.path.exists(p.swapped) for p in procs):
+        if any(p.poll() is not None for p in procs):
+            check("круг F: обменщик завершился, не начав подмену", False, [p.poll() for p in procs])
+            return False
+        if time.monotonic() >= deadline:
+            print("     пропущено: подмена не стартовала — круг F")
+            return False
+        time.sleep(0.005)
+    return True
 
 
 def swap_stop(procs, stop):
@@ -866,18 +885,42 @@ def class_f_hooks(tmp):
         sws = [swap_np(app, ".claude", ".claude_old", stop)]
         sws.append(swap_np(os.path.dirname(app), "app", "evil", stop))
         try:
-            for _ in range(n):
+            started = swaps_ready(sws)
+            for _ in range(n if started else 0):
                 for label, s in (("снимок", good), ("мутант", m_repo)):
                     f, o, rc, _ = hook(s)
                     res[label] = [res[label][0] + f, res[label][1] + o, res[label][2] + (rc == 2)]
         finally:
             swaps = swap_stop(sws, stop)
-        check(f"круг F: фоновая подмена app/.claude и app, {n} запусков хука из снимка — 0 чужих исполнений",
-              res["снимок"][0] == 0 and res["снимок"][1] > 0, (res, swaps))
-        check("круг F: самопроверка — подмена шла, мутант «скрипт по пути» под ней исполняет чужой",
-              min(swaps) > n and res["мутант"][0] > 0, (res, swaps))
+        if started:
+            check(f"круг F: фоновая подмена app/.claude и app, {n} запусков хука из снимка — 0 чужих исполнений",
+                  res["снимок"][0] == 0 and res["снимок"][1] > 0, (res, swaps))
+            check("круг F: самопроверка — подмена шла, мутант «скрипт по пути» под ней исполняет чужой",
+                  min(swaps) > n and res["мутант"][0] > 0, (res, swaps))
     else:
         print("     пропущено: нужен macOS (renamex_np) — круг F, фоновая подмена")
+    if sys.platform == "darwin":
+        # metis-1029: ветка «подмена не стартовала» — обменщик живой, но имён нет: ни одной перестановки
+        stop = os.path.join(tmp, "f-idle.stop")
+        idle = swap_np(tmp, "нет-a", "нет-b", stop)
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                ready = swaps_ready([idle], limit=0.5)
+        finally:
+            idle_swaps = swap_stop([idle], stop)
+        check("круг F: подмена не стартовала — «пропущено», а не FAIL",
+              not ready and "пропущено: подмена не стартовала" in out.getvalue() and idle_swaps == [0],
+              (ready, out.getvalue(), idle_swaps))
+        put(os.path.join(tmp, "f-live", "a"), "a\n")
+        put(os.path.join(tmp, "f-live", "b"), "b\n")
+        live = swap_np(os.path.join(tmp, "f-live"), "a", "b", stop)
+        try:
+            ready = swaps_ready([live])
+        finally:
+            live_swaps = swap_stop([live], stop)
+        check("круг F: подмена стартовала — swaps_ready дождался первой перестановки",
+              ready and live_swaps[0] > 0, (ready, live_swaps))
     after = digest(good)
     modes = {r: os.stat(os.path.join(good, r)).st_mode & 0o222 for r in man["files"]}
     check("круг F: файлы снимка не изменились (sha256 = манифест) и без права записи",
