@@ -51,7 +51,7 @@ import stat
 import subprocess
 import sys
 
-__all__ = ["WT_NAME", "worktree_cmd", "wt_repo", "wt_own", "wt_roots", "wt_verify_copy", "WtRefuse"]
+__all__ = ["WT_NAME", "worktree_cmd", "wt_repo", "wt_own", "wt_roots", "wt_verify_copy", "wt_copy_problem", "WtRefuse"]
 
 WT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*")
 WT_MAX = 120
@@ -291,6 +291,21 @@ def _verify_copy(repo, target):
         raise Refuse(f"в {P.tilde(gd)} — {', '.join(dict.fromkeys(planted))}: конфиг или ссылку в gitdir копии git "
                      "не пишет, а мимо песочницы git их бы прочёл — убери их сам")
     return gd
+
+
+def wt_copy_problem(repo, folder):
+    """metis-1426: folder (настоящий путь) — не настоящая копия репозитория repo → причина или None. Копия есть в
+    `git worktree list` и сходится по файлам (_verify_copy): в списке остаётся и убранная копия (prunable), а на её
+    месте может стоять обычная папка. Git не ответил — список пуст, это отказ. git зовётся только в основной копии."""
+    try:
+        if not _main_dir(repo):
+            return f"{P.tilde(repo)} — не основная копия репозитория"
+        if folder == repo or folder not in _listed(repo):
+            return f"копии нет в `git worktree list` репозитория {P.tilde(repo)}"
+        _verify_copy(repo, folder)
+    except (Refuse, OSError) as e:
+        return str(e)
+    return None
 
 
 def _widen_keys(data):

@@ -19,7 +19,10 @@ import sys
 import tempfile
 from datetime import datetime
 
-_ROOT = os.path.realpath(tempfile.mkdtemp(prefix="startreq-"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _py311 import mkroot  # noqa: E402 — git init ниже (metis-1426)
+
+_ROOT = os.path.realpath(mkroot("startreq-"))
 tempfile.tempdir = _ROOT
 LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib")
 os.environ.update({"HOME": os.path.join(_ROOT, "home"), "PANTHEON_HOME": os.path.join(_ROOT, "home", "ai", "pantheon"),
@@ -574,8 +577,15 @@ try:
         other = os.path.realpath(os.path.join(P.HOME, "projects", "site-b"))  # папка чужого направления hermes-siteb
         incache = os.path.realpath(os.path.join(P.HOME, "Library", "Caches", "pantheon-sandbox", "metis-pantheon", "cfg"))
         deep = os.path.join(proj, "sub")
-        for d in (wt, other, incache, deep):
+        for d in (other, incache, deep):
             os.makedirs(d, exist_ok=True)
+
+        def git(*a):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=proj, check=True,
+                           capture_output=True)
+        git("init", "-q")
+        git("commit", "-q", "--allow-empty", "-m", "a")
+        git("worktree", "add", "-q", "--detach", wt)
         for name, d in (("install-d1.req", wt), ("install-d2.req", other)):
             with open(os.path.join(pdir, name), "w") as fh:
                 json.dump({"dir": d}, fh)
@@ -591,6 +601,32 @@ try:
               and "не папка направления metis-pantheon" in got[1][1] and "pantheon-sandbox" in got[2][1]
               and "не папка направления" in got[3][1] and ran3 == ran2 + [f"|install --dir {wt}"]
               and os.listdir(pdir) == [], (got, ran3))
+
+        def asked(w, d):
+            """Заявка окна w на папку d → (итог, звали ли project-tools)."""
+            box = os.path.join(P.HOME, "Library", "Caches", "pantheon-sandbox", w, "project-tools")
+            os.makedirs(box, exist_ok=True)
+            with open(os.path.join(box, "install-e1.req"), "w") as fh:
+                json.dump({"dir": d}, fh)
+            before = open(fake + ".log").read()
+            res = M.take_install_requests(P.now())
+            return res, open(fake + ".log").read() != before
+
+        # metis-1426: .claude/worktrees/<имя> — только настоящая копия; простую папку с настройками окно создаёт само
+        wts = os.path.join(proj, ".claude", "worktrees")
+        plain, gone = os.path.join(wts, "plain"), os.path.join(wts, "gone")
+        os.makedirs(os.path.join(plain, ".claude"))
+        got, called = asked("metis-pantheon", plain)
+        check("1426 заявка на простую папку .claude/worktrees/<имя>, которой нет в git worktree list → отклонена",
+              len(got) == 1 and got[0][0] is None and "git worktree list" in got[0][1] and not called, got)
+        git("worktree", "add", "-q", "--detach", gone)
+        shutil.rmtree(gone)
+        os.makedirs(gone)
+        got, called = asked("metis-pantheon", gone)
+        check("1426 копию убрали, на её месте простая папка (в списке ещё числится) → отклонена",
+              len(got) == 1 and got[0][0] is None and "не настоящая копия" in got[0][1] and not called, got)
+        check("1426 git worktree list не ответил → причина, а не приём",
+              P.wt_copy_problem(other, os.path.join(other, "x")) is not None)
     finally:
         P.project_tools_cmd = real_ptc
         P.write_json(P.path("domains.json"), {"domains": doms})
