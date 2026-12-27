@@ -1,7 +1,7 @@
 """Пантеон: pantheon review — записи для шлюза слияния guard (P1-4, guard 0.5.4): test, accept, reject, talos,
 begin, miss, sample, status, report (metis-0602: отчёт прежнего argus из его транскрипта), delta (metis-0784: какой
 нужен круг argus — дельта от прошлого проверенного head или полный — и готов ли head). accept — только на head с
-записью тестов шлюза или зелёным CI (review_ready, metis-0669): иначе код 1, и хук guard «принять» не пишет.
+записью тестов шлюза (где есть FULL_TESTS — не ruff, metis-1676) или зелёным CI (review_ready, metis-0669): иначе код 1, и хук guard «принять» не пишет.
 
 Вынесено из pantheon.py (metis-0586) без изменения поведения. P — модуль pantheon: его ставит загрузчик
 pantheon._attach до выполнения этого файла, имена из __all__ становятся именами pantheon (P.review_cmd и т. д.).
@@ -466,16 +466,21 @@ def _outside_test(base=None):
 
 def review_ready(repo, pr, sha, M, recs, view=False):
     """Можно ли argus «принять» head sha PR repo#pr (metis-0669) → None или почему нет: на sha есть запись tests шлюза
-    (любая — узкая, полная; recs — записи журнала этого репозитория) или CI на head PR зелёный (gh pr view, если view
+    (recs — записи журнала этого репозитория; у репозитория со строкой в M.FULL_TESTS — только полный набор или узкая,
+    `review test -- uvx ruff …` тестами не считается, metis-1676; без строки — любая) или CI на head PR зелёный (gh pr view, если view
     не передан). CI судится как в шлюзе слияния (metis-1194): обязательные (M.required_checks) — по запускам Actions
     на head, красная из M.optional_checks — строка предупреждения, идущая необязательная не мешает. Сбой gh, PR на
     другом head, обязательная проверка идёт или красная — причина."""
-    if any(r.get("kind") == "tests" and r.get("sha") == sha for r in recs):
+    mine = [r for r in recs if r.get("kind") == "tests" and r.get("sha") == sha]
+    if mine and (not M.repo_entry(M.FULL_TESTS, repo)
+                 or any(M.full_tests_record(repo, r) or M.narrow_tests_record(repo, r) for r in mine)):
         return None
+    lack = ("запись на этом SHA не тестовая (не полный набор шлюза и не узкая `--affected`)" if mine
+            else "нет записи тестов шлюза")
     gh = []
     view = M.pr_view(repo, pr, gh) if view is False else view
     if not isinstance(view, dict):
-        return (f"на {sha[:12]} нет записи тестов шлюза, а gh pr view не ответил{f' ({gh[0]})' if gh else ''} — CI не "
+        return (f"на {sha[:12]} {lack}, а gh pr view не ответил{f' ({gh[0]})' if gh else ''} — CI не "
                 "проверить")
     head = str(view.get("headRefOid") or "").lower()
     if head != sha:
@@ -489,7 +494,7 @@ def review_ready(repo, pr, sha, M, recs, view=False):
         return None
     # причина — последней строкой, команда — до неё (metis-1629)
     return (f"argus — только после зелёного CI или записи: `{_outside_test()}` из чистой копии на этом коммите "
-            f"(metis-0669). Причина:\nна {sha[:12]} нет записи тестов шлюза, а CI не зелёный ({why})")
+            f"(metis-0669). Причина:\nна {sha[:12]} {lack}, а CI не зелёный ({why})")
 
 
 def _delta_rows(old, new):
