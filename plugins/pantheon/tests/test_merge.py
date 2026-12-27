@@ -106,6 +106,8 @@ def test_gate_rechecked():
     b.view(SHA, draft=True)
     b.run()
     check("шлюз заново: PR стал черновиком → окна нет", not b.windows() and not b.merges() and b.req() is None)
+    check("черновик: тревога называет gh pr ready с номером и репозиторием (metis-0345)",
+          f"PR — черновик: сначала gh pr ready {PR} -R {REPO}" in b.alerts(), b.alerts())
     b = Box()
     b.request()
     b.view(SHA, state="MERGED")

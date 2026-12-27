@@ -11,8 +11,67 @@ import sys
 import time
 
 __all__ = [
-    "service_run", "run_job", "run_direction_job", "next_run", "jobs_show",
+    "service_run", "run_job", "run_direction_job", "next_run", "jobs_show", "svc_unknown", "svc_forget", "tail_hold",
 ]
+
+SVC_UNKNOWN_PASSES = 3  # столько проходов подряд без ответа launchctl — тревога
+TAIL_HOLD_PASSES = 3  # столько проходов подряд файл хвостов не читается — тревога
+
+
+def _counts(name):
+    """(путь счётчиков проходов, что в файле, годные счётчики): не словарь или не число — пусто, файл перезапишется."""
+    p = P.path(name)
+    raw = P.read_json(p, {})
+    good = {k: v for k, v in raw.items() if isinstance(v, int)} if isinstance(raw, dict) else {}
+    return p, raw, good
+
+
+def tail_hold(failed):
+    """failed — что не прочитал проход хвостов; TAIL_HOLD_PASSES проходов подряд — одна тревога на этот набор."""
+    p, raw, seen = _counts("tail-hold.json")
+    now = {f: min(seen.get(f, 0) + 1, TAIL_HOLD_PASSES) for f in failed}
+    if now != raw:
+        P.write_json(p, now)
+    stuck = [f for f, n in now.items() if n >= TAIL_HOLD_PASSES]
+    if not stuck:
+        P.clear_once("tail-hold")
+        return
+    more = f" и ещё {len(stuck) - 5}" if len(stuck) > 5 else ""
+    P.alert_once("tail-hold", "\n".join(stuck), f"хвосты: не читается {TAIL_HOLD_PASSES} прохода подряд — "
+                 f"{', '.join(stuck[:5])}{more}; тревоги по этому придержаны — проверить права и ссылки",
+                 "pantheon-tick")
+
+
+def svc_unknown(name, state):
+    """True — launchctl print не ответил (state == SVC_UNKNOWN): сверка службы пропускается. SVC_UNKNOWN_PASSES раз
+    подряд — одна тревога (metis-1463): иначе нужная служба тихо не поднимается, след — только строка stderr."""
+    p, raw, seen = _counts("svc-unknown.json")
+    unknown = state == P.SVC_UNKNOWN
+    n = min(seen.get(name, 0) + 1, SVC_UNKNOWN_PASSES) if unknown else 0
+    new = {**seen, name: n} if n or name in seen else seen
+    if new != raw:
+        P.write_json(p, new)
+    if not unknown:
+        P.clear_once("svc-unknown-" + name)
+        return False
+    print(f"pantheon: служба {name}: launchctl print не ответил — сверка пропущена", file=sys.stderr)
+    if n >= SVC_UNKNOWN_PASSES:
+        P.alert_once("svc-unknown-" + name, "unknown", f"служба {name}: состояние не узнать {n} прохода подряд "
+                     "(launchctl print не отвечает) — она может не работать; проверить: launchctl print "
+                     f"gui/{os.getuid()}/{P.SVC_PREFIX}{name}", "pantheon-tick",
+                     note=f"Служба {name}: состояние не узнать")
+    return True
+
+
+def svc_forget(want):
+    """Имена служб расписания (want); счёт «не узнать» выбывших сбрасывается — вернётся служба, считать заново."""
+    p, _, seen = _counts("svc-unknown.json")
+    kept = {k: v for k, v in seen.items() if k in want}
+    if kept != seen:
+        P.write_json(p, kept)
+        for name in seen.keys() - kept.keys():
+            P.clear_once("svc-unknown-" + name)
+    return set(want)
 
 
 def service_run(name):
@@ -115,14 +174,13 @@ def run_job(name):
                 st.pop("skip_at", None)
             if rc == P.TEMPFAIL:
                 st["waiting"] = tempfail_reason(out)
+                alarm = False
             else:
-                st.pop("waiting", None)
-                st["fails"] = 0 if rc in (0, P.BUDGET_CUT) else int(st.get("fails") or 0) + 1
+                alarm = settle(name, rc, st, log)  # до записи состояния: помечает одиночный таймаут
             P.save_job_state(name, st)
             if heavy:
                 P.write_json(P.path("heavy.json"), {"last_end": P.now()})
-            if rc not in (0, P.TEMPFAIL, P.ALERTED, P.BUDGET_CUT) and st["fails"] in (1, 5, 20) \
-                    and not lone_timeout(name, rc, st["fails"]):
+            if alarm:
                 tail = (out or "").strip().splitlines()[-1:] or [""]
                 route = P.alert(f"задача {name} упала (код {rc}, подряд {st['fails']}): {tail[0][:200]} — журнал "
                                 f"{log.replace(P.HOME, '~')}", "pantheon-tick")
@@ -170,14 +228,64 @@ def run_direction_job(name, job):
 # 52–60 с и обрывался по timeout = 60 из schedule.toml (код 124, тревога). Читает он много (задачи, inbox, журналы), а не
 # зависает, поэтому срок поднят полом здесь: schedule.toml лежит у владельца, а пол действует при любом его значении.
 TIMEOUT_FLOOR = {"check": 180}
-# metis-1025: эти задачи идут каждые 1–10 мин и под нагрузкой Mac изредка не укладываются в срок (24–27.12 — около 40 строк
-# «подряд 1», следующий проход каждый раз удачен). Одиночный таймаут — только в журнале задачи и в pantheon jobs; пятый
-# подряд и любой другой код — тревога, как раньше.
+# metis-1025: эти задачи идут каждые 1–10 мин и под нагрузкой Mac изредка не укладываются в срок. Замер metis-1537:
+# одиночных серий у view 104 из 150, у commit 64 из 102, строк за 24–27.12 — 62. Одиночный таймаут — только в журнале
+# задачи и суммой за сутки в pantheon jobs; пятый подряд таймаут и любой другой код (и сразу после одиночного) — тревога.
 LOAD_JOBS = frozenset({"view", "commit", "domains", "check", "agents", "autoclose-fetch"})
 
 
 def lone_timeout(name, rc, fails):
     return rc == 124 and fails == 1 and name in LOAD_JOBS
+
+
+BOARD_CUTS = 20  # столько проходов доски подряд кончились по бюджету — одна тревога
+
+
+def board_cuts(name, st, cut, log):
+    """Счёт проходов подряд, оборванных бюджетом: сбоем они не считаются, но и доходить до конца проход должен."""
+    st["cuts"] = int(st.get("cuts") or 0) + 1 if cut else 0
+    if st["cuts"] == BOARD_CUTS:
+        P.alert(f"задача {name}: бюджет времени кончился {BOARD_CUTS} раз подряд — проход не доходит до конца; журнал "
+                f"{log.replace(P.HOME, '~')}", "pantheon-tick")
+
+
+def settle(name, rc, st, log):
+    """Учесть прогон с итогом (не TEMPFAIL) в состоянии st; True — слать «задача упала»."""
+    st.pop("waiting", None)
+    cut = name == "board" and rc == P.BUDGET_CUT  # 77 — «бюджет кончился» только у доски (metis-1014)
+    st["fails"] = 0 if rc == 0 or cut else int(st.get("fails") or 0) + 1
+    if name == "board":
+        board_cuts(name, st, cut, log)
+    else:
+        st.pop("cuts", None)  # бюджет времени есть только у доски; прежний код писал всем «cuts: 0» (metis-1629)
+    return fail_alarm(name, rc, st)
+
+
+def lone_recent(st):
+    """Одиночные таймауты задачи за последние сутки (времена)."""
+    return [t for t in st.get("lone_at") or [] if P.now() - t < 86400]
+
+
+def lone_summary(jobs):
+    """Строка шапки pantheon jobs: одиночные таймауты за сутки суммой; нет ни одного — пусто."""
+    n = {j["name"]: len(lone_recent(P.job_state(j["name"]))) for j in jobs}
+    each = ", ".join(f"{k} {v}" for k, v in n.items() if v)
+    return f"\nодиночные таймауты за сутки: {sum(n.values())} ({each})" if each else ""
+
+
+def fail_alarm(name, rc, st):
+    """Слать ли «задача упала» после прогона с кодом rc; st уже со счётчиком fails. Одиночный таймаут задачи из
+    LOAD_JOBS молчит и помечается (quiet_timeout): следующий сбой с другим кодом — строка сразу (metis-1537)."""
+    if rc == P.ALERTED or not st["fails"]:
+        return False
+    if lone_timeout(name, rc, st["fails"]):
+        st["quiet_timeout"] = True
+        st["lone_at"] = lone_recent(st) + [P.now()]
+        return False
+    alarm = st["fails"] in (1, 5, 20) or (rc != 124 and bool(st.get("quiet_timeout")))
+    if alarm:
+        st.pop("quiet_timeout", None)
+    return alarm
 
 
 TEMPFAIL_DEFAULT = "нет сети или GitHub недоступен"
@@ -222,7 +330,8 @@ def jobs_show():
     if os.path.exists(P.path("paused")):
         tick_line += " · весь планировщик на паузе (pantheon jobs resume --all)"
     sched = P.load_schedule()
-    print(f"{tick_line} · этот Mac: {P.host()} · главный: {sched.get('primary_host') or '—'}\n")
+    print(f"{tick_line} · этот Mac: {P.host()} · главный: {sched.get('primary_host') or '—'}"
+          f"{lone_summary(sched.get('job') or [])}\n")
     rows = [("задача", "класс", "где", "как часто", "последний запуск", "дальше", "состояние")]
     t = P.now()
     for job in sched.get("job") or []:

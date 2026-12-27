@@ -33,6 +33,7 @@ def allow(targets='["dir-alpha", "dir-beta"]', runs=1, pct=100, until="2030-01-0
 def fresh(used, sec):
     R._LEAN.clear()
     R._DEAD.clear()
+    R._CAME.clear()
     del R._RIDE[:]
     os.environ.pop(R.LEAN_ENV, None)
     return env(used, 95.0, sec=sec)
@@ -154,6 +155,53 @@ def test_failed_start_returns_run():
         check(spent() == left and not R._RIDE, f"{type(exc).__name__}: списано {spent()}, ждали {left}")
 
 
+def test_nonzero_exit_but_window_up_1603():
+    """claude вышел не 0: новая живая сессия имени — запуск остаётся взятым; прежняя, чужая и пропуск — вернулся."""
+    old = {"id": "a1", "sessionId": "s1", "name": "dir-alpha", "state": "working"}
+    new = {"id": "a2", "sessionId": "s2", "name": "dir-alpha", "state": "working"}
+    other = {**new, "name": "dir-beta"}
+    real = P.agents_all
+    cases = ((1, [new], 1), ((1, None), [old, new], 1), (1, [old], 0), (1, [other], 0),
+             (1, [{**new, "state": "failed"}], 0), (P.SKIPPED, [new], 0), ((P.SKIPPED, None), [new], 0),
+             (OSError("x"), [new], 1))
+    try:
+        for got, after, left in cases:
+            fresh(95.0, CAP90 + allow())
+            now = [old]
+            P.agents_all = lambda: list(now)  # noqa: B023
+
+            def start():
+                now[:] = after  # noqa: B023
+                if isinstance(got, OSError):  # noqa: B023
+                    raise got  # noqa: B023
+                return got  # noqa: B023
+            check(gate("dir-alpha"), "шлюз закрыт")
+            with contextlib.suppress(OSError):
+                run("dir-alpha", start)
+            check(spent() == left, f"старт → {got!r}, потом {after}: списано {spent()}, ждали {left}")
+
+        def boom():
+            raise OSError("claude agents")
+        fresh(95.0, CAP90 + allow())
+        P.agents_all = lambda: []
+        check(gate("dir-alpha"), "шлюз закрыт")
+        P.agents_all = boom
+        check(run("dir-alpha", lambda: 1) == 1 and spent() == 0, f"claude agents не ответил: списано {spent()}, ждали 0")
+        # metis-1624: не ответил до старта, ответил после — прежняя копия не новая
+        for silent in (boom, lambda: None):
+            fresh(95.0, CAP90 + allow())
+            P.agents_all = lambda: []
+            check(gate("dir-alpha"), "шлюз закрыт")
+            P.agents_all = silent
+
+            def late():
+                P.agents_all = lambda: [old]
+                return 1
+            check(run("dir-alpha", late) == 1 and spent() == 0, f"до старта ответа нет: списано {spent()}, ждали 0")
+    finally:
+        P.agents_all = real
+
+
 def test_unwritable_and_not_needed():
     """Списать нельзя — старт, которому нужно разрешение, не идёт; неделя ниже потолка — старт идёт и без запуска."""
     fresh(95.0, CAP90 + allow())
@@ -174,6 +222,104 @@ def test_unwritable_and_not_needed():
     fresh(20.0, CAP90 + allow())
     P.write_json(P.path("limit-runs.json"), {DEC: 1})
     check(gate("dir-beta") and run("dir-beta") == 0 and spent() == 1, "исчерпанное разрешение держит обычный старт")
+
+
+def raw_state(text):
+    os.makedirs(P.STATE, exist_ok=True)
+    with open(P.path("limit-runs.json"), "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def read_state():
+    with open(P.path("limit-runs.json"), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def quiet(fn, *a):
+    """(результат, stderr) вызова fn."""
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        got = fn(*a)
+    return got, err.getvalue()
+
+
+def status():
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        N._limit_req().cmd_status(N._NightRules)
+    return out.getvalue()
+
+
+def test_status_exhausted_1560():
+    """metis-1560: `limit status` при исчерпанных запусках — «взято N из M», а не «действует»."""
+    e = fresh(95.0, CAP90)
+    rc, q, out = OC._request("--pct", "99", "--until", "2030-01-01 23:00", "--target", "dir-alpha,dir-beta",
+                             "--runs", "2", "--why", "запуск")
+    check(rc == 0 and q, f"заявка: {rc} {out!r}")
+    OC._say(e, q, "А — Да, разрешить")
+    check(gate("dir-alpha") and run("dir-alpha") == 0 and "действует" in status(), f"1 из 2: {status()!r}")
+    check(gate("dir-beta") and run("dir-beta") == 0, "второй запуск не прошёл")
+    got = status()
+    check("взято 2 из 2" in got and "действует" not in got, f"2 из 2: {got!r}")
+    raw_state("{oops")
+    got = status()
+    check("не читается" in got and "действует" not in got, f"битый счёт: {got!r}")
+
+
+def test_came_up_keeps_run_1560():
+    """Окно поднялось под чужим именем, старт вернул 1 — запуск остаётся взятым; метка прежнего старта не действует."""
+    fresh(95.0, CAP90 + allow())
+    real = P.agents_all
+    P.agents_all = lambda: [{"id": "abcd1234", "name": "dir-alpha (2)", "state": "working"}]
+    try:
+        check(gate("dir-alpha"), "шлюз закрыт")
+        got = run("dir-alpha", lambda: 1 if P.check_new_name("dir-alpha", set()) else 0)
+    finally:
+        P.agents_all = real
+    check(got == 1 and spent() == 1, f"окно под чужим именем: {got!r}, списано {spent()}")
+    fresh(95.0, CAP90 + allow())
+    R.came_up("dir-alpha")
+    check(gate("dir-alpha") and run("dir-alpha", lambda: 1) == 1 and spent() == 0, f"старая метка: списано {spent()}")
+
+
+def test_broken_state_is_exhausted_1560():
+    """Битый limit-runs.json — разрешение исчерпано: счёт не обнуляется и не перезаписывается."""
+    al = {"runs": 1, "decision": DEC}
+    for text in ("{oops", "[1]", f'{{"{DEC}": "0"}}', f'{{"{DEC}": -1}}', f'{{"{DEC}": true}}'):
+        fresh(95.0, CAP90 + allow())
+        raw_state(text)
+        check(not gate("dir-alpha") and read_state() == text, f"{text!r}: шлюз открыт")
+        check(R.take("dir-alpha", lambda t, n: al, T) is None and read_state() == text, f"{text!r}: запуск списан")
+        _, err = quiet(R.give_back, "dir-alpha", DEC)
+        check("не читается" in err and read_state() == text, f"{text!r}: возврат: {err!r}")
+    # файл испортился между шлюзом и стартом — старт не идёт
+    fresh(95.0, CAP90 + allow())
+    check(gate("dir-alpha"), "без файла счёта шлюз закрыт")
+    raw_state("{oops")
+    got, _ = quiet(run, "dir-alpha")
+    check(got == "lost" and read_state() == "{oops", f"старт при битом счёте: {got!r}")
+
+
+def test_broken_holders_1560():
+    """Кривые holders никому не дают исчерпанное разрешение и не роняют счёт."""
+    for holders in ('"dir-alpha"', '["dir-alpha"]', f'{{"{DEC}": "dir-alpha"}}', f'{{"{DEC}": [1, null]}}'):
+        fresh(95.0, CAP90 + allow())
+        raw_state(f'{{"{DEC}": 1, "holders": {holders}}}')
+        check(agents_ok("dir-alpha") and not gate("dir-alpha"), f"holders {holders}: разрешение открыто")
+    check(R._names({"holders": {DEC: [1, "a", None]}}, DEC) == ["a"], "_names: не строки не отброшены")
+    fresh(95.0, CAP90 + allow(runs=2))
+    raw_state(f'{{"{DEC}": 1, "holders": 5}}')
+    check(gate("dir-alpha") and run("dir-alpha") == 0 and spent() == 2 and R._names(R._load(), DEC) == ["dir-alpha"],
+          f"holders 5: {read_state()}")
+
+
+def test_holder_stays_until_1560():
+    """Взявшее запуск имя остаётся в holders: неудачный повторный старт того же имени его не убирает."""
+    fresh(95.0, CAP90 + allow(runs=2))
+    check(gate("dir-alpha") and run("dir-alpha") == 0, "первый запуск не прошёл")
+    check(gate("dir-alpha") and run("dir-alpha", lambda: 1) == 1 and spent() == 1, "неудачный повтор не возвращён")
+    check(gate("dir-beta") and run("dir-beta") == 0 and spent() == 2, "второй запуск не прошёл")
+    check(agents_ok("dir-alpha") is None, f"первый взявший потерял разрешение: {agents_ok('dir-alpha')!r}")
 
 
 def test_session_paths_use_one_run():
@@ -279,6 +425,130 @@ def test_wake_all_without_allow_1571():
     check(rc == 0 and not started and out.count("будет поднята") == 2, f"--dry-run: {rc} {out!r}")
 
 
+def cap_state(e):
+    return P.read_json(os.path.join(e.state, "owner-cap.json"), {})["cards"]
+
+
+def test_one_card_per_boundary_1579():
+    """metis-1579: неделя выше потолка и разрешения сразу — по карточке на границу, повторный общий wake новых не
+    заводит; сброс закрывает обе."""
+    e = fresh(95.0, CAP90 + allow('"dir-beta"', pct=94))
+    for _ in range(3):
+        rc, started, _, _ = wake_all(["dir-alpha", "dir-beta"])
+        check(rc == 2 and not started, f"выше обоих потолков поднято: {rc} {started}")
+    check(len(e.cards()) == 2 and OC.cap_alerts(e) == 2 and len(cap_state(e)) == 2,
+          f"карточек {len(e.cards())}, тревог {OC.cap_alerts(e)}: {cap_state(e)}")
+    N.cap_close("сброс", 92.0, T)  # расход между границами: закрыта только карточка 94
+    check([c["pct"] for c in cap_state(e).values()] == [90.0], f"после сброса до 92: {cap_state(e)}")
+    N.cap_close("сброс", 1.0, T)
+    check(not cap_state(e) and all(c.get("status") == "dropped" for c in e.cards().values()), f"не закрыты: {e.cards()}")
+    wake_all(["dir-alpha", "dir-beta"])
+    check(len(e.cards()) == 4 and OC.cap_alerts(e) == 4, f"новое превышение без вопроса: {len(e.cards())}")
+
+
+def test_card_near_reset_1579():
+    """Сброс в чч:10, идут последние минуты недели: карточки обеих границ не вытесняют друг друга."""
+    sec = CAP90 + allow('"dir-beta"', pct=94)
+    fresh(95.0, sec)
+    e = OC.env(95.0, 100.0 * (1 - 600 / TN.WEEK), sec=sec)  # сброс через 10 минут, по округлению — уже прошёл
+    for _ in range(3):
+        check(not gate("dir-alpha") and not gate("dir-beta"), "выше обоих потолков открыто")
+    check(len(e.cards()) == 2 and len(cap_state(e)) == 2, f"карточек {len(e.cards())}: {cap_state(e)}")
+
+
+def test_old_cap_record_1579():
+    """Запись прежнего вида (одна, с key) — та же карточка, не новая."""
+    e = fresh(95.0, CAP90)
+    gate("dir-alpha")
+    (key, rec), = cap_state(e).items()
+    P.write_json(P.path("owner-cap.json"), {**rec, "key": key})
+    gate("dir-alpha")
+    check(len(e.cards()) == 1 and OC.cap_alerts(e) == 1, f"прежняя запись: {len(e.cards())} карточек")
+
+
+def broken_alerts(e):
+    return [ln for ln in e.alerts().splitlines() if "счёт запусков по разрешению не читается" in ln]
+
+
+def test_broken_state_one_alert_1579():
+    """metis-1579: битый limit-runs.json — одна тревога с путём и действием; починка отметку снимает."""
+    for text in ("{oops", "[1]", f'{{"{DEC}": "0"}}'):
+        e = fresh(95.0, CAP90 + allow())
+        raw_state(text)
+        for _ in range(3):
+            check(not gate("dir-alpha"), f"{text!r}: шлюз открыт")
+        got = broken_alerts(e)
+        check(len(got) == 1 and P.path("limit-runs.json") in got[0] and "исправить файл" in got[0], f"{text!r}: {got}")
+    # починен — отметка снята
+    raw_state("{}")
+    gate("dir-alpha")
+    check(not os.path.exists(P.once_path("limit-runs-broken")), "отметка тревоги не снята после починки")
+    e = fresh(95.0, CAP90 + allow())
+    gate("dir-alpha")
+    check(not broken_alerts(e), f"без файла — тревога: {broken_alerts(e)}")
+    os.environ["PANTHEON_DRYRUN"] = "1"
+    try:
+        raw_state("{oops")
+        gate("dir-alpha")
+    finally:
+        del os.environ["PANTHEON_DRYRUN"]
+    check(not os.path.exists(P.once_path("limit-runs-broken")), "пробный запуск поставил отметку тревоги")
+
+
+def test_reasons_differ_1579():
+    """metis-1579: «кончились» и «счёт не читается» — разные сообщения, и в пометке разрешения, и в отказе старта."""
+    fresh(95.0, CAP90 + allow())
+    raw_state(f'{{"{DEC}": 1}}')
+    note = N.allow_read(T)[1]
+    check("кончились (1 из 1)" in note and "не читается" not in note, f"кончились: {note!r}")
+    raw_state("{oops")
+    note = N.allow_read(T)[1]
+    check("не читается" in note and P.path("limit-runs.json") in note and "кончились" not in note, f"битый: {note!r}")
+    R._DEAD.add(DEC)
+    raw_state("{}")
+    check("не записать" in N.allow_read(T)[1], f"не списан: {N.allow_read(T)[1]!r}")
+    for text, want, other in (("{oops", "не читается", "забрал"), (f'{{"{DEC}": 1}}', "забрал", "не читается")):
+        fresh(95.0, CAP90 + allow())
+        check(gate("dir-alpha"), "шлюз закрыт")
+        raw_state(text)
+        whys = []
+        quiet(run, "dir-alpha", lambda: 0, whys.append)
+        check(whys and want in whys[0] and other not in whys[0], f"{text!r}: {whys}")
+
+
+def test_red_zone_names_run_count_1579():
+    """metis-1579: отказ красной зоны называет причину и про счёт запусков: битый, исчерпанный, не записанный."""
+    for text, dead, want in (("{oops", False, "счёт запусков по"), (f'{{"{DEC}": 1}}', False, "кончились (1 из 1)"),
+                             ("{}", True, "не записать")):
+        fresh(95.0, CAP100 + allow())
+        raw_state(text)
+        if dead:
+            R._DEAD.add(DEC)
+        ok, why = N.gate("autostart", T, heavy=0, target="dir-alpha")
+        check(not ok and "красная зона" in why and "[limits.allow] не действует" in why and want in why,
+              f"{text!r}: причина не названа: {why!r}")
+
+
+def test_claude_error_returns_run_1579():
+    """metis-1579: claude вышел с ошибкой при запуске (настоящий путь свежего старта) — запуск возвращён."""
+    fresh(95.0, CAP90 + allow())
+    glob = P._fresh_start.__globals__
+    saved = P.agents_all, P.window_launch, glob["fresh_target"]
+    seen = []
+
+    def launch(*a, **k):
+        seen.append(spent())
+        return [sys.executable, "-c", "raise SystemExit(2)"]
+    P.agents_all, P.window_launch = (lambda: []), launch
+    glob["fresh_target"] = lambda name, origin: ("workshop", P.PANTHEON, "win.json", name)
+    try:
+        check(gate("dir-alpha"), "шлюз закрыт")
+        got, err = quiet(P.fresh_start, "dir-alpha", {"id": "aaaaaaaa"}, "текст", "tick")
+    finally:
+        P.agents_all, P.window_launch, glob["fresh_target"] = saved
+    check(got == 2 and seen == [1] and spent() == 0, f"код {got}, при запуске взято {seen}, осталось {spent()}: {err}")
+
+
 def tree(name, text=None):
     if text is None:
         with open(os.path.join(TN.LIB, name), encoding="utf-8") as fh:
@@ -346,4 +616,5 @@ if __name__ == "__main__":
             traceback.print_exc()
             TN.FAILS.append(f"{fn.__name__}: {type(ex).__name__}: {ex}")
     print(f"тестов: {len(tests)}, не прошло: {len(TN.FAILS)}")
+    print(f"{len(tests) - len(TN.FAILS)}/{len(tests)} прошли")
     sys.exit(1 if TN.FAILS else 0)

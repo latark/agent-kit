@@ -1,16 +1,16 @@
 """Слой платформы Пантеона для macOS (решение 0155): всё, что зависит от системы, — здесь.
 
-setup.py ходит к системе только через этот модуль: Homebrew, launchd, sandbox-exec, Связка ключей и текст про
+setup.py ходит к системе только через этот модуль: launchd, sandbox-exec, Связка ключей и текст про
 уведомления. Другая платформа получит свой модуль с теми же функциями. Только стандартная библиотека.
 """
 import os
-import shutil
 import subprocess
 
 NOTIFY_HELP = (
     "Чтобы уведомления Пантеона показывались: Системные настройки → Уведомления → terminal-notifier → "
     "«Разрешить уведомления» (стиль «Оповещения» или «Баннеры»). Пока terminal-notifier ни разу ничего не показал, "
-    "в списке его нет: запустите `terminal-notifier -message проверка` и вернитесь в настройки."
+    "в списке его нет: запустите `terminal-notifier -message проверка` и вернитесь в настройки. "
+    "По шагам — README agent-kit, раздел «Установка на новый Mac»."
 )
 
 
@@ -21,28 +21,6 @@ def is_macos():
 
 def _run(argv, **kw):
     return subprocess.run(argv, capture_output=True, text=True, timeout=kw.pop("timeout", 600), **kw)
-
-
-def brew_path():
-    """Путь к brew: PATH, затем стандартные места Apple Silicon и Intel. Нет — None."""
-    p = shutil.which("brew")
-    if p:
-        return p
-    for c in ("/opt/homebrew/bin/brew", "/usr/local/bin/brew"):
-        if os.access(c, os.X_OK):
-            return c
-    return None
-
-
-def brew_install(package):
-    """→ (ok, сообщение). Без Homebrew — (False, причина)."""
-    brew = brew_path()
-    if not brew:
-        return False, "Homebrew не найден"
-    r = _run([brew, "install", package])
-    if r.returncode != 0:
-        return False, (r.stderr.strip().splitlines() or ["brew install не вышло"])[-1]
-    return True, ""
 
 
 def launchd_bootstrap(plist, uid=None):

@@ -25,6 +25,14 @@ import importlib.util as _ilu
 _spec = _ilu.spec_from_file_location("pantheon_deferral", os.path.join(os.path.dirname(os.path.abspath(__file__)), "deferral.py"))
 _deferral = _ilu.module_from_spec(_spec)  # metis-0834: отложенные вопросы; файл рядом, путь импорта под -I не нужен
 _spec.loader.exec_module(_deferral)
+_spec = _ilu.spec_from_file_location("pantheon_tailfiles", os.path.join(os.path.dirname(os.path.abspath(__file__)), "tailfiles.py"))
+_tail = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(_tail)
+inbox_orphans, review_debts, file_tails, plain_tails = _tail.inbox_orphans, _tail.review_debts, _tail.file_tails, _tail.plain_tails
+D_FINDING_RE, READ_CHARS, Hold = _tail.D_FINDING_RE, _tail.READ_CHARS, _tail.Hold
+_spec = _ilu.spec_from_file_location("pantheon_packdue", os.path.join(os.path.dirname(os.path.abspath(__file__)), "packdue.py"))
+_packdue = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(_packdue)
 
 SCHEMA_VERSION = 1
 TYPES = ("task", "stage", "project", "story")
@@ -72,6 +80,8 @@ FIELDS = {
     # (metis-0069: вместо прежнего числа wave; старое wave читается как release — LEGACY_KEYS)
     "release": ("str", False), "batch": ("str", False), "night": ("date", False), "estimate": ("str", False),
     "actual": ("str", False), "acceptance": ("str", False),
+    # кто поставил acceptance (metis-1132): имя окна (PANTHEON_SESSION) или актор — пишет task_set, не руками
+    "accepted_by": ("str", False),
     # цель «было → стало» (идея владельца, 12.2026): измеримый итог одной строкой, до GOAL_METRIC_MAX знаков
     "goal_metric": ("str", False),
     # режим работы и области (план metis-0248, шаг 1): mode — заявка координатора, touches — файлы или папки задачи
@@ -98,6 +108,12 @@ MODES = {"self": "сам", "single": "один исполнитель", "paralle
 # как режим называется на показе (таблица «Состав», строка на карточке, вид .base); ключ — mode из карточки задачи (metis-0500)
 MODE_VIEW = {"self": "координатор сам", "single": "один разработчик", "parallel": "несколько разработчиков параллельно"}
 MODE_UNSET = "не решено"
+
+
+def mode_label(head):
+    """«Кто делает» словами; не решено: у пачки «—», у закрытой задачи пусто, у открытой MODE_UNSET (metis-0509)."""
+    closed = head.get("status") in ("done", "dropped")
+    return MODE_VIEW.get(head.get("mode")) or ("—" if head.get("type") == "story" else "" if closed else MODE_UNSET)
 EXECUTORS = ("auto", "claude", "codex")
 # metis-0505: «не решено» — законное значение у задачи вне пачки (ставит разовая pantheon task migrate-mode открытым
 # задачам без mode); пачке и порядку запуска оно не годится — там нужен решённый режим (mode_decided)
@@ -509,7 +525,9 @@ def goal_state(head, tasks=None, window=None, elsewhere=None):
     if st == "inbox":
         return True, "вернули во входящие"
     if st == "review" and head.get("acceptance") == "принято":  # metis-1122: принята — окну делать нечего, done — не его
-        return True, "на проверке и принята (acceptance=принято)"
+        by = head.get("accepted_by")   # metis-1132: видно, не само ли окно приняло свою задачу
+        who = "кто поставил, не записано" if not by else f"поставило само это окно {by}" if by == window else f"поставил {by}"
+        return True, f"на проверке и принята (acceptance=принято, {who})"
     if st == "waiting":
         on = str(head.get("waiting_on") or "").strip()
         if goal_released(head, tasks):
@@ -709,8 +727,9 @@ def due_text(v):
     return f"{v[8:10]}.{v[5:7]}" + (f" {v[11:16]}" if "T" in v and len(v) >= 16 else "")
 
 
-def overdue(h, t):
-    d = due_ts(h.get("due"))
+def overdue(h, t, tasks=None):
+    """tasks — все задачи: у задачи пачки просрочка считается по сроку пачки (metis-0756)."""
+    d = due_ts(h.get("due") if tasks is None else _packdue.effective(h, tasks, due_ts))
     return d is not None and t > d and h.get("status") not in ("done", "dropped")
 
 
@@ -954,6 +973,7 @@ def task_new(pantheon, t, direction, title, project=None, actor="агент", te
         head["owner"] = "zeus" if direction == "inbox" else direction
     if head.get("question"):
         head["question_at"] = now_iso(t)
+    _packdue.on_new(head, lambda: load_tasks(pantheon, WORK_TYPES))  # metis-0756
     errs, _ = check_head(head)
     if head.get("batch") and not mode_decided(head):
         errs.append(NO_MODE_BATCH)
@@ -1038,6 +1058,8 @@ def task_set(pantheon, t, tid, changes, note=None, actor="агент", precheck=
         raise ValueError(f"нет задачи {tid} (или её шапка не проходит проверку)")
     if changes.get("depends_on"):
         check_depends(tasks, tid, changes["depends_on"])
+    if changes.get("project"):  # metis-0453: то же правило, что у task new
+        resolve_project(pantheon, tasks[tid][1].get("direction"), changes["project"])
     if changes.get("parent"):  # прежний неверный parent не мешает другим правкам — его показывает check (metis-0802)
         bad = parent_problem(tasks, tid, changes["parent"])
         if bad:
@@ -1053,6 +1075,7 @@ def task_set(pantheon, t, tid, changes, note=None, actor="агент", precheck=
         bad = keep_outside_problem(tasks, tid, changes["keep_outside"])
         if bad:
             raise ValueError(f"{tid}: {bad}")
+    changes, note = _packdue.on_set(tasks, tid, changes, note)  # metis-0756
     with dir_lock(os.path.dirname(tasks[tid][0])):
         return _task_set_locked(tasks[tid][0], t, tid, changes, note, actor, precheck, body, keep_updated, force,
                                 pantheon)
@@ -1062,6 +1085,11 @@ def rest_ids(pantheon, tid):
     """id задач-остатков tid (source=tid, тег «остаток»)."""
     return [i for i, (_, h, _b) in load_tasks(pantheon, WORK_TYPES).items()
             if h.get("source") == tid and REST_TAG in (h.get("tags") or [])]
+
+
+def _split_project(h0):
+    """Проект остатка: как у исходной; «входящие» вне inbox — проект направления (metis-0453)."""
+    return None if h0.get("project") == INBOX_PROJECT and h0.get("direction") != "inbox" else h0.get("project")
 
 
 def task_split(pantheon, t, tid, title, done_when=None, text=None, actor="агент", mode=None, mode_why=None):
@@ -1087,7 +1115,7 @@ def task_split(pantheon, t, tid, title, done_when=None, text=None, actor="аге
     fields.update({k: v for k, v in (("mode", mode), ("mode_why", mode_why)) if v})  # у исходной в пачке нет режима — задаётся здесь
     fields.update({"from": "остаток", "source": tid, "tags": sorted({*(h0.get("tags") or []), REST_TAG})})
     desc = text if text else f"Остаток задачи {tid} «{h0.get('title')}»."
-    nid, p = task_new(pantheon, t, h0["direction"], title, project=h0.get("project"), actor=actor, text=desc,
+    nid, p = task_new(pantheon, t, h0["direction"], title, project=_split_project(h0), actor=actor, text=desc,
                       done_when=items, created_note=f"остаток задачи {tid}", **fields)
     try:
         res = h0.get("result")  # result ссылается на остаток: по нему ручной done проходит без --force (metis-0503)
@@ -1161,6 +1189,12 @@ def replace_desc(body, text):
     return "\n".join(new), len("\n".join(old).strip())
 
 
+def _sign_acceptance(head, k, v, actor):
+    """Смена acceptance — записать, кто поставил (metis-1132): имя окна, а вне окна — актор."""
+    if k == "acceptance" and v != head.get(k):
+        head["accepted_by"] = ((os.environ.get("PANTHEON_SESSION") or "").strip() or actor) if v else None
+
+
 def _task_set_locked(path, t, tid, changes, note, actor, precheck, new_body=None, keep_updated=False, force=None, pantheon=None):
     head, body = read(path)  # заново, уже под блокировкой: чужая правка между чтением и записью не потеряется
     if not head or head.get("id") != tid:
@@ -1172,9 +1206,9 @@ def _task_set_locked(path, t, tid, changes, note, actor, precheck, new_body=None
     if "owner" in changes and not changes["owner"]:
         raise ValueError("owner не очищается: у задачи всегда есть «Кому» — поставьте другого исполнителя")
     old_q, was_closed = head.get("question"), head.get("status") in ("done", "dropped")
-    # dropped → done — тоже закрытие: правило критериев действует (metis-0543 Д1); done → done его не повторяет
+    # metis-0543: dropped → done — тоже закрытие, done → done — нет; новый текст без своих пунктов прежних не снимает
     if changes.get("status") == "done" and head.get("status") != "done" and actor not in CLOSE_EXEMPT_ACTORS:
-        left = unchecked_criteria(head, new_body if new_body is not None else body)
+        left = unchecked_criteria(head, new_body if any(not _is_stub(x) for _, x in done_criteria(new_body)) else body)
         rest = rest_ids(pantheon, tid) if left and pantheon else []
         if left and force is not None and not " ".join(str(force).split()):
             raise ValueError("--force: нужна причина текстом")
@@ -1184,8 +1218,9 @@ def _task_set_locked(path, t, tid, changes, note, actor, precheck, new_body=None
         if left and force is not None:
             note = f"закрыта с неотмеченными ({left}), --force: {' '.join(str(force).split())}" + (f"; {note}" if note else "")
     for k, v in changes.items():
-        if k not in FIELDS or k in ("type", "id", "created", "schema_version"):
+        if k not in FIELDS or k in ("type", "id", "created", "schema_version", "accepted_by"):
             raise ValueError(f"поле {k} так не меняется")
+        _sign_acceptance(head, k, v, actor)
         head[k] = v
     if head.get("status") != "waiting":
         head["waiting_on"] = None
@@ -1299,6 +1334,7 @@ def board_problems(tasks, t, night_end="08:00", open_prs=None):
             warns.append((tid, f"{bad}; поправить — pantheon task attach {tid} <пачка> или task set {tid} parent="))
     warns += [(tid, f"хвост в журнале без задачи: {ln}") for tid, ln in tail_lines(tasks, t)]  # metis-0504, не блок
     warns += pack_title_warns(tasks)  # metis-0505
+    warns += _packdue.warnings(tasks)  # metis-0756
     return errs, warns
 
 
@@ -1466,8 +1502,7 @@ def _common(xs, ys):
 
 
 def overlap_tasks(tasks, tid):
-    """Живые (doing, review) задачи направления tid с пересечением touches → [(id, статус, owner, [общие области])].
-    У задачи без touches — []: пересечение не проверить, об этом скажет overlap_text."""
+    """Живые (doing, review) задачи направления tid с общими touches → [(id, статус, owner, [области])]; без touches — []."""
     head = tasks[tid][1]
     mine, out = head.get("touches") or [], []
     for oid, (_, h, _) in sorted(tasks.items()):
@@ -1481,9 +1516,8 @@ def overlap_tasks(tasks, tid):
     return out
 
 
-# Ветка, репозиторий и пути PR приходят из gh или кэша — чужой текст (автор PR): в готовые команды и строки вывода
-# идут только по строгому шаблону. Ветка не по шаблону → «<ветка PR>» и строка «отклонено»; путь с управляющим
-# знаком, переводом строки или длиннее OVERLAP_PATH_MAX — отброшен, число отброшенных — в строке PR.
+# Ветка, репозиторий и пути PR из gh или кэша — чужой текст (автор PR): в команды и вывод — только по строгому шаблону.
+# Ветка не по шаблону → «<ветка PR>», путь с управляющим знаком или длиннее OVERLAP_PATH_MAX — отброшен и сосчитан.
 OVERLAP_BRANCH_RE = re.compile(r"[A-Za-z0-9._/-]{1,200}")
 OVERLAP_REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9._-]{1,100}")
 OVERLAP_PATH_MAX = 400
@@ -1502,18 +1536,20 @@ def overlap_path_ok(path):
 
 
 def overlap_prs(tid, head, prs):
-    """Открытые PR с файлами в областях задачи → [(pr, [общие файлы])]. prs — [{repo, number, branch, files, ids,
-    closes}]; PR самой задачи (её id в ветке или теле), PR без списка файлов и с номером не числом пропускаются. pr в
-    ответе — копия: branch и repo не по шаблону → None, files — только годные пути, dropped — сколько отброшено."""
-    mine, out = head.get("touches") or [], []
+    """Открытые PR с файлами в областях задачи → [(pr, [общие файлы])]; prs — строки taskcli._pr_row. Свой PR, PR без
+    файлов и с номером не числом пропущены. Голый номер «часть №N» — свой, только если направление PR (префиксы closes,
+    parts, ветки batch/<id>) одно и это направление tid (metis-1664). pr — копия: чужие branch и repo → None."""
+    mine, out, pre = head.get("touches") or [], [], tid.rsplit("-", 1)[0]
     for pr in prs or []:
-        n = pr.get("number")
-        if tid in (pr.get("ids") or []) or not isinstance(pr.get("files"), list) or not isinstance(n, int) or isinstance(n, bool):
+        named = [*(pr.get("closes") or []), *(pr.get("parts") or [])]
+        dirs = {i.rsplit("-", 1)[0] for i in named + re.findall(r"^batch/(.+-\d+)$", str(pr.get("branch"))) if "-" in i}
+        own = tid in named or (dirs == {pre} and tid.rsplit("-", 1)[-1].lstrip("0") in named)
+        if own or not isinstance(pr.get("files"), list) or type(pr.get("number")) is not int:
             continue
         files = [f for f in pr["files"] if overlap_path_ok(f)]
         common = sorted({_area(f) for f in files if any(paths_cross(f, m) for m in mine)})
         if common:
-            out.append((dict(pr, files=files, dropped=len(pr["files"]) - len(files) + int(pr.get("dropped") or 0),
+            out.append((dict(pr, files=files, dropped=len(pr["files"]) - len(files) + int(pr.get("dropped") or 0), mentions=tid in (pr.get("ids") or []),
                              branch=pr.get("branch") if overlap_name_ok(pr.get("branch"), OVERLAP_BRANCH_RE) else None,
                              repo=pr.get("repo") if overlap_name_ok(pr.get("repo"), OVERLAP_REPO_RE) else None), common))
     return out
@@ -1544,7 +1580,7 @@ def overlap_text(tid, head, cross_tasks, cross_prs, notes=()):
         lines.append(f"- задача {oid} ({st}{', ' + owner if owner else ''}"
                      f"{', PR ' + ', '.join('#' + str(p.get('number')) for p in prs) if prs else ', открытого PR нет'}): {_list(common)}")
     for pr, common in cross_prs:
-        ids = [i for i in pr.get("ids") or [] if i != tid]
+        ids = [i for i in pr.get("ids") or [] if i != tid] + ([f"упоминает {tid}"] if pr.get("mentions") else [])
         lines.append(f"- PR #{pr.get('number')} {pr.get('repo') or '<репозиторий>'} (ветка {pr.get('branch') or '<ветка PR>'}"
                      f"{', ' + ', '.join(ids) if ids else ''}): {_list(common)}"
                      + (f" (отброшено путей не по форме: {pr['dropped']})" if pr.get("dropped") else ""))
@@ -1822,7 +1858,7 @@ def card_ctx(tid, head, tasks, names, cross, t=None, night_end="08:00", open_prs
     ctx = {"waits": [id_link(i, names) for i in open_deps(head, tasks)],
            "cross": [id_link(i, names) for i in cross.get(tid) or []],
            "outcome": [id_link(i, names) for i in (outs or {}).get(tid) or []],
-           "links": links or ([], []), "tails": [str(x) for x in (tails or {}).get(tid) or [] if x]}
+           "links": links or ([], []), "due": _packdue.effective(head, tasks, due_ts), "tails": [str(x) for x in (tails or {}).get(tid) or [] if x]}
     if t is not None:
         ctx["flags"] = extra_attention(head, tasks[tid][2] if tid in tasks else "", tasks, t, night_end, open_prs)
         mw = merged_wait(head, tasks[tid][2] if tid in tasks else "", links, pr_days)
@@ -1970,7 +2006,7 @@ def story_text(sid, tasks):
     for n, i in enumerate(inf["ids"], 1):
         h = tasks[i][1]
         lines.append(f"{n}. {i} · {label_of(h)} · {h.get('estimate') or 'без оценки'} · "
-                     f"{MODE_VIEW.get(h.get('mode')) or 'кто делает: ' + MODE_UNSET} · {one_line(h.get('title'))}")
+                     f"{'кто делает: ' if mode_label(h) == MODE_UNSET else ''}{mode_label(h)} · {one_line(h.get('title'))}")
     lines.append((NO_ESTIMATES if sum_text(inf) == NO_ESTIMATES else f"сумма {sum_text(inf)}")
                  + (f" из бюджета {pct_text(inf['budget'])}" if inf["budget"] is not None else " (бюджет не задан)")
                  + (" — больше бюджета" if over_budget(inf) else "")
@@ -2146,7 +2182,7 @@ def render_story_card(head, body, src_rel, t, tasks, project=None, **kw):
         prev = next((j for j in reversed(inf["chain"][:k]) if j not in inf["closed"]), None)  # ближайшее незакрытое
         if prev and cell(prev) not in waits and h.get("status") in NOT_STARTED:
             waits.append(cell(prev))
-        mode = MODE_VIEW.get(h.get("mode")) or ("—" if h.get("type") == "story" else MODE_UNSET)
+        mode = mode_label(h)
         rows.append(f"| {n} | {cell(i)} | {_plain(one_line(h.get('title'))).replace('|', '/')} | {label_of(h)} | "
                     f"{_plain(h.get('estimate') or '—').replace('|', '/')} | {mode} | "
                     f"{', '.join(waits) or 'нет'} |")
@@ -2193,7 +2229,7 @@ def project_counts(tasks, t, directions):
             continue
         c["Открыто"] += 1
         c["В работе"] += h.get("status") == "doing"
-        c["Просрочено"] += overdue(h, t)
+        c["Просрочено"] += overdue(h, t, tasks)
         c["Пересечений"] += tid in cross
     return {k: int(v) for k, v in c.items()}
 
@@ -2380,7 +2416,7 @@ PULT_FILE = """filters:
     - '!file.inFolder("Доска/Узлы")'
 formulas:
   prio_rank: 'if(note["Приоритет"].isEmpty(), 2, number(note["Приоритет"]))'
-  mode_view: 'if(note["Режим"].isEmpty(), "не решено", if(note["Режим"] == "параллельно", "⇉ несколько разработчиков параллельно", if(note["Режим"] == "сам", "● координатор сам", "→ один разработчик")))'
+  mode_view: 'if(note["Режим"].isEmpty(), if(note["Тип"] == "пачка", "—", if(note["Статус"] == "Готово" || note["Статус"] == "Отменено", "", "не решено")), if(note["Режим"] == "параллельно", "⇉ несколько разработчиков параллельно", if(note["Режим"] == "сам", "● координатор сам", "→ один разработчик")))'
   waits: 'if(note["Зависит от"].isEmpty(), "", "⏳ ждёт " + note["Зависит от"].join(", "))'
   cross: 'if(note["Пересечения"].isEmpty(), "", "✂ " + note["Пересечения"].join(", "))'
   areas: 'if(note["Области"].isEmpty(), "❔ не указаны", note["Области"].join(", "))'
@@ -2804,7 +2840,7 @@ def render_card(head, body, src_rel, t, conflict=None, notes=None, logged=None, 
     direction = head.get("direction") or "inbox"
     closed = head.get("status") in ("done", "dropped")
     card = {"Статус": lab, "Проект": f"{project_mark(proj, marks)} {proj}".strip(),
-            "Внимание": (attention(head, t, conflict, long_wait) or []) + list(ctx.get("flags") or []) or None,
+            "Внимание": (attention(dict(head, due=ctx.get("due") or head.get("due")), t, conflict, long_wait) or []) + list(ctx.get("flags") or []) or None,
             # «Срок» — свойство-дата Bases: только дата; время срока — в выноске карточки
             "Приоритет": prio if isinstance(prio, int) and not isinstance(prio, bool) else None,
             "Срок": _date(head.get("due"), 10),
@@ -3140,7 +3176,7 @@ formulas:
   stage: 'if(note["Статус"] == "Нужен ответ", 0, if(note["Статус"] == "Входящие", 1, if(note["Статус"] == "На проверке", 2, if(note["Статус"] == "В работе", 3, if(note["Статус"] == "Ждёт", 4, if(note["Статус"] == "Очередь", 5, if(note["Статус"] == "Готово", 6, 7)))))))'
   status_view: 'if(note["Статус"] == "Нужен ответ", "🔴 Нужен ответ", if(note["Статус"] == "Входящие", "📥 Входящие", if(note["Статус"] == "В работе", "🟡 В работе", if(note["Статус"] == "На проверке", "🔵 На проверке", if(note["Статус"] == "Ждёт", "⏸ Ждёт", if(note["Статус"] == "Очередь", "⚪ Очередь", if(note["Статус"] == "Готово", "🟢 Готово", if(note["Статус"] == "Отменено", "⚫ Отменено", note["Статус"]))))))))'
   prio_view: 'if(note["Приоритет"].isEmpty(), "", if(number(note["Приоритет"]) == 0, "🔥🔥 0 срочно", if(number(note["Приоритет"]) == 1, "🔥 1 высокий", if(number(note["Приоритет"]) == 2, "2 обычный", "▫️ 3 низкий"))))'
-  mode_view: 'if(note["Режим"].isEmpty(), "не решено", if(note["Режим"] == "параллельно", "⇉ несколько разработчиков параллельно", if(note["Режим"] == "сам", "● координатор сам", "→ один разработчик")))'
+  mode_view: 'if(note["Режим"].isEmpty(), if(note["Тип"] == "пачка", "—", if(note["Статус"] == "Готово" || note["Статус"] == "Отменено", "", "не решено")), if(note["Режим"] == "параллельно", "⇉ несколько разработчиков параллельно", if(note["Режим"] == "сам", "● координатор сам", "→ один разработчик")))'
   waits: 'if(note["Зависит от"].isEmpty(), "", "⏳ ждёт " + note["Зависит от"].join(", "))'
   cross: 'if(note["Пересечения"].isEmpty(), "", "✂ " + note["Пересечения"].join(", "))'
   warn: 'if(note["Режим"] == "параллельно" && note["Области"].isEmpty(), "⚠ области не указаны", if(note["Режим"] == "параллельно" && !note["Пересечения"].isEmpty(), "⚠ параллельно при общей области", if(note["Режим"] == "параллельно" && !note["Зависит от"].isEmpty(), "⚠ параллельно, но ждёт", "")))'
@@ -3447,8 +3483,8 @@ def _summary(tasks, t, inbox=None, names=None, long_ids=None, queue=None, accept
                 line += " · ⏳ долго ждёт"
             since = ts_of(h.get("question_at")) or ts_of(h.get("created")) or t
             wait.append((due_ts(h.get("due")) or float("inf"), since, tid, line))
-        if overdue(h, t):
-            rows["overdue"].append(f"{name} · срок {h['due']}")
+        if overdue(h, t, tasks):
+            rows["overdue"].append(f"{name} · срок {_packdue.effective(h, tasks, due_ts)}")
         if tid in (accept or {}) and h.get("status") == "review":
             rows["accept"].append(f"{name} · {one_line(accept[tid])}")
         if h.get("status") == "doing":
@@ -4176,8 +4212,8 @@ def board_sync(pantheon, board, state_path, log_path, t, alert=None, notify=None
     for tid, (_, h, _) in (tasks.items() if primary else []):
         if h.get("status") == "doing" and (h.get("updated") or "") < now_iso(t - 3 * 86400):
             alert(f"stale-{tid}", h.get("updated"), f"задача застряла: {h.get('title')} ({tid}) — в работе без движения с {h.get('updated', '')[:10]}", "board")
-        if overdue(h, t):
-            alert(f"overdue-{tid}", h["due"], f"просрочена: {h.get('title')} ({tid}), срок {h['due']}", "board")
+        if overdue(h, t, tasks):
+            alert(f"overdue-{tid}", d := _packdue.effective(h, tasks, due_ts), f"просрочена: {h.get('title')} ({tid}), срок {d}", "board")
 
     # 5б. застрявший открытый PR — одна тревога владельцу задачи на repo#N (metis-1170)
     if primary:
@@ -4302,8 +4338,7 @@ def board_sync(pantheon, board, state_path, log_path, t, alert=None, notify=None
     sp = os.path.join(board, "Сводка.md")
     old = open(sp, encoding="utf-8").read() if os.path.exists(sp) else ""
     if old != text:
-        with open(sp, "w", encoding="utf-8") as fh:
-            fh.write(text)
+        _write_plain(sp, text)  # срез бюджета доски посреди записи не оставляет обрубок (metis-1626)
     _sync_base(board, state, state_path, t, alert)
     _sync_help(board, state, alert)
     _sync_base(board, state, state_path, t, alert, "Пульт.base", PULT_FILE, PULT_VERSION, "pult", ())
@@ -4366,7 +4401,7 @@ def created_ts(head, body):
 def is_full_question(head):
     """Вопрос владельцу, суть которого в полях: question, why и не меньше двух вариантов (writing.part)."""
     opts = [o for o in head.get("options") or [] if str(o).strip()]  # пустые --option "" не варианты (argus b2)
-    return bool(head.get("question") and head.get("why") and len(opts) >= 2)
+    return bool(str(head.get("question") or "").strip() and str(head.get("why") or "").strip() and len(opts) >= 2)
 
 
 def bodyless_tasks(tasks, t, hours=NO_BODY_HOURS):
@@ -4428,14 +4463,14 @@ WORD_RE = re.compile(r"[\w-]+")
 
 
 def task_words(body):
-    """Слова текста задачи до «## Журнал»: id в теле связывает задачу со словом владельца, упоминание в журнале — нет."""
-    m = re.search(r"^## Журнал", body or "", re.M)
-    return WORD_RE.findall((body or "")[:m.start()] if m else (body or ""))
+    """Слова текста до «## Журнал» и id в скобках из журнала: слово владельца связывает и запись «[id]» (metis-0490)."""
+    head, _, log = ("\n" + (body or "")).partition("\n## Журнал")
+    return WORD_RE.findall(head) + re.findall(r"\[([a-z0-9][a-z0-9-]{0,40})\]", log)
 
 
 def unlinked_decisions(tasks, decisions_text, zeus_log_text, board_lines, t, minutes=UNLINKED_MIN, days=UNLINKED_DAYS):
-    """id слов владельца старше minutes минут (и не старше days дней) без задачи: нет задачи с этим id, id нет в теле
-    ни одной задачи до «## Журнал» (статус любой, dropped — тоже решение) и в decisions.md нет отдельной строки
+    """id слов владельца старше minutes минут (и не старше days дней) без задачи: нет задачи с этим id, id нет в тексте
+    ни одной задачи, а «[id]» — в её журнале (статус любой, dropped — тоже решение), и в decisions.md нет отдельной строки
     «не задача: [id] — причина». Слова владельца, цитаты и другие формы слова пометкой не считаются (argus a, b)."""
     cands = {i for ts, i in owner_ids(decisions_text, zeus_log_text, board_lines, t)
              if minutes * 60 < t - ts <= days * 86400}
@@ -4455,7 +4490,6 @@ def unlinked_decisions(tasks, decisions_text, zeus_log_text, board_lines, t, min
 # на имя которого не ссылается ни одна задача; тот же срок, что у (б): лид заводит задачи после слияния, не сразу.
 
 TAIL_DAYS = 7  # строка журнала старше — уже не для тика
-TAIL_FILE_HOURS = 24
 # «остаток недели / лимита / дня» — запас времени или денег, а не недоделанная работа (metis-0572); \b после слова — иначе
 # «остатком недели» обходит просмотр откатом \w+ на «остатко»; основы просмотра — только формы существительного:
 # «остаток недельного плана», «минутной проверки», «бюджетного модуля», «токенизатора», «временных файлов», «часть» — хвост
@@ -4464,8 +4498,6 @@ TAIL_RE = re.compile(r"хвост\w*|остат(?:ок|к\w+)\b(?!\s+(?:неде
 TAIL_ID_RE = re.compile(r"(?<![\w-])[a-z][a-z0-9]*-\d{2,}(?!\w)")
 JOURNAL_LINE_RE = re.compile(r"^- (\d{4}-\d\d-\d\d \d\d:\d\d) — ([^:\n]*): (.*)$")
 TAIL_SKIP_ACTORS = ("check",)  # записи самого тика — не слова агента
-FINDINGS_ZERO_RE = re.compile(r"^findings:\s*0\s*$", re.M)
-D_FINDING_RE = re.compile(r"^\s*(?:[-*]\s+|\d+[.)]\s+)?\**Д\d*(?![\w])\**\s*[·.:—–)-]?\s*\S")
 
 
 TAIL_CLOSED_RE = re.compile(r"(?:закрыт|снят|устранён|устранен|выполнен|доделан|погашен)\w*", re.I)
@@ -4616,84 +4648,6 @@ def stalled(tasks, t, days=STALL_DAYS):
     return out
 
 
-def _task_refs(tasks):
-    """Слова, на которые ссылаются задачи: поля source и from, заголовок и тело (до и после «## Журнал») целиком."""
-    parts = []
-    for _, head, body in tasks.values():
-        parts += [str(head.get(k) or "") for k in ("source", "from", "title")]
-        parts.append(body or "")
-    text = "\n".join(parts)
-    return text, set(re.findall(r"[\w.-]+", text))
-
-
-def _file_linked(name, text, words):
-    stem = os.path.splitext(name)[0]
-    return name in words or stem in words or (("." in stem) and stem in text)
-
-
-def _listing(d, pattern=None):
-    try:
-        names = sorted(os.listdir(d))
-    except OSError:
-        return []
-    return [n for n in names if not n.startswith(".") and (pattern is None or pattern.match(n))
-            and os.path.isfile(os.path.join(d, n))]
-
-
-def _old_enough(p, t, hours):
-    try:
-        return t - os.stat(p).st_mtime > hours * 3600
-    except OSError:
-        return False
-
-
-def inbox_orphans(tasks, inbox_dir, t, hours=TAIL_FILE_HOURS):
-    """[(путь, 1)] файлы inbox старше hours часов, на имя которых не ссылается ни одна задача; findings: 0 — исключение."""
-    text, words = _task_refs(tasks)
-    out = []
-    for n in _listing(inbox_dir):
-        p = os.path.join(inbox_dir, n)
-        if not _old_enough(p, t, hours) or _file_linked(n, text, words):
-            continue
-        try:
-            with open(p, encoding="utf-8") as fh:
-                if FINDINGS_ZERO_RE.search("".join(fh.readline() for _ in range(40))):
-                    continue
-        except (OSError, UnicodeDecodeError):
-            pass  # не текст — ссылки на него всё равно нет
-        out.append((p, 1))
-    return out
-
-
-def review_debts(tasks, pantheon, t, hours=TAIL_FILE_HOURS):
-    """[(путь, строка первой Д-находки)] из <pantheon>/directions/*/review-*.md, старше hours часов, без ссылки из задач."""
-    text, words = _task_refs(tasks)
-    rx = re.compile(r"review-.*\.md$")
-    out = []
-    base = os.path.join(pantheon, "directions")
-    for dn in _listing_dirs(base):
-        for n in _listing(os.path.join(base, dn), rx):
-            p = os.path.join(base, dn, n)
-            if not _old_enough(p, t, hours) or _file_linked(n, text, words):
-                continue
-            try:
-                with open(p, encoding="utf-8") as fh:
-                    for i, ln in enumerate(fh, 1):
-                        if D_FINDING_RE.match(ln):
-                            out.append((p, i))
-                            break
-            except (OSError, UnicodeDecodeError):
-                continue
-    return out
-
-
-def _listing_dirs(d):
-    try:
-        return sorted(n for n in os.listdir(d) if os.path.isdir(os.path.join(d, n)))
-    except OSError:
-        return []
-
-
 # --- поле project — только имя проекта из directions.toml (metis-0323) ---------------------------------------------
 INBOX_PROJECT = "входящие"  # у карточек владельца и входящих задач своего направления в реестре нет
 
@@ -4727,6 +4681,8 @@ def resolve_project(pantheon, direction, project):
     dirs = load_directions(pantheon)
     if dirs is None:
         return project or direction
+    if project == INBOX_PROJECT and direction != "inbox":
+        raise ValueError(f"project «{INBOX_PROJECT}» — только у входящих; без --project берётся проект направления")
     if project and not project_ok({"project": project, "direction": direction}, dirs, known_projects(dirs)):
         raise ValueError(f"project «{project[:60]}» — не проект из directions.toml (есть: "
                          f"{', '.join(sorted(known_projects(dirs)))}); без --project берётся проект направления")
@@ -4762,6 +4718,14 @@ def project_aliases(dirs):
     return {n: next(iter(ps)) for n, ps in found.items() if len(ps) == 1}
 
 
+def _project_still(old):
+    """precheck под блокировкой: project сменили, пока шёл перенос, — чужую правку не затираем (metis-0453)."""
+    def check(head):
+        if head.get("project") != old:
+            raise ValueError("project изменён одновременно — пропущено, повторите")
+    return check
+
+
 def migrate_projects(pantheon, t, dirs, dry_run=True, actor="агент"):
     """Карточки с project не из реестра → проект по прежнему имени (направление, папка), иначе проект направления
     карточки. Запись — task_set со строкой в журнал и прежним updated: перенос не движение работы, старые закрытые
@@ -4782,7 +4746,7 @@ def migrate_projects(pantheon, t, dirs, dry_run=True, actor="агент"):
         if not dry_run:
             try:
                 task_set(pantheon, t, tid, {"project": new}, note=f"project «{old}» → «{new}» (по directions.toml)",
-                         actor=actor, keep_updated=True)
+                         actor=actor, keep_updated=True, precheck=_project_still(old))
             except ValueError as e:
                 lines.append(f"  не записано: {e}")
                 failed += 1

@@ -194,7 +194,9 @@ profile, cmd = args[1], args[2:]
 with open(%r, "a") as fh:
     fh.write(json.dumps({"profile": profile, "cmd": cmd, "cwd": os.getcwd(), "env": dict(os.environ)}) + "\n")
 tail = cmd[-2:]
-if tail == ["run", "dev"]:
+if tail in (["run", "dev"], ["run", "late"]):
+    if tail[1] == "late":   # metis-1604: порт позже READY_SEC теста
+        time.sleep(5)
     print("сервер слушает", os.environ["PORT"], flush=True)
     # не «-m http.server»: его server_bind зовёт socket.getfqdn, а обратный DNS на раннере CI висит дольше
     # READY_SEC — порт не открывается вовремя (metis-0573)
@@ -205,6 +207,14 @@ if tail == ["run", "dev"]:
             self.server_name, self.server_port = "127.0.0.1", self.server_address[1]
     S(("127.0.0.1", int(os.environ["PORT"])), http.server.SimpleHTTPRequestHandler).serve_forever()
     os._exit(0)
+if tail == ["run", "build"]:   # metis-1667: сборка, которая не кончается; в журнале — значение ключа
+    print("> app build", flush=True)
+    print("Creating an optimized production build", os.environ.get("APP_TOKEN", ""), flush=True)
+    time.sleep(60)
+    os._exit(0)
+if cmd[1:2] in (["ci"], ["install"]) and os.path.exists("install-fails"):
+    print("npm ERR install", flush=True)
+    os._exit(7)
 if tail == ["run", "bad"]:
     print("boom: не собралось", flush=True)
     os._exit(3)
@@ -348,7 +358,7 @@ def git(d, *args):
 APP = os.path.join(HOME, "projects", "app")
 OTHER = os.path.join(HOME, "projects", "other")
 REPO = "latark/app"
-PKG = {"name": "app", "scripts": {"dev": "next dev", "bad": "x", "slow": "x", "lint": "x", "devtree": "x", "hold": "x", "nap": "x"}}
+PKG = {"name": "app", "scripts": {"dev": "next dev", "bad": "x", "slow": "x", "late": "x","lint": "x", "devtree": "x", "hold": "x", "nap": "x", "build": "x"}}
 
 
 def commit(d, files, msg):

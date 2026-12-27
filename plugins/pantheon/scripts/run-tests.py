@@ -3,7 +3,8 @@
 
   heavy python3 -I plugins/pantheon/scripts/run-tests.py plugins/guard plugins/pantheon
   -j N            воркеров (по умолчанию min(ядра // 2, 3), при load1 выше числа ядер — 1)
-  --timeout С     предел одного файла, с (по умолчанию TIMEOUT; у медленных файлов свой — SLOW)
+  --timeout С     предел одного файла, с (по умолчанию TIMEOUT; у медленных файлов свой — SLOW). Не конечное число
+                  больше нуля (nan, inf, ≤ 0, не число) — отказ, код 2
   --log-dir ПАПКА полный вывод каждого файла — в ПАПКА/<плагин>__<файл>.log
   --affected      только затронутое (metis-0451): файлы тестов, связанные с изменёнными файлами, по карте MAP
   --base REF      база для --affected (по умолчанию origin/main)
@@ -90,18 +91,20 @@ times.jsonl в папке кэша (cache_dir()): {label, sec, ok, time, j — �
 Процессы. Файл тестов — в своей сессии и группе процессов (start_new_session). По таймауту файла гаснет вся его
 группа (killpg SIGKILL), и после обычного выхода файла — тоже: оставленные им внуки не грузят Mac. SIGTERM, SIGHUP и SIGINT раннеру гасят группы всех идущих файлов, и раннер выходит с кодом 128 +
 номер сигнала. Так таймаут задачи (run_job: группе задачи SIGTERM, через 5 с SIGKILL) и heavy, который передаёт
-сигнал дальше, не оставляют сирот. Границы: внук, который сам ушёл в свою сессию (setsid), из группы файла выпадает,
-и killpg его не достаёт; SIGKILL самому раннеру обработать нельзя — идущие файлы тогда доживают свой таймаут.
+сигнал дальше, не оставляют сирот. Границы: внук, который сам ушёл в свою группу (setpgid, process_group=0) или сессию
+(setsid), из группы файла выпадает, и killpg его не достаёт — он переживает остановку раннера; SIGKILL самому раннеру обработать нельзя — идущие файлы тогда доживают свой таймаут.
 
 Итог: строка на каждый файл по мере готовности (ok / FAIL / карантин — файл из QUARANTINE упал, код не портит; время, число
 проверок), затем выводы упавших файлов (все строки, кроме `ok` и пустых: упавшие проверки, трассировка и итог видны, где бы
 они ни были; больше NOT_OK_MAX — начало и конец; не кончается последней строкой вывода — ещё TAIL последних, metis-0719) и
-последняя строка — файлов, ok, FAIL, сумма проверок, время. Код выхода не 0, если: нет ни одного файла тестов, файл упал
+строка «итого» — файлов, ok, FAIL, сумма проверок, время; при упавших за ней последняя — «run-tests: красный: <файл> —
+<причина>[; и ещё N]» (metis-1616). Код выхода не 0, если: нет ни одного файла тестов, файл упал
 (код не 0), превысил таймаут, вышел с кодом 0 без строки итога (кроме старых файлов NO_SUMMARY) или с итогом без проверок,
 или с явным провалом в выводе при коде 0 (строка с начала FAIL <имя>, НЕ ПРОШЛО, Traceback, «FAIL K», «не прошло: K» при
 K>0; «FAIL 0» и «не прошло: 0» — чисто, metis-0556), или раннер прерван сигналом. Папка плагина без tests/ — код 2 и строка
-«нет папки …/tests», как при «нет папки» (metis-0556). Число проверок файла — из его итоговой строки, без числа в ней — по
-строкам `ok`. Храповик (metis-0854): перед тестами — scripts/lint_ratchet.py (с ним и `ruff check .`) по репозиторию первой
+«нет папки …/tests», как при «нет папки» (metis-0556). Голый итог «N/M» при строках `ok` в числе меньше N, в
+том числе без единой, — тоже красный: это строка из вывода ребёнка перед молчаливым обрывом (metis-0559, metis-1616). Число проверок файла — из его
+итоговой строки, без числа в ней — по строкам `ok`. Храповик (metis-0854): перед тестами — scripts/lint_ratchet.py (с ним и `ruff check .`) по репозиторию первой
 папки, так его держит и запасной путь слияния (запись полного набора на head PR). И при --only: дозапуск pantheon outside
 (только упавшие файлы) тоже пишет запись полного набора, без храповика рост прошёл бы через него. Режим warn
 (scripts/lint-ratchet-mode, сейчас так) — храповик сам отдаёт код 0 и строку «предупреждение», код тестов тот же. Красный
@@ -111,7 +114,7 @@ K>0; «FAIL 0» и «не прошло: 0» — чисто, metis-0556), или 
 брошенные папки `py311-path-<pid>-*` в TMPDIR (sweep_py311_mirrors, metis-1309): их оставил тест,
 запущенный напрямую и убитый SIGKILL. Свои (uid, не ссылка), создатель мёртв или папка старше суток. Только stdlib.
 """
-import hashlib, importlib.util, json, os, posixpath, re, shutil, signal, socket, stat, subprocess, sys, tempfile, time  # noqa: E401
+import hashlib, importlib.util, json, math, os, posixpath, re, shutil, signal, socket, stat, subprocess, sys, tempfile, time  # noqa: E401
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))  # рядом quarantine_ttl.py: раннер идёт с -I
 _dwb = sys.dont_write_bytecode
 sys.dont_write_bytecode = True  # импорт не пишет scripts/__pycache__: копия репозитория остаётся чистой (записи tests, outside)
@@ -218,17 +221,21 @@ WINDOW_FS = {
     "pantheon/test_outside_tree.py", "pantheon/test_outside_cancel.py",   # части test_outside.py (metis-0750)
     "pantheon/test_outside_test_keys.py",   # ключи тестов outside (metis-1016): git init в _outside_common
     "pantheon/test_outside_secret.py",   # pantheon secret (metis-1135): git init в _outside_common
-    "pantheon/test_outside_run.py",   # run --env (metis-1287): git init в _outside_common
+    "pantheon/test_outside_run.py", "pantheon/test_outside_migrate.py",   # metis-1287, 1133: git init в _outside_common
     "pantheon/test_watch_zeus.py", "pantheon/test_watch_stop.py", "pantheon/test_watch_oneshot.py",   # части test_watch.py
     "pantheon/test_watch_sandbox.py", "pantheon/test_watch_infra.py", "pantheon/test_watch_nudge.py",   # (план 1.0, Т2)
     "pantheon/test_watch_respawn.py", "pantheon/test_watch_ghost.py", "pantheon/test_watch_agents.py",
+    "pantheon/test_outside_stop.py", "pantheon/test_outside_replace.py",   # metis-1517: git init, иначе EPERM .git/hooks
 }
 # Из них не годятся в запасной корень /tmp/claude-<uid>: корень HOME там — «временная папка» для guard (test_merge_gate_*
 # уходит в /var/tmp, а он в окне закрыт). В окне, где запасной корень нужен, они пропускаются строкой.
 WINDOW_NOT_TMP = set(MERGE_GATE_PARTS)
 WINDOW_SKIP_CODE = 4  # не 3: 3 — «нечего гонять», CI в --affected считает его зелёным; пропуск окна зелёным быть не должен
 # Файлы, чьи случаи поднимают серверы на локальных портах: в окне без bind пропускаются строкой.
-WINDOW_BIND = {"pantheon/test_outside.py", "pantheon/test_outside_run.py"}
+WINDOW_BIND = {"pantheon/test_outside.py", "pantheon/test_outside_run.py", "pantheon/test_qmd.py"}
+# Сокету демона hookd нужен путь не длиннее 103 байт: под TMPDIR окна он длиннее, и тест берёт /tmp, а туда окно не
+# пишет (metis-1517). Нет записи в /tmp — файлы пропускаются строкой.
+WINDOW_TMP = {"guard/test_hookd.py", "guard/test_hookd_svc.py"}
 # Команды macOS, которых нет на Linux: заглушка с выводом, при котором код идёт обычным путём.
 STUBS = {"ioreg": "exit 0", "pmset": 'echo "Now drawing from AC Power"', "scutil": "echo linux-host"}
 PLATFORM = os.environ.get("RUN_TESTS_PLATFORM") or sys.platform
@@ -921,6 +928,10 @@ def checks(out):
         return True, total, f"итог «{last}» — прошли не все"
     if last.startswith("ПРОВАЛ"):
         return True, total if total is not None else nok, f"итог «{last}»"
+    # голое «N/M» печатают файлы со строками ok; строк меньше, чем прошедших (или ни одной), — это не их итог
+    # (metis-0559, metis-1616)
+    if re.fullmatch(r"\d+\s*/\s*\d+", last) and nok < int(passed[1]):
+        return True, total, f"итог «{last}» — строк ok только {nok}"
     n = total if total is not None else nok
     if n == 0:
         return True, 0, f"итог «{last}» — ни одной проверки"
@@ -1085,10 +1096,19 @@ def bind_probe():
         return str(e)
 
 
-def window_plan(root, labels, probe=None, bind=None):
+def tmp_probe():
+    """Можно ли создать папку в /tmp → причина или None."""
+    try:
+        os.rmdir(tempfile.mkdtemp(prefix="probe-", dir="/tmp"))
+        return None
+    except OSError as e:
+        return str(e)
+
+
+def window_plan(root, labels, probe=None, bind=None, tmp=None):
     """Что делать с файлами, зависящими от окна → (корень для WINDOW_FS, множество пропускаемых файлов, причина, строка).
     Вне окна обе пробы проходят: корень прежний, пропускаемых нет, строк нет (набор идёт как раньше)."""
-    probe, bind = probe or fs_probe, bind or bind_probe
+    probe, bind, tmp = probe or fs_probe, bind or bind_probe, tmp or tmp_probe
     labels = set(labels)
     froot, why, line = window_roots(root, labels, probe)
     drop, reasons = set(), []
@@ -1104,6 +1124,11 @@ def window_plan(root, labels, probe=None, bind=None):
         if bad:
             drop |= WINDOW_BIND
             reasons.append(f"окно не даёт занять локальный порт ({bad})")
+    if labels & WINDOW_TMP:
+        bad = tmp()
+        if bad:
+            drop |= WINDOW_TMP
+            reasons.append(f"окно не даёт писать в /tmp, а сокету демона нужен короткий путь ({bad})")
     return froot, drop, "; ".join(reasons), line
 
 
@@ -1158,6 +1183,22 @@ class Job:
         self.ok, self.why, self.n = verdict(self.proc.returncode, self.out, self.timed_out, self.label)
 
 
+def positive(a, v):
+    """Число ключа -j/--jobs/--timeout больше нуля; --timeout ещё и конечное (nan и inf — таймаута нет), его отказ —
+    код 2, отказ -j — код 1."""
+    timeout = a == "--timeout"
+    try:
+        num, bad = (float(v) if timeout else int(v)), None
+    except ValueError:
+        num, bad = None, "не число"
+    if bad is None and (num <= 0 or timeout and not math.isfinite(num)):
+        bad = "нужно конечное число больше нуля" if timeout else "нужно больше нуля"
+    if bad:
+        print(f"run-tests: {a} {v} — {bad}", file=sys.stderr)
+        sys.exit(2 if timeout else 1)
+    return num
+
+
 def parse(argv):
     opts = {"jobs": None, "timeout": None, "log_dir": None, "dirs": [], "affected": False, "base": None, "only": None,
             "cache": False, "shard": None}
@@ -1188,13 +1229,7 @@ def parse(argv):
             elif a == "--base":
                 opts["base"] = v
             else:
-                try:
-                    num = int(v) if a != "--timeout" else float(v)
-                except ValueError:
-                    sys.exit(f"run-tests: {a} {v} — не число")
-                if num <= 0:
-                    sys.exit(f"run-tests: {a} {v} — нужно больше нуля")
-                opts["jobs" if a != "--timeout" else "timeout"] = num
+                opts["timeout" if a == "--timeout" else "jobs"] = positive(a, v)
         elif a.startswith("-"):
             sys.exit(f"run-tests: неизвестный ключ {a}")
         else:
@@ -1446,6 +1481,8 @@ def summary(done, total_files, n, sec, skipped=0, window_skipped=0, cached=0):
         + (f", пропущено {skipped}" if skipped else "")
     print(f"итого: файлов {total_files}, ok {len(done) - len(bad) - len(quar)}, FAIL {len(bad)}{skip}; проверок {checks_sum}; "
           f"{sec:.0f} с, воркеров {n}", flush=True)
+    if bad:  # причина — последней строкой, её читают по хвосту лога (metis-1616); outside.run_failed её пропускает
+        print(f"run-tests: красный: {bad[0].label} — {bad[0].why}" + (f"; и ещё {len(bad) - 1}" if bad[1:] else ""), flush=True)
     if bad or len(done) != total_files:
         return 1
     if window_skipped:  # зелёный прогон без файлов окна не полный набор: код 0 шлюз принял бы за FULL_TESTS (metis-0773)

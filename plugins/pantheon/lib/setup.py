@@ -174,22 +174,23 @@ def step_roles(py):
 
 
 def step_github():
-    if not shutil.which("gh"):
+    gh = brew_which("gh")
+    if not gh:
         report("вход git в GitHub", "пропуск",
                "нет gh: поставьте `brew install gh`, затем `gh auth login` и `gh auth setup-git`")
         return
-    if run(["gh", "auth", "status"]).returncode != 0:
+    if run([gh, "auth", "status"]).returncode != 0:
         if not ask("Вы не вошли в GitHub. Войти сейчас через gh (`gh auth login`)?"):
             report("вход git в GitHub", "пропуск", "войти позже: `gh auth login`, затем `gh auth setup-git`")
             return
-        r = subprocess.run(["gh", "auth", "login"])
+        r = subprocess.run([gh, "auth", "login"])
         if r.returncode != 0:
             report("вход git в GitHub", "не вышло", "gh auth login не завершился")
             return
     if not ask("Настроить git так, чтобы он брал вход из gh (`gh auth setup-git`, правит ~/.gitconfig)?"):
         report("вход git в GitHub", "пропуск", "настроить позже: `gh auth setup-git`")
         return
-    r = run(["gh", "auth", "setup-git"])
+    r = run([gh, "auth", "setup-git"])
     report("вход git в GitHub", "ок" if r.returncode == 0 else "не вышло",
            "" if r.returncode == 0 else last_line(r))
 
@@ -209,8 +210,10 @@ def pgit(*args, env=None):
     return run(["git", "-C", PANTHEON, *args], env=env, timeout=600)
 
 
-def backup_plain_files(tree):
-    """Файлы дерева, которые git-crypt не зашифровал (кроме .gitattributes и .gitignore). → (список, ошибка)."""
+def backup_plain_files(tree, seen=None):
+    """Файлы дерева, которые git-crypt не зашифровал (кроме .gitattributes и .gitignore). → (список, ошибка).
+    seen — объекты, уже проверенные как зашифрованные: их не читать снова, новые дописываются."""
+    seen = set() if seen is None else seen
     ls = run(["git", "-C", PANTHEON, "ls-tree", "-r", "-z", tree])
     if ls.returncode != 0:
         return None, "git ls-tree: " + last_line(ls)
@@ -225,7 +228,8 @@ def backup_plain_files(tree):
         if mode == "120000":  # ссылку фильтр не шифрует: цель ушла бы открытой
             plain.append(name)
             continue
-        blobs.append((sha, name))
+        if sha not in seen:
+            blobs.append((sha, name))
     if not blobs:
         return plain, None
     try:
@@ -242,6 +246,8 @@ def backup_plain_files(tree):
         size = int(head[2])
         if not data[nl + 1:nl + 1 + size].startswith(CRYPT_HEADER):
             plain.append(name)
+        else:
+            seen.add(sha)
         pos = nl + 1 + size + 1
     return plain, None
 
@@ -308,26 +314,104 @@ def backup_snapshot():
     return branch, None
 
 
+def backup_saved(url):
+    report(BACKUP, "ок", f"{url} (приватный, git-crypt); ключ — в Связке ключей, служба {BACKUP_SERVICE}; "
+           "вернуть на другом Mac — README agent-kit, пункт «Резервная копия»")
+    # Связка ключей не уходит в iCloud: без копии ключа вне Mac шифрованная копия при потере Mac не читается
+    print(f"Сохраните ключ вне этого Mac (менеджер паролей): его покажет `security find-generic-password -s "
+          f"{BACKUP_SERVICE} -w`. Без ключа резервную копию не расшифровать.", flush=True)
+
+
+def backup_open_commit():
+    """Все коммиты ветки, а не только HEAD (metis-1629): ветки на сервере нет, push отправит каждый, и файл, открытый
+    в одном коммите и удалённый в следующем, ушёл бы в GitHub. → причина отказа или None."""
+    revs = pgit("rev-list", "--reverse", "HEAD")
+    if revs.returncode != 0 or not revs.stdout.split():
+        return "коммиты не перечислить: git rev-list: " + last_line(revs)
+    seen = set()
+    for commit in revs.stdout.split():
+        plain, err = backup_plain_files(commit, seen)
+        if err:
+            return f"коммит {commit[:12]} не проверить: {err}"
+        if plain:
+            return f"git-crypt не зашифровал {len(plain)} файл(ов) ({', '.join(plain[:3])}) в коммите {commit[:12]}"
+    return None
+
+
+def backup_resume(url):
+    """origin уже задан. Копия этого шага (один из корней истории ветки — снимок), а ветки на сервере нет — прошлый
+    push не прошёл: отправить снова. Чужой origin не трогает. → True, если копия на месте или origin не от этого шага."""
+    skip = f"origin уже задан ({url}): второй репозиторий не завожу"
+
+    def failed(why):
+        report(BACKUP, "не вышло", f"origin задан ({url}), {why}")
+        return False
+
+    roots = pgit("log", "--max-parents=0", "--format=%s", "HEAD").stdout.splitlines()
+    if BACKUP_SNAPSHOT_MSG not in roots:
+        report(BACKUP, "пропуск", skip)
+        return True
+    branch = pgit("symbolic-ref", "-q", "--short", "HEAD").stdout.strip()
+    if not branch:
+        return failed("HEAD не на ветке — копию не проверить")
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    ls = pgit("ls-remote", "--heads", "origin", f"refs/heads/{branch}", env=env)
+    if ls.returncode != 0:
+        return failed("копию на сервере не проверить: git ls-remote: " + last_line(ls))
+    if ls.stdout.strip():
+        report(BACKUP, "пропуск", skip)
+        return True
+    if any(m != BACKUP_SNAPSHOT_MSG for m in roots):
+        return failed("в истории ветки есть прежние коммиты открытым текстом — push не делаю")
+    why = backup_open_commit()
+    if why:
+        return failed(why + " — push не делаю")
+    p = pgit("push", "-u", "origin", branch, env=env)
+    if p.returncode != 0:
+        return failed(f"копии на сервере нет, push не прошёл: {last_line(p)}; повторить: "
+                      "`pantheon-setup --add backup`")
+    backup_saved(url)
+    return True
+
+
+def backup_key():
+    """Ключ git-crypt в base64 — только через stdout, файлом на диск не ложится; stdout в отчёт не попадает.
+    → ключ или None (причина уже в отчёте)."""
+    try:
+        r = subprocess.run([brew_which("git-crypt") or "git-crypt", "export-key", "-"], cwd=PANTHEON, capture_output=True, timeout=900)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        report(BACKUP, "не вышло", f"git-crypt export-key: {type(e).__name__}")
+        return None
+    if r.returncode != 0 or not r.stdout:
+        why = r.stderr.decode(errors="replace").strip().splitlines()
+        report(BACKUP, "не вышло", "git-crypt export-key: " + (why[-1] if why else f"код {r.returncode}, ключа нет"))
+        return None
+    return base64.b64encode(r.stdout).decode()
+
+
 def step_backup(name=BACKUP_REPO):
     """Резервная копия ~/ai/pantheon: приватный репозиторий GitHub под git-crypt (metis-0476). Сначала всё
     локальное (git-crypt, ключ в Связке, снимок), GitHub — последним: при сбое до него снаружи ничего нет.
-    → True, если копия заведена или origin уже задан."""
+    → True, если копия заведена или отправлена, а также если origin уже задан и отправлять нечего."""
     if not os.path.isdir(os.path.join(PANTHEON, ".git")):
         report(BACKUP, "не вышло", f"{PANTHEON} — не git-репозиторий")
         return False
     o = pgit("remote", "get-url", "origin")
     if o.returncode == 0 and o.stdout.strip():
-        report(BACKUP, "пропуск", f"origin уже задан ({o.stdout.strip()}): второй репозиторий не завожу")
-        return True
-    if not shutil.which("gh") or run(["gh", "auth", "status"]).returncode != 0:
+        return backup_resume(o.stdout.strip())
+    gh = brew_which("gh")
+    if not gh or run([gh, "auth", "status"]).returncode != 0:
         report(BACKUP, "пропуск", "gh не вошёл в GitHub (`gh auth login`); " + BACKUP_LATER)
         return False
-    if not shutil.which("git-crypt"):
+    crypt = brew_which("git-crypt")
+    if not crypt:
         report(BACKUP, "пропуск", "нет git-crypt (`brew install git-crypt`); " + BACKUP_LATER)
         return False
     if not ask(f"Завести резервную копию в приватном репозитории GitHub ({name}, файлы под шифрованием "
                f"git-crypt, ключ — в Связке ключей)? История git в {PANTHEON} заменится одним снимком: "
-               f"прежние коммиты останутся только на этом Mac, в {BACKUP_OLD_REF} (при повторе — в -2, -3…)."):
+               f"прежние коммиты останутся только на этом Mac, в {BACKUP_OLD_REF} (при повторе — в -2, -3…). "
+               "Открытыми, без шифрования, уйдут имена файлов и папок, сами .gitignore и .gitattributes (и вложенные) "
+               "и сообщения коммитов."):
         report(BACKUP, "пропуск", BACKUP_LATER)
         return False
     inited = os.path.isdir(os.path.join(PANTHEON, ".git", "git-crypt"))
@@ -341,22 +425,14 @@ def step_backup(name=BACKUP_REPO):
                "завожу, чтобы не потерять старый")
         return False
     if not inited:
-        r = run(["git-crypt", "init"], cwd=PANTHEON)
+        r = run([crypt, "init"], cwd=PANTHEON)
         if r.returncode != 0:
             report(BACKUP, "не вышло", "git-crypt init: " + last_line(r))
             return False
     if not has_key:
-        td = tempfile.mkdtemp(prefix="tmp-backup-key-")  # $TMPDIR, права 0700; удаляется сразу
-        try:
-            kf = os.path.join(td, "key")
-            r = run(["git-crypt", "export-key", kf], cwd=PANTHEON)
-            if r.returncode != 0 or not os.path.isfile(kf):
-                report(BACKUP, "не вышло", "git-crypt export-key: " + last_line(r))
-                return False
-            with open(kf, "rb") as fh:
-                secret = base64.b64encode(fh.read()).decode()
-        finally:
-            shutil.rmtree(td, ignore_errors=True)
+        secret = backup_key()
+        if not secret:
+            return False
         ok, why = PLAT.keychain_add(BACKUP_SERVICE, "pantheon", secret)
         del secret
         if not ok:
@@ -379,7 +455,7 @@ def step_backup(name=BACKUP_REPO):
     if err:
         report(BACKUP, "не вышло", err + "; GitHub не тронут")
         return False
-    r = run(["gh", "repo", "create", name, "--private"])
+    r = run([gh, "repo", "create", name, "--private"])
     if r.returncode != 0:
         report(BACKUP, "не вышло", f"gh repo create {name}: {last_line(r)}; другое имя: "
                "`pantheon-setup --add backup --backup-name ИМЯ`")
@@ -395,25 +471,33 @@ def step_backup(name=BACKUP_REPO):
     p = pgit("push", "-u", "origin", branch, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
     if p.returncode != 0:
         report(BACKUP, "не вышло", f"репозиторий {urls[-1]} создан, push не прошёл: {last_line(p)}; повторить: "
-               f"`git -C {PANTHEON.replace(HOME, '~')} push -u origin {branch}`")
+               "`pantheon-setup --add backup`")
         return False
-    report(BACKUP, "ок", f"{urls[-1]} (приватный, git-crypt); ключ — в Связке ключей, служба {BACKUP_SERVICE}; "
-           "вернуть на другом Mac — README agent-kit, пункт «Резервная копия»")
-    # Связка ключей не уходит в iCloud: без копии ключа вне Mac шифрованная копия при потере Mac не читается
-    print(f"Сохраните ключ вне этого Mac (менеджер паролей): его покажет `security find-generic-password -s "
-          f"{BACKUP_SERVICE} -w`. Без ключа резервную копию не расшифровать.", flush=True)
+    backup_saved(urls[-1])
     return True
 
 
+BREW_DIRS = "/opt/homebrew/bin:/usr/local/bin"  # Homebrew: Apple Silicon и Intel
+
+
+def brew_which(name):
+    """Программа из PATH, а нет — из папок Homebrew: после его установки PATH терминала их ещё может не знать
+    (metis-1593). PANTHEON_BREW_DIRS — подмена папок для тестов."""
+    return shutil.which(name) or shutil.which(name, path=os.environ.get("PANTHEON_BREW_DIRS") or BREW_DIRS)
+
+
 def step_notifier():
-    if shutil.which("terminal-notifier"):
-        report("terminal-notifier", "ок", "уже стоит")
-    elif PLAT.brew_path():
-        ok, msg = PLAT.brew_install("terminal-notifier")
-        report("terminal-notifier", "ок" if ok else "не вышло", "поставлен через Homebrew" if ok else msg)
+    """Только проверка (metis-0009): сам terminal-notifier не ставится и не запускается."""
+    found = brew_which("terminal-notifier")
+    if found:
+        report("terminal-notifier", "ок", "уже стоит" if shutil.which("terminal-notifier") else f"уже стоит: {found}")
     else:
+        # brew вне PATH — команда полным путём: короткая в терминале владельца не найдётся
+        brew = "brew" if shutil.which("brew") else brew_which("brew")
+        hint = "" if brew else " (нет команды brew — сначала Homebrew, https://brew.sh)"
         report("terminal-notifier", "пропуск",
-               "нет Homebrew: поставьте его (https://brew.sh), затем `brew install terminal-notifier`")
+               f"не найден; поставьте сами: `{brew or 'brew'} install terminal-notifier`{hint}. "
+               "Без него уведомления приходят без перехода в карточку")
     print(PLAT.NOTIFY_HELP, flush=True)
 
 

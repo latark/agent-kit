@@ -21,7 +21,6 @@ hosts = "primary" идут только на главном Mac (primary_host).
   pantheon plugins update [--quiet]     новые версии плагинов agent-kit (плановый проход раз в 10 мин): ставит
                                         выпуск, если запись в releases.json каталога совпала с ним (версия и дерево);
                                         тесты — в GitHub Actions до слияния, локального прогона нет (п. 8, 27.10);
-                                        на новом выпуске смотрит tests на main: красный — тревога на коммит (metis-0587);
                                         после установки плановый проход перезапускает свободные окна (metis-0181)
   pantheon plugins accept [--new] [guard] [pantheon]   принять установленное дерево как проверенное (verified.json):
                                         живой код и окна ролей идут только на проверенное (metis-0321); только руками
@@ -75,8 +74,8 @@ hosts = "primary" идут только на главном Mac (primary_host).
                                         открывается только по вашему «Да — ночь <дата>», sha256 пачки сверяется
   pantheon limit reset-mark             отметка досрочного сброса недели (metis-1067): замеры недели до неё не
                                         учитываются; только ваш терминал, из окна роли — отказ (lib/night.py)
-  pantheon read request|run|status|cancel   чтение переписки по заявке (metis-0267, 0508, lib/read.py): папка, чаты
-                                        по имени, @имени или ссылке → проход находит чаты → ваше «да» на [read-<rid>]
+  pantheon read request|run|status|cancel   чтение переписки по заявке (metis-0267, 0508, lib/read.py): папка, чат
+                                        (имя, @имя, ссылка; --in — папка или группа), снимок → чаты → ваше «да» на [read-<rid>]
                                         со списком чатов → выгрузка и один разбор → вы одобряете пункты; источник —
                                         надстройка из [read] в STATE/config.toml
   pantheon merge request|run|status|cancel   слияние PR ядра по Touch ID (metis-0285, lib/merge.py): заявка роли →
@@ -93,10 +92,9 @@ hosts = "primary" идут только на главном Mac (primary_host).
                                         в .claude/worktrees/<имя> (lib/worktree.py, metis-1225): окну направления мимо
                                         песочницы — только add и remove, одной командой в строке (guard worktree-cmd)
   pantheon supabase migrate <файл> [--dry-run]   миграция Supabase только из ветки по умолчанию origin, со сверкой схемы
-                                        (lib/supabase_migrate.py, metis-1051); база — SUPABASE_DB_URL; окну
-                                        направления мимо песочницы, одной командой в строке (guard
-                                        supabase-migrate-cmd, metis-1295)
-  pantheon outside test|serve|claude-sync|login|status|stop|run   проверка вне окна роли (lib/outside.py, [sb-simplify] п. 7):
+                                        (lib/supabase_migrate.py, metis-1051); из окна роли — заявкой плановому
+                                        проходу (lib/outside_migrate.py, metis-1133): ключ базы — pantheon outside key
+  pantheon outside test|serve|claude-sync|login|status|stop|extend|run   проверка вне окна роли (lib/outside.py, [sb-simplify] п. 7):
                                         тесты проекта или dev-сервер (своя копия на коммите, порт 4300–4399, не
                                         больше двух) под sandbox-exec без ключей, браузеров и
                                         местного прокси → код и хвост журнала или адрес; сам тесты после «принять»
@@ -106,10 +104,11 @@ hosts = "primary" идут только на главном Mac (primary_host).
                                         терминале владельца (lib/outside_secret.py, metis-1135); его получат
                                         outside serve и login вне окна роли, в выводе только имя; ask … --task ID —
                                         заявка из окна: владелец вводит ключ в окне Touch ID со скрытым полем
-  pantheon browser health|open|read|eval|allow|click|type|submit|delete|status|run   браузер владельца для роли
+  pantheon browser health|open|read|eval|download|allow|click|type|submit|delete|status|run   браузер владельца для роли
                                         charon без пароля и порта (lib/browser.py, metis-0760, 0765): заявка из окна →
                                         проход вне окна; чтение — сайты reads.toml; действия — по поручению (allow),
                                         отправка и удаление — Touch ID или «да» на каждую; оплата и важные формы — нет
+                                        download URL --task ID — файл в inbox направления задачи (докачка Range)
   pantheon handoff route|touch|status|cancel|run   отказ роли → кто умеет (lib/handoff.py, metis-0832, 0775): route —
                                         подсказка (Харон, Гестия, outside, read, «да» через Зевса); touch — действие из
                                         белого списка (worktree-remove, deploy, cdp-restart, service-restart) → окно
@@ -134,6 +133,8 @@ hosts = "primary" идут только на главном Mac (primary_host).
   pantheon traces [--markers ФАЙЛ] | install-hook   личные следы до push (lib/traces.py, metis-0414): та же проверка, что CI
                                         check-traces; маркеры — файл вне репозитория; нет файла — отказ, код 2; install-hook ставит pre-push
   pantheon mmv [--days N]               минуты владельца на систему по дням (по меткам owner-log) → STATE/mmv.jsonl
+  pantheon logs-backup status | run [--fresh] | restore [снимок] [журнал…] [--apply]   местные копии owner-log и записей
+                                        шлюза (lib/logs_backup.py, metis-1028): restore — проба; --apply — только в вашем терминале
   pantheon bench list | check | run --model <id> [--task ID] [--runs N] [--max-usd X] | report [--json]   замер модели
                                         на задачах из слитых PR agent-kit (lib/bench.py): тест, время, токены, $
   pantheon sync-answers                 ваш ответ на доске по карантину ~/.claude — применить сразу (sync.sh), без новой сессии
@@ -183,7 +184,7 @@ hosts = "primary" идут только на главном Mac (primary_host).
                     (decisions.md, окно вопросов, ответ в чате) дольше 30 мин без задачи — тревога один раз на id: связь — [id] в
                     тексте задачи до «## Журнал» (любой статус) или строка «не задача: [id] — причина» в decisions.md;
                     тревога называет до 12 новых id, остальные — следующим проходом; источник не прочитался — проход
-                    пропущен; id в пометке — как в окне вопросов (бывает без дефиса). Пустые --option не варианты;
+                    пропущен; задача без карточки или карточка без задачи — тревога один раз (lib/cardcheck.py); id в пометке — как в окне вопросов (бывает без дефиса). Пустые --option не варианты;
                     пустой --body/--body-file в task set — отказ, код 2; вопрос с текстом без --why/вариантов — предупреждение
   pantheon task show ID
   pantheon task cost ID                 стоимость задачи по транскриптам (lib/taskcost.py): токены по видам и моделям и $ —
@@ -271,7 +272,7 @@ hosts = "primary" идут только на главном Mac (primary_host).
                                         (metis-0835): без вопроса и сырого git, только без живой сессии, процесса,
                                         субагента и правок моложе 10 мин в ней; ветка остаётся (detached — ветка
                                         archive/wt-<имя>), грязная — сначала патч, неотслеживаемое и игнорируемое
-                                        (.env.local) — в архив wt-archive (30 дн., 10 ГБ). Из окна роли — заявка в
+                                        (.env.local) — в архив wt-archive (90 дн., 10 ГБ). Из окна роли — заявка в
                                         кэш окна, её исполняет плановый проход (раз в 5 мин); занятая копия ждёт в
                                         заявке. Код: 0 — убрана или заявка принята, 1 — нельзя (причина), 2 — не та папка
   pantheon wt plan [<папка> …]          сухой прогон уборки копий: что дежурный сделал бы с каждой копией; ничего не меняет
@@ -376,6 +377,7 @@ hosts = "primary" идут только на главном Mac (primary_host).
 notify-log.jsonl в ~/.local/state/pantheon/.
 Для синтетических тестов: PANTHEON_HOME, PANTHEON_STATE, PANTHEON_NOW — «сейчас», PANTHEON_HOST,
 PANTHEON_FAKE_WAKE, PANTHEON_FAKE_AC, PANTHEON_FAKE_IDLE — простой в секундах, PANTHEON_FAKE_LIMIT, PANTHEON_DRYRUN,
+PANTHEON_HOOKD_INSTALL_IN_DRYRUN — звать установщик hookd и в сухом прогоне (только с поддельным guard),
 PANTHEON_NO_NOTIFY — без уведомлений, PANTHEON_NOTIFY_LOG — уведомления строкой «заголовок|текст|ссылка|группа» в файл.
 Тест или проба (PANTHEON_TEST или папка состояния не настоящая) на экран уведомлений не шлёт: они идут строкой
 в STATE/notify-test.log (metis-0307).
@@ -1105,12 +1107,11 @@ def parse_command(cmd):
             return None  # install (claude mcp add уровня пользователя) и прочее — только руками
         if argv[1] == "plugins" and (argv[2:3] != ["update"] or any(a != "--quiet" for a in argv[3:])):
             return None
-        if argv[1] == "batch-suggest" and argv[2:] != ["run"]:
-            return None  # задача прохода — только `batch-suggest run`; --force и task batch-suggest --apply — руками
-        if argv[1] == "read" and argv[2:] != ["run"]:
-            return None  # заявку подаёт окно, а не задача прохода; проход — только `read run`
-        if argv[1] == "reap" and argv[2:] != ["--auto"]:
-            return None  # проход гасит только брошенное (`reap --auto`, metis-0617); --apply и --pid — руками и Гестия
+        # проходу — только эти аргументы: batch-suggest --force и reap --apply/--pid — руками (metis-0617), заявку read
+        # подаёт окно, а ps проход только пишет снимок (metis-1586)
+        only = {"batch-suggest": ["run"], "read": ["run"], "reap": ["--auto"], "ps": ["--snapshot"]}
+        if argv[2:] != only.get(argv[1], argv[2:]):
+            return None
         return [os.path.join(PLUGIN, "bin", "pantheon")] + argv[1:]
     if argv[0] == "claude":
         if argv[1:2] != ["-p"]:
@@ -1422,9 +1423,11 @@ def _fp_board_inputs():
 
 def _fp_board_auto():
     """Входы автоблока board-auto.md (metis-0397): ревью, STATUS.md, decisions.md, журнал владельца — размер и время
-    правки; открытые PR и неделя — по содержимому кэша и целым процентам (fetch и строка статуса пишут их часто)."""
+    правки; открытые PR и неделя — по содержимому кэша и целым процентам (fetch и строка статуса пишут их часто).
+    Планы направлений и их список в directions.toml — тоже вход: строки «План …: расхождений N» (metis-1238)."""
     B = boardtext_mod()
-    return _fp_files(B.watch_files(PANTHEON, STATE)) + [("open_prs", B.open_prs(path("autoclose-prs.json"))),
+    plans = [p for p, _ in _plugin_map_mod("plancheck").plans(PANTHEON, now())]
+    return _fp_files(B.watch_files(PANTHEON, STATE) + [os.path.join(PANTHEON, "directions.toml")] + plans) + [("open_prs", B.open_prs(path("autoclose-prs.json"))),
                                                         ("pr_stale", B.pr_stale(path("autoclose-prs.json"))),
                                                         ("week", board_week()),
                                                         ("merge_queue", B.merge_queue(STATE)),  # waiting-auto (0829)
@@ -1562,7 +1565,7 @@ def browser_kick_safe():
 
 def tick():
     os.makedirs(STATE, exist_ok=True)
-    with lock("tick", block=False) as got:
+    with lock("tick", block=False) as got, tick_len(got):
         if not got:
             return
         t = now()
@@ -1655,6 +1658,7 @@ def tick():
         handoff_kick()
         owner_edit_kick()
         probes_tick(t)
+        _plugin_map_mod("logs_backup").tick(t, STATE, alert_once, clear_once)  # копии журналов, на каждом Mac (metis-1028)
         try:
             roles_tick()  # личные роли по вашей галочке на доске (metis-0262 PR 4)
         except Exception as e:  # сбой ролей не должен останавливать тик
@@ -1672,7 +1676,6 @@ def tick():
                 alert_once("autoclose-tick", type(e).__name__, f"автозакрытие задач: проход упал ({type(e).__name__}: {e})",
                            "pantheon-tick")
             release_ticks(t)
-
 
 
 def release_ticks(t):
@@ -1788,7 +1791,7 @@ def svc_idle(svc):
     v = svc.get("idle_min", SVC_IDLE_MIN)
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 24 * 60:
         raise ValueError(f"idle_min: нужно число минут от 0 (постоянная) до суток, а не {v!r}")
-    return float(v) * 60
+    return 60.0 * max(v, 1) if v else 0.0  # меньше минуты — минута: int() дал бы 0, «постоянная»
 
 
 def svc_persistent(svc):
@@ -1955,13 +1958,34 @@ def _last_line(*texts):
     return ""
 
 
+def _hookd_dry(ver, code):
+    """Сухой прогон: строка установки в dryrun.log и мнимое «служба загружена», как у _launchctl bootstrap."""
+    with open(path("dryrun.log"), "a") as fh:
+        fh.write(f"{int(now())} svc-hookd-install {ver} {code}\n")
+    if code in (0, "dry"):
+        dry = read_json(path("svc-dry.json"))
+        dry[HOOKD_SVC] = 0
+        write_json(path("svc-dry.json"), dry)
+
+
+def _hookd_tcc(ver, inst, known, after):
+    """pantheon-hookd не тот, о котором владелец уже знает (метка .sum known → after): macOS спросит доступ к папкам
+    заново; пробы из фона нет — тревога с командой владельца."""
+    if after != known:
+        alert_once("svc-hookd-tcc", (after or "").strip()[:16], f"служба hookd поставлена из guard {ver}, "
+                   f"pantheon-hookd {'пересобран' if known else 'поставлен впервые'}: доступ к Рабочему столу, "
+                   f"Документам, Загрузкам и iCloud Drive не проверен — в терминале: /bin/sh {inst.replace(HOME, '~')} "
+                   "--check", "pantheon-tick", note="Демон хуков: проверьте доступ к папкам")
+
+
 def _hookd_sync():
     """Служба hookd нужна: поставить или переставить её установщиком guard из проверенного дерева (metis-0845).
     Ничего не делает и launchd не трогает, если всё совпало: pantheon-hookd.hooks называет папку hooks этого дерева
     (после выпуска guard там прежняя версия — демон отвечал бы «F stale» на каждый вызов), plist — ровно то, что даёт
     `hookd-install.sh --print`, служба загружена. Иначе — `hookd-install.sh --no-probe`: окна macOS о доступе к папкам
-    из фона не всплывают, проход не ждёт. pantheon-hookd поставлен впервые или пересобран (метка .sum другая) — тревога
-    «проверьте доступ» с командой --check. Сбой — тревога с последней строкой вывода; повтор из того же дерева — через
+    из фона не всплывают, проход не ждёт. pantheon-hookd поставлен впервые или пересобран (метка .sum не та, что записана
+    в svc-hookd.json, ключ sum, — о ней владелец уже знает) — тревога «проверьте доступ» с командой --check. Метка в
+    записи переживает сбой установки после пересборки. Сухой прогон (PANTHEON_DRYRUN) установщик не зовёт. Сбой — тревога с последней строкой вывода; повтор из того же дерева — через
     HOOKD_RETRY. Нет проверенного дерева guard или в нём нет установщика — тревога, служба не трогается."""
     tree = installed_dir("guard")
     if not tree:
@@ -1977,6 +2001,8 @@ def _hookd_sync():
     svc_bin = os.path.join(HOOKD_DIR, "bin", "pantheon-hookd")
     pin = (_read_text(svc_bin + ".hooks") or "").strip()
     plist = _svc_plist(HOOKD_SVC)
+    st = read_json(path("svc-hookd.json"))
+    st = st if isinstance(st, dict) else {}
     try:
         r = subprocess.run(["/bin/sh", inst, "--print"], capture_output=True, text=True, timeout=30, env=_hookd_env(),
                            stdin=subprocess.DEVNULL)
@@ -1984,45 +2010,30 @@ def _hookd_sync():
     except (OSError, subprocess.SubprocessError):
         printed = None
     if pin == hooks and printed is not None and _read_text(plist) == printed and svc_running(HOOKD_SVC) is not None:
-        clear_once("svc-hookd")
+        _hookd_settled(ver, inst, st, _read_text(svc_bin + ".sum"))
         return
-    st = read_json(path("svc-hookd.json"))
-    st = st if isinstance(st, dict) else {}
     with contextlib.suppress(TypeError, ValueError):
         if st.get("failed_tree") == tree and 0 <= now() - float(st.get("failed_at") or 0) < HOOKD_RETRY:
             return
-    before = _read_text(svc_bin + ".sum")
-    try:
-        r = subprocess.run(["/bin/sh", inst, "--no-probe"], capture_output=True, text=True,
-                           timeout=HOOKD_INSTALL_TIMEOUT, env=_hookd_env(), stdin=subprocess.DEVNULL)
-        code, why = r.returncode, _last_line(r.stderr, r.stdout)
-    except subprocess.TimeoutExpired:
-        code, why = "timeout", f"не уложился в {HOOKD_INSTALL_TIMEOUT} с"
-    except OSError as e:
-        code, why = type(e).__name__, str(e)
-    if os.environ.get("PANTHEON_DRYRUN") == "1":
-        with open(path("dryrun.log"), "a") as fh:
-            fh.write(f"{int(now())} svc-hookd-install {ver} {code}\n")
-        if code == 0:  # мнимое состояние launchd — как у _launchctl bootstrap
-            dry = read_json(path("svc-dry.json"))
-            dry[HOOKD_SVC] = 0
-            write_json(path("svc-dry.json"), dry)
+    is_dry = os.environ.get("PANTHEON_DRYRUN") == "1"
+    if is_dry and os.environ.get("PANTHEON_HOOKD_INSTALL_IN_DRYRUN") != "1":
+        _hookd_dry(ver, "dry")  # сухой прогон ничего не ставит: установщик пишет в HOME и зовёт launchctl
+        return
+    st.setdefault("sum", _read_text(svc_bin + ".sum"))
+    code, why = _hookd_install(inst)
+    if is_dry:
+        _hookd_dry(ver, code)
     if code != 0:
-        st.update(failed_tree=tree, failed_at=now(), failed_code=code)
+        st.update(failed_tree=tree, failed_at=now(), failed_code=code, failed_pin=_hookd_pin_id())
         write_json(path("svc-hookd.json"), st)
         alert_once("svc-hookd", f"{tree} {code}", f"служба hookd: установка из guard {ver} не прошла (код {code}): "
                    f"{why or 'без вывода'}; повтор через час или руками: /bin/sh {inst.replace(HOME, '~')}",
                    "pantheon-tick", note="Демон хуков не поставлен")
         return
-    write_json(path("svc-hookd.json"), {"tree": tree, "at": now(), "from": pin or None})
-    clear_once("svc-hookd")
     after = _read_text(svc_bin + ".sum")
-    if after != before:
-        # pantheon-hookd новый — macOS спросит доступ к папкам заново; пробы из фона нет, спросит команда владельца
-        alert_once("svc-hookd-tcc", (after or "").strip()[:16], f"служба hookd поставлена из guard {ver}, "
-                   f"pantheon-hookd {'пересобран' if before else 'поставлен впервые'}: доступ к Рабочему столу, "
-                   f"Документам, Загрузкам и iCloud Drive не проверен — в терминале: /bin/sh {inst.replace(HOME, '~')} "
-                   "--check", "pantheon-tick", note="Демон хуков: проверьте доступ к папкам")
+    _hookd_tcc(ver, inst, st["sum"], after)
+    write_json(path("svc-hookd.json"), {"tree": tree, "at": now(), "from": pin or None, "sum": after})
+    clear_once("svc-hookd")
 
 
 def hookd_stats_tick(t):
@@ -2094,7 +2105,7 @@ def _services_sync(sched, only):
     have = set()
     with contextlib.suppress(OSError):
         have = {f[len(SVC_PREFIX):-6] for f in os.listdir(agents) if f.startswith(SVC_PREFIX) and f.endswith(".plist")}
-    for name in sorted(have | set(want)):
+    for name in sorted(have | svc_forget(want)):
         if only and name != only:
             continue
         plist = _svc_plist(name)
@@ -2118,8 +2129,7 @@ def _services_sync(sched, only):
         except OSError:
             same = False
         state = svc_running(name)
-        if state == SVC_UNKNOWN:
-            print(f"pantheon: служба {name}: launchctl print не ответил — сверка пропущена", file=sys.stderr)
+        if svc_unknown(name, state):  # launchctl не ответил — сверка пропущена
             continue
         if not same:
             os.makedirs(agents, exist_ok=True)
@@ -2206,6 +2216,7 @@ def status():
         lines[0] += " — СТОИТ"
     if os.path.exists(path("paused")):
         lines.append("весь планировщик на паузе (pantheon jobs resume --all)")
+        warn.append("пауза")  # итог первой строки не говорит «всё в порядке», когда всё стоит (metis-1030)
     try:
         jobs_list = load_schedule().get("job") or []
     except (OSError, ValueError) as e:
@@ -2270,10 +2281,10 @@ def status():
     section("Плановый проход", lines)
 
     # сессии
-    data = agents_all()
+    data, why = _plugin_map_mod("status_words").sessions(agents_all)
     lines = []
     if data is None:
-        lines.append("claude agents не ответил")
+        lines.append(why)
         warn.append("claude agents")
     else:
         by = {}
@@ -2354,13 +2365,8 @@ def status():
     section("Защиты", lines)
 
     # синхронизация ~/.claude
-    lines, cfg = [], os.path.join(HOME, ".claude")
-    marks = {".sync-held": "карантин правок — ответ на доске", ".sync-incoming": "правка с другого компьютера — на доске",
-             ".sync-conflict": "конфликт с другим компьютером", ".sync-error": "ошибка синхронизации"}
-    for f, what in marks.items():
-        if os.path.exists(os.path.join(cfg, f)):
-            lines.append(what)
-            warn.append("sync")
+    lines = _plugin_map_mod("status_words").sync_lines(os.path.join(HOME, ".claude"))
+    warn += ["sync"] * len(lines)
     section("Синхронизация ~/.claude", lines or ["в порядке"])
 
     # недельный лимит и ночь (metis-0127, 0129)
@@ -2404,7 +2410,7 @@ def status():
     section("Mac", lines)
 
     head = "всё в порядке" if not warn else f"требует внимания: {len(warn)} — " + ", ".join(dict.fromkeys(warn))
-    print(f"Пантеон · {host()} · {stamp(t)[:16].replace('T', ' ')} · {head}\n")
+    print(f"Пантеон · {_plugin_map_mod('status_words').host_name()} · {stamp(t)[:16].replace('T', ' ')} · {head}\n")
     for title, lines in sections:
         print(title)
         for ln in lines:
@@ -2537,7 +2543,7 @@ def domains_build(if_changed=False):
         priv = {}
     norm = lambda p: os.path.realpath(os.path.expanduser(p))
     overlap = lambda a, b: a == b or a.startswith(b.rstrip("/") + "/") or b.startswith(a.rstrip("/") + "/")
-    domains, stores, leads = {}, {}, {}
+    domains, stores, leads, addons = {}, {}, {}, {}
     for d in reg.get("direction") or []:
         name = d.get("name", "")
         if not re.fullmatch(r"[a-z0-9-]+", name):
@@ -2559,6 +2565,13 @@ def domains_build(if_changed=False):
         domains[name] = folders
         if isinstance(d.get("pnpm_store"), str):
             stores[name] = d["pnpm_store"]
+        addons[name], bad = addon_folders(folders, d.get("addons", []))
+        if bad:
+            alert_once(f"addons-{name}", repr(bad), f"directions.toml: addons направления {name} не взяты — "
+                       f"{', '.join(map(str, bad))}: аддон — папка из folders этого направления, кроме первой (папки "
+                       "запуска)", "pantheon")
+        else:
+            clear_once(f"addons-{name}")
         # лиды направления — субагенты его окна (P0-6); имена как у roles_build
         bases = d.get("leads") if isinstance(d.get("leads"), list) else []
         if re.fullmatch(r"[a-z0-9]+-[a-z0-9-]+", name):
@@ -2566,11 +2579,11 @@ def domains_build(if_changed=False):
             leads[name] = [f"{b}-{short}" for b in LEAD_ROLES if b in bases]
     write_json(path("domains.json"), {
         "_comment": "Собрано `pantheon domains build` из ~/ai/pantheon/directions.toml. Руками не править.",
-        "built": stamp(), "built_ts": now(), "domains": domains, "grants_next": grants_load()[1],
+        "built": stamp(), "built_ts": now(), "domains": domains, "addons": addons, "grants_next": grants_load()[1],
         "workshop": workshop_dir()})
     # живую сессию с проблемой проектных allow останавливает только путь тика (--if-changed): ручная сборка и тесты
     # зовут её с настоящим claude в PATH — claude stop из них остановил бы ваши сессии
-    built = sandbox_build(domains, policy_path, stores, leads, stop_live=if_changed)
+    built = sandbox_build(domains, policy_path, stores, leads, stop_live=if_changed, addons=addons)
     with contextlib.suppress(OSError):  # файл или ссылка на месте папки — не повод ронять сборку
         os.makedirs(path("locks", "heavy-queue"), exist_ok=True)  # билеты очереди обёртки heavy (metis-0659)
     os.makedirs(path("locks"), exist_ok=True)
@@ -2637,11 +2650,8 @@ PANTHEON_MERGE_OUT = ["pantheon merge request *", "pantheon merge cancel *"]
 # EnterWorktree с path (тогда коммиты в копии проходят); репозиторий, путь
 # и имена проверяет сама команда (lib/worktree.py), форму строки — guard (worktree-cmd). Мастерской нет: у неё EnterWorktree
 WORKTREE_OUT = ["pantheon worktree add *", "pantheon worktree remove *"]
-# миграция Supabase окна направления (metis-1295, вариант А владельца 20.11, consent metis-1295-net): в песочнице
-# ls-remote и fetch по ssh падают «Could not resolve hostname» (ssh идёт мимо прокси, DNS песочнице закрыт), а psql к
-# базе — прямое TCP. Мимо неё только migrate; прочий `pantheon supabase` — в песочнице. Файл, ветку по умолчанию origin
-# и SQL проверяет сама команда (lib/supabase_migrate.py), форму строки без цепочек — guard (supabase-migrate-cmd)
-SUPABASE_MIGRATE_OUT = ["pantheon supabase migrate *"]
+# `pantheon supabase migrate` мимо песочницы не идёт (metis-1133, «Вне окна», владелец 13.11; выпуск metis-1295 снят):
+# окно кладёт заявку в свою очередь outside, а к origin и базе ходит плановый проход (lib/outside_migrate.py)
 # PR пачки (metis-1333, К1): `pantheon batch pr` зовёт gh pr list|create|edit, а в песочнице gh без входа — мимо неё,
 # как `pantheon merge request`. Папку git и url origin проверяет сама команда (git_window в gitout.py, gh — с -R из
 # url), форму строки без цепочек — guard (batch-pr-cmd). `pantheon batch start` остаётся в песочнице
@@ -2706,9 +2716,12 @@ SECRET_CONFIG_SUFFIX = "-dev"
 WINDOW_SECRET_FILES = tuple(os.path.join(HOME, f) for f in (
     ".netrc", ".git-credentials", ".config/git/credentials", ".npmrc", ".zsh_history", ".bash_history")) + (
     os.path.join(STATE, "outside", "run-allow.toml"),)  # список скриптов с ключом: окну он не виден (metis-1287)
-# Только инструментам Read, Grep, Glob (К11, К12): ~/.zshrc и ~/.claude.json хранят ключ context7, но Bash окна их
-# читает сам — снимок оболочки (PATH, alias) и `claude …` из песочницы; denyRead — после живой пробы
+# ~/.zshrc и ~/.claude.json хранят ключ context7: закрыты инструментам Read, Grep, Glob (К11, К12) и Bash окна
+# (metis-1340). Живая проба 27.12 с denyRead обоих: снимок оболочки (alias, PATH, функции), zsh -ic, `claude
+# --version|agents|plugin list` в песочнице — как без запрета (снимок снимает сам Claude Code вне песочницы)
 WINDOW_READ_TOOL_FILES = tuple(os.path.join(HOME, f) for f in (".zshrc", ".claude.json"))
+# те же файлы и их копии с тем же ключом (.zshrc.bak-*, .claude.json.backup, .tmp.*, ~/.claude/backups) — denyRead
+WINDOW_KEY_COPIES = tuple(os.path.join(HOME, f) for f in (".zshrc*", ".claude.json*", ".claude/backups/.claude.json*"))
 # Переменные с ключами — окну пустыми (К10 ключ context7 из ~/.zshrc; К13 агент ssh — ключ без пароля, агент не нужен)
 WINDOW_SECRET_ENV = ("CONTEXT7_API_KEY", "SSH_AUTH_SOCK")
 
@@ -3219,7 +3232,11 @@ def write_window(out_dir, name, data, folders=()):
     перечитывает их на ходу, и выданное или истёкшее разрешение доходит без перезапуска.
     Каждому окну bypass закрыт (metis-1253): класс режима у всех окон один, и письма между ними не держатся."""
     data.setdefault("permissions", {})["disableBypassPermissionsMode"] = WINDOW_NO_BYPASS
-    grants_apply(name, data, grants_load()[0], folders)
+    grants = grants_load()[0]
+    if nested_over(name, [*folders, *(os.path.realpath(os.path.expanduser(x)) for g in grants
+                                      if g["window"] in (name, "*") for x in g.get("write", []))]):
+        return False
+    grants_apply(name, data, grants, folders)
     size, key = sandbox_size(data), f"sandbox-size-{name}"
     if size > SANDBOX_SIZE_LIMIT:
         print(f"песочница {name}: {size} байт путей > {SANDBOX_SIZE_LIMIT} — окно не пересобрано", file=sys.stderr)
@@ -3285,7 +3302,8 @@ def secret_read_rules(extra=((), ())):
     xd, xf = extra
     dirs = [_read_rule(x, "/**") for x in _deny_forms([_home_form(p) for p in WINDOW_SECRET_DIRS + tuple(xd)])]
     files = [_read_rule(x, "") for x in _deny_forms([_home_form(p) for p in
-                                                     WINDOW_SECRET_FILES + WINDOW_READ_TOOL_FILES + tuple(xf)])]
+                                                     WINDOW_SECRET_FILES + WINDOW_READ_TOOL_FILES
+                                                     + WINDOW_KEY_COPIES + tuple(xf)])]
     return dirs + files
 
 
@@ -3341,8 +3359,8 @@ HOME_READ_OPEN = {
         "LaunchAgents": None,  # plist тика и служб: их читает Гестия и pantheon check
     },
 }
-# Имена, которые открыты по началу: .claude.json (его читает `claude` из песочницы, правило Read ему отдельно, К12) и его
-# копии, .zcompdump* (кэш автодополнения zsh, читается при каждом старте оболочки)
+# Имена, открытые белым списком по началу: .claude.json и копии (сами закрыты WINDOW_KEY_COPIES, metis-1340),
+# .zcompdump* (кэш автодополнения zsh, читается при каждом старте оболочки)
 HOME_READ_OPEN_PREFIX = (".claude.json", ".zcompdump")
 
 
@@ -3484,7 +3502,8 @@ GRANT_WRITE_DENY = ("/.git/config", "/.git/hooks", "/**/.git/config", "/**/.git/
 GIT_CODE = ("/**/.git/config.worktree", "/**/.git/worktrees/*/config.worktree", "/**/*.git/config", "/**/*.git/hooks")
 GRANT_WRITE_DENY += GIT_CODE + ("/.husky", "/**/.husky")
 # Свои папки окна (folders) — только корень: настройки проекта Claude Code берёт из папки запуска, из --add-dir и
-# вложенных — нет (пробы F8, metis-0933), EnterWorktree окнам закрыт. В корне — и сессии владельца без песочницы.
+# вложенных — нет (пробы F8, metis-0933), EnterWorktree с name окнам закрыт, а с path идёт только в копии
+# .claude/worktrees своих репозиториев (metis-1225). В корне — и сессии владельца без песочницы.
 # Копии .claude/worktrees/* открыты: «настрой проект» (project-tools apply) идёт там → PR → ревью → слияние → git pull
 # (metis-1221, решение владельца 15.11 «Да, корень + PR», «и .mcp.json тоже»). Остаток — README guard
 ROOT_SETTINGS = ("/.claude/settings.json", "/.claude/settings.local.json", "/.mcp.json")
@@ -3499,29 +3518,56 @@ ROOT_ITEMS = ("/.claude/skills", "/.claude/commands")
 ROOT_EXEC = ("/.husky",)
 
 
+NESTED_PINS_MAX = 200  # помеченных подпапок на папку окна: ~700 давали ~700 mkdir и вешали пересборку (metis-1224)
+
+
+def nested_marked(root):
+    """Подпапки первого уровня, которым nested_pins ставит литералы: с .claude или .git и вложенные проекты. Скрытые,
+    ссылки и файлы — нет."""
+    proj = {os.path.basename(x) for x in nested_projects(root)}
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return []
+    return [n for n in names if not n.startswith(".") and not os.path.islink(d := os.path.join(root, n))
+            and os.path.isdir(d) and (n in proj or any(os.path.lexists(os.path.join(d, m)) for m in (".claude", ".git")))]
+
+
 def nested_pins(root):
     """Литералы denyWrite, которые не дают переименовать .claude и .git подпапок первого уровня (metis-1221 п. 2).
     Запрет шаблоном («/*/», «/**/») Seatbelt сверяет регуляркой: `mv app/.claude app/x`, запись в x и возврат имени
     его обходят (проба 15.11 под песочницей Claude Code 2.1.325). Литерал sandbox-runtime закрывает и удаление,
     переименование и создание каждого его предка — app/.claude и app; запись внутри них остаётся. Подпапки — с .claude
     или .git и вложенные проекты (nested_projects: их .claude — и при отсутствии, ссылкой на её место); .git — только
-    существующая (git init во вложенной папке работает). Глубже первого уровня — остаток README guard."""
+    существующая (git init во вложенной папке работает). Глубже первого уровня — остаток README guard. Список не режется:
+    сверх NESTED_PINS_MAX окно не собирается (write_window)."""
     proj = {os.path.basename(x) for x in nested_projects(root)}
-    try:
-        names = sorted(os.listdir(root))
-    except OSError:
-        return []
     out = []
-    for n in names:
+    for n in nested_marked(root):
         d = os.path.join(root, n)
-        if n.startswith(".") or os.path.islink(d) or not os.path.isdir(d):
-            continue
         if n in proj or os.path.lexists(os.path.join(d, ".claude")):
             out.append(d + "/.claude/settings.json")
         if os.path.lexists(os.path.join(d, ".git")):
             # и .git/config: по нему supabase migrate узнаёт закреплённый репозиторий (record_origins, metis-1295)
             out += [d + "/.git/hooks", d + "/.git/config"]
     return out
+
+
+def nested_over(name, roots):
+    """metis-1224: папка окна или выданной ему записи с помеченными подпапками сверх NESTED_PINS_MAX — окно не
+    пересобирается: прежний файл с его закреплениями остаётся. Отрезать лишние нельзя: окно само заводит подпапки и
+    вытеснило бы нужные. → True (не собирать) и тревога."""
+    over = [f"{tilde(r)} — {n}" for r in dict.fromkeys(roots) if (n := len(nested_marked(r))) > NESTED_PINS_MAX]
+    key = f"nested-pins-{name}"
+    if not over:
+        clear_once(key)
+        return False
+    why = f"подпапок с .claude, .git или проектом больше {NESTED_PINS_MAX}: {', '.join(over)}"
+    print(f"песочница {name}: {why} — окно не пересобрано", file=sys.stderr)
+    alert_once(key, "over", f"песочница окна {name}: {why} — окно не пересобрано, оставлен прежний файл (нет его — окно "
+               "не запустится). Разберите папку или уберите её из реестра", "pantheon",
+               note=f"Песочница окна {name} не собрана: слишком много подпапок")
+    return True
 
 
 def role_settings(folders, own_dir, extra_write, cache, ssh, deny_read, compact=None, guard=None, auto_allow=None,
@@ -3598,7 +3644,8 @@ def role_settings(folders, own_dir, extra_write, cache, ssh, deny_read, compact=
                 # диске — в обоих списках; дубли (и с папками окна) снимает dict.fromkeys, порядок прежний
                 "denyRead": list(dict.fromkeys(_deny_forms(deny_read) + list(NOTIFIER_PATHS)
                                                + _deny_forms(home_read_deny([*allow, STATE, PANTHEON, CLAUDE_TMP])) + _deny_forms(
-                    list(WINDOW_SECRET_DIRS) + list(WINDOW_SECRET_FILES) + list(secrets[0]) + list(secrets[1])))),
+                    list(WINDOW_SECRET_DIRS) + list(WINDOW_SECRET_FILES) + list(WINDOW_READ_TOOL_FILES)
+                    + list(WINDOW_KEY_COPIES) + list(secrets[0]) + list(secrets[1])))),
             },
             "network": {"allowedDomains": SANDBOX_DOMAINS},
         },
@@ -4028,6 +4075,20 @@ def packs_migrate(src=None, mark=False):
     return PACKS_LOCAL.migrate(PACKS, PLUGIN, PLUGIN_MAP_LOCAL, wins - plugin_map_system(), base, stamp(), src, mark)
 
 
+def _writable(folder):
+    """Можно ли создать файл в folder (нет её — в ближайшей существующей выше). Пробой, а не os.access: запрет
+    песочницы окна access не видит."""
+    while not os.path.isdir(folder) and os.path.dirname(folder) != folder:
+        folder = os.path.dirname(folder)
+    try:
+        fd, p = tempfile.mkstemp(prefix=".probe-", dir=folder)
+    except OSError as e:
+        return e.errno not in (errno.EACCES, errno.EPERM, errno.EROFS)
+    os.close(fd)
+    os.remove(p)
+    return True
+
+
 def packs_migrate_cmd(rest, mark=False, out=None):
     """`pantheon packs migrate [--from ПАПКА]` и шаг domains build (mark): строки итога в out (stdout; запуск окна —
     stderr). Направление из источника не перенесено и не сохранено — тревога packs-migrate-failed (ревью argus #425 Б1).
@@ -4043,6 +4104,10 @@ def packs_migrate_cmd(rest, mark=False, out=None):
         return 1
     for line in PACKS_LOCAL.report(res, tilde, PACKS, PLUGIN_MAP_LOCAL, quiet=mark):
         print(line, file=out or sys.stdout)
+    if res["failed"] and not _writable(PACKS):
+        # metis-1126: start --dry-run или запуск из окна без права записи — не сбой переноса, тревоги нет
+        print(f"pantheon packs: нет права записи в {tilde(PACKS)} — перенесёт сборка окон", file=sys.stderr)
+        return 1
     if res["failed"]:
         alert_once("packs-migrate-failed", repr(res["failed"]), f"пакеты направлений {', '.join(res['failed'])} не "
                    f"перенесены из {tilde(res['from'])} в {tilde(PACKS)}: окна идут без своих хуков и MCP. Повтор — на "
@@ -4130,6 +4195,8 @@ def folder_trusted(folder):
     try:
         with open(os.path.join(HOME, ".claude.json"), encoding="utf-8") as fh:
             proj = json.load(fh).get("projects") or {}
+    except PermissionError:  # окну файл закрыт (metis-1340): не знаем — не тревожим и папку не прячем
+        return True
     except (OSError, ValueError, AttributeError):
         return False
     d = os.path.realpath(folder)
@@ -4160,6 +4227,43 @@ def window_dirs(folders):
             dirs += ([f] if f != wf[0] else []) + nested_projects(f)
     launch = "" if wf[0] in linked else wf[0]
     return launch, [d for d in dict.fromkeys(dirs) if d != wf[0] and os.path.isdir(d)]
+
+
+# Аддоны направления (слово владельца 27.12: «загружать только тогда, когда это требуется»): поле addons реестра —
+# папки из folders, чьи проекты к работе направления относятся не всегда (sessync, tg-read у Метиды). Папка остаётся
+# рабочей (--add-dir, права, хуки пакета), но её CLAUDE.md, .claude/rules и AGENTS.md в старт окна и каждого субагента
+# не идут. Сам Claude Code правила папки --add-dir при чтении её файла не подгружает (проба 27.12, 2.1.358), поэтому
+# окно и субагент получают указатель хуком SessionStart и SubagentStart (ctx.py addons), а первую правку в аддоне без
+# чтения его правил отклоняет PreToolUse (ctx.py addon-gate). Всё — по ADDONS_ENV из того же файла настроек, что и
+# claudeMdExcludes: у продолженной сессии (respawn) исключения без указателя не бывает.
+# Исключаются только файлы самих папок: в worktree аддона (.claude/worktrees/<имя>) правила грузятся как обычно.
+ADDONS_ENV = "PANTHEON_ADDONS"
+ADDON_MEMORY = ("CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/rules/**")
+
+
+def addon_folders(folders, addons):
+    """Поле addons реестра → ([настоящие пути], [что не взято]): только папки из folders, внутри которых нет ни папки
+    запуска, ни ~/.claude (иначе исключились бы их правила)."""
+    if not isinstance(addons, list):
+        return [], [addons]
+    wf, good, bad = window_folders(folders), [], []
+    keep = [*wf[:1], os.path.realpath(os.path.join(HOME, ".claude"))]
+    allowed = [f for f in wf[1:] if not any(_under(k, f) for k in keep)]
+    for a in addons:
+        p = os.path.realpath(os.path.expanduser(a)) if isinstance(a, str) and a else None
+        (good if p in allowed else bad).append(p if p in allowed else a)
+    return list(dict.fromkeys(good)), bad
+
+
+def in_addon(d, folders, addons):
+    """Папка --add-dir относится к аддону: ближайшая к ней папка из folders — аддон (вложенная своя папка — нет)."""
+    near = max((f for f in window_folders(folders) if _under(d, f)), key=len, default=None)
+    return near in addons
+
+
+def addon_excludes(folders, addons):
+    """claudeMdExcludes окна: файлы памяти папок --add-dir, которые относятся к аддонам, вместе с вложенными проектами."""
+    return [os.path.join(d, m) for d in window_dirs(folders)[1] if in_addon(d, folders, addons) for m in ADDON_MEMORY]
 
 
 FOLDER_TEXT_LIMIT = 256 << 10  # AGENTS.md и CLAUDE.md папки окна: больше — не вклеиваем в системную подсказку
@@ -4814,10 +4918,12 @@ def window_flags(window, name=None):
     кончен — ни того, ни другого, PACKS_LOCAL.window_hold, metis-1100). Плагин и _bin — из снимка pack_snapshot
     (${PANTHEON_PACK_BIN} в mcp.json — папка _bin снимка, файл — settings/run/<name>.mcp.json), не из папки пакета. Папки --add-dir и снимок считаются один раз, до старта окна; окно их не
     обновляет. Не направление (мастерская, штаб, задачи) — []."""
-    folders = (read_json(path("domains.json"), {}).get("domains") or {}).get(window)
+    built = read_json(path("domains.json"), {})
+    folders = (built.get("domains") or {}).get(window)
     if not isinstance(folders, list) or not folders:
         return []
     launch, dirs = window_dirs(folders)
+    side = addon_folders(folders, (built.get("addons") or {}).get(window) or [])[0]
     # metis-1456: claude --bg с --add-dir на папку без доверия падает кодом 1 («Added folder not trusted») — окно
     # направления не поднималось целиком из-за одной новой папки реестра. Такую папку не даём (окно видит меньше, не
     # больше), а владельцу — тревога, как дать доверие; доверие ставит только он сам.
@@ -4832,7 +4938,7 @@ def window_flags(window, name=None):
         clear_once(f"untrusted-dir-{window}")
     args = [x for d in dirs for x in ("--add-dir", d)]
     parts = [f"# Правила проекта {tilde(os.path.dirname(a))} (AGENTS.md)\n\n{text}"
-             for a, text in window_agents_md(launch, dirs)]
+             for a, text in window_agents_md(launch, [d for d in dirs if not in_addon(d, folders, side)])]
 
     def run_file(ext, text):
         out = path("settings", "run", f"{name or window}.{ext}")
@@ -4848,7 +4954,13 @@ def window_flags(window, name=None):
         # окно запущено раньше первой сборки после выпуска 12.11: пакет ещё в прежней версии плагина (ревью argus #425
         # Д3). Итог — в stderr: stdout запуска читают как вывод команды
         packs_migrate_cmd(["migrate"], mark=True, out=sys.stderr)
-    snap = None if PACKS_LOCAL.window_hold(PACKS, window, sys.stderr) else pack_snapshot(window, name or window)  # круг F
+    held = PACKS_LOCAL.window_hold(PACKS, window, sys.stderr)
+    if held:  # metis-1131: сборка при стоящей отметке .migrated.json перенос не зовёт — сам не дойдёт
+        alert_once(f"pack-linking-{window}", "linking", f"пакет направления {window}: перенос оборван — окно идёт без "
+                   "плагина и MCP пакета. Довести: pantheon packs migrate", "pantheon")
+    else:
+        clear_once(f"pack-linking-{window}")
+    snap = None if held else pack_snapshot(window, name or window)  # круг F
     plugin = os.path.join(snap, "plugin") if snap else None
     plugin = plugin if plugin and os.path.isfile(os.path.join(plugin, ".claude-plugin", "plugin.json")) else None
     text = pack_text(os.path.join(PACKS, window, "mcp.json")) if snap else None
@@ -4879,12 +4991,32 @@ WINDOW_ENV_VALUE = re.compile(r"[01]|true|false")
 PLUGIN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*")
 # Мимо песочницы окна направления — только эти команды и только абсолютным путём вне папок окна (класс 2): по имени
 # команду нашёл бы поиск по PATH, а бинарь в папке окна окно переписало бы само
-WINDOW_EXCLUDED = {"metis-pantheon": (os.path.join(HOME, ".local", "bin", "mailkeeper"),)}
+# Программы владельца, которые окно направления запускает вне песочницы, — [excluded] policy.toml (metis-1084, «да»
+# владельца 13.11): `<направление> = ["~/.local/bin/<программа>"]`. Только программа прямо в ~/.local/bin (туда окна не
+# пишут): шаблонов и аргументов в записи нет, оболочки, интерпретаторы и общие инструменты не берутся
+EXCLUDED_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+EXCLUDED_NEVER = re.compile(r"(ba|z|da|k|tc)?sh|fish|ssh|env|sudo|xargs|make|heavy|git|gh|claude|codex|pantheon|uvx?|pipx?|"
+                            r"npm|npx|pnpm|bun|deno|node|ruby|perl|osascript|python[0-9.]*", re.I)  # ФС без регистра
 
 
-def window_excluded(name):
-    """excludedCommands окна направления name из WINDOW_EXCLUDED: «<путь>» и «<путь> *»."""
-    return [x for p in WINDOW_EXCLUDED.get(name, ()) for x in (p, p + " *")]
+def window_excluded(name, policy):
+    """excludedCommands окна направления name из [excluded] policy: «<путь>» и «<путь> *». Негодная запись — строка в
+    stderr и не берётся."""
+    sec = policy.get("excluded") if isinstance(policy, dict) else None
+    raw = sec.get(name) if isinstance(sec, dict) else None
+    out, bad = [], [] if raw is None or isinstance(raw, list) else [repr(raw)]
+    home_bin = os.path.join(HOME, ".local", "bin")
+    for x in raw if isinstance(raw, list) else []:
+        p = HOME + x[1:] if isinstance(x, str) and x.startswith("~/") else x
+        tool = p[len(home_bin) + 1:] if isinstance(p, str) and p.startswith(home_bin + "/") else ""
+        if not EXCLUDED_NAME.fullmatch(tool) or EXCLUDED_NEVER.fullmatch(tool):
+            bad.append(repr(x))
+            continue
+        out += [p, p + " *"]
+    if bad:
+        print(f"policy.toml [excluded] {name}: не взято — {', '.join(bad)} (нужна программа прямо в ~/.local/bin, не "
+              "оболочка и не интерпретатор)", file=sys.stderr)
+    return out
 
 
 # env окна направления по имени окна — решение владельца 27.11 (metis-1355, вариант А): в окне plutus-finance лежат
@@ -5095,7 +5227,7 @@ def _record_origins(name, folders, data, repos):
               "откажет", file=sys.stderr)
 
 
-def sandbox_build(domains, policy_path, stores=None, leads=None, stop_live=False):
+def sandbox_build(domains, policy_path, stores=None, leads=None, stop_live=False, addons=None):
     """domains.json и policy.toml → ~/.local/state/pantheon/settings/<направление>.json и workshop.json.
     leads — {направление: ["hephaestus-<коротко>", "apollo-<коротко>"]}: субагенты окна (P0-6). stop_live — путь тика
     (domains build --if-changed): живую сессию направления с проблемой проектных allow остановить."""
@@ -5166,7 +5298,7 @@ def sandbox_build(domains, policy_path, stores=None, leads=None, stop_live=False
                              guard, auto_allow, own_agents=direction, secrets=secrets)
         if direction:
             data["sandbox"]["excludedCommands"] += (GH_PR_WRITE + PANTHEON_MERGE_OUT + WORKTREE_OUT
-                                                    + SUPABASE_MIGRATE_OUT + BATCH_PR_OUT + PR_OUT)
+                                                    + BATCH_PR_OUT + PR_OUT)
             # папки направления — рабочие папки окна (metis-0911, решение Зевса 06.11): cd в репозиторий своего
             # направления сохраняется, и EnterWorktree в его .claude/worktrees/ Claude Code пускает без вопроса
             # владельцу. Чужие направления сюда не попадают; EnterWorktree туда закрывает guard (worktree-own)
@@ -5175,11 +5307,17 @@ def sandbox_build(domains, policy_path, stores=None, leads=None, stop_live=False
             # EnterWorktree — только с path в свою копию (П9b, вариант А владельца 15.11: вход в чужой репозиторий
             # загрузил бы его настройки — это держит guard worktree-own) — worktree задачи окно заводит
             # `pantheon worktree add` (WORKTREE_OUT, metis-1225) и входит EnterWorktree с path; пакет направления только сужает
-            # (window_extra_apply), мимо песочницы — только WINDOW_EXCLUDED ядра
+            # (window_extra_apply), мимо песочницы — только ядро и [excluded] policy.toml
             data["env"][ADD_DIRS_ENV] = "1"
+            side = (addons or {}).get(name)
+            if side:  # правила аддонов — не в старт окна и субагентов, а строкой-указателем (addon_excludes)
+                data["claudeMdExcludes"] = addon_excludes(folders, side)
+                # указатель — только на папки, которые окно подключает (без ~/.claude и пути через ссылку); доверие
+                # меняется между сборками, его проверяет сам хук (ctx.py addon_trusted)
+                data["env"][ADDONS_ENV] = os.pathsep.join(a for a in side if a in window_dirs(folders)[1])
             deny_list = data["permissions"].setdefault("deny", [])
             deny_list += [t for t in WORKTREE_TOOLS if t not in deny_list]
-            data["sandbox"]["excludedCommands"] += window_excluded(name)
+            data["sandbox"]["excludedCommands"] += window_excluded(name, policy)
             data["env"].update(WINDOW_ENV_CORE.get(name, {}))  # metis-1355
             # скрипты репозиториев, которые снимок пакета берёт при запуске окна (pack_hook_scripts): их .claude/hooks —
             # литералом в denyWrite. Глоб «/**/.claude/hooks» Claude Code закрывает только по регулярке, а литерал — и
@@ -5663,8 +5801,8 @@ def reconcile_agents(data, workers=None):
     ей нечего (18.10, координатор без процесса весь день «ждёт вас»): noProcess. С вопросом — по-прежнему ждёт вас:
     ответ дойдёт через claude attach, он поднимет процесс.
     (2а) Призрак (metis-0651): working/blocked без живого процесса вообще (ни pid записи, ни реестра) — state
-    становится failed, ghost=True: имя не держит, wake поднимает. Запись моложе минуты (или без startedAt) — не
-    призрак: новая сессия могла ещё не попасть в реестр демона. pantheon start: призрак с вопросом (был blocked) —
+    становится failed, ghost=True: имя не держит, wake поднимает. Запись моложе минуты — не призрак (без startedAt свежей не считается, metis-0661):
+    новая сессия могла ещё не попасть в реестр демона. pantheon start: призрак с вопросом (был blocked) —
     по-прежнему «ждёт вас», без вопроса — мёртвая (noProcess), заменяется новой. metis-0662: время берётся и из
     реестра демона — правлен меньше минуты назад (respawn: запись claude agents хранит старый startedAt, а процесс
     между снятием старого воркера и выдачей нового в реестре не виден) — не призрак; живой процесс этой сессии в
@@ -5722,14 +5860,14 @@ def reconcile_agents(data, workers=None):
 
 
 def just_listed(a, grace=60, since=None):
-    """Запись claude agents моложе grace секунд (startedAt в мс) или без даты: процесс мог ещё не попасть в реестр
+    """Запись claude agents моложе grace секунд (startedAt в мс): процесс мог ещё не попасть в реестр
     демона (новая сессия после pantheon start) — призраком её не считаем (metis-0651). since — время правки реестра
     демона в с (roster_changed_at, metis-0662): моложе grace — тоже «только что»; из будущего (часы, битая запись)
     не учитывается, иначе призрак не нашёлся бы никогда."""
     try:
         t = float(a.get("startedAt")) / 1000
     except (TypeError, ValueError):
-        return True
+        t = 0.0  # без даты запись не свежая (metis-0661): иначе она не становилась бы призраком никогда
     if since and since > now() + 300:
         since = None
     return now() - max(t, since or 0) < grace
@@ -6022,7 +6160,14 @@ def cwd_allow_problems(name, a, role, launch, origin):
     """respawn и --resume поднимают сессию в её прежней папке (cwd из claude agents), а окно проверено по папке
     запуска. Папка координатора другая и её allow пускает gh pr merge — не поднимаем: строка resume-skip, тревога одна
     на причину. Окно не снимается: pantheon start и свежий старт идут из папки запуска. → NO_WINDOW или 0."""
-    cwd = os.path.realpath(a["cwd"]) if role == "domain-coordinator" and isinstance(a.get("cwd"), str) and a["cwd"] else ""
+    raw = a.get("cwd") if role in ("domain-coordinator", "workshop") and isinstance(a.get("cwd"), str) else ""
+    cwd = os.path.realpath(raw) if raw else ""
+    if raw and not _link_free(raw):  # metis-0997: CLAUDE.md и настройки грузились бы из цели ссылки
+        start_log(f"resume-skip\t{name}\t{origin}\tпапка сессии {tilde(raw)} — через символьную ссылку")
+        alert_once("cwd-link-" + name, raw, f"{name}: не поднимаю ({origin}) — в пути папки сессии {tilde(raw)} символьная "
+                   f"ссылка (metis-0997). Свежий старт (pantheon start {name}) пойдёт из папки запуска", "pantheon")
+        return NO_WINDOW
+    clear_once("cwd-link-" + name)
     problems = project_allow_problems(cwd) if cwd and cwd != launch else []
     key = "project-allow-cwd-" + name
     if not problems:
@@ -6047,6 +6192,7 @@ def _resume_session(name, a, text, origin):
         if bad:
             return bad, None
     run = run_settings(name, got[1], got[3], origin) if not isinstance(got, str) else None
+    cwd = a.get("cwd") or HOME  # одно значение: его проверяет launch_swapped, в нём же стартует --resume
     if not run:  # ни respawn (прежние флаги с прежним файлом запуска), ни --resume без --settings
         return window_missing(name, origin, got if isinstance(got, str) else no_window_reason(got[3]), "resume"), None
     clear_once("no-window-" + name)
@@ -6062,10 +6208,13 @@ def _resume_session(name, a, text, origin):
                    "не бужу, повтор следующим проходом, когда сессия заберёт очередь", "pantheon")
         return skipped("очередь передач полна — повтор следующим проходом"), None
     clear_once("push-full-" + name)
+    if pushed and launch_swapped(got[1], cwd):  # не respawn: ниже --resume откажет с причиной
+        pushed = push_drop(pushed, text)
     if pushed:  # без текста respawn поднял бы сессию молча — тогда сразу запасной путь, он текст передаёт
         r = subprocess.run([claude_bin(), "respawn", a["id"]], env=claude_env(), capture_output=True, text=True, timeout=180)
         start_log(f"respawn\t{name}\t{a['id']}\t{origin}\t{r.returncode}")
         if r.returncode == 0:
+            clear_once("cwd-moved-" + name)
             rm_previous(name, "respawn", keep={a["id"]}, wait=True)
             return 0, None
         push_drop(pushed, text)  # metis-1253: только своя передача, ждущие в очереди остаются
@@ -6078,7 +6227,14 @@ def _resume_session(name, a, text, origin):
     if why:
         start_log(f"resume-skip\t{name}\t{a.get('id')}\t{origin}\t{why}")
         return skipped(why), None
-    r = subprocess.run(argv, cwd=a.get("cwd") or HOME, env=claude_env(), capture_output=True, text=True, timeout=180)
+    moved = launch_swapped(got[1], cwd)
+    if moved:
+        start_log(f"resume-skip\t{name}\t{a.get('id')}\t{origin}\t{moved}")
+        alert_once("cwd-moved-" + name, moved, f"{name}: не поднимаю ({origin}) — {moved}. Свежий старт (pantheon start "
+                   f"{name}) пойдёт из папки запуска", "pantheon")
+        return skipped(moved), None
+    clear_once("cwd-moved-" + name)
+    r = subprocess.run(argv, cwd=cwd, env=claude_env(), capture_output=True, text=True, timeout=180)
     m = COPY_NOTE.search((r.stdout or "") + (r.stderr or ""))
     start_log(f"resume\t{name}\t{a.get('id')}\t{origin}\t{r.returncode}" + (f"\tcopy {m.group(1)}" if m else ""))
     if m:  # метка копии (metis-0081 п. 4): копию сразу убираем (stop + rm без --discard-unpushed), исходная остаётся
@@ -6260,13 +6416,17 @@ def launch_symlink(folders, folder):
     """metis-0947 (класс 3 модели угроз metis-0933): первая символьная ссылка в пути папки запуска folder (результат
     launch_folder: уже настоящий путь) → её путь как записан в реестре; иначе "". launch_folder идёт по ссылке через
     realpath, а Claude Code грузит CLAUDE.md цели — поэтому смотрим записанный путь по частям: сама папка и любой
-    каталог выше. Ссылки в корне (/var, /tmp, /etc — системные на macOS) не в счёт."""
+    каталог выше. Ссылки в корне (/var, /tmp, /etc — системные на macOS) не в счёт. metis-0997: «..» в записи — тоже
+    отказ (abspath склеил бы его и пропустил звено-ссылку перед ним); ни одна запись не ведёт в folder (путь подменили
+    после launch_folder) — отказ самой folder."""
     for f in folders or []:
         if not (isinstance(f, str) and f):
             continue
         p = os.path.expanduser(f)
         if os.path.realpath(p) != folder:
             continue
+        if ".." in p.split(os.sep):
+            return p
         parts = os.path.abspath(p).split(os.sep)[1:]
         cur = os.sep
         for i, part in enumerate(parts):
@@ -6274,7 +6434,16 @@ def launch_symlink(folders, folder):
             if i > 0 and os.path.islink(cur):
                 return cur
         return ""
-    return ""
+    return folder
+
+
+def launch_swapped(role, folder):
+    """metis-0997: между проверкой папки запуска и subprocess.run проходит до десятков секунд (ожидание имени), а окно
+    пишет папку-родителя. Перед запуском: папка, в которой сейчас стартует сессия координатора, всё ещё настоящая и на
+    своём пути → "", иначе причина. Остаток: миллисекунды между этой проверкой и запуском."""
+    if role != "domain-coordinator" or _link_free(folder) and os.path.isdir(folder):  # /tmp и /var — не ссылки окна
+        return ""
+    return f"папка запуска {folder} изменилась после проверки (символьная ссылка или её нет) — окно не запускаю (metis-0997)"
 
 
 def hq_led(reg=None):
@@ -6335,8 +6504,8 @@ def direction_target(target, rest, domains):
         return f"у направления {target} нет папки на этом Mac: {domains[target]}"
     link = launch_symlink(domains[target], folder)
     if link:
-        return (f"папка запуска направления {target}: {link} — символьная ссылка; Claude Code загрузил бы CLAUDE.md "
-                "цели ссылки (metis-0947). Окно не запускаю: замените ссылку настоящей папкой в реестре")
+        return (f"папка запуска направления {target}: {link} — символьная ссылка или «..» в пути; Claude Code загрузил "
+                "бы CLAUDE.md цели ссылки (metis-0947, 0997). Окно не запускаю: впишите в реестр настоящую папку")
     return (target, "domain-coordinator", folder, target,
             f"Прочитай ~/ai/pantheon/directions/{target}/STATUS.md и inbox/, затем продолжай текущий эпик по нему.")
 
@@ -7357,17 +7526,16 @@ def direction_gate(name):
 def direction_check(name):
     """Навык new-direction (ROLE-05, STATE-11): всё ли готово у направления. → [(готово, что)]."""
     res, d = direction_gate(name)
+    res = mark_unseen_yes(res, lambda: zeus_log_text("direction " + name), ConsentLogError)
     add = lambda ok, text: res.append((bool(ok), text))
-    god = name.split("-", 1)[0]
-    add(d.get("does") and d.get("does_not") and 3 <= len(d.get("examples") or []) <= 6,
-        "в записи есть does, does_not и 3–5 examples (ROLE-11)")
     folders = [os.path.realpath(os.path.expanduser(f)) for f in d.get("folders") or []]
     if d.get("planned") is True and not (folders and all(os.path.isdir(f) for f in folders)):
-        # запланировано (metis-1043): записано в реестр заранее, папок и «да» на заведение ещё нет — не ошибка
-        res = [(ok, t) for ok, t in res if t.startswith(("имя", "запись в directions.toml"))]
-        res.append((True, "запланировано (planned = true в directions.toml): папок ещё нет, остальные проверки "
-                    "пропущены до заведения"))
+        # запланировано (metis-1043): папок ещё нет — не ошибка; строки ворот о «да» остаются, без «да» код 1 (metis-1046)
+        add(True, "запланировано (planned = true в directions.toml): папок ещё нет, остальные проверки пропущены "
+                  "до заведения")
         return res
+    add(d.get("does") and d.get("does_not") and 3 <= len(d.get("examples") or []) <= 6,
+        "в записи есть does, does_not и 3–5 examples (ROLE-11)")
     add(folders and all(os.path.isdir(f) for f in folders), "папки направления есть на этом Mac: "
         + (", ".join(tilde(f) for f in folders) or "folders пуст"))
     off = [f for f in d.get("folders") or [] if not layout_folder_ok(f)]
@@ -7417,15 +7585,12 @@ def direction_check(name):
         names = open(names_path, encoding="utf-8").read()
     except OSError:
         names = ""
-    add(f"({name})" in names, f"бог направления ({god}) и его род — в _parts/names.part"
+    add(f"({name})" in names, f"бог направления ({name.split('-', 1)[0]}) и его род — в _parts/names.part"
         + ("" if names_path == mine else " (личной нет: скопировать общую из плагина в ~/.claude/agents/_parts/ и дописать)"))
     for lead in d.get("leads") or []:
         short = name.split("-", 1)[-1]
         add(os.path.isfile(os.path.join(AGENTS, f"{lead}-{short}.md")), f"роль лида {lead}-{short} (pantheon roles build)")
     return res
-
-
-TOOL_REFUSAL = "Отказ: <инструмент> — причина"
 
 
 def project_tools_cmd():
@@ -7437,35 +7602,14 @@ def project_tools_cmd():
 
 def direction_warnings(name):
     """Предупреждения координатору (metis-1043), код выхода не меняют: в папке направления по карте стеков есть стек,
-    а инструмента нет (`project-tools check --json`), и в AGENTS.md проекта нет пометки отказа — строки «Отказ: …
-    <инструмент> …». Нет команды project-tools или она упала — молча: это совет, а не ворота. → [строка]."""
+    а инструмента и пометки отказа в AGENTS.md проекта нет (dircheck.folder_tools_warning). → [строка]."""
     d = direction_gate(name)[1]
     cmd = project_tools_cmd()
     if not cmd or d.get("planned") is True:
         return []
-    out = []
-    for folder in dict.fromkeys(os.path.realpath(os.path.expanduser(f)) for f in d.get("folders") or []):
-        if not os.path.isdir(folder):
-            continue
-        try:
-            r = subprocess.run([cmd, "check", "--json", "--dir", folder], capture_output=True, text=True, timeout=60)
-            data = json.loads(r.stdout) if r.returncode == 0 else {}
-            missing = [(m["tool"], m["stack"]) for m in data.get("missing") or []]
-        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
-            continue
-        try:
-            with open(os.path.join(folder, "AGENTS.md"), encoding="utf-8") as fh:
-                refusals = [l for l in fh.read().splitlines() if re.match(r"\W*отказ", l, re.I)]
-        except OSError:
-            refusals = []
-        todo = [(t, st) for t, st in missing
-                if not any(re.search(rf"(?<![\w-]){re.escape(t)}(?![\w-])", l) for l in refusals)]
-        if todo:
-            out.append(f"ВНИМАНИЕ {tilde(folder)}: стек есть, инструмента нет — "
-                       + ", ".join(f"{t} ({st})" for t, st in todo)
-                       + ". Подключить: навык project-tools (`project-tools check`); отказ — строка в AGENTS.md "
-                       + f"проекта «{TOOL_REFUSAL}»")
-    return out
+    folders = dict.fromkeys(os.path.realpath(os.path.expanduser(f)) for f in d.get("folders") or [])
+    lines = [folder_tools_warning(cmd, f, tilde(f)) for f in folders if os.path.isdir(f)]
+    return [line for line in lines if line]
 
 
 # `pantheon direction init` (metis-0042): папку нового направления создаёт команда, а не Метида — её окну guard и
@@ -7515,7 +7659,7 @@ def direction_init(name):
     """pantheon direction init <имя>: папка нового направления по вашей галочке. → код выхода."""
     res, d = direction_gate(name)
     if not all(ok for ok, _ in res):
-        for ok, text in res:
+        for ok, text in mark_unseen_yes(res, lambda: zeus_log_text("direction " + name), ConsentLogError):
             print(("готово  " if ok else "НЕТ     ") + text)
         print("ничего не создано: ворота не пройдены")
         return 1
@@ -7929,9 +8073,10 @@ def outside_kick():
     """Проверки вне окна роли ([sb-simplify] п. 7, lib/outside.py) — отдельные процессы со своими замками: две
     дорожки тестов (metis-1081: `outside run` — полный набор, `outside run --quick` — узкие и другие проекты; тесты идут
     минутами и часами, дорожки — параллельно, в каждой один прогон) и проход серверов (`outside run --serve`, сторож
-    живёт, пока есть серверы). Сервер и «стоп» не ждут тестов (metis-0614). Замок занят — второй проход не зовётся. `outside run --env-pass` — скрипты с ключами (metis-1287)."""
+    живёт, пока есть серверы). Сервер и «стоп» не ждут тестов (metis-0614). Блокировка занята — второй проход не зовётся. `outside run --env-pass` — скрипты с ключами (metis-1287), `--migrate-pass` — миграции Supabase (metis-1133), `--watch` — сторож зависших заходов обеих дорожек (metis-1093)."""
     for name, flag, due in (("outside-run", [], "pending_test"), ("outside-quick", ["--quick"], "pending_quick"),
-                            ("outside-serve", ["--serve"], "pending_serve"), ("outside-run-env", ["--env-pass"], "pending_env")):
+                            ("outside-serve", ["--serve"], "pending_serve"), ("outside-run-env", ["--env-pass"], "pending_env"),
+                            ("outside-migrate", ["--migrate-pass"], "pending_migrate"), ("outside-watch", ["--watch"], "pending_watch")):
         try:
             if locked(name) or not getattr(outside_mod(), due)():
                 continue
@@ -8043,7 +8188,11 @@ def metrics_ctx():
             repos = tomllib.load(fh).get("merge_repos")
     except (OSError, ValueError, tomllib.TOMLDecodeError):  # ValueError — в том числе UnicodeDecodeError
         repos = None
-    return metrics_mod().Ctx(PANTHEON, STATE, HOME, now(), BOARD, repos if isinstance(repos, dict) else None)
+    ctx = metrics_mod().Ctx(PANTHEON, STATE, HOME, now(), BOARD, repos if isinstance(repos, dict) else None)
+    ctx.acts = lambda: owner_acts()[0]  # metis-1055: тот же счёт ответов, что у уведомлений
+    ctx.to_owner = lambda text, who: notify_mod().alert_route(text, False, who)[0] == "owner" \
+        and not notify_mod().journal_line(text)
+    return ctx
 
 
 def metrics_on_close(T, tid):
@@ -8076,8 +8225,7 @@ def metrics_cmd(rest):
         print(f"учёт: строк дописано {len(rows)}; свод — {tilde(os.path.dirname(ctx.rows_path))}")
         return 0
     if sub == "summary":
-        print(M.week_md(M.summary(M.read_rows(ctx.rows_path), ctx.t, M.post_merge_index(tasks),
-                                M.merged_index(tasks)), ctx.t))
+        print(M.week_md(M.weekly(ctx, tasks), ctx.t))
         return 0
     if sub == "backfill":
         opts, dry, i = {}, False, 0
@@ -8318,7 +8466,12 @@ def check_moved(quiet=False, force=False):
         try:
             fix_moved_claude_json()
         except Exception as e:   # починка — попутно: её сбой не мешает проверке, но виден в logs/check.log
-            print(f"moved: сбой починки ~/.claude.json: {type(e).__name__}: {e}")
+            line = f"moved: сбой починки ~/.claude.json: {type(e).__name__}: {e}"
+            last = path("moved-claude-json.last")   # тот же дедуп, что в fix_moved_claude_json
+            if line != _read_text(last):
+                print(line)
+                with contextlib.suppress(OSError):
+                    write_atomic(last, line)
     if not any(M.done(n, HOME) for n in M.MOVES):
         if not force:
             clear_once("check-moved")
@@ -8527,7 +8680,7 @@ def private_extract_mod():
     spec = importlib.util.spec_from_file_location("pantheon_private_extract", os.path.join(LIB, "private_extract.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    mod.configure(HOME, AI_HOME, STATE, alert_once, clear_once, stamp)
+    mod.configure(HOME, AI_HOME, STATE, alert_once, clear_once, stamp, private_conf)
     return mod
 
 
@@ -8543,11 +8696,7 @@ def mcp_report_mod():
 
 def denials_mod():
     """lib/denials.py — журнал и отчёт отказов окон (metis-1135 Д); самостоятельный модуль."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("pantheon_denials", os.path.join(LIB, "denials.py"))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    return _plugin_map_mod("denials")
 
 
 _BROWSER = None
@@ -9329,7 +9478,7 @@ def batch_suggest_run(rest):
         return 0
     T, B = tasks_mod(), batchsuggest_mod()
     tasks = T.load_tasks(PANTHEON, T.WORK_TYPES)
-    dirs = sorted({h.get("direction") for _, h, _ in tasks.values() if h.get("type") == "task" and h.get("direction")})
+    dirs = B.directions(tasks)
     results = [B.suggest(tasks, d) for d in dirs]
     applied, skipped = [], []
     for res in results:  # «уверенно» прикрепляет сам проход (metis-0940); журнал задачи и пачки пишет task_attach
@@ -9497,12 +9646,15 @@ def metrics_pass(T):
     cost_pass(T)
 
 
-def trim_log(log_path, limit=400_000, keep=200_000):
-    """Журнал дописывается; выше предела остаётся хвост в keep символов."""
+def trim_log(log_path, limit=400_000, keep=200_000, whole_lines=False):
+    """Журнал дописывается; выше предела остаётся хвост в keep символов. whole_lines — без обрезанной первой строки
+    (JSONL, metis-0378)."""
     try:
         if os.path.getsize(log_path) > limit:
             with open(log_path, encoding="utf-8", errors="ignore") as fh:
                 data = fh.read()[-keep:]
+            if whole_lines:
+                data = data[data.find("\n") + 1:]
             with open(log_path, "w", encoding="utf-8") as fh:
                 fh.write(data)
     except OSError:
@@ -9543,8 +9695,8 @@ def board_metrics(T):
             log = open(path("metrics-run.log"), "a")
         except OSError:
             log = subprocess.DEVNULL
-        subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "metrics", "run"], stdin=subprocess.DEVNULL,
-                         stdout=log, stderr=log, start_new_session=True, close_fds=True)
+        subprocess.Popen(background([sys.executable, "-I", os.path.abspath(__file__), "metrics", "run"]),
+                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, close_fds=True)
     except Exception as e:  # noqa: BLE001 — сбой запуска учёта не ломает доску
         alert_once("metrics", type(e).__name__, f"учёт по задачам: не запустился ({type(e).__name__}: {e})", "board")
 
@@ -9626,6 +9778,23 @@ def check_coordinators(quiet):
     return len(errs)
 
 
+def check_excluded():
+    """metis-1084: mailkeeper окна metis-pantheon стоял в коде; выпуск без записи [excluded] запустил бы его в песочнице —
+    строка с командой вместо тихой поломки."""
+    name, prog = "metis-pantheon", "~/.local/bin/mailkeeper"
+    if name not in (read_json(path("domains.json"), {}).get("domains") or {}) \
+            or not os.path.exists(os.path.join(HOME, prog[2:])):
+        return
+    try:
+        with open(os.path.join(HOME, ".claude", "pantheon", "policy.toml"), "rb") as fh:
+            policy = tomllib.load(fh)
+    except (OSError, ValueError):
+        policy = {}
+    if not window_excluded(name, policy):
+        print(f"предупреждение · {prog} окна {name} идёт в песочнице: нет [excluded] в policy.toml. Добавить: pantheon "
+              f"policy set excluded {name} {prog} --list --task metis-1084")
+
+
 def check_private_cover(quiet):
     """Личное: расхождение копий [private_extract] (metis-0889) и непокрытые личные папки (metis-0894),
     lib/private_extract.py. Тревоги о копиях ставит тик, здесь — только печать. → список непокрытых папок."""
@@ -9692,7 +9861,7 @@ def _owner_answered(qid, since):
         try:
             rec = json.loads(line)
             t = time.mktime(time.strptime(rec.get("time", "")[:19], "%Y-%m-%dT%H:%M:%S"))
-        except (ValueError, TypeError, AttributeError):
+        except (ValueError, TypeError, AttributeError, OverflowError):  # год 0001 mktime не берёт
             continue
         q, a = rec.get("question"), rec.get("answer")
         if rec.get("kind") == "answer" and rec.get("id") == qid and t >= since and isinstance(q, str) \
@@ -9732,8 +9901,8 @@ def board_drift(T, tasks, cache, inbox):
     out += batch_outside(T, tasks, cache, metrics_ctx().repos)
     for tid, (_, h, _) in sorted(tasks.items()):
         if h.get("status") == "waiting" and h.get("waiting_on") == "human":
-            since = T.ts_of(h.get("question_at")) or T.ts_of(h.get("created")) or 0
-            if _owner_answered(tid, since):
+            since = T.ts_of(h.get("question_at"))  # пусто — неизвестно, на какой вопрос ответ: молчим (metis-0456)
+            if since is not None and _owner_answered(tid, since):
                 out.append((tid, "владелец ответил на вопрос, а задача ещё в «От меня нужно» (waiting)"))
     for cid, it in sorted(inbox.items()):
         d = os.path.join(os.path.dirname(it["path"]), "done")
@@ -9891,6 +10060,7 @@ def check(paths=None, quiet=False):
         check_moved(quiet)   # предупреждение, на код выхода check не влияет
         check_layout(quiet)  # папка вне карты «что где» — предупреждение (metis-0899)
         check_private_cover(quiet)  # личная папка вне [private] paths — предупреждение (metis-0894)
+        check_excluded()
         coord_errs = check_coordinators(quiet)
         coord_errs += check_task_projects(T, quiet)
         check_no_parent(T, quiet)  # без пачки старше суток: предупреждение, код выхода не меняет (metis-0940)
@@ -9924,13 +10094,12 @@ def check(paths=None, quiet=False):
         unlinked = None if any(x is None for x in srcs) else T.unlinked_decisions(
             tasks_now, srcs[0], srcs[1], srcs[2].splitlines(), now())
         stuck = board_merged_open(T, now(), "merged_stuck")  # metis-1255; None — сбой, ключи «сверки» держит tail_alert
+        files, hold = T.file_tails(tasks_now, os.path.join(AI_HOME, "knowledge", "inbox"), PANTHEON, now(), stuck)
         tails = ([("хвост", f"{i}:{hashlib.sha1(ln.encode()).hexdigest()[:10]}", f"{i}: «{ln[:140]}»")
                   for i, ln in T.tail_lines(tasks_now, now())]
-                 + [("отчёт", p, f"{p}:{n}") for p, n in T.inbox_orphans(tasks_now, os.path.join(AI_HOME, "knowledge", "inbox"), now())]
-                 + [("ревью", p, f"{p}:{n}") for p, n in T.review_debts(tasks_now, PANTHEON, now())]
+                 + files
                  + [("часть", f"{i}:{hashlib.sha1(ln.encode()).hexdigest()[:10]}", f"{i}: «{ln[:140]}»")
                     for i, ln in T.part_stalled(tasks_now, now())]
-                 # metis-1255: PR слит, задача висит дольше 3 суток — одна тревога на задачу, со списком пунктов
                  + [("сверка", k, w) for _, k, w in stuck or []]
                  # metis-0615: «часть» без неотмеченных пунктов — остаток не записан; сразу, не через сутки
                  + [("часть-пусто", f"{i}:{hashlib.sha1(ln.encode()).hexdigest()[:10]}",
@@ -9938,6 +10107,7 @@ def check(paths=None, quiet=False):
                  # metis-0868 п. 5: время строки журнала ставит код; строка «из будущего» дописана руками на глаз
                  + [("время", f"{i}:{hashlib.sha1(ln.encode()).hexdigest()[:10]}",
                      f"{i}: строка журнала позже часов системы — «{ln[:140]}»") for i, ln in T.journal_future(tasks_now, now())])
+        tails = T.plain_tails(tails)
         stall = T.stalled(tasks_now, now())  # metis-0583: doing/review без записи в журнале дольше 2 суток — без тревоги
         # metis-0572: расхождения доски («ответил, а waiting», «PR слит, а задача открыта») — в Хвосты.md и на карточку
         off = [("доска", k, f"{k}: {text}") for k, text in board_drift(T, tasks_now, read_json(path("autoclose-prs.json"), {}),
@@ -9964,6 +10134,7 @@ def check(paths=None, quiet=False):
     if not paths:
         manual_pages_check(quiet)  # backlog.md и decision-map.md без правки дольше 3 дней (metis-0920)
         board_md_check(quiet)  # board.md: размер «Сейчас», дата «Обновлено», сроки «По датам» (metis-0769)
+        cards_check(T, quiet)  # задача без карточки и карточка без задачи (metis-0579)
     if not paths and not quiet:
         off = autoclose_off_reason(now())
         if off:
@@ -10013,7 +10184,7 @@ def check(paths=None, quiet=False):
         else:
             clear_once("check-nobody")
         unlinked_alert(T, unlinked)
-        tail_alert(T, tails, hold=("сверка",) if stuck is None else ())
+        tail_alert(T, tails, hold=hold)
         if not paths:
             pack_check(quiet=True)
         return 0
@@ -10126,14 +10297,13 @@ def tails_board(items):
         write_atomic(pp, text)
 
 
-def tail_alert(T, items, hold=()):
+def tail_alert(T, items, hold=None):
     """Тревоги «хвосты не теряются» (metis-0504): items — [(вид, ключ, место)], вид хвост | отчёт | ревью, место — id
-    задачи и строка журнала либо файл:строка. Стиль unlinked_alert: один раз на ключ, только о новых. Первый проход
-    (файла STATE/tail-seen.json нет или он испорчен) запоминает всё и даёт одну сводную тревогу — сколько хвостов
-    уже есть по видам и где список (Доска/Хвосты.md), без перечня: молча старые хвосты не пропадают (metis-0572), а
-    сотня строк не становится шумом. Записи о том, чего в наборе
-    больше нет (хвост поправили, задачу завели), из файла уходят; по виду называется не больше TAIL_SHOWN. hold — виды,
-    чей источник в этот проход не прочитан (metis-1255): их прежние ключи остаются, тревог по ним нет."""
+    задачи и строка журнала либо файл:строка; один раз на ключ, только о новых. Первый проход (STATE/tail-seen.json нет
+    или испорчен) запоминает всё и даёт одну сводную тревогу без перечня (metis-0572). Чего в наборе больше нет — из
+    файла уходит; по виду называется не больше TAIL_SHOWN. hold — tailfiles.Hold, что не прочиталось (metis-1255,
+    metis-0541): у придержанных ключей прежние остаются, тревог по ним нет."""
+    tail_hold((hold := hold or tasks_mod().Hold()).failed)  # без hold — ничего не придержано
     p = path("tail-seen.json")
     try:
         with open(p, encoding="utf-8") as fh:
@@ -10142,13 +10312,13 @@ def tail_alert(T, items, hold=()):
             raise ValueError("не словарь")
     except (OSError, ValueError):
         seen = None
+    if seen is None and hold.whole:  # первый проход без целого источника — нет: непрочитанное потом придёт пачкой
+        return
     t = now()
     keep, shown_all = {}, set()
     for kind in TAIL_TEXT:
-        if kind in hold:
-            keep.update({k: v for k, v in (seen or {}).items() if k.startswith(kind + "|")})
-            continue
-        mine = [(f"{kind}|{k}", where) for kd, k, where in items if kd == kind]
+        keep.update({k: v for k, v in (seen or {}).items() if k.startswith(kind + "|") and hold(k)})
+        mine = [(f"{kind}|{k}", where) for kd, k, where in items if kd == kind and not hold(f"{kind}|{k}")]
         fresh = [(k, w) for k, w in mine if k not in seen] if seen is not None else []
         shown = fresh[:TAIL_SHOWN]
         if shown:
@@ -10518,6 +10688,12 @@ _attach("gitout")         # git push|fetch окна мимо песочницы 
 _attach("perm")           # запрос разрешения окна роли — Зевсу, ответ владельца — окну (metis-1250)
 _attach("layout")         # карта «что где» и папки вне раскладки (metis-0899)
 _attach("core_review")    # pantheon gate core-review off|on|status — заявкой owner-edit (metis-1445)
+_attach("notify_now")     # pantheon notify: код доставки и учёт в политике (metis-0917)
+_attach("cardcheck")      # check: задача без карточки и карточка без задачи (metis-0579)
+_attach("bgrun")          # qmd и учёт метрик под taskpolicy -b (metis-0700)
+_attach("ticklog")        # длительность планового прохода целиком (metis-1629)
+_attach("hookd_svc")      # установщик демона хуков под следящим процессом и «всё совпало» (metis-0845, 1629)
+_attach("dircheck")       # direction check: AGENTS.md проекта, project-tools, «не видно из окна» (metis-1046, 1318)
 
 
 def main(argv):
@@ -10563,24 +10739,8 @@ def main(argv):
             # прислал, имя — в тексте со словами «со слов». Сразу всегда (и ночью), но в счёт бюджета и в журнал
             notify_critical(f"{' '.join(rest)[:200]} (со слов: {' '.join(who.split())[:40]})")
         return 0
-    if cmd == "notify" and rest:  # metis-0907: уведомление macOS сразу (хук wait-owner); щелчок — доска или --target
-        opts = {"--title": "Пантеон", "--group": None, "--target": None}
-        words = []
-        it = iter(rest)
-        for a in it:
-            if a in opts:
-                v = next(it, None)
-                if v is None:
-                    print(f"pantheon notify: после {a} нужно значение", file=sys.stderr)
-                    return 2
-                opts[a] = v
-            else:
-                words.append(a)
-        if not " ".join(words).strip():
-            print("pantheon notify: пустой текст", file=sys.stderr)
-            return 2
-        notify(" ".join(words)[:300], title=opts["--title"], target=opts["--target"], group=opts["--group"])
-        return 0
+    if cmd == "notify" and rest:  # уведомление macOS сразу (хук wait-owner), код доставки и учёт — lib/notify_now.py
+        return notify_cmd(rest)
     if cmd == "archive":
         return archive()
     if cmd == "domains" and rest[:1] == ["build"]:
@@ -10619,7 +10779,8 @@ def main(argv):
     if cmd == "layout":
         return layout_cmd(rest)
     if cmd == "check":
-        return check([a for a in rest if not a.startswith("-")] or None, quiet="--quiet" in rest)
+        rc = check([a for a in rest if not a.startswith("-")] or None, quiet="--quiet" in rest)
+        return _plugin_map_mod("checkextra").run(rc, rest, PANTHEON, STATE, alert_once, clear_once, (PLUGIN_ROLES, AGENTS), verified_record, bool(browser_mod().window_cache()))
     if cmd == "task":
         return task_cmd(rest)
     if cmd == "executors":
@@ -10718,7 +10879,7 @@ def main(argv):
     if cmd == "git":
         return git_cmd(rest)
     if cmd == "supabase":
-        return _plugin_map_mod("supabase_migrate").main(rest, STATE)
+        return outside_mod().sub_mod("migrate").main(rest)
     if cmd == "plan":
         return _plugin_map_mod("plancheck").main(rest, PANTHEON, tasks_mod(), now())
     if cmd == "probes":
@@ -10727,6 +10888,8 @@ def main(argv):
         return traces_mod().main(rest)
     if cmd == "mmv":
         return mmv_mod().main(rest, STATE, now())
+    if cmd == "logs-backup":
+        return _plugin_map_mod("logs_backup").main(rest, STATE, now())
     if cmd == "bench":
         return _plugin_map_mod("bench").main(rest, STATE, AGENT_KIT_DIR, bench_launch)
     if cmd == "qmd":

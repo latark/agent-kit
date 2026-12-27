@@ -186,7 +186,7 @@ def suite(H):
             ("метка вместо имени", LABEL, "нет в реестре", WIN, GOOD),
             ("не из окна роли", "bot", "только из окна направления", None, GOOD),
             ("файла policy.toml нет", "bot", "нет в реестре", WIN, None),
-            ("policy.toml не TOML", "bot", "нет в реестре", WIN, "[services\n"),
+            ("policy.toml не TOML", "bot", "реестр не читается", WIN, "[services\n"),
             ("services — не раздел", "bot", "нет в реестре", WIN, 'services = "bot"\n'),
             ("раздел направления — не таблица", "bot", "нет в реестре", WIN, f'[services]\n{WIN} = "bot"\n'),
             ("метка уводит в другой домен", "bot", "не метка launchd", WIN,
@@ -278,6 +278,7 @@ MUTANTS = (
      FAILED),
     ("метка не показана в окне", "(launchd {label}) направления", "направления",
      "метка сменилась, пока окно открыто → снято после пальца"),
+    ("битый policy.toml — как пустой реестр", "policy_doc(quiet=FileNotFoundError)", "policy_doc()", "отказ: policy.toml не TOML"),
 )
 for i, (what, old, new, scenario) in enumerate(MUTANTS):
     if CODE.count(old) != 1:

@@ -42,22 +42,26 @@ metis-1295):
      журнал); нет или не разобрана — отказ. psql и pg_dump получают её разобранной в PGHOST, PGPORT, PGUSER,
      PGPASSWORD, PGDATABASE (и PGSSLMODE) окружения подпроцесса, а не в argv: argv виден всем процессам Mac;
   5. сверка схемы до и после: `pg_dump --schema-only` до применения; в таблице supabase_migrations.schema_migrations
-     (если она есть) версии ещё нет — иначе отказ «уже применена»; применение `psql --single-transaction
-     -v ON_ERROR_STOP=1` (сбой — откат всей миграции) вместе с записью версии в schema_migrations; `pg_dump` после.
+     версии ещё нет — иначе отказ «уже применена»; применение `psql --single-transaction -v ON_ERROR_STOP=1` вместе с
+     записью версии в schema_migrations; `pg_dump` после. Таблицы нет — она создаётся в той же транзакции, в виде
+     Supabase CLI: без записи версии повтор применил бы миграцию снова (metis-1596).
+     Сбой: «транзакция откатилась» — только когда ошибку назвал сервер (код psql 1 или 3) и схема та же. Обрыв связи
+     (код 2, в том числе на COMMIT), сигнал, таймаут, изменившаяся схема — «исход неизвестен», отказ Unknown: до
+     повтора проверить schema_migrations.
      Изменение схемы печатается счётом строк, полный дифф и оба снимка — в папке журнала
      ~/.local/state/pantheon/logs/supabase-migrate/<время>-<версия>/ (там же migration.sql и source.txt с веткой и
      хешем её коммита).
      Схема не изменилась — строка «схема не изменилась» (миграция данных так и выглядит).
 --dry-run — только шаги 1–3: что будет применено, без базы.
+Этот модуль целиком зовёт только владелец из своего терминала. Окно роли к базе не ходит (metis-1133, решение владельца
+13.11 «Вне окна»): оно подаёт заявку, а миграцию вне песочницы выполняет плановый проход — lib/outside_migrate.py берёт
+отсюда сверку с веткой (_from_branch: диск окна не читается) и применение (run_sql).
 
 Код 0 — применено (или --dry-run прошёл); 1 — отказ или сбой, причина последней строкой stderr; 2 — не тот вызов.
 Модуль-лист без P: STATE передаёт pantheon.py. Инструменты — git (из GIT_PATH), psql и pg_dump из PATH.
 Учётных данных git берёт только то, что не из конфига: ssh — ключи ~/.ssh и агент; https к закрытому репозиторию
 без помощника учётных данных (он в глобальном конфиге, а тот пуст) не пройдёт — отказ с причиной git.
-Сеть: в песочнице окна ls-remote и fetch по ssh падают «Could not resolve hostname» (ssh идёт мимо прокси песочницы,
-DNS ей закрыт), а psql к базе — тоже прямое TCP; по https через прокси git проходит. Поэтому окну направления
-`pantheon supabase migrate *` выпущен мимо песочницы (SUPABASE_MIGRATE_OUT в pantheon.py, metis-1295, вариант А
-владельца 20.11), а форму строки без цепочек держит guard (supabase-migrate-cmd).
+Сеть: в песочнице окна ssh к origin и psql к базе не ходят, поэтому и сверка, и применение — в плановом проходе.
 """
 
 import difflib
@@ -83,6 +87,10 @@ URL_PARAMS = {"sslmode": "PGSSLMODE"}  # других параметров в а
 
 class Refused(Exception):
     """Отказ с причиной для владельца и роли."""
+
+
+class Unknown(Refused):
+    """Запись в базу началась, а применилась ли миграция — неизвестно: повтор только после проверки базы."""
 
 
 GIT_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
@@ -372,13 +380,18 @@ def _config_origin(gitdir, repo):
     return url
 
 
-def pinned_remote(state, repo, gitdir=None):
+def _window(win):
+    """Окно, чьи правила действуют: win — от планового прохода (имя папки очереди), None — PANTHEON_WINDOW процесса."""
+    return os.environ.get("PANTHEON_WINDOW") or "" if win is None else win
+
+
+def pinned_remote(state, repo, gitdir=None, win=None):
     """Адрес, с которым сверяется ветка по умолчанию. Вне окна — remote.origin.url репозитория (_config_origin через
     свой bare gitdir). В окне — только закреплённый при сборке окна (record_origins): .git/config окна не источник
     доверия — свой git init или bare-репозиторий, переименованный в .git, задал бы origin окна. Из записи — только
     канонический адрес github_url, сырая строка в git не идёт. Refused — списка нет, репозитория в нём нет или адрес
     не GitHub (локальный, другой хост)."""
-    win = os.environ.get("PANTHEON_WINDOW") or ""
+    win = _window(win)
     if not win or not state:
         if not gitdir:
             raise Refused("нет своего репозитория сверки — origin не прочитать")
@@ -402,10 +415,10 @@ def pinned_remote(state, repo, gitdir=None):
     return canon
 
 
-def own_repo(state, repo):
+def own_repo(state, repo, win=None):
     """В окне направления (PANTHEON_WINDOW есть в domains.json) — репозиторий только своего направления: самая глубокая
     папка направлений над ним, как _own в worktree.py (модуль-лист без P — копия). Карта не прочитана — отказ."""
-    win = os.environ.get("PANTHEON_WINDOW") or ""
+    win = _window(win)
     if not win or not state:
         return
     try:
@@ -470,18 +483,18 @@ def _fetch_verified(bare, url):
     return branch, sha
 
 
-def check_file(path, state=None):
-    """Сверка файла с веткой по умолчанию origin → (репозиторий, путь в нём, sha коммита ветки, текст миграции из
-    ветки в байтах, версия, имя, «origin/<ветка>»). Refused — файл не из этой ветки или не миграция Supabase.
+def _from_branch(state, repo, rel, win=None, remote=None):
+    """Миграция rel из ветки по умолчанию origin репозитория repo; файл на диске не читается → (sha коммита ветки, blob,
+    текст в байтах, версия, имя, «origin/<ветка>»). win — окно вместо PANTHEON_WINDOW, remote — чем заменить сверенный
+    адрес (проход ходит по ssh). Refused — файла в ветке нет, это не миграция Supabase или SQL не проходит check_sql.
     git идёт только в свой bare под STATE (_new_bare), .git окна — ни конфиг, ни refs, ни объекты — не читается."""
-    repo, rel = locate(path, state)
     m = MIGRATION.fullmatch(rel)
     if not m:
         raise Refused(f"{rel}: не миграция Supabase — нужен файл supabase/migrations/<версия>_<имя>.sql")
     bare = _new_bare(state)
     try:
-        url = pinned_remote(state, repo, bare)
-        branch, sha = _fetch_verified(bare, url)
+        url = pinned_remote(state, repo, bare, win)
+        branch, sha = _fetch_verified(bare, remote(url) if remote else url)
         blob, body = _blob_at(bare, sha, rel)
     finally:
         shutil.rmtree(bare, ignore_errors=True)
@@ -489,16 +502,25 @@ def check_file(path, state=None):
     if blob is None:
         raise Refused(f"{rel}: файла нет в {base} (не из ветки по умолчанию) — миграция не из слитого PR, применять "
                       "нельзя (сначала слияние)")
+    check_sql(rel, body)
+    return sha, blob, body, m.group(1), m.group(2), base
+
+
+def check_file(path, state=None):
+    """Сверка файла с веткой по умолчанию origin → (репозиторий, путь в нём, sha коммита ветки, текст миграции из
+    ветки в байтах, версия, имя, «origin/<ветка>»). Refused — файл не из этой ветки или не миграция Supabase."""
+    repo, rel = locate(path, state)
+    sha, blob, body, version, name, base = _from_branch(state, repo, rel)
     if _file_hash(os.path.join(repo, rel), len(blob)) != blob:
         raise Refused(f"{rel}: файл на диске отличается от {base} — применяется только слитый текст (git checkout "
                       f"{base} -- {rel} или новый PR)")
-    check_sql(rel, body)
-    return repo, rel, sha, body, m.group(1), m.group(2), base
+    return repo, rel, sha, body, version, name, base
 
 
-def pg_env(url):
+def pg_env(url, bins=()):
     """SUPABASE_DB_URL → окружение подпроцесса с PGHOST, PGPORT, PGUSER, PGPASSWORD, PGDATABASE (и PGSSLMODE). Адрес не
-    идёт в argv psql и pg_dump: argv виден любому процессу Mac (ps). Свои PG* родителя сняты. Refused — не тот адрес."""
+    идёт в argv psql и pg_dump: argv виден любому процессу Mac (ps). Свои PG* родителя сняты.
+    bins — папки libpq впереди PATH (у планового прохода его нет в PATH). Refused — не тот адрес."""
     try:
         u = urlsplit(url)
         port = u.port
@@ -517,34 +539,78 @@ def pg_env(url):
         if k not in URL_PARAMS:
             raise Refused(f"{DB_ENV}: параметр адреса {k!r} не поддержан — только {', '.join(URL_PARAMS)}")
         env[URL_PARAMS[k]] = v
+    if bins:
+        env["PATH"] = os.pathsep.join([*bins, env.get("PATH") or GIT_PATH])
     return env
 
 
-def _dump(env, out):
+def _tail(r, hide):
+    """Конец stderr для отказа: сначала hide, потом обрезка — иначе обрезанный пополам ключ прошёл бы мимо маски."""
+    return hide(r.stderr or "").strip()[-300:]
+
+
+def _dump(env, out, hide=str):
     r = subprocess.run(["pg_dump", "--schema-only", "--no-owner", "--no-privileges"],
                        capture_output=True, text=True, errors="replace", timeout=600, env=env)
     if r.returncode != 0:
-        raise Refused(f"pg_dump не снял схему (код {r.returncode}): {(r.stderr or '').strip()[-300:]}")
+        raise Refused(f"pg_dump не снял схему (код {r.returncode}): {_tail(r, hide)}")
+    text = hide(r.stdout)
     with open(out, "w", encoding="utf-8") as fh:
-        fh.write(r.stdout)
-    return r.stdout
+        fh.write(text)
+    return text
 
 
-def _query(env, sql):
+def _query(env, sql, hide=str):
     r = subprocess.run(["psql", "-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c", sql],
                        capture_output=True, text=True, errors="replace", timeout=120, env=env)
     if r.returncode != 0:
-        raise Refused(f"psql: запрос не выполнен (код {r.returncode}): {(r.stderr or '').strip()[-300:]}")
+        raise Refused(f"psql: запрос не выполнен (код {r.returncode}): {_tail(r, hide)}")
     return r.stdout.strip()
 
 
-def apply(state, path, out=print):
-    """Применить миграцию path (шаги 1–4 шапки) → путь папки журнала. Refused — отказ или сбой."""
+def apply(state, path, out=print, applying=None):
+    """Применить миграцию path (шаги 1–5 шапки) → путь папки журнала. Refused — отказ или сбой."""
     url = os.environ.get(DB_ENV) or ""
     if not url:
         raise Refused(f"нет строки подключения {DB_ENV} — база не названа, миграция не применена")
-    db = pg_env(url)
-    repo, rel, sha, body, version, name, base = check_file(path, state=state)
+    pg_env(url)  # адрес не тот — отказ раньше сверки
+    return run_sql(state, url, check_file(path, state=state), out, applying=applying)
+
+
+ROLLED_BACK = (1, 3)   # коды psql «ошибку назвал сервер»: 3 — в файле или на COMMIT, 1 — в -c; обрыв связи — 2
+CHECK_BASE = "до повтора проверь schema_migrations и схему"
+# таблица версий в виде Supabase CLI: его db push увидит миграцию применённой
+VERSIONS_TABLE = ("create schema if not exists supabase_migrations; "
+                  "create table if not exists supabase_migrations.schema_migrations "
+                  "(version text not null primary key, statements text[], name text); ")
+
+
+def _write(cmd, db, run, rel, hide):
+    """psql с миграцией → его итог; вывод — в psql.log. Unknown — psql прерван (таймаут): могло и примениться."""
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=1800, env=db)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Unknown(f"{rel}: psql прерван ({type(e).__name__}) после начала записи — исход неизвестен, {CHECK_BASE}; "
+                      f"журнал — {run}") from None
+    with open(os.path.join(run, "psql.log"), "w", encoding="utf-8") as fh:
+        fh.write(hide(r.stdout + r.stderr))
+    return r
+
+
+def _failed(rel, code, changed, run):
+    """Отказ по коду psql, не 0: откат — только когда ошибку назвал сервер и схема та же, иначе исход неизвестен."""
+    if code in ROLLED_BACK and not changed:
+        return Refused(f"{rel}: psql упал (код {code}), транзакция откатилась; схема та же, что до; журнал — {run}")
+    same = "СХЕМА ИЗМЕНИЛАСЬ, хотя psql упал — смотри schema.diff" if changed else "схема та же, что до"
+    return Unknown(f"{rel}: psql упал (код {code}), исход неизвестен — {CHECK_BASE}; {same}; журнал — {run}")
+
+
+def run_sql(state, url, source, out=print, hide=str, bins=(), applying=None):
+    """Шаг 4–5 шапки: применить сверенную миграцию source (кортеж check_file) к базе url → путь папки журнала. hide
+    чистит от ключа всё, что идёт в журнал и в причину отказа; applying() зовётся прямо перед записью в базу: до него
+    повтор безопасен, после — нет. Refused — отказ или сбой, Unknown — применена миграция или нет, неизвестно."""
+    db = pg_env(url, bins)
+    repo, rel, sha, body, version, name, base = source
     run = os.path.join(state, "logs", "supabase-migrate", f"{time.strftime('%Y%m%d-%H%M%S')}-{version}")
     os.makedirs(run, mode=0o700, exist_ok=True)
     sql = os.path.join(run, "migration.sql")
@@ -552,26 +618,35 @@ def apply(state, path, out=print):
         fh.write(body)
     with open(os.path.join(run, "source.txt"), "w", encoding="utf-8") as fh:
         fh.write(f"{repo}\n{rel}\n{base} {sha}\n")
-    before = _dump(db, os.path.join(run, "before.sql"))
-    known = _query(db, "select to_regclass('supabase_migrations.schema_migrations') is not null") == "t"
-    if known and _query(db, f"select count(*) from supabase_migrations.schema_migrations where version = '{version}'") != "0":
+    before = _dump(db, os.path.join(run, "before.sql"), hide)
+    known = _query(db, "select to_regclass('supabase_migrations.schema_migrations') is not null", hide) == "t"
+    if known and _query(db, f"select count(*) from supabase_migrations.schema_migrations where version = '{version}'",
+                        hide) != "0":
         raise Refused(f"{rel}: версия {version} уже есть в supabase_migrations.schema_migrations — уже применена")
     cmd = ["psql", "-X", "-v", "ON_ERROR_STOP=1", "--single-transaction", "-f", sql]
-    if known:
-        cmd += ["-c", f"insert into supabase_migrations.schema_migrations (version) values ('{version}')"]
-    r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=1800, env=db)
-    with open(os.path.join(run, "psql.log"), "w", encoding="utf-8") as fh:
-        fh.write(r.stdout + r.stderr)
-    after = _dump(db, os.path.join(run, "after.sql"))
+    cmd += ["-c", ("" if known else VERSIONS_TABLE)
+            + f"insert into supabase_migrations.schema_migrations (version) values ('{version}')"]
+    if applying:
+        applying()
+    r = _write(cmd, db, run, rel, hide)
+    try:
+        after = _dump(db, os.path.join(run, "after.sql"), hide)
+    except (Refused, OSError, subprocess.SubprocessError) as e:
+        why = str(e) if isinstance(e, Refused) else type(e).__name__
+        fate = ("миграция ПРИМЕНЕНА, повторять нельзя" if r.returncode == 0 else
+                f"psql упал (код {r.returncode}), {CHECK_BASE}")
+        kind = Refused if r.returncode in (0, *ROLLED_BACK) else Unknown
+        raise kind(f"{rel}: {fate}; снимок схемы после не снят ({why}); журнал — {run}") from None
     diff = list(difflib.unified_diff(before.splitlines(), after.splitlines(), "before.sql", "after.sql", lineterm=""))
     with open(os.path.join(run, "schema.diff"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(diff) + ("\n" if diff else ""))
     if r.returncode != 0:
-        same = "схема та же, что до" if not diff else "СХЕМА ИЗМЕНИЛАСЬ, хотя psql упал — смотри schema.diff"
-        raise Refused(f"{rel}: psql упал (код {r.returncode}), транзакция откатилась; {same}; журнал — {run}")
+        raise _failed(rel, r.returncode, bool(diff), run)
     plus = sum(1 for x in diff if x.startswith("+") and not x.startswith("+++"))
     minus = sum(1 for x in diff if x.startswith("-") and not x.startswith("---"))
     out(f"применено: {rel} из {base} {sha[:12]} ({name})")
+    if not known:
+        out("таблицы supabase_migrations.schema_migrations не было — создана, версия записана")
     out(f"схема: +{plus} −{minus} строк, дифф — {os.path.join(run, 'schema.diff')}" if diff else "схема не изменилась")
     return run
 
@@ -584,17 +659,18 @@ def main(argv, state):
     if len(files) != 1:
         print(f"pantheon supabase: одна миграция за вызов — {USAGE}", file=sys.stderr)
         return 2
+    begun = []   # запись в базу началась
     try:
         if "--dry-run" in argv:
             _, rel, sha, body, _, _, base = check_file(files[0], state=state)
             print(f"проверено: {rel} = {base} {sha[:12]} ({len(body)} байт); база не тронута (--dry-run)")
         else:
-            apply(state, files[0])
+            apply(state, files[0], applying=lambda: begun.append(1))
     except Refused as e:
         print(f"pantheon supabase: {e}", file=sys.stderr)
         return 1
     except (OSError, subprocess.SubprocessError) as e:  # нет git, psql или pg_dump; таймаут
-        print(f"pantheon supabase: сбой ({type(e).__name__}: {e}) — миграция не применена или не проверена",
-              file=sys.stderr)
+        fate = f"применена миграция или нет, неизвестно — {CHECK_BASE}" if begun else "миграция не применена"
+        print(f"pantheon supabase: сбой ({type(e).__name__}: {e}) — {fate}", file=sys.stderr)
         return 1
     return 0

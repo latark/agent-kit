@@ -514,6 +514,61 @@ FINGER = ("import json, os, sys; sys.path.insert(0, %r); import pantheon as p; m
           "print(json.dumps(m.finger(req, None, ph)))" % LIBDIR)
 
 
+def test_phrase_core_hold_quiet():
+    """metis-1063: фраза о PR ядра, заявка ждёт щелчка — отклонённая фраза не гоняет проверки заново каждый проход;
+    снятие на первом проходе называет «по Touch ID», а не «по фразе»."""
+    b = Box()
+    b.request()
+    b.set("touchid-rc", 2)
+    b.run()
+    say(b, f"слей #{PR} {SHA[:7]}", T0 + 60)
+    b.run(t=T0 + 120, extra=AWAY)
+    check("1063: фраза о ядре запомнена в заявке", b.req() is not None and b.req().get("phrase_core"), b.req())
+    b.add("reject", sha=SHA, sid="s3", aid="a3")
+    b.run(t=T0 + 180, extra=AWAY)
+    check("1063: следующий проход ждёт щелчка без проверок (заявка на месте)",
+          b.req() is not None and "ждёт щелчка" in b.outs[-1], b.outs[-1])
+    b = Box()
+    b.request()
+    say(b, f"слей #{PR} {SHA[:7]}", T0 + 60)
+    b.add("reject", sha=SHA, sid="s3", aid="a3")
+    b.run(t=T0 + 120, extra=AWAY)
+    check("1063: ядро, фраза, шлюз не пройден — тревога «по Touch ID»",
+          "по Touch ID: заявка снята" in b.alerts() and "по фразе" not in b.alerts(), b.alerts())
+
+
+def test_system_cancel_alert():
+    """metis-1321: мгновенный systemCancel три раза подряд — одна тревога; обычное «ответа нет» — без неё."""
+    for out, want in (('{"la_code": -4, "shown_sec": 0}', 1), ('{"la_code": null, "shown_sec": 90}', 0)):
+        b = Box()
+        b.request()
+        b.set("touchid-rc", 3)
+        b.set("touchid-out", out)
+        for i in range(4):
+            b.run(t=T0 + i * 700)
+            if i == 1:
+                check(f"1321: {out} — после двух тревоги нет", "закрыла система" not in b.alerts(), b.alerts())
+        check(f"1321: {out} — тревог {want}",
+              len(b.windows()) == 4 and b.alerts().count("закрыла система") == want, (b.windows(), b.alerts()))
+    cancel, plain = '{"la_code": -4, "shown_sec": 0}', '{"la_code": null, "shown_sec": 90}'
+    b = Box()
+    b.request()
+    b.set("touchid-rc", 3)
+    for i, out in enumerate((cancel, cancel, plain, cancel)):
+        b.set("touchid-out", out)
+        b.run(t=T0 + i * 700)
+    check("1321: два systemCancel, «ответа нет», ещё systemCancel — счёт сброшен, тревоги нет",
+          len(b.windows()) == 4 and "закрыла система" not in b.alerts(), (b.windows(), b.alerts()))
+    b = batch_box()
+    request_batch(b)
+    b.set("touchid-rc", 3)
+    b.set("touchid-out", cancel)
+    for i in range(4):
+        b.run(t=T0 + i * 700)
+    check("1321: пачка — тревога о systemCancel одна на всю пачку",
+          len(b.windows()) == 4 and b.alerts().count("закрыла система") == 1, (b.windows(), b.alerts()))
+
+
 def test_phrase_core_touchid_only():
     """metis-1026 (К3 модели угроз, решение владельца 09.11 «А»): фраза «слей #N <hex>» не сливает PR ядра — заявка
     ждёт окна Touch ID, фраза не тратится, тревога одна на фразу. Вне ядра фраза сливает (test_phrase_*)."""

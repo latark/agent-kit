@@ -417,7 +417,6 @@ def review_case():
     """Ревью argus 15.10: ночью срочно только срок до конца тихих часов; ваш перенос в «Нужен ответ» — без пингов и не
     ответ; критичное не ждёт прохода доски; ready — по времени срока; срок-дата — напоминания вечером, не ночью."""
     import fcntl
-    import time as _time
     # 1. ночью срок после утра (08:30) — не срочно: очередь; утром при «нет» — срочный пинг
     w = make()
     q = question(w, "Срок после утра", at(20, 4, 50), due="2026-10-20T08:30")
@@ -455,15 +454,19 @@ def review_case():
     os.makedirs(os.path.join(w["state"], "locks"), exist_ok=True)
     fd = os.open(os.path.join(w["state"], "locks", "notify.lock"), os.O_WRONLY | os.O_CREAT)
     fcntl.flock(fd, fcntl.LOCK_EX)
-    t0 = _time.time()
-    r = subprocess.run([PY311, "-I", RUN_PY, "alert", "прод упал", "--critical", "--from", "zeus"],
-                       env=dict(w["env"], PANTHEON_NOW=str(at(20, 12))), capture_output=True, text=True, timeout=60)
-    took = _time.time() - t0
+    # Признак «не висит» — команда кончилась, пока блокировка ещё занята: код ждёт её не дольше своих 5 с
+    # (notify_critical), а ждущий без предела не кончится вовсе. Секунды не мерим — под нагрузкой сборки карты запуск
+    # процесса сам занимает их (metis-1542); timeout взят с большим запасом и ловит только зависание
+    try:
+        r = subprocess.run([PY311, "-I", RUN_PY, "alert", "прод упал", "--critical", "--from", "zeus"],
+                           env=dict(w["env"], PANTHEON_NOW=str(at(20, 12))), capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        r = None
     fcntl.flock(fd, fcntl.LOCK_UN)
     os.close(fd)
     d = sent(w)
-    check("ревью 3: блокировка notify занята — критичное всё равно ушло, команда не висит (< 8 с)",
-          r.returncode == 0 and len(d) == 1 and "прод упал" in d[0][1] and took < 8)
+    check("ревью 3: блокировка notify занята — критичное всё равно ушло, команда не висит на блокировке",
+          r is not None and r.returncode == 0 and len(d) == 1 and "прод упал" in d[0][1])
     # 4. ready — по времени срока: дата-время того же дня раньше даты без времени
     w = make()
     for title, due in (("Срок днём", "2026-10-21"), ("Срок утром", "2026-10-21T09:00")):

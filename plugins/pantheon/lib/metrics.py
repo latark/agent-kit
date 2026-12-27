@@ -27,10 +27,16 @@ review-*.md направления с id в заголовке (строка «�
 
 Замер «Лимит» (metis-0390): в своде недели — цена принятой задачи (токены и $ всех кругов, разработчик + argus, на
 принятую: последний круг argus «принять» или PR слит) и вмешательства владельца на принятую (заметки, ответы, переносы,
-возвраты, доля без вмешательства) по неделям; меньше 20 принятых — «мало данных».
+возвраты, доля без вмешательства) по неделям; меньше 20 принятых — «мало данных». Там же — p50 и p90 времени до
+принятия («работа» и «ждёт владельца») и действия владельца за неделю по классам (metrics_owner.py). Ячейка меньше 20
+задач — «мало данных»; ноль возвратов без единого круга argus — «нет данных».
 
 Свод — по исполнителю×модели×effort и по направлениям, за неделю и с начала: metrics/week-<ГГГГ-Wнн>.md и заметки
 Доска/Учёт/*.md для видов «Учёт недели» и «Учёт с начала» на Пульте.
+
+Свод недели несёт ещё «Скорость конвейера» (metis-1610): что и откуда — metrics_speed.py;
+«Исходы задач» и «Ревью argus» (metis-0112) — metrics_outcome.py и metrics_gate.py;
+«Цена обвязки» и «Расход простоя» — metrics_spend.py.
 """
 import fcntl
 import glob
@@ -39,6 +45,7 @@ import json
 import os
 import re
 import time
+import types
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
@@ -76,6 +83,7 @@ class Ctx:
     def __init__(self, pantheon, state, home, t, board=None, repos=None):
         self.pantheon, self.state, self.home, self.t, self.board = pantheon, state, home, t, board
         self.repos = {k: [str(r).lower() for r in v] for k, v in (repos or {}).items() if isinstance(v, list)}
+        self.acts = self.to_owner = None  # ставит pantheon metrics_ctx — для действий владельца
 
     @property
     def rows_path(self):
@@ -87,6 +95,53 @@ class Ctx:
 
 
 _USAGE = None
+_OWNER = None
+
+
+def owner_mod():
+    """metrics_owner.py рядом — время до принятия и действия владельца."""
+    global _OWNER
+    if _OWNER is None:
+        spec = importlib.util.spec_from_file_location("pantheon_metrics_owner",
+                                                      os.path.join(PLUGIN, "lib", "metrics_owner.py"))
+        _OWNER = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_OWNER)
+    return _OWNER
+
+
+def lib_mod(name):
+    """Часть свода из соседнего файла lib/<name>."""
+    spec = importlib.util.spec_from_file_location("pantheon_" + name[:-len(".py")], os.path.join(PLUGIN, "lib", name))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def speed_mod():
+    """Скорость конвейера (metis-1610)."""
+    return lib_mod("metrics_speed.py")
+
+
+def outcome_mod():
+    """Исходы задач недели (metis-0112)."""
+    return lib_mod("metrics_outcome.py")
+
+
+def gate_mod():
+    """Ревью argus: «подозрительно чисто» и снятые «вернуть» (metis-0112)."""
+    return lib_mod("metrics_gate.py")
+
+
+def spend(ctx, tasks):
+    """Цена обвязки и расход простоя (metis-0112) — читает транскрипты, минуты: только для `pantheon metrics summary`."""
+    return lib_mod("metrics_spend.py").collect(cost_mod(), ctx, tasks, week_start(ctx.t), CORE_DIRECTION)
+
+
+def cost_mod():
+    """taskcost.py; учёт, на котором он стоит, — этот модуль."""
+    mod = lib_mod("taskcost.py")
+    mod.M = types.SimpleNamespace(**globals())
+    return mod
 
 
 def usage_mod():
@@ -678,13 +733,15 @@ def latest(rows):
     return list(by.values())
 
 
-MERGED_RE = re.compile(r"\bPR\b.*\bслит[аоы]?\b|\bслит[аоы]?\b.*\bPR\b|\bPR\b.*\bmerged\b", re.I)
-NOT_MERGED_RE = re.compile(r"\bне\s+слит|\bnot\s+merged", re.I)
+# «#N влит main» — main влит в ветку PR #N, а не слияние (metis-1624)
+MERGED_RE = re.compile(r"\bPR\b.*\bслит[аоы]?\b|\bслит[аоы]?\b.*\bPR\b|\bPR\b.*\bmerged\b"
+                       r"|#\d+\s+(?:уже\s+)?(?:слит|влит)[аоы]?\b(?!\s+(?:origin/)?main\b)|\b(?:слит|влит)[аоы]?\s+(?:через\s+)?#\d+", re.I)
+NOT_MERGED_RE = re.compile(r"\bне\s+(?:слит|влит)|\bnot\s+merged", re.I)
 FEW = 20  # меньше принятых задач в ячейке — «мало данных» (решение владельца [metis-0389] «А», 23.10)
 
 
 def merged_index(tasks):
-    """{id задач, в журнале которых есть строка «PR … слит»} — слитый PR принимает задачу и без вердикта argus."""
+    """{id задач, в журнале которых есть строка «PR … слит», «#N слит» или «влит через #N»} — слитый PR принимает задачу и без вердикта argus."""
     out = set()
     for tid, (_, _, body) in tasks.items():
         if any(MERGED_RE.search(ln) and not NOT_MERGED_RE.search(ln) for ln in (body or "").split("\n")):
@@ -734,15 +791,16 @@ def _group(rows, merged=()):
         "usd_per_task": round(sum(r.get("usd") or 0 for r in used) / len(used), 2) if used else None,
         "with_usage": len(used), "tokens": int(sum(r["tokens_total"] for r in used)), "usd": round(sum(r.get("usd") or 0 for r in rows), 2),
         "returns": sum(r.get("returns") or 0 for r in rows),
+        "returns_known": any(r.get("argus_rounds") or r.get("returns") for r in rows),
         "post_merge": sum(1 for r in rows if r.get("post_merge")),
         "hours_median": hours[len(hours) // 2] if hours else None,
         "estimate": sum(1 for r in rows if r.get("estimate")),
     }
 
 
-def summary(rows, t, post=None, merged=(), misses=None):
+def summary(rows, t, post=None, merged=(), misses=None, waits=None, owner=None):
     """Свод: {"week": …, "all": …}, в каждом {"by_executor": {(исполнитель, модель, effort): группа},
-    "by_direction": {направление: группа}}. post — свежий индекс возвратов после слияния (заменяет записанный)."""
+    "by_direction": {направление: группа}}. post — свежий индекс возвратов после слияния (заменяет записанный). waits и owner — из metrics_owner (None — нет данных)."""
     rows = latest(rows)
     if post is not None:
         rows = [dict(r, post_merge=post.get(r["id"], r.get("post_merge") or [])) for r in rows]
@@ -755,6 +813,8 @@ def summary(rows, t, post=None, merged=(), misses=None):
         if c:
             byweek[week_of(c)].append(r)
     out["weeks"] = {k: _group(v, merged) for k, v in sorted(byweek.items())}
+    out["accepted_rows"] = {k: [r for r in v if accepted(r, merged)] for k, v in byweek.items()}
+    out["waits"], out["owner"] = waits, owner
     for name, rs in (("week", week), ("all", rows)):
         ex, di = defaultdict(list), defaultdict(list)
         for r in rs:
@@ -770,12 +830,13 @@ def _cell(g):
     num = lambda v, f="{}": f.format(v) if v is not None else "—"
     return [str(g["tasks"]), str(g["dropped"]), fp, num(g["rounds_avg"]),
             num(g["tokens_per_task"] and round(g["tokens_per_task"] / 1000), "{}K"),
-            num(g["usd_per_task"], "{:.2f}"), str(g["returns"]), str(g["post_merge"]), num(g["hours_median"]),
-            str(g["estimate"])]
+            num(g["usd_per_task"], "{:.2f}"), str(g["returns"]) if g["returns_known"] else "нет данных",
+            str(g["post_merge"]), num(g["hours_median"]), str(g["estimate"]),
+            "мало данных" if g["tasks"] < FEW else "—"]
 
 
 HEAD = ["задач", "отменено", "с первого круга", "кругов", "токенов/задачу", "$/задачу", "возвратов",
-        "после слияния", "часов (медиана)", "из них оценка"]
+        "после слияния", "часов (медиана)", "из них оценка", "примечание"]
 
 
 def _table(first, groups):
@@ -800,7 +861,7 @@ def _limit_table(weeks, base=("2026-W42", "2026-W43")):
             w, str(g["accepted"]), f(g["acc_tokens"] and round(g["acc_tokens"] / 1000), "{}K"),
             f(g["acc_usd"], "{:.2f}"), f(g["all_usd_per_acc"], "{:.2f}"), f(g["owner_notes"], "{:.2f}"),
             f(g["owner_answers"], "{:.2f}"), f(g["owner_moves"], "{:.2f}"), f(g["owner_returns"], "{:.2f}"),
-            f(g["no_owner"] is not None and round(g["no_owner"] * 100), "{}%"), ", ".join(note) or "—"]) + " |")
+            f(None if g["no_owner"] is None else round(g["no_owner"] * 100), "{}%"), ", ".join(note) or "—"]) + " |")
     return "\n".join(lines)
 
 
@@ -829,6 +890,19 @@ def week_md(s, t):
               f"принятые, на принятую. Вмешательства — среднее на принятую задачу. Меньше {FEW} принятых — «мало "
               "данных». «% недели на задачу» в учёте не хранится — только токены и $ (оценка).", "",
               _limit_table(s.get("weeks", {})), ""]
+    O = owner_mod()
+    parts += ["## Время до принятия (metis-0389)", "",
+              "Часы от взятия до закрытия принятых задач. «Ждёт владельца» — от показа вопроса до ответа или закрытия "
+              "(notify-log), «работа» — остальное.", "",
+              O.time_table(s.get("accepted_rows", {}), s.get("waits"), FEW), ""]
+    parts += O.owner_section(s.get("owner"))
+    if "owner_known" in s:
+        parts += outcome_mod().section(s["accepted_rows"].get(s["week_name"], []), s["owner_known"], s["owner"], FEW)
+    parts += s.get("gate", [])
+    if "spend" in s:
+        parts += lib_mod("metrics_spend.py").section(cost_mod(), s["spend"], CORE_DIRECTION)
+    if "speed" in s:
+        parts += speed_mod().section(s["speed"])
     if s.get("misses"):
         parts += ["## Пропуски argus: доля по классам (metis-0401)", "",
                   "Пропуск — ошибка в PR, который argus принял; пометка — `pantheon review miss`. «Принято PR» — PR с "
@@ -868,7 +942,8 @@ def pult_notes(s, t):
                          "Направление": dirn or None, "Задач": g["tasks"], "Отменено": g["dropped"],
                          "С первого круга": (f"{g['first_pass']} из {g['first_known']}" if g["first_known"] else None),
                          "Кругов": g["rounds_avg"], "Токенов на задачу": g["tokens_per_task"],
-                         "Долларов на задачу": g["usd_per_task"], "Возвратов": g["returns"],
+                         "Долларов на задачу": g["usd_per_task"],
+                         "Возвратов": g["returns"] if g["returns_known"] else None,
                          "После слияния": g["post_merge"], "Часов": g["hours_median"], "Из них оценка": g["estimate"]}
                 fname = _slug(f"{'неделя' if name == 'week' else 'всё'}-{cut}-" + "-".join(
                     x for x in (ex, model, eff, dirn) if x)) + ".md"
@@ -913,9 +988,31 @@ def sync_pult(board, notes):
     return changed
 
 
+def owner_week(ctx, tasks):
+    """Действия владельца с начала недели ctx.t; ответы — ctx.acts (pantheon owner_acts). Нет их — None."""
+    if ctx.acts is None:
+        return None
+    return owner_mod().owner_actions(
+        os.path.join(ctx.state, "owner-log"), os.path.join(ctx.pantheon, "alerts.md"), ctx.acts(),
+        {tid: str(h.get("title") or "") for tid, (_, h, _) in tasks.items()}, ctx.to_owner, week_start(ctx.t), ctx.t)
+
+
+def weekly(ctx, tasks, transcripts=True):
+    """Свод по записанным строкам со всем, что берётся из журналов: пропуски, ожидания, действия владельца, скорость,
+    исходы, ревью. transcripts=False — без чтения транскриптов: их гигабайты, а плановый проход идёт раз в полчаса."""
+    s = summary(read_rows(ctx.rows_path), ctx.t, post_merge_index(tasks), merged_index(tasks), miss_stats(ctx),
+                   owner_mod().waits(os.path.join(ctx.state, "notify-log.jsonl")), owner_week(ctx, tasks))
+    s["owner_known"] = outcome_mod().owner_known(ctx.state)
+    s["gate"] = gate_mod().section(_jsonl(os.path.join(ctx.state, "merge-gate", "records.jsonl")), epoch,
+                                   week_start(ctx.t), ctx.t)
+    s["spend"] = spend(ctx, tasks) if transcripts else None
+    s["speed"] = speed_mod().speed(ctx.state, week_start(ctx.t), ctx.t)
+    return s
+
+
 def publish(ctx, tasks):
     """Свод → metrics/week-<неделя>.md и заметки Пульта (если задана доска). → свод."""
-    s = summary(read_rows(ctx.rows_path), ctx.t, post_merge_index(tasks), merged_index(tasks), miss_stats(ctx))
+    s = weekly(ctx, tasks, transcripts=False)
     write_if_changed(os.path.join(ctx.pantheon, "metrics", f"week-{s['week_name']}.md"), week_md(s, ctx.t))
     if ctx.board and os.path.isdir(ctx.board):
         sync_pult(ctx.board, pult_notes(s, ctx.t))

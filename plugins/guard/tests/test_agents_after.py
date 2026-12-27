@@ -80,10 +80,10 @@ def put(home, rel, text):
     return p
 
 
-def post(home, pdir, who, sid="s-after-0001", extra=None):
+def post(home, pdir, who, sid="s-after-0001", extra=None, cmd="ls", full=None):
     """→ (код, decision, reason) PostToolUse Bash хука плагина."""
     role, sub = who
-    event = {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"},
+    event = {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": cmd},
              "tool_response": {"stdout": "", "stderr": ""}, "cwd": os.path.join(home, pdir), "session_id": sid,
              "tool_use_id": "toolu_" + uuid.uuid4().hex}
     if role:
@@ -98,6 +98,8 @@ def post(home, pdir, who, sid="s-after-0001", extra=None):
         out = json.loads(r.stdout or "{}")
     except ValueError:
         return r.returncode, "сбой", r.stdout + r.stderr
+    if full is not None:
+        full.update(out)
     return r.returncode, out.get("decision"), out.get("reason") or ""
 
 
@@ -393,6 +395,22 @@ try:
     flog = open(fail_log, encoding="utf-8").read() if os.path.isfile(fail_log) else ""
     check("сбой agents_after — код 0 без отказа, строка в журнале сбоев", rc == 0 and dec is None
           and "agents_after" in flog, (rc, dec, why, flog))
+
+    # --- «записи нет» (metis-0682) и находка — один JSON; сбой и срок record блок не отменяют -------------------------
+    for label, extra, word in (
+            ("записи нет", None, "не простая"),
+            ("сбой record", {"GUARD_SHIM_BOOM": "merge_gate.record"}, "RuntimeError"),
+            ("record не уложился в срок", {"GUARD_SHIM_HANG": "merge_gate.record", "GUARD_SHIM_DEADLINE": "1"},
+             "не уложилась")):
+        h = fresh()
+        put(h, APP + "/.claude/agents/bad.md", RISKY)
+        out = {}
+        rc, dec, why = post(h, APP, COORD, extra=extra, cmd="cd . && pantheon review test -- x", full=out)
+        note = out.get("systemMessage") or ""
+        check(f"{label} + находка — один JSON: decision block и обе причины", rc == 0 and dec == "block"
+              and "bad.md" in why and word in note
+              and out.get("hookSpecificOutput") == {"hookEventName": "PostToolUse", "additionalContext": note},
+              (rc, dec, why, out))
 
     # --- GUARD_BRANCH=1: правила плагина не выходят раньше при управляемых настройках (metis-1227) -----------------
     h = fresh()

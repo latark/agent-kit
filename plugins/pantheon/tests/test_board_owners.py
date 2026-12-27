@@ -136,6 +136,7 @@ wt = os.path.join(repo, ".claude", "worktrees", "w1")
 os.makedirs(wt)
 write(os.path.join(repo, ".git", "worktrees", "w1", "HEAD"), "ref: refs/heads/metis-0044-wt\n")
 write(os.path.join(repo, ".git", "worktrees", "w1", "gitdir"), os.path.join(wt, ".git") + "\n")
+write(os.path.join(wt, ".git"), "gitdir: x\n")
 check("3. ветки: локальные, удалённые и упакованные", {"metis-0041-work", "origin/metis-0042-pushed", "metis-0043-packed"}
       <= S.branch_refs(repo), S.branch_refs(repo))
 old, fresh = T.now_iso(T0 - 7 * H), T.now_iso(T0 - 5 * H)

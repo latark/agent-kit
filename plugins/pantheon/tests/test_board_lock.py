@@ -115,6 +115,15 @@ HQ = ("import builtins, errno, os, sys, time; sys.path.insert(0, %r); import pan
       "        open(os.path.join(p.STATE, 'commit-started'), 'w').close(); time.sleep(3); return real()\n"
       "    g['data_guard'] = dg\n"
       "    sys.exit(p.commit())\n"
+      "if what == 'archive-edit':  # руки дописывают board.md между чтением и записью (замка они не берут)\n"
+      "    g = p.archive.__globals__; real = g['line_date']\n"
+      "    def ld(*a):\n"
+      "        g['line_date'] = real\n"
+      "        with open(os.path.join(p.PANTHEON, 'board.md'), 'a', encoding='utf-8') as fh:\n"
+      "            fh.write('- правка руками\\n')\n"
+      "        return real(*a)\n"
+      "    g['line_date'] = ld\n"
+      "    sys.exit(p.archive())\n"
       "sys.exit(p.main(sys.argv[1].split()))\n" % LIB)
 
 
@@ -191,9 +200,98 @@ with open(LOCKF, "a") as held:
     r = run("commit")
     check("2. замок занят, синхронизация час назад → тревоги нет (обычная заминка)",
           r.returncode == 75 and not os.path.exists(os.path.join(pan, "alerts.md")), (r.returncode, r.stderr[-300:]))
+# --- 2б. commit-ok нет или t = 0: отсчёт от первого отказа; archive при занятом замке делает остальное (metis-1002) -------
+ALERTS = os.path.join(pan, "alerts.md")
+STUCK = os.path.join(state, "board-locked.json")
+OKF = os.path.join(state, "commit-ok.json")
+
+
+def stuck_reset():
+    for f in [ALERTS, OKF, STUCK] + [os.path.join(d, f) for d, _, fs in os.walk(state) for f in fs
+                                     if "commit-board-lock" in f]:
+        if os.path.exists(f):
+            os.remove(f)
+
+
+def stuck_alerts():
+    return read(ALERTS).count("не коммитится больше 6 часов") if os.path.exists(ALERTS) else 0
+
+
+def at(hours):
+    return {"PANTHEON_NOW": str(NOW + hours * 3600)}
+
+
+with open(LOCKF, "a") as held:
+    fcntl.flock(held, fcntl.LOCK_EX)
+    for cmd, ok0 in (("commit", None), ("commit", 0), ("archive", None), ("archive", 0)):
+        what = f"{cmd}, commit-ok " + ("нет" if ok0 is None else "t = 0")
+        stuck_reset()
+        if ok0 is not None:
+            write(OKF, json.dumps({"t": ok0}))
+        run(cmd)
+        first = stuck_alerts()
+        run(cmd, extra=at(5))
+        early = stuck_alerts()
+        r = run(cmd, extra=at(7))
+        late = stuck_alerts()
+        run(cmd, extra=at(8))
+        check(f"2б. {what}: тревоги нет на первом отказе и через 5 ч, есть через 7 ч, одна",
+              (first, early, late, stuck_alerts()) == (0, 0, 1, 1) and r.returncode == 75,
+              (first, early, late, stuck_alerts(), r.stderr[-300:]))
+
+    stuck_reset()
+    write(BM, SRC)
+    write(ALERTS, "# Тревоги\n\n2026-10-01 10:00 · t · старая тревога\n2026-11-03 11:00 · t · свежая тревога\n")
+    stdir = os.path.join(pan, "directions", "x")
+    os.makedirs(stdir, exist_ok=True)
+    st = os.path.join(stdir, "STATUS.md")
+    write(st, "## Сейчас\n\nтекущее\n\n## 01.10.2026\n\n" + "старая строка\n" * 800)
+    r = run("archive")
+    check("2б. замок занят → archive: тревоги и STATUS.md перенесены, доска цела, код 75",
+          r.returncode == 75 and read(BM) == SRC and "старая тревога" not in read(ALERTS)
+          and "свежая тревога" in read(ALERTS) and "старая строка" not in read(st) and "текущее" in read(st),
+          (r.returncode, r.stdout, r.stderr[-400:]))
+    both = subprocess.run([PY311, "-I", "-c", HQ, "archive"], env=env, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True, timeout=120)
+    check("2б. archive при занятом замке: последняя строка общего вывода — причина (её покажет pantheon jobs)",
+          "board-git" in (both.stdout.strip().splitlines() or [""])[-1], both.stdout[-400:])
+    stuck_reset()
+    run("commit")
+check("2б. замок взят снова → отметка первого отказа убрана", run("commit").returncode == 0 and not os.path.exists(STUCK))
+git("add", "-A")
+git("commit", "-q", "--allow-empty", "-m", "после 2б")  # run("commit") выше уже всё закоммитил
+write(STUCK, json.dumps({"t": NOW - 9 * 3600}))
+r = run("archive")
+check("2б. archive при свободном замке убирает отметку первого отказа",
+      r.returncode == 0 and not os.path.exists(STUCK), (r.returncode, r.stderr[-300:]))
+write(BM, "# Доска\n")  # HEAD отличается от SRC: проверке 2 есть что коммитить
+git("add", "-A")
+git("commit", "-q", "-m", "после archive")
+write(BM, SRC)
+n0 = commits()
+
 r = run("commit")
 check("2. замок свободен → commit: код 0, правка board.md закоммичена", r.returncode == 0 and commits() == n0 + 1
       and not git("status", "--porcelain").strip(), (r.returncode, r.stderr[-400:]))
+
+# --- 2в. board.md правят руками посреди pantheon archive — правка цела (metis-0407) ------------------------------------
+DONE = "# Доска\n\n## Сделано\n\n- 20.10 давнее E\n"
+write(BM, DONE)
+a_board = os.path.join(ARCH, "board-2026-10.md")
+r = run("archive-edit")
+check("2в. board.md изменился между чтением и записью → правка цела, в архив доски ничего, код 75, причина в stderr",
+      r.returncode == 75 and read(BM) == DONE + "- правка руками\n" and not os.path.exists(a_board)
+      and "board.md изменился" in r.stderr, (r.returncode, read(BM), r.stderr[-400:]))
+r = run("archive")
+check("2в. следующий проход переносит старое, правка руками остаётся на доске",
+      r.returncode == 0 and "давнее E" not in read(BM) and "- правка руками" in read(BM) and "давнее E" in read(a_board),
+      (r.returncode, read(BM), r.stderr[-400:]))
+git("add", "-A")
+git("commit", "-q", "-m", "после 2в")
+write(BM, SRC)
+git("add", "-A")
+git("commit", "-q", "--allow-empty", "-m", "исходная доска")
+n0 = commits()
 
 # --- 3. настоящая пара: архивация и коммит тика не идут одновременно ---------------------------------------------------
 check("3. исходная доска закоммичена", git("show", "HEAD:board.md") == SRC and read(BM) == SRC)

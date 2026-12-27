@@ -153,7 +153,9 @@ def hook_tests():
         fh.write(json.dumps({"type": "assistant", "message": {"content": [
             {"type": "tool_use", "id": "t1", "name": "Read", "input": {}}]}}) + "\n")
     r = stop(transcript=tr)
-    check("text-stop: отчёт из транскрипта (последний текст ассистента) — пропуск", r.returncode == 0)
+    check("text-stop: последний ход транскрипта без текста — более ранний «Итог:» не сдаёт, отказ",
+          r.returncode == 2 and "Итог:" in r.stderr)
+    turn_tests(stop, rep, tmp, tr, good)
     with open(tr, "a", encoding="utf-8") as fh:
         fh.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "Готово."}]}}) + "\n")
     r = stop(transcript=tr)
@@ -180,8 +182,77 @@ def hook_tests():
     r = stop(rep(bad), extra_env={"PANTHEON_TEXT_STOP_OFF": "1"})
     check("text-stop: PANTHEON_TEXT_STOP_OFF=1 — выключен", r.returncode == 0)
 
+    odd_transcript_test(stop, tmp)
+    handback_tests(stop, rep, tmp, good)
     main_transcript_test(env, tmp)
     direction_tests(stop, rep, tmp, home, state, drafts, good)
+    own_direction_tests(stop, rep, tmp, home, state, good)
+
+
+def turn_tests(stop, rep, tmp, tr, good):
+    """metis-0485: сдаёт только последний ход."""
+    r = stop("", transcript=tr)
+    check("text-stop: пустой last_assistant_message — отказ", r.returncode == 2 and "Итог:" in r.stderr)
+
+    def line(mid, block):
+        return json.dumps({"type": "assistant", "message": {"id": mid, "content": [block]}}) + "\n"
+
+    said, call = {"type": "text", "text": rep(good)}, {"type": "tool_use", "id": "t2", "name": "Read", "input": {}}
+    done = json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t2"}]}}) + "\n"
+    for i, (name, body, code) in enumerate((
+            ("отчёт из транскрипта (последний ход с текстом)", line("m1", call) + done + line("m2", said), 0),
+            ("блоки одного сообщения — один ход", line("m1", said) + line("m1", call), 0),
+            ("после текста новое сообщение без текста — отказ", line("m1", said) + line("m2", call), 2),
+            ("после текста результат инструмента и тишина — отказ", line("m1", said) + done, 2))):
+        t = os.path.join(tmp, f"turn-{i}.jsonl")
+        write(t, body)
+        r = stop(transcript=t)
+        check(f"text-stop: {name}", r.returncode == code)
+    r = stop("Итога нет", extra_env={"PANTHEON_TEXT_STOP_OFF": "0"})
+    check("text-stop: PANTHEON_TEXT_STOP_OFF=0 — проверка идёт", r.returncode == 2)
+
+
+def odd_transcript_test(stop, tmp):
+    # metis-1575: странная строка транскрипта не роняет хук (падение он глушит выходом 0 — итог прошёл бы без проверки)
+    odd = {"строка не объект": [[1], "x", 5, None],
+           "message не объект": [{"type": "assistant", "message": "x"}],
+           "text не строка": [{"type": "assistant", "message": {"content": [{"type": "text", "text": 5}]}}]}
+    last = {"type": "assistant", "message": {"content": "Готово."}}
+    for i, (name, lines) in enumerate(odd.items()):
+        tr = os.path.join(tmp, f"odd-{i}.jsonl")
+        write(tr, "".join(json.dumps(x) + "\n" for x in [last, *lines]))
+        r = stop(transcript=tr)
+        check(f"text-stop: транскрипт, {name} — проверка идёт, отказ", r.returncode == 2 and "Итог:" in r.stderr)
+
+
+def handback_tests(stop, rep, tmp, good):
+    """metis-1629: наверх уходит сообщение SubagentHandback — проверяется оно, а не последний текст."""
+    def hand(msg, i="h1"):
+        inp = msg if isinstance(msg, (dict, list)) else {"message": msg}
+        return {"type": "assistant", "message": {"id": "m" + i, "content": [
+            {"type": "tool_use", "id": i, "name": "SubagentHandback", "input": inp}]}}
+
+    def result(i="h1", err=False):
+        return {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": i, "is_error": err}]}}
+
+    ok, bad = rep(good), "Статус: готово, итога нет"
+    task = {"type": "user", "message": {"content": "Ещё одно поручение"}}
+    cases = (
+        ("сдан отчёт с «Итог:», последний текст посторонний — принят", [hand(ok), result()], "Сдал.", 0),
+        ("сдан отчёт с «Итог:», последнего текста нет — принят", [hand(ok), result()], None, 0),
+        ("сдан отчёт с «Итог:», последний текст пуст — принят", [hand(ok), result()], "", 0),
+        ("сдан отчёт без «Итог:», а в последнем тексте он есть — отказ", [hand(bad), result()], ok, 2),
+        ("из двух сдач берётся последняя", [hand(ok), result(), hand(bad, "h2"), result("h2")], ok, 2),
+        ("сдача вернулась ошибкой — смотрит последний текст", [hand(ok), result(err=True)], bad, 2),
+        ("ошибка другого инструмента сдачу не снимает", [hand(ok), result("t9", True)], bad, 0),
+        ("новое поручение после сдачи — смотрит последний текст", [hand(ok), result(), task], bad, 2),
+        ("сдача без текста — отказ", [hand({"message": 5}), result()], ok, 2),
+        ("input сдачи не объект — отказ", [hand([1]), result()], ok, 2))
+    for i, (name, recs, last, code) in enumerate(cases):
+        t = os.path.join(tmp, f"hand-{i}.jsonl")
+        write(t, "".join(json.dumps(x) + "\n" for x in recs))
+        r = stop(last, transcript=t)
+        check(f"text-stop: SubagentHandback, {name}", r.returncode == code)
 
 
 def main_transcript_test(env, tmp):
@@ -195,6 +266,38 @@ def main_transcript_test(env, tmp):
                        timeout=30)
     check("text-stop: нет last_assistant_message и agent_transcript_path, есть transcript_path без «Итог:» — "
           "отпускает (выход 0, без вывода)", r.returncode == 0 and not r.stdout and not r.stderr)
+
+
+def own_direction_tests(stop, rep, tmp, home, state, good):
+    """metis-0488: итог — в drafts/ своего направления (по папке запуска окна, domains.json)."""
+    mine, deep = os.path.join(tmp, "proj", "content"), os.path.join(tmp, "proj", "content", "sub")
+    os.makedirs(deep)
+    write(os.path.join(state, "domains.json"),
+          json.dumps({"domains": {"example-content": ["~/proj/content"], "other": ["~/proj/other"]}}))
+    foreign = os.path.join(home, "directions", "other", "drafts", "c.md")
+    write(foreign, GOOD)
+    write(os.path.join(home, "directions", "example-content", "c.md"), GOOD)
+    drafts = os.path.dirname(good)
+    for pdir in (mine, deep):
+        env = {"CLAUDE_PROJECT_DIR": pdir}
+        check("text-stop: итог в drafts своего направления — пропуск", stop(rep(good), extra_env=env).returncode == 0)
+        r = stop(rep(foreign), extra_env=env)
+        check("text-stop: итог в drafts чужого направления — отказ с причиной",
+              r.returncode == 2 and "чужого направления «other»" in r.stderr and "example-content/drafts/" in r.stderr)
+    env = {"CLAUDE_PROJECT_DIR": mine}
+    for path, want in ((drafts + "/../c.md", "не в папке черновиков"),
+                       (drafts + "/../../other/drafts/c.md", "чужого направления")):
+        r = stop(rep(path), extra_env=env)
+        check(f"text-stop: путь с «..» — отказ «{want}»", r.returncode == 2 and want in r.stderr)
+    r = stop(rep(foreign), extra_env=dict(env, PANTHEON_ROLE="hq"))
+    check("text-stop: окно Пританея — черновики любого направления", r.returncode == 0)
+    r = stop(rep(foreign), extra_env={"CLAUDE_PROJECT_DIR": os.path.join(tmp, "proj", "content-2")})
+    check("text-stop: папка запуска вне реестра — своё направление не определить, пропуск", r.returncode == 0)
+    write(os.path.join(state, "domains.json"), "не json")
+    r = stop(rep(foreign), extra_env=env)
+    check("text-stop: битый domains.json — пропуск и строка в журнале",
+          r.returncode == 0 and "domains.json" in read(os.path.join(state, "logs", "ctx-hooks.log")))
+    os.remove(os.path.join(state, "domains.json"))
 
 
 def direction_tests(stop, rep, tmp, home, state, drafts, good):
@@ -314,6 +417,9 @@ def template_tests():
           and os.path.isfile(os.path.join(PLUGIN, "hooks", m.group(1))))
     check("palamedes.tmpl: в отчёте строка «Итог: <путь>» и таблица «утверждение → источник»",
           "`Итог: <абсолютный путь к файлу>`" in pal and "| Утверждение | Источник |" in pal)
+    stop_part = pal.partition("## Stop-хук")[2].partition("\n## ")[0]
+    check("palamedes.tmpl: раздел Stop-хук называет stop-words.txt и отказ вне drafts (metis-1575)",
+          "stop-words.txt" in stop_part and "drafts/`" in stop_part)
     dc = t["domain-coordinator"]
     check("domain-coordinator.tmpl: isolation лиду — только из папки в git, иначе без неё",
           'Лиду `isolation: "worktree"` передаёшь в вызове, только если твоя папка в git' in dc

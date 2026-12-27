@@ -78,11 +78,12 @@ def settings(**patch):
     return json.dumps(s, ensure_ascii=False)
 
 
-def session(home, name, age, tool, path, pad=0):
-    """Запись сессии: один вызов инструмента про path; age — секунд назад; pad — байт после него."""
+def session(home, name, age, tool, path, pad=0, command=None):
+    """Запись сессии: один вызов инструмента про path; age — секунд назад; pad — байт после него;
+    command — команда Bash (по умолчанию чтение cat path)."""
     f = os.path.join(home, ".claude", "projects", "p", name + ".jsonl")
     os.makedirs(os.path.dirname(f), exist_ok=True)
-    inp = {"command": "cat " + path} if tool == "Bash" else {"file_path": path}
+    inp = {"command": command or "cat " + path} if tool == "Bash" else {"file_path": path}
     rec = {"type": "assistant", "sessionId": name, "cwd": home, "timestamp": "2026-01-01T00:00:00Z",
            "message": {"content": [{"type": "tool_use", "name": tool, "input": inp}]}}
     with open(f, "w", encoding="utf-8") as fh:
@@ -167,12 +168,105 @@ def mention_cases(mod):
                                   ("правка инструментом — без оговорки", "Edit", 0, False)):
         home = fresh_home()
         path, d = flagged("x.dat", "1\n")
-        session(home, "author", 0, tool, path, pad)
+        session(home, "author", 0, tool, path, pad, command="python3 fix.py " + path)
         if want or tool == "Edit":  # вторая запись длиннее предела — просмотрено не всё
             session(home, "big", 0, "Edit", "/nowhere", 5000)
         out = explained(mod, d)
         yield name, all(("лишь упоминание" in t) is want for t in (out["files"]["x.dat"]["who"], out["card"]["question"]))
     mod.SCAN_BYTES = limit
+
+
+# (имя, команда; {p} — файл, {o} — другой путь; что она сделала с файлом)
+BASH_CASES = [
+    ("shasum", "shasum -a 256 {p}", "READ"),
+    ("diff с выводом в другой файл", "diff {p} {o} > {o}.diff 2>&1", "READ"),
+    ("cat в трубу", "cat {p} | grep -n x | head -5", "READ"),
+    ("grep по знаку > в кавычках", "grep -n '>' {p}", "READ"),
+    ("git diff", "git -C /r diff -- {p}", "READ"),
+    ("git show в переменной окружения", "GIT_PAGER=cat git --no-pager show HEAD:x {p}", "READ"),
+    ("sed без -i", "sed -n '1,5p' {p}", "READ"),
+    ("git diff -w", "git diff -w -- {p}", "READ"),
+    ("ввод из файла", "wc -l < {p}", "READ"),
+    ("git hash-object -w", "git hash-object -w {p}", "TOUCH"),
+    ("cp из файла", "cp {p} {o}", "READ"),
+    ("cp из файла в копию с тем же началом имени", "cp {p} {p}.bak", "READ"),
+    ("путь в теле heredoc у cat", "cat > {o} <<'EOF'\nсм. {p} (don't)\nEOF", "READ"),
+    (">", "echo x > {p}", "WRITE"),
+    (">>", "printf 'a\\n' >>{p}", "WRITE"),
+    ("2>", "ls 2> {p}", "WRITE"),
+    (">& в файл", "cat {o} >& {p}", "WRITE"),
+    (">&2 — не файл", "cat {p} >&2", "READ"),
+    ("перенос строки перед целью вывода", "cat {o} >\\\n {p}", "WRITE"),
+    ("перенос строки внутри пути", "echo x > /h/.claude/sy\\\nnc.sh", "WRITE"),
+    ("«\\» в конце комментария не склеивает", "true # x \\\necho y > {p}", "WRITE"),
+    ("«#» в кавычках — не комментарий", "echo \"a # b\" >\\\n {p}", "WRITE"),
+    ("heredoc в файл", "cat <<'EOF' > {p}\nit's\nEOF", "WRITE"),
+    ("tee", "echo x | sudo tee -a {p} >/dev/null", "WRITE"),
+    ("cp в файл", "cp {o} {p}", "WRITE"),
+    ("mv в файл после cd", "cd /tmp && mv -f new \"{p}\"", "WRITE"),
+    ("install в файл", "install -m 755 {o} {p}", "WRITE"),
+    ("sed -i", "sed -i '' 's/a/b/' {p}", "WRITE"),
+    ("sed -i.bak", "sed -i.bak -e 's/a/b/' {p}", "WRITE"),
+    ("git diff --output", "git diff --output={p}", "WRITE"),
+    ("python -c open w", "python3 -c \"open('{p}', 'w').write('1')\"", "WRITE"),
+    ("python -c write_text", "python3 -c 'from pathlib import Path; Path(\"{p}\").write_text(\"1\")'", "WRITE"),
+    ("чтение, потом запись", "cat {p} && echo y >> {p}", "WRITE"),
+    ("свой скрипт", "python3 fix.py {p}", "TOUCH"),
+    ("python -c читает, пишет другой", "python3 -c \"open('{o}','w').write(open('{p}').read())\"", "TOUCH"),
+    ("путь в переменной", "f={p}; echo x > $f", "TOUCH"),
+    ("rm", "rm {p}", "TOUCH"),
+    ("mv из файла", "mv {p} {o}", "TOUCH"),
+    ("git checkout", "git checkout -- {p}", "TOUCH"),
+    ("awk пишет из программы", "awk '{{print > \"{p}\"}}' {o}", "TOUCH"),
+    ("xargs после grep", "grep -l x {p} | xargs sed -i s/a/b/", "TOUCH"),
+    ("heredoc интерпретатору", "python3 - <<'EOF'\nopen('{p}','w')\nEOF", "TOUCH"),
+    ("незакрытая кавычка", "cat {p} 'x", "TOUCH"),
+    ("только в комментарии", "true # > {p}", "TOUCH"),
+    ("похожий путь, не этот файл", "cat {p}.bak", None),
+]
+
+
+def bash_cases(mod):
+    p, o = "/h/.claude/sync.sh", "/tmp/other"
+    for name, command, want in BASH_CASES:
+        got = mod.bash_level(command.format(p=p, o=o), (p, "~/.claude/sync.sh"))
+        yield f"Bash, {name} — {want}", got == (want and getattr(mod, want))
+
+
+def role_cases(mod):
+    """metis-0204: автор — только явная правка; чтение и неразобранная команда автором не называются."""
+    home = fresh_home()
+    path, d = flagged("x.dat", "1\n")
+    session(home, "reader", 0, "Bash", path, command=f"shasum {path}; git diff {path}")
+    out = explained(mod, d)
+    who, question = out["files"]["x.dat"]["who"], out["card"]["question"]
+    yield ("только читала — «читала, правки не видно», а не автор",
+           "reader" in who and "читала, правки не видно" in who and "не сессия Claude: автор не найден" in who
+           and "Кто: сессия Claude" not in question and "читала, правки не видно" in question
+           and "изменила не сессия" in question)
+
+    for name, tool, command in (("Edit", "Edit", None), ("Write", "Write", None),
+                                ("запись из Bash", "Bash", "cp /tmp/new {p}")):
+        home = fresh_home()
+        path, d = flagged("x.dat", "1\n")
+        session(home, "writer", 30, tool, path, command=command and command.format(p=path))
+        session(home, "reader", 0, "Bash", path)
+        out = explained(mod, d)
+        who, question = out["files"]["x.dat"]["who"], out["card"]["question"]
+        yield (f"{name}: автор назван, поздний читатель его не заслоняет",
+               "writer" in who and "reader" not in who and "Кто: сессия Claude writer" in question
+               and "правки не видно" not in question and "Автор правки не найден" not in question)
+
+    home = fresh_home()
+    path, d = flagged("x.dat", "1\n")
+    session(home, "toucher", 30, "Bash", path, command="python3 fix.py " + path)
+    session(home, "reader", 0, "Bash", path)
+    out = explained(mod, d)
+    who, question = out["files"]["x.dat"]["who"], out["card"]["question"]
+    yield ("неразобранная команда — «трогала, правка не подтверждена», не автор и не «читала»",
+           "toucher" in who and "трогала файл, правка не подтверждена" in who and "читала" not in who
+           and "не сессия Claude" not in who and "Кто: сессия Claude" not in question
+           and "изменила не сессия" not in question)
 
 
 def since_cases(mod):
@@ -212,7 +306,8 @@ def author_cases():
     mod.open = spy
     saved_home = os.environ.get("HOME")
     try:
-        return [*limit_cases(mod, opened), *tail_cases(mod), *unread_cases(mod), *mention_cases(mod), *since_cases(mod)]
+        return [*limit_cases(mod, opened), *tail_cases(mod), *unread_cases(mod), *mention_cases(mod), *since_cases(mod),
+                *bash_cases(mod), *role_cases(mod)]
     finally:
         if saved_home is None:
             os.environ.pop("HOME", None)

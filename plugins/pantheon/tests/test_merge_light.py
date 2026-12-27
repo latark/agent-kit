@@ -18,11 +18,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_merge as tm  # noqa: E402  (Box, check, поддельные gh и окно)
 
 OPUS_HIGH = {"models": ["claude-opus-5-5"], "efforts": ["high"]}
-NAMES = ("light_pr", "light_accept", "light_same_head", "LIGHT_EFFORT", "LIGHT_TEST_RE", "LIGHT_DOC_RE", "LIGHT_NOT_RE")
+NAMES = ("light_pr", "light_accept", "light_same_head", "LIGHT_EFFORT", "LIGHT_TEST_RE", "LIGHT_DOC_RE", "LIGHT_NOT_RE",
+         "LIGHT_WEAK_RE",
+         "LIGHT_EXIT_RE", "light_end",
+         "light_weak")
 
 
 def added(path, n=5):
-    return {"filename": path, "status": "added", "additions": n, "deletions": 0}
+    return {"filename": path, "status": "added", "additions": n, "deletions": 0, "patch": "@@ -0,0 +1 @@\n+x"}
 
 
 def modified(path, plus=3, minus=0):
@@ -63,7 +66,7 @@ def two_needed(name, files, accepts=(OPUS_HIGH,), why=""):
 
 def test_light_one():
     one_enough("одни добавленные тесты", [added("plugins/guard/tests/test_new.py"),
-                                         modified("plugins/pantheon/tests/test_merge.py", 7, 0)])
+                                         modified("plugins/pantheon/tests/test_merge_window.py", 7, 0)])
     one_enough("README (и с удалёнными строками) и drafts", [modified("README.md", 4, 2),
                                                           modified("plugins/guard/readme.MD", 1, 1),
                                                           added("drafts/1065-plan.md")])
@@ -175,6 +178,43 @@ def test_light_head_swap():
     r = b.request()
     tm.check("второй gh pr view не ответил: заявка ждёт сверки head, а не проходит",
              r.returncode == 0 and "при сверке head" in r.stdout and not b.merges(), (r.stdout, r.stderr))
+
+
+def test_files_split_by_newline_only():
+    """metis-1168: U+2028 и U+0085 в patch — не конец строки ответа gh api."""
+    b = tm.Box()
+    b.records = []
+    b.add("tests", who="")
+    for i in (1, 2):
+        b.add("accept", sid=f"s{i}", aid=f"a{i}", **OPUS_HIGH)
+    rec = modified(tm.CORE_FILE)
+    b.view(tm.SHA, files=[rec])
+    with open(os.path.join(b.rec, "gh-files.jsonl"), "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(dict(rec, patch="+a\u2028b\u0085c"), ensure_ascii=False) + "\n")
+    r = b.request()
+    b.run()   # список файлов читает проход, не request
+    tm.check("U+2028 в patch: список файлов прочитан, окно одно, PR слит",
+             r.returncode == 0 and len(b.windows()) == 1 and len(b.merges()) == 1, (r.stdout, r.stderr, b.outs[-1]))
+
+
+def test_light_pinned_compare():
+    """metis-1073: pulls/N/files показал лёгкие файлы, а compare base...head (привязан к коммиту) — код (push A→B→A):
+    не лёгкий; compare не получен — заявка ждёт."""
+    b = box([added("plugins/guard/tests/test_new.py")])
+    with open(os.path.join(b.rec, "gh-cmp-files.jsonl"), "w") as fh:
+        fh.write(json.dumps(modified("plugins/pantheon/lib/merge.py", 5, 0)) + "\n")
+    r = b.request()
+    tm.check("compare с кодом: отказ «1 из 2», «по compare»",
+             r.returncode != 0 and b.req() is None and "1 из 2" in r.stderr and "по compare" in r.stderr, r.stderr)
+    b = box([added("plugins/guard/tests/test_new.py")])
+    b.set("gh-cmp-fail", "")
+    r = b.request()
+    tm.check("compare не получен: заявка ждёт, а не проходит",
+             r.returncode == 0 and "compare base...head" in r.stdout and not b.merges(), (r.stdout, r.stderr))
+    b = swap_box({"baseRefName": "other"})
+    r = b.request()
+    tm.check("base сменился между запросами: не лёгкий",
+             r.returncode != 0 and b.req() is None and "сменились" in r.stderr, r.stderr)
 
 
 def test_light_same_as_guard():

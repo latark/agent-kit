@@ -335,20 +335,20 @@ check("1081: после спада полный набор идёт: done, за�
 O.cmd_run("quick")
 check("заявка quick после этого идёт своим проходом", state(qother, r_o) == "done", O.load_result(qother, r_o))
 
-# --- 9. ревью argus #427: полный набор test --sha ждёт спада (итог queued) — проход quick его копию не снимает ---------
+# --- 9. ревью argus #427: полный набор test --sha ждёт спада (итог queued) — проход quick ему не мешает --------------
 LOADV[0] = 50.0
 KS = commit(KIT, {"t.py": GREEN + "# lanes sha\n"}, "lanes sha")
 r_s = put_req(qkit, KIT, sha=KS, pin=True)
 th, out = bg(O.cmd_run)
 waiting = wait_for(lambda: "жду спада" in ((O.load_result(qkit, r_s) or {}).get("why") or ""), 30)
 WS = test_work(r_s)
-check("argus #427: набор test --sha ждёт спада — копия test-<ID> готова, в runs/ queued с lane full",
-      waiting and os.path.isdir(WS) and runs(r_s).get("state") == "queued" and runs(r_s).get("lane") == "full"
+check("argus #427: набор test --sha ждёт спада до копии (metis-1086), в runs/ queued с lane full",
+      waiting and not os.path.exists(WS) and runs(r_s).get("state") == "queued" and runs(r_s).get("lane") == "full"
       and O.run_lane(r_s) == "full", runs(r_s))
 r_o2 = put_req(qother, OTHER)
 rc = O.cmd_run("quick")
-check("argus #427: проход quick во время ожидания спада идёт (код 0) и копию набора не снимает",
-      rc == 0 and state(qother, r_o2) == "done" and os.path.isdir(WS), (rc, O.load_result(qother, r_o2)))
+check("argus #427: проход quick во время ожидания спада идёт (код 0)",
+      rc == 0 and state(qother, r_o2) == "done", (rc, O.load_result(qother, r_o2)))
 check("argus #427: ждущий спада набор — идущий тест и для прохода серверов (метку «стоп» не уберёт как ничью)",
       O._test_running(r_s) is True)
 LOADV[0] = 1.0

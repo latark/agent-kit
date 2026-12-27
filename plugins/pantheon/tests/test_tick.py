@@ -99,7 +99,7 @@ SECRET_DIRS = (".ssh", ".config/gh", ".codex", ".config/configstore", ".config/r
                ".zsh_sessions")  # история Terminal (ревью metis-1333, Б)
 SECRET_FILES = (".netrc", ".git-credentials", ".config/git/credentials", ".npmrc",  # К4 К5 К9
                 ".zsh_history", ".bash_history")
-READ_TOOL_FILES = (".zshrc", ".claude.json")  # К11 К12: только Read, Grep, Glob
+READ_TOOL_FILES = (".zshrc", ".claude.json")  # К11 К12 и metis-1340: Read, Grep, Glob и Bash
 
 
 def secret_class(check, env, load, names, sb):
@@ -115,7 +115,7 @@ def secret_class(check, env, load, names, sb):
         miss = [d for d in SECRET_DIRS if os.path.join(h, d) not in deny_read or f"Read(~/{d}/**)" not in rules]
         miss += [f for f in SECRET_FILES if os.path.join(h, f) not in deny_read or f"Read(~/{f})" not in rules
                  or f"Read(~/{f}/**)" in rules]
-        miss += [f for f in READ_TOOL_FILES if f"Read(~/{f})" not in rules or os.path.join(h, f) in deny_read]
+        miss += [f for f in READ_TOOL_FILES if f"Read(~/{f})" not in rules or os.path.join(h, f) not in deny_read]
         miss += [k for k in ("CONTEXT7_API_KEY", "SSH_AUTH_SOCK") if e.get(k) != ""]
         npmrc = e.get("npm_config_userconfig") or ""
         if not npmrc or npmrc.startswith(h + os.sep + ".npmrc"):
@@ -125,7 +125,7 @@ def secret_class(check, env, load, names, sb):
         if miss:
             bad[n] = miss
     check("каждое окно: ~/.ssh, gh, codex, configstore, rclone, gnupg, .zsh_sessions — папкой; .netrc, .git-credentials, "
-          ".npmrc, история оболочки — файлом (Read(~/f), без /**); .zshrc и .claude.json — правилом Read; "
+          ".npmrc, история оболочки — файлом (Read(~/f), без /**); .zshrc и .claude.json — правилом Read и denyRead (metis-1340); "
           "CONTEXT7_API_KEY и SSH_AUTH_SOCK пусты, npmrc — свой (metis-1333, К2–К14)",
           not bad and len(names) >= 4, bad)
     probe = f"""
@@ -646,23 +646,13 @@ def main():
         # как правило excludedCommands: «… *» — префикс и любые аргументы, без звёздочки — точное совпадение
         return any(cmd == x or (x.endswith(" *") and cmd.startswith(x[:-1])) for x in patterns)
 
-    # metis-1295 (вариант А владельца 20.11, consent metis-1295-net): мимо песочницы окна направления только
-    # `pantheon supabase migrate *`; прочий `pantheon supabase` и мастерская — в песочнице. Цепочки с migrate по
-    # префиксу Claude Code выпустил бы — их режет guard (supabase-migrate-cmd, plugins/guard/tests/test_supabase_migrate_cmd.py)
-    check("окно координатора: pantheon supabase мимо песочницы — ровно migrate; у мастерской нет (metis-1295)",
-          all(sorted(x for x in w["sandbox"]["excludedCommands"] if x.startswith("pantheon supabase"))
-              == ["pantheon supabase migrate *"] for w in (sa, sm, sn, sz))
-          and not any(x.startswith("pantheon supabase") for x in sw["sandbox"]["excludedCommands"]),
+    # metis-1133 («Вне окна», владелец 13.11): миграция из окна — заявка плановому проходу, `pantheon supabase` мимо
+    # песочницы не выпущен ни у одного окна (выпуск metis-1295 снят)
+    check("окна: `pantheon supabase` мимо песочницы не идёт ни в какой форме (metis-1133)",
+          not any("supabase" in x for w in (sa, sm, sn, sz, sw) for x in w["sandbox"]["excludedCommands"])
+          and not any(excluded_by(c, w["sandbox"]["excludedCommands"]) for w in (sa, sm, sn, sz, sw)
+                      for c in ("pantheon supabase migrate supabase/migrations/1_x.sql", "pantheon supabase migrate a.sql --dry-run")),
           [w["sandbox"]["excludedCommands"] for w in (sa, sw)])
-    sb_ok = ["pantheon supabase migrate supabase/migrations/1_x.sql", "pantheon supabase migrate a.sql --dry-run"]
-    sb_bad = ["pantheon supabase", "pantheon supabase migrate", "pantheon supabase status", "pantheon supabase db push",
-              "pantheon supabase migrations a.sql", "pantheon supabase-migrate a.sql", "pantheon supabasemigrate a.sql",
-              "pantheon supabase  migrate a.sql", "pantheon migrate a.sql"]
-    check("окно координатора: migrate мимо песочницы, соседи `pantheon supabase` — в ней (metis-1295)",
-          all(excluded_by(c, w["sandbox"]["excludedCommands"]) for c in sb_ok for w in (sa, sm, sn, sz))
-          and not any(excluded_by(c, w["sandbox"]["excludedCommands"]) for c in sb_bad for w in (sa, sm, sn, sz))
-          and not any(excluded_by(c, sw["sandbox"]["excludedCommands"]) for c in sb_ok),
-          [x for x in sa["sandbox"]["excludedCommands"] if "supabase" in x])
     exc = sa["sandbox"]["excludedCommands"]
     ok_forms = ["pantheon pr create --title t --body-file b.md", "pantheon pr edit 5 --body-file b.md",
                 "pantheon pr comment 5 --body-file b.md", "pantheon pr ready 5", "pantheon pr close 5",
@@ -921,6 +911,20 @@ def main():
           no_loop and json.load(open(os.path.join(state, "domains.json")))["built_ts"] > t0
           and mem_p in load("athena-shop")["sandbox"]["filesystem"]["allowWrite"]
           and mem_p in load("hq")["sandbox"]["filesystem"]["allowWrite"])
+
+    # metis-1344: новая ~/.config/<проект>-dev — пересборка и без других изменений. mtime ~/.config — в будущем: тогда
+    # сборку вызывает только наблюдение за ней
+    cfg = os.path.join(tmp, ".config")
+    fresh = os.path.join(cfg, "fresh-dev")
+    os.makedirs(fresh)
+    later = json.load(open(os.path.join(state, "domains.json")))["built_ts"] + 20
+    os.utime(cfg, (later, later))
+    subprocess.run([PY311, "-I", RUN_PY, "domains", "build", "--if-changed"], env=env, capture_output=True)
+    check("новая ~/.config/<проект>-dev: --if-changed пересобрал, папка закрыта окну (metis-1344)",
+          fresh in load("athena-shop")["sandbox"]["filesystem"]["denyRead"])
+    _shutil.rmtree(fresh)
+    past = json.load(open(os.path.join(state, "domains.json")))["built_ts"] - 60
+    os.utime(cfg, (past, past))   # следующая проверка пересборки — не из-за ~/.config
 
     # ревью 90a, п.4: обновили плагин (installed_plugins.json новее сборки) — окна пересобираются на новый путь guard
     t1 = json.load(open(os.path.join(state, "domains.json")))["built_ts"]

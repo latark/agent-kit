@@ -150,7 +150,16 @@ if sys.argv[1] == "api" and "/compare/" in sys.argv[2] and "--jq" not in sys.arg
     # сравнение прошлого head с новым целиком (delta_gh_problem, metis-0784): rec/gh-cmp.json — {"base...sha": ответ};
     # пары нет — код 1
     t = os.path.join(rec, "gh-cmp.json")
-    got = json.load(open(t)).get(sys.argv[2].split("/compare/")[1]) if os.path.exists(t) else None
+    pair = sys.argv[2].split("/compare/")[1]
+    got = json.load(open(t)).get(pair) if os.path.exists(t) else None
+    import re
+    if got is None and not re.match("[0-9a-f]{40}[.]", pair):
+        # base...head с веткой base (compare_files, metis-1073): по умолчанию — те же файлы, что pulls/N/files;
+        # rec/gh-cmp-files.jsonl — другие, rec/gh-cmp-fail — сбой
+        f = os.path.join(rec, "gh-cmp-files.jsonl")
+        f = f if os.path.exists(f) else os.path.join(rec, "gh-files.jsonl")
+        if os.path.exists(f) and not os.path.exists(os.path.join(rec, "gh-cmp-fail")):
+            got = {"files": [json.loads(ln) for ln in open(f) if ln.strip()]}
     if got is None:
         sys.exit(1)
     print(json.dumps(got))

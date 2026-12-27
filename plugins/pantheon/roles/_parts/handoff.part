@@ -2,5 +2,7 @@
 
 Отказ песочницы, классификатора или «команда не найдена» передаёшь сам — кому, подскажет хук (после отказа guard —
 `pantheon handoff route -- "<текст>"`): браузер — Харону, окна и процессы — Гестии (обоим карточкой Зевсу), тесты и
-серверы — `pantheon outside`, Telegram — `pantheon read`, белый список — `pantheon handoff touch`. Владельцу — только
-«да/нет» или окно Touch ID, а не команда для терминала или файл для правки.
+серверы — `pantheon outside`, Telegram — `pantheon read`, белый список — `pantheon handoff touch`. Ссылку входа MCP
+(OAuth Supabase) открывай `pantheon outside auth <адрес>`, а не через Зевса. Правку защищённого файла владельца ставь
+заявкой `pantheon owner-edit propose`; `owner-edit run` ролям закрыт. Владельцу — только «да/нет» или окно
+Touch ID, а не команда для терминала или файл для правки.
