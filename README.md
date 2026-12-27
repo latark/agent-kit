@@ -553,11 +553,17 @@
   не вышел, обходы копии тоже его смотрят. Не успевшие — в `STATE/wt-deferred.json`, следующий проход начинает с них,
   их заявки `wt done` ждут; в выводе прохода — строка «уборка копий: срок … вышел». Любая проверка прохода дольше 20 с
   (`PANTHEON_CHECK_SLOW`) — строкой «проверка «…» шла N с» в `watch.log`: долгий проход виден по шагам.
+  Разрастание копий (metis-0619, `lib/wt_storm.py`, проверка «число копий»): больше 20 папок в `.claude/worktrees`
+  репозитория или больше 10 ГБ по `du` — по одной строке в `alerts.md` на состояние с командой `pantheon wt plan`; сама
+  ничего не удаляет. За проход меряется одна копия (замеры — `STATE/wt-storm.json`, повтор через 6 ч), поэтому объём
+  десятков копий известен через час-другой; сбой `du` тревогу не ставит и не снимает.
 - `plugins/pantheon/lib/culprits.py` — виновники памяти (metis-0568). В красной зоне — своп выше порога, давление
   памяти от «предупреждения» или нагрузка выше 4 на ядро — дежурный пишет в `alerts.md` одну строку на эпизод (перерыв меньше
   часа — тот же эпизод), а пока зона держится — повтор раз в 6 ч (metis-0617: своп выше порога держится сутками, и до
   правки 30.10 строки не было вовсе). В строке таблица «процесс → чей → память → возраст»: claude, node, tsx, next, vitest, pnpm
   старше 2 ч и сироты Python multiprocessing (resource_tracker, spawn_main с ppid 1). Сам дежурный ничего не гасит.
+  `fseventsd` больше 1 ГБ (metis-0619) — в красной зоне отдельная тревога, в `pantheon status` хвост строки о сне Mac,
+  обе с готовой командой владельцу `sudo kill -TERM <pid>`; сам Пантеон системную службу не гасит.
   Там же две проверки процессов. Дежурный: git askpass (любой `*askpass*`) дольше 10 минут — одна тревога за эпизод
   (metis-0341). `pantheon infra-check`: у демона `claude daemon run` в окружении (`ps -Eww`) стоит `PANTHEON_ROLE` —
   строка «НЕТ» и тревога; демона нет или окружение не видно — ни строки, ни снятия тревоги (metis-0336).
@@ -1692,7 +1698,7 @@
     python3 -I plugins/pantheon/tests/test_read.py    # чтение переписки: папка, список, имена, согласие на список чатов, пределы
     python3 -I plugins/pantheon/tests/test_watch.py   # дежурный: самозапуск, сбои, паузы, стоп, техперезапуск, журналы, пересмотры; разрезан на части (план 1.0, Т2): test_watch_{zeus,stop,oneshot,sandbox,infra,nudge,respawn,ghost,debts}.py, общее — tests/_watch_common.py
     python3 -I plugins/pantheon/tests/test_merge.py   # слияние по Touch ID (lib/merge.py): палец, шлюз, заявки; части — test_merge_{window,ci,env,batch}.py, общее — tests/_merge_common.py
-    python3 -I plugins/pantheon/tests/test_wt_cleanup.py   # уборка копий .claude/worktrees: слитые, lock субагента, патч и архив, pantheon wt done
+    python3 -I plugins/pantheon/tests/test_wt_cleanup.py   # уборка копий .claude/worktrees: слитые, lock субагента, патч и архив, pantheon wt done, разрастание копий
     python3 -I plugins/pantheon/tests/test_culprits.py   # виновники памяти: тревога на эпизод и повтор, чей процесс, reap и reap --auto
     python3 -I plugins/pantheon/tests/test_probes.py  # замеры вне окна: плановый проход пишет probes.json, окно читает свежий, старый/битый — как раньше
     python3 -I plugins/pantheon/tests/test_tick.py    # планировщик: сон, пробуждение, питание, простой, лимит, главный Mac

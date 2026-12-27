@@ -95,6 +95,7 @@ GA = _load_beside("ghost_ask")        # вопрос владельцу из у�
 RO = _load_beside("restart_owner")    # перезапуск окон по «да» владельца (metis-1143)
 SW = _load_beside("sandbox_walk")     # возраст записей кэша песочниц, память обходов (metis-1243)
 WS = _load_beside("wt_safe")          # уборка копий: что нельзя сохранить (metis-1629)
+ST = _load_beside("wt_storm")         # разрастание копий: число и объём по репозиториям (metis-0619)
 _open_paths, _open_dir, _unlock_tree = SW.open_paths, SW.open_dir, SW.unlock_tree
 _du_mb, _top_sig = SW.du_mb, SW.top_sig
 base_session, _opt, RESTART_USAGE = RO.base_session, RO._opt, RO.RESTART_USAGE
@@ -435,6 +436,8 @@ def _watch(dry=False):
               ("виновники памяти", lambda: P.culprits_mod().watch_check(agents, t)),
               ("askpass висит", lambda: P.culprits_mod().askpass_check()),  # metis-0341
               ("worktree", lambda: worktrees(agents, reg, doms, t)),
+              ("число копий", lambda: ST.check(
+                  P, P.wt_roots([f for fs in doms.values() if isinstance(fs, list) for f in fs]), _du_mb, t)),
               ("основная копия agent-kit", lambda: main_copy(t)),
               ("кэши песочниц", lambda: sandbox_sweep(t)),
               ("версия Claude Code", lambda: cc_version(t)),

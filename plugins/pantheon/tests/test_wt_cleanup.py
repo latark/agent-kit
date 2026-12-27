@@ -1237,6 +1237,106 @@ def test_hidden_edits_keep_copy_0912():
         check(not ok and "ls-files" in str(why), f"0912: сбой ls-files, а копия «сохранена»: {ok} {why}")
 
 
+@contextlib.contextmanager
+def storm(n):
+    """lib/wt_storm.py в процессе над репозиторием с n папками копий: run(t, раз) — проход; marks — стоящие тревоги, said —
+    строки, calls — вызовы du, size["mb"] — его ответ."""
+    import types
+    e, folder, _g = repo()
+    root = os.path.realpath(folder)
+    base = os.path.join(root, ".claude", "worktrees")
+    for i in range(n):
+        os.makedirs(os.path.join(base, f"c{i:02d}"))
+    os.makedirs(e.st(), exist_ok=True)
+    x = types.SimpleNamespace(e=e, root=root, base=base, marks={}, said=[], calls=[], size={"mb": 1})
+
+    def alert_once(key, value, text, who):
+        if x.marks.get(key) != value:
+            x.marks[key] = value
+            x.said.append(text)
+
+    def du(p):
+        x.calls.append(p)
+        return x.size["mb"]
+
+    with in_process(e) as watch:
+        x.ST = watch.ST
+        core = types.SimpleNamespace(path=lambda *a: e.st(*a), read_json=watch.P.read_json, tilde=str,
+                                     write_json=lambda p, d: json.dump(d, open(p, "w")), alert_once=alert_once,
+                                     clear_once=lambda k: x.marks.pop(k, None))
+
+        def run(t, times=1):
+            for _ in range(times):
+                x.ST.check(core, [root, root], du, t)
+
+        x.run = run
+        yield x
+
+
+def test_storm_count_0619():
+    """metis-0619: 20 копий и ссылка — тихо, 21 — одна строка на состояние, снова 20 — снята; за проход не больше одного
+    du, каждая копия — раз в срок. Нет папки копий — ноль, нечитаемая — «не знаю»."""
+    with storm(20) as x:
+        os.symlink(x.e.tmp, os.path.join(x.base, "link"))
+        x.run(T0)
+        check(x.said == [] and len(x.calls) == 1, f"0619: 20 копий и ссылка: {x.said}, du {len(x.calls)}")
+        os.makedirs(os.path.join(x.base, "c20"))
+        x.run(T0, 2)
+        check(len(x.said) == 1 and "21 копий" in x.said[0] and f"pantheon wt plan {x.root}" in x.said[0],
+              f"0619: 21 копия: {x.said}")
+        x.run(T0, 30)
+        check(len(x.calls) == 21, f"0619: каждая копия меряется раз в срок: {len(x.calls)}")
+        os.rmdir(os.path.join(x.base, "c20"))
+        x.run(T0)
+        check(x.marks == {}, f"0619: 20 копий — тревога не снята: {x.marks}")
+        check(x.ST.copies(x.e.tmp) == [], "0619: без .claude/worktrees копий не ноль")
+        os.chmod(x.base, 0)
+        try:
+            check(os.geteuid() == 0 or x.ST.copies(x.root) is None, "0619: нечитаемая папка копий сочтена пустой")
+        finally:
+            os.chmod(x.base, 0o755)
+
+
+def test_storm_size_0619():
+    """metis-0619: копии больше 10 ГБ — одна строка; сбой du и нечитаемая папка копий её не снимают и замеров не стирают;
+    все копии измерены и сумма в норме — снята."""
+    with storm(20) as x:
+        x.size["mb"] = 1
+        x.run(T0, 20)
+        check(x.said == [], f"0619: 20 МБ — тревога: {x.said}")
+        x.size["mb"] = 600
+        late = T0 + x.ST.REMEASURE
+        x.run(late, 30)
+        check(len(x.said) == 1 and "10.5 ГБ" in x.said[0], f"0619: объём (18 копий по 600 МБ и две по 1): {x.said}")
+        x.size["mb"] = None
+        late += x.ST.REMEASURE
+        x.run(late, 25)
+        check(len(x.marks) == 1, f"0619: сбой du снял тревогу об объёме: {x.marks}")
+        real, x.ST.copies = x.ST.copies, lambda r: None
+        try:
+            x.run(late)
+        finally:
+            x.ST.copies = real
+        check(len(x.marks) == 1 and len(json.load(open(x.e.st("wt-storm.json")))) == 20,
+              "0619: нечитаемая папка копий сняла тревогу или стёрла замеры")
+        x.size["mb"] = 1
+        x.run(late + x.ST.REMEASURE, 25)
+        check(x.marks == {}, f"0619: объём в норме, а тревога висит: {x.marks}")
+
+
+def test_storm_in_watch_0619():
+    """metis-0619: проход pantheon watch сам пишет тревогу о 21 копии, повтор — без новой строки, копии целы."""
+    e, folder, _g = repo()
+    base = os.path.join(os.path.realpath(folder), ".claude", "worktrees")
+    for i in range(21):
+        os.makedirs(os.path.join(base, f"c{i:02d}"))
+    for _ in range(2):
+        e.run("watch", t=T0)
+    said = [ln for ln in e.alerts().splitlines() if "разрастаются: 21 копий" in ln]
+    check(len(said) == 1 and len(os.listdir(base)) == 21, f"0619: тревога прохода: {said}")
+    check(os.path.isfile(e.st("wt-storm.json")), "0619: проход не записал замер объёма")
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in tests:
