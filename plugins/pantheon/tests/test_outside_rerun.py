@@ -200,8 +200,17 @@ check("run_failed: настоящий вывод run-tests — ok b–e, FAIL a"
 # --- 2. красный дозапуск: упавшие и затронутые, опорой он не станет ---------------------------------------------------
 C2 = commit({"plugins/kit/lib/b.txt": "good2\n"}, "c2: b правка, a ещё красный")
 n0 = ncalls()
-r2 = run()
+_save, SAVED = O.save_result, []
+O.save_result = lambda qd, rid, res, *a: (SAVED.append(dict(res)), _save(qd, rid, res, *a))[1]
+try:
+    r2 = run()
+finally:
+    O.save_result = _save
 e2 = full_log()[-1]
+# metis-0761 (j2): пока дозапуск идёт, это видно по итогу running — без **extra в run_test полей нет
+running = [r for r in SAVED if r.get("state") == "running"]
+check("итог running дозапуска несёт rerun_of и files",
+      bool(running) and all(r.get("rerun_of") == R1 and r.get("files") == LABELS[:2] for r in running), SAVED)
 check("дозапуск: --only упавших (a) и затронутых диффом (b), rerun_of — красный полный",
       r2.get("rerun_of") == R1 and r2.get("files") == LABELS[:2] and ncalls() == n0 + 1
       and last_cmd()[-1].endswith(" --only kit/test_a.py,kit/test_b.py") and r2.get("code") == 1
@@ -617,6 +626,21 @@ try:
           and '"red-share-error"' in evs and "сломано" in evs, (calls_, evs[-300:]))
 finally:
     O.read_full = _rf_full
+
+# --- metis-0761 (j1): тик просыпается ради проверки заявок сторожем, когда другого дела нет -------------------------------
+_quiet = {"_queued_ids": lambda *a, **kw: [], "_stale": lambda: [], "_zombies": lambda **kw: [],
+          "overdue_accepts": lambda: [], "_watch_due": lambda t=None: []}
+_keep = {k: getattr(O, k) for k in _quiet}
+for k, v in _quiet.items():
+    setattr(O, k, v)
+try:
+    idle = O.pending_test()
+    O._watch_due = lambda t=None: [("running", "q", "r")]
+    due = O.pending_test()
+finally:
+    for k, v in _keep.items():
+        setattr(O, k, v)
+check("pending_test: нет дела — False, только due у сторожа — True", idle is False and due is True, (idle, due))
 
 print(f"{TOTAL[0] - len(FAILS)} из {TOTAL[0]} прошли")
 sys.exit(1 if FAILS else 0)

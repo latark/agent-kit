@@ -216,7 +216,8 @@ check("pr: в карточке пачки pr = x/y#9 и branch, строка «P
 
 # PR уже открыт — повтор обновляет его тело, второго не создаёт
 os.remove(ghlog)
-open(openpr, "w").write("17\n")
+# чужой PR из форка с тем же именем ветки (99) идёт первым — его не правим (metis-0761)
+open(openpr, "w").write('[{"number":99,"isCrossRepository":true},{"number":17,"isCrossRepository":false}]\n')
 r = cli(wt, "batch", "pr", "metis-0900")
 calls = gh_calls()
 check("повтор при открытом PR → gh pr edit 17 с новым телом, create нет",
@@ -258,17 +259,33 @@ check("stderr: «metis-0905: неотмечено 2 — отметь пункт�
       "metis-0905: неотмечено 2 — отметь пункты в карточке или оставь открытой" in r.stderr and "metis-0907: неотмечено 1" in r.stderr
       and "metis-0906" not in r.stderr, r.stderr)
 
-# GH_REPO не доходит до gh
-open(os.path.join(bindir, "gh"), "w").write(f"#!/bin/sh\necho \"[$GH_REPO]\" >> '{ghlog}.env'\n")
+# metis-0761: только PR из форка — свой не открыт: create, чужой не трогаем; ответ не JSON — код 1 с причиной
+open(openpr, "w").write('[{"number":99,"isCrossRepository":true}]\n')
+os.remove(ghlog)
 r = cli(wt, "batch", "pr", "metis-0900")
-check("pr: GH_REPO из окружения до gh не доходит",
+check("pr: открыт только PR из форка → create, edit чужого нет",
+      r.returncode == 0 and [c[1] for c in gh_calls()] == ["list", "create"], str(gh_calls()))
+open(openpr, "w").write("мусор\n")
+os.remove(ghlog)
+r = cli(wt, "batch", "pr", "metis-0900")
+check("pr: gh pr list вернул не JSON → код 1, «не разобран», create нет",
+      r.returncode == 1 and "не разобран" in r.stderr.strip().splitlines()[-1] and [c[1] for c in gh_calls()] == ["list"],
+      r.stderr + str(gh_calls()))
+os.remove(openpr)
+
+# GH_REPO и GH_CONFIG_DIR не доходят до gh
+open(os.path.join(bindir, "gh"), "w").write(f"#!/bin/sh\necho \"[$GH_REPO$GH_CONFIG_DIR$GH_HOST]\" >> '{ghlog}.env'\n")
+env["GH_CONFIG_DIR"], env["GH_HOST"] = os.path.join(tmp, "evil-gh"), "evil.example"
+r = cli(wt, "batch", "pr", "metis-0900")
+del env["GH_CONFIG_DIR"], env["GH_HOST"]
+check("pr: GH_REPO, GH_CONFIG_DIR и GH_HOST из окружения до gh не доходят",
       os.path.exists(ghlog + ".env") and set(open(ghlog + ".env").read().split()) == {"[]"})
 check("gh не вернул ссылку PR — код 0, предупреждение, прежнее pr пачки цело",
       r.returncode == 0 and "поле pr пачки metis-0900 не записано" in r.stderr and story_head().get("pr") == "x/y#17",
       r.stderr + str(story_head()))
 # metis-0792: открыт PR 17, а gh edit вернул ссылку на другой PR (25) — pr пачки не перезаписывается
 open(os.path.join(bindir, "gh"), "w").write(
-    "#!/bin/sh\nif [ \"$1 $2\" = 'pr list' ]; then echo 17; exit 0; fi\necho https://github.com/x/y/pull/25\n")
+    "#!/bin/sh\nif [ \"$1 $2\" = 'pr list' ]; then echo '[{\"number\":17,\"isCrossRepository\":false}]'; exit 0; fi\necho https://github.com/x/y/pull/25\n")
 r = cli(wt, "batch", "pr", "metis-0900")
 check("gh вернул ссылку с другим номером PR — код 0, предупреждение, pr пачки прежнее x/y#17",
       r.returncode == 0 and "поле pr пачки metis-0900 не записано" in r.stderr and story_head().get("pr") == "x/y#17",
@@ -344,7 +361,7 @@ check("шапка: pr и branch не по шаблону — ошибки про
 for i in ("metis-0901", "metis-0902"):
     T.task_set(home, 1, i, {"status": "review"}, actor="тест")
 body_merge = ("Пачка metis-0900: x\n\nЗадачи пачки:\n- metis-0901 · в ветке · a\n- metis-0902 · не вошла · b\n\n"
-              "Не вошли в ветку (коммитов с их номером нет), после слияния остаются открытыми: metis-0902\n\nCloses metis-0901\n")
+              "Не вошли в ветку (коммиты ветки их явно не называют), после слияния остаются открытыми: metis-0902\n\nCloses metis-0901\n")
 log, errs = [], {}
 ok = AC.close_pr(home, 2, "x/y", {"number": 17, "headRefName": "batch/metis-0900", "body": body_merge,
                                   "mergedAt": "2026-11-03T12:00:00Z", "oid": "abcdef1"},
@@ -353,6 +370,52 @@ tk = T.load_tasks(home, T.WORK_TYPES)
 check("слит PR пачки: metis-0901 done, metis-0902 открыта (review), пачка metis-0900 статус не сменила",
       ok and not errs and tk["metis-0901"][1]["status"] == "done" and tk["metis-0902"][1]["status"] == "review"
       and tk["metis-0900"][1]["status"] == "doing", f"{log} {errs}")
+
+# metis-0761: номер из простого упоминания не берётся — только имя влитой ветки, заголовок и явные метки
+import batch as BT  # noqa: E402
+BT.P = type("P", (), {"autoclose_mod": staticmethod(lambda: AC), "tasks_mod": staticmethod(lambda: T)})
+
+
+def ids_of(*messages):
+    r = subprocess.CompletedProcess([], 0, "".join(m + "\0\n" for m in messages), "")
+    return BT.branch_ids(".", lambda argv: r)
+
+
+for name, msg, want in (
+        ("упоминание в теле и в середине заголовка (пример d5a0b2a)",
+         "outside: ревью #285 — README к f3bee96 (metis-0741), проверки возвращены (metis-0726)\n\nревью к metis-0741, "
+         "после metis-0201", {"metis-0726"}),
+        ("«ревью к» в скобках в конце", "правка (ревью к metis-0741)", set()),
+        ("«<id>: …» в начале", "metis-0901: первая", {"metis-0901"}),
+        ("список в начале и «—»", "metis-0901, metis-0902 — обе", {"metis-0901", "metis-0902"}),
+        ("номер в начале без разделителя", "metis-0901 упомянута", set()),
+        ("«(<id>, ядро).» в конце", "окна не читают файл (metis-0901, ядро).", {"metis-0901"}),
+        ("Closes со списком в теле", "правка\n\nCloses metis-0901, metis-0902 и 0903",
+         {"metis-0901", "metis-0902", "metis-0903"}),
+        ("«не закрывает»", "правка\n\nне закрывает metis-0901", set()),
+        ("имя влитой ветки, не той, куда вливали", "Merge branch 'metis-0902-x' into metis-0904", {"metis-0902"}),
+        ("main в ветку задачи", "Merge branch 'main' into metis-0904", set()),
+        ("remote-tracking", "Merge remote-tracking branch 'origin/metis-0902-x'", {"metis-0902"}),
+        ("две ветки", "Merge branches 'metis-0901-a' and 'metis-0902-b'", {"metis-0901", "metis-0902"}),
+        ("Merge pull request", "Merge pull request #5 from latark/metis-0902-x\n\nсм. metis-0904", {"metis-0902"}),
+        ("Revert с номером внутри", 'Revert "metis-0901: первая"', set())):
+    check(f"branch_ids: {name}", ids_of(msg) == (want, set()), str(ids_of(msg)))
+check("branch_ids: «часть <id>» и «часть задачи <id>» — и в номерах, и в частичных",
+      ids_of("доработка, часть metis-0902", "ещё\n\nчасть задачи metis-0903")
+      == ({"metis-0902", "metis-0903"},) * 2, str(ids_of("часть metis-0902")))
+
+# metis-0761: глагол закрытия в заголовке задачи или пачки не закрывает чужую задачу — ни в своей строке, ни со
+# следующей строкой списка («… закрыто» + «- metis-0902»)
+fake = {"metis-0900": ({}, {"type": "story", "title": "Пачка: fixes metis-0555"}, ""),
+        "metis-0901": ({}, {"type": "task", "title": "исправляет metis-0556", "status": "doing"}, ""),
+        "metis-0902": ({}, {"type": "task", "title": "закрыто", "status": "todo"}, ""),
+        "metis-0903": ({}, {"type": "task", "title": "Третья", "status": "todo"}, "")}
+FT = type("T", (), {"story_order": staticmethod(lambda sid, tasks: ["metis-0901", "metis-0902", "metis-0903"]),
+                    "one_line": staticmethod(T.one_line), "done_criteria": staticmethod(lambda body: [])})
+BT.P = type("P", (), {"autoclose_mod": staticmethod(lambda: AC), "tasks_mod": staticmethod(lambda: FT)})
+body = BT.batch_body("metis-0900", fake, {"metis-0901"})[1]
+check("тело: глаголы закрытия из заголовков обезврежены, autoclose закрывает только metis-0901",
+      AC.closing_ids("batch/metis-0900", body) == ["metis-0901"] and "исправляет «metis-0556»" in body, body)
 
 # metis-1226: start через общую pantheon worktree add; fetch без сети — имеющийся origin/main; песочница — подсказка
 def mutant_lib(old, new):
