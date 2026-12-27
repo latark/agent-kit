@@ -219,7 +219,7 @@ owner_channels; личное, metis-0914: пути [private] paths policy.toml �
 ~/.claude, ~/.local/bin, ~/.local/share/pantheon,
 ~/Library/LaunchAgents, профили оболочки, ~/.gitconfig, ~/.nvm, кэши окон ~/Library/Caches/pantheon-sandbox, .git/config
 и .git/hooks папок реестра; доска VIEW и сокет hookd HOOKD_DIR — metis-1026), Apple Events (osascript, System Events),
-выхода из профиля (metis-1291: запуск /bin/launchctl и /usr/bin/open, службы LaunchServices и регистрации служб и
+выхода из профиля (metis-1291: запуск /bin/launchctl и /usr/bin/open — и установленных Chrome и Edge, metis-1650: lib/outside_browser.py, — службы LaunchServices и регистрации служб и
 объектов входа launchd — ESCAPE_SERVICES) и сети к портам браузеров (9222, 9333–9339) и местного прокси (6152, 6153) на
 любом адресе. Остатки: прочая сеть наружу открыта и у тестов (uv run, uvx и pnpm тянут зависимости в том же шаге, что и
 тесты: отдельного шага установки у проверки папки и у Python нет); свой код, говорящий с launchd по XPC напрямую или
@@ -412,7 +412,7 @@ def sub_mod(name):
     """lib/outside_<name>.py: login — вход тестовой учётной записью без показа пароля роли (metis-1134), auth — ссылка
     входа MCP из окна роли в браузер владельца (metis-1127), secret — ключ проекта направления скрытым вводом владельца
     (`pantheon secret put`, metis-1135), data — копии данных проекта серверу (metis-1443), env — разбор и проверка пар
-    ИМЯ=значение `outside serve --env` (metis-1489), watchdog — сторож заявок test (metis-1504), load — ожидание спада до копии (metis-1086), overdue — тревога о «принять» без tests (metis-1121), run — скрипты с ключами из списка владельца (metis-1287), migrate — миграции Supabase (metis-1133); claude-sync — lib/claude_sync.py (metis-1327). Грузит только pantheon.outside_mod (не в sys.modules)."""
+    ИМЯ=значение `outside serve --env` (metis-1489), watchdog — сторож заявок test (metis-1504), load — ожидание спада до копии (metis-1086), browser — отказ до запуска установленного Chrome (metis-1650), overdue — тревога о «принять» без tests (metis-1121), run — скрипты с ключами из списка владельца (metis-1287), migrate — миграции Supabase (metis-1133); claude-sync — lib/claude_sync.py (metis-1327). Грузит только pantheon.outside_mod (не в sys.modules)."""
     if name not in _SUBS:
         import importlib.util
         spec = importlib.util.spec_from_file_location(
@@ -959,8 +959,8 @@ def profile_text(roots=(), db_ports=()):
         # metis-1026 (К7): ввод в окна владельца через osascript и System Events
         '(deny appleevent-send)',
         '(deny mach-lookup (global-name "com.apple.coreservices.appleevents"))',
-        # metis-1291: выход из профиля через launchd и LaunchServices
-        "(deny process-exec\n  " + "\n  ".join(f"(literal {_q(x)})" for x in ESCAPE_EXEC) + ")",
+        # metis-1291: выход из профиля через launchd и LaunchServices; metis-1650: установленные браузеры — без них падают
+        "(deny process-exec\n  " + "\n  ".join(f"(literal {_q(x)})" for x in (*ESCAPE_EXEC, *sub_mod("browser").APPS)) + ")",
         "(deny mach-lookup\n  " + "\n  ".join(f"(global-name {_q(x)})" for x in ESCAPE_SERVICES) + ")",
         "(deny file-write*\n  " + "\n  ".join(write) + ")",
         *db,
@@ -2308,8 +2308,8 @@ def run_test(rid, d, script, window, qdir, roots, record=True, src=None, expect=
         argv, line, cwd = serve_command(d, script, app)
     else:
         argv, line = command(d, "test", script)
-    if not argv:
-        return save_result(qdir, rid, {"state": "failed", "kind": "test", "sha": sha, "why": line})
+    if why := sub_mod("browser").refusal(d, cwd, line) if argv else line:   # metis-1650: Chrome владельца под профилем падает
+        return save_result(qdir, rid, {"state": "failed", "kind": "test", "sha": sha, "why": why})
     narrow, narrow_why = None, (narrow_history_problem(d) if base else None)
     if base and not narrow_why:
         narrow, why = narrow_plan(d, sha, argv, line, base)
