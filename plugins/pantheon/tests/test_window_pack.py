@@ -282,6 +282,19 @@ def main():
           real("projects/side/CLAUDE.md") in ex and real("projects/side/sub/CLAUDE.md") not in ex
           and w["env"].get("PANTHEON_ADDONS") == real("projects/side"), (ex, w["env"].get("PANTHEON_ADDONS")))
     put(reg, before)
+    # тревога снята вместе с полем: та же ошибка потом поднимет новую
+    al = lambda: open(os.path.join(home, "alerts.md"), encoding="utf-8").read().count("addons направления proteus-ms")  # noqa: E731
+    n = al()
+    run("domains", "build")
+    put(reg, before.replace('"~/projects/side"]\n', '"~/projects/side"]\naddons = ["~/projects/ms"]\n', 1))
+    run("domains", "build")
+    n2 = al()
+    put(reg, before)
+    run("domains", "build")
+    put(reg, before.replace('"~/projects/side"]\n', '"~/projects/side"]\naddons = ["~/projects/ms"]\n', 1))
+    run("domains", "build")
+    check("addons: поле убрали — тревога снята, та же ошибка поднимает новую", (n2, al()) == (n + 1, n + 2), (n, n2, al()))
+    put(reg, before)
     shutil.rmtree(os.path.join(side, "sub"))
     run("domains", "build")
 

@@ -2354,7 +2354,7 @@ def cmd_dir_added(ev):
     return 0
 
 
-ADDON_RULES = ("CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md")
+ADDON_RULES = ("CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", "AGENTS.md")
 
 
 def addon_dirs():
@@ -2381,6 +2381,25 @@ def addon_trusted(folder):
         d = os.path.dirname(d)
 
 
+def worktree_main(d):
+    """Папка, чьим git worktree является d, или "". Файлу .git в d одному не верим: его могли положить в чужую папку
+    (архив). У настоящей копии репозиторий ссылается обратно — .git/worktrees/<имя>/gitdir называет <d>/.git."""
+    git = os.path.join(d, ".git")
+    try:
+        if not os.path.isfile(git):
+            return ""
+        with open(git, encoding="utf-8", errors="replace") as fh:
+            link = os.path.join(d, fh.read(4096).partition("gitdir:")[2].strip())
+        main, sep, name = link.partition("/.git/worktrees/")
+        if not sep or not name or "/" in name or name in (".", ".."):
+            return ""
+        with open(os.path.join(link, "gitdir"), encoding="utf-8", errors="replace") as fh:
+            back = os.path.join(link, fh.read(4096).strip())
+        return main if _key(back) == _key(git) else ""
+    except (OSError, ValueError):
+        return ""
+
+
 def addon_of(path):
     """(аддон, корень его копии) для файла path или None. Копия — сам аддон или его git worktree, где бы она ни лежала:
     у worktree .git — файл «gitdir: <аддон>/.git/worktrees/<имя>»."""
@@ -2388,21 +2407,35 @@ def addon_of(path):
     while d != os.path.dirname(d):
         if _key(d) in dirs:
             return dirs[_key(d)], d
-        git = os.path.join(d, ".git")
-        if os.path.isfile(git):
-            with open(git, encoding="utf-8") as fh:
-                link = fh.read(4096).partition("gitdir:")[2].strip()
-            main = os.path.join(d, link).partition("/.git/worktrees/")[0]
-            if link and _key(main) in dirs:
-                return dirs[_key(main)], d
+        main = worktree_main(d)
+        if main and _key(main) in dirs:
+            return dirs[_key(main)], d
         d = os.path.dirname(d)
     return None
 
 
-def addon_mark(ev, addon, rule):
-    """Отметка «правило прочитано»: на сессию, агента, аддон и имя файла."""
+def addon_rule_key(path):
+    """Ключ файла правил — по настоящему файлу, а не по имени: CLAUDE.md бывает ссылкой на AGENTS.md или на файл вне
+    аддона. Внутри аддона — «аддон|путь», один на все его worktree; вне — сам путь."""
+    real = os.path.realpath(path)
+    hit = addon_of(real)
+    return "%s|%s" % (_key(hit[0]), os.path.relpath(real, hit[1]).lower()) if hit else _key(real)
+
+
+def addon_rules(root):
+    """[(файл правил, его ключ)] копии аддона root; два имени одного файла — одна строка."""
+    out = {}
+    for r in ADDON_RULES:
+        p = os.path.join(root, r)
+        if os.path.isfile(p):
+            out.setdefault(addon_rule_key(p), p)
+    return [(p, k) for k, p in out.items()]
+
+
+def addon_mark(ev, key):
+    """Отметка «правило прочитано»: на сессию, агента и файл правил (addon_rule_key)."""
     return os.path.join(STATE, "ctx", "addon-read", _h(str(ev.get("session_id"))) + "." + _h(str(ev.get("agent_id") or "")),
-                        _h("%s|%s" % (_key(addon), rule)))
+                        _h(key))
 
 
 def addon_marks_drop(ev):
@@ -2414,7 +2447,10 @@ def addon_marks_drop(ev):
     mine = _h(str(ev.get("session_id"))) + "." + _h("")
     for n in os.listdir(base):
         d = os.path.join(base, n)
-        old = time.time() - os.path.getmtime(d) > 7 * 86400
+        try:
+            old = time.time() - os.path.getmtime(d) > 7 * 86400
+        except OSError:  # её только что убрала соседняя сессия
+            continue
         if old or (n == mine and ev.get("source") != "resume"):
             shutil.rmtree(d, ignore_errors=True)
 
@@ -2429,24 +2465,28 @@ def cmd_addon_gate(ev):
         return 0
     fp = os.path.join(str(ev.get("cwd") or ""), os.path.expanduser(fp))
     hit = addon_of(fp)
-    if not hit or not addon_trusted(hit[0]):
-        return 0
-    addon, root = hit
     if ev.get("hook_event_name") == "PostToolUse":
-        rule = os.path.relpath(os.path.realpath(fp), root)
-        if rule in ADDON_RULES:
-            mark = addon_mark(ev, addon, rule)
+        # копия, где лежит сам файл; копия, где лежит ссылка на него (worktree); аддоны — цель их ссылки бывает снаружи
+        by_name = addon_of(os.path.join(os.path.realpath(os.path.dirname(fp)), "-"))
+        roots = dict.fromkeys([h[1] for h in (hit, by_name) if h] + addon_dirs())
+        key = addon_rule_key(fp)
+        if any(key == k for r in roots for _, k in addon_rules(r)):
+            mark = addon_mark(ev, key)
             private_dir(os.path.dirname(mark))
             with open(mark, "w"):
                 pass
         return 0
-    need = [os.path.join(root, r) for r in ADDON_RULES
-            if os.path.isfile(os.path.join(root, r)) and not os.path.exists(addon_mark(ev, addon, r))]
+    if not hit or not addon_trusted(hit[0]):
+        return 0
+    addon, root = hit
+    need = [p for p, k in addon_rules(root) if not os.path.exists(addon_mark(ev, k))]
     if need:
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse", "permissionDecision": "deny",
             "permissionDecisionReason": "[Пантеон: аддоны] Правила проекта %s в контекст не загружены. Прочитай "
-            "инструментом Read: %s — и повтори правку." % (tilde(addon), ", ".join(tilde(n) for n in need))}},
+            "инструментом Read: %s%s — и повтори правку." % (tilde(addon), ", ".join(tilde(n) for n in need),
+                " (и подходящие к файлу правила из .claude/rules)" if os.path.isdir(os.path.join(root, ".claude", "rules"))
+                else "")}},
             ensure_ascii=False))
     return 0
 
@@ -2458,8 +2498,8 @@ def cmd_addons(ev):
     if dirs:
         event = "SubagentStart" if ev.get("hook_event_name") == "SubagentStart" else "SessionStart"
         emit(event, ["[Пантеон: аддоны] Правила этих проектов в контекст не загружены: " + ", ".join(dirs)
-                               + ". Если работаешь в одном из них — сначала прочитай его CLAUDE.md и AGENTS.md (какие "
-                               "есть) и следуй им."])
+                               + ". Если работаешь в одном из них — сначала прочитай его CLAUDE.md, CLAUDE.local.md, AGENTS.md "
+                               "и .claude/rules (что есть) и следуй им."])
     return 0
 
 

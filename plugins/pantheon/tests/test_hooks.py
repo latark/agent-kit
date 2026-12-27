@@ -1123,7 +1123,8 @@ ta, tb = home + "/projects/tool-a", home + "/projects/tool-b"
 for p in (ta, tb, ta + "/src", ta + "/.git/worktrees/w", home + "/wt/w/src"):
     os.makedirs(p, exist_ok=True)
 for p, t in ((ta + "/CLAUDE.md", "@AGENTS.md"), (ta + "/AGENTS.md", "r"), (home + "/wt/w/AGENTS.md", "r"),
-             (home + "/wt/w/.git", "gitdir: " + ta + "/.git/worktrees/w\n")):
+             (home + "/wt/w/.git", "gitdir: " + ta + "/.git/worktrees/w\n"),
+             (ta + "/.git/worktrees/w/gitdir", home + "/wt/w/.git\n")):
     with open(p, "w") as fh:
         fh.write(t)
 ta, tb = os.path.realpath(ta), os.path.realpath(tb)
@@ -1177,6 +1178,63 @@ ok2 = not gate(ta + "/src/a.py", None)
 run("start", {"hook_event_name": "SessionStart", "session_id": "s-add", "source": "compact"}, **ADD)
 check("после сжатия главная сессия читает правила заново, после resume — нет, субагент — нет",
       ok and ok2 and gate(ta + "/src/a.py", None) and not gate(ta + "/src/a.py"), (ok, ok2))
+
+# файл правил — ссылка: чтение по любому из имён засчитано, застрять нельзя (ревью #687 Б1)
+tl, wl = os.path.realpath(home) + "/projects/tool-s", os.path.realpath(home) + "/wt/s"
+for p in (tl + "/docs", tl + "/.git/worktrees/s", tl + "/.claude/rules", wl):
+    os.makedirs(p, exist_ok=True)
+for p, t in ((tl + "/docs/rules.md", "r"), (home + "/shared-rules.md", "r"), (tl + "/plain.md", "r"),
+             (wl + "/.git", "gitdir: " + tl + "/.git/worktrees/s\n"),
+             (tl + "/.git/worktrees/s/gitdir", wl + "/.git\n"), (home + "/wt/near.md", "r")):
+    with open(p, "w") as fh:
+        fh.write(t)
+trust(ta, tb, tl)
+ADD = {"PANTHEON_ADDONS": os.pathsep.join([ta, tb, tl])}
+for i, (links, root) in enumerate((
+        ({"CLAUDE.md": "AGENTS.md", "AGENTS.md": None}, tl), ({"AGENTS.md": "CLAUDE.md", "CLAUDE.md": None}, tl),
+        ({"AGENTS.md": "docs/rules.md"}, tl), ({"CLAUDE.md": home + "/shared-rules.md"}, tl),
+        ({"CLAUDE.md": "AGENTS.md", "AGENTS.md": None}, wl), ({"CLAUDE.md": "../near.md"}, wl))):
+    for n, to in links.items():
+        if to:
+            os.symlink(to, root + "/" + n)
+        else:
+            with open(root + "/" + n, "w") as fh:
+                fh.write("r")
+    link = next(n for n, to in links.items() if to)
+    for how, path in (("по имени", root + "/" + link), ("по цели", os.path.realpath(root + "/" + link))):
+        a = "link%d%s" % (i, how)
+        g = gate(root + "/x.py", a)
+        readf(tl + "/plain.md", a)
+        still = gate(root + "/x.py", a)
+        if how == "по имени" or root == tl:
+            readf(path, a)
+            left = gate(root + "/x.py", a)
+            check("правила — ссылка %s в %s, чтение %s: отказ до чтения, после — правка идёт" % (links, root[-6:], how),
+                  g and still and not left, (g, still, left))
+    for n in links:
+        os.remove(root + "/" + n)
+with open(tl + "/CLAUDE.md", "w") as fh:
+    fh.write("r")
+check("есть .claude/rules — отказ о них напоминает, без них — нет",
+      ".claude/rules" in gate(tl + "/x.py", "rl") and ".claude/rules" not in gate(ta + "/src/a.py", "rl"))
+
+# чужая папка с поддельным .git — не копия аддона (ревью #687): к её правилам не отсылаем, отметку аддону не ставим
+ev = os.path.realpath(home) + "/dl/evil"
+os.makedirs(ev)
+with open(ev + "/AGENTS.md", "w") as fh:
+    fh.write("r")
+for name in ("none", "s", "../../..", ""):   # нет такой копии; есть, но ссылается не сюда; выход из папки; пусто
+    with open(ev + "/.git", "w") as fh:
+        fh.write("gitdir: " + tl + "/.git/worktrees/" + name + "\n")
+    g = gate(ev + "/x.py", "ev")
+    readf(ev + "/AGENTS.md", "ev")
+    check("поддельный .git «%s»: отказа нет, правка настоящего аддона по-прежнему закрыта" % name,
+          not g and "tool-s/CLAUDE.md" in gate(tl + "/x.py", "ev"), g)
+os.makedirs(tl + "/bad", exist_ok=True)
+for raw in (b"\xff\xfe\x00", b"gitdir: a\x00b/.git/worktrees/s"):
+    with open(tl + "/bad/.git", "wb") as fh:
+        fh.write(raw)
+    check("битый .git внутри аддона — аддон узнан", "tool-s/CLAUDE.md" in gate(tl + "/bad/x.py", "bad"))
 
 trust(tb)   # доверие отозвано: ни указателя, ни отказа с просьбой читать правила этой папки
 r = run("addons", {"hook_event_name": "SubagentStart", "agent_id": "a1"}, **ADD)

@@ -605,8 +605,9 @@
 - Аддоны направления — поле `addons` в `directions.toml`: сторонние проекты из `folders`, чьи правила нужны не в каждой
   задаче. Их `CLAUDE.md`, `.claude/rules` и `AGENTS.md` не грузятся в старт окна и субагентов (`claudeMdExcludes`), а
   права и `--add-dir` прежние. Хук `ctx.py addons` (SessionStart, SubagentStart) говорит, где правила лежат; блокирующий
-  хук `ctx.py addon-gate` (PreToolUse на Edit и Write) отклоняет правку в аддоне, пока агент не прочитал эти файлы
-  инструментом Read. Запись командой Bash он не ловит.
+  хук `ctx.py addon-gate` (PreToolUse на Edit и Write) отклоняет правку в аддоне, пока агент не прочитал
+  инструментом Read его `CLAUDE.md`, `CLAUDE.local.md` и `AGENTS.md`; о `.claude/rules` только напоминает. Своя папка
+  направления внутри аддона для этого хука — часть аддона. Запись командой Bash он не ловит.
 - Пакеты окон направлений (схема А, metis-0933) — личные настройки пользователя, в плагине их нет (решение владельца
   12.11): `~/.claude/pantheon/packs/<направление>/` с файлами `window.json` (только сужает окно: ask, deny, плагины из
   карты, env из белого списка, `sandbox.denyRead`, `deniedDomains`; `seen` — опись для `pantheon check`), `mcp.json`
