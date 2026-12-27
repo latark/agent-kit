@@ -8,6 +8,7 @@
 свойства проверяет прокси в процессе теста: соединения — socketpair, qmd — настоящий подпроцесс (test_proxy_inproc).
 """
 import collections
+import http.client
 import json
 import os
 import signal
@@ -547,6 +548,260 @@ def test_proxy_persistent():
         log.close()
 
 
+# --- очередь поиска (metis-1646) ---------------------------------------------------------------------------------------
+class SlowQmd:
+    """Поддельный медленный qmd: как node — один запрос за раз (loop); поиск держит всех, пока не дан hold."""
+
+    def __init__(self):
+        self.loop = threading.Lock()
+        self.hold = threading.Event()
+        self.searches = []  # тексты поисков, дошедших до qmd
+        self.pid = 1
+        self.returncode = None
+
+    def poll(self):
+        return None
+
+    def terminate(self):
+        pass
+
+    def wait(self, timeout=None):
+        return 0
+
+    def connect(self, port):
+        a, b = socket.socketpair()
+        threading.Thread(target=self.serve, args=(b,), daemon=True).start()
+        return a
+
+    def serve(self, sock):
+        try:
+            with sock, sock.makefile("rb") as f:
+                while True:
+                    first = f.readline()
+                    if not first:
+                        return
+                    hdr = {}
+                    while (ln := f.readline()) not in (b"\r\n", b""):
+                        k, _, v = ln.decode().partition(":")
+                        hdr[k.lower()] = v.strip()
+                    body = f.read(int(hdr.get("content-length") or 0))
+                    with self.loop:
+                        data = json.dumps(self.reply(first.split()[1], json.loads(body or b"null"))).encode()
+                    sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(data) + data)
+                    if hdr.get("connection") == "close":
+                        return
+        except OSError:
+            pass
+
+    def reply(self, path, body):
+        params = (body or {}).get("params") or {}
+        if path == b"/query" or params.get("name") == "query":
+            self.searches.append(body.get("id"))
+            self.hold.wait(60)
+            text = "нашёл"
+        else:
+            text = "Total documents: 7" if params.get("name") == "status" else "прочее"
+        return {"jsonrpc": "2.0", "id": (body or {}).get("id"), "result": {"content": [{"type": "text", "text": text}]}}
+
+
+def http_req(tool, rid=1, path="/mcp", extra=""):
+    body = json.dumps({"jsonrpc": "2.0", "id": rid, "method": "tools/call", "params": {"name": tool}}).encode()
+    return (f"POST {path} HTTP/1.1\r\nHost: 127.0.0.1:8181\r\n{extra}Content-Length: {len(body)}\r\n\r\n"
+            ).encode() + body
+
+
+def read_reply(sock, timeout=20):
+    """Один HTTP-ответ → (код, JSON, секунды); нет ответа — (None, причина, секунды)."""
+    t0 = time.monotonic()
+    sock.settimeout(timeout)
+    try:
+        r = http.client.HTTPResponse(sock)
+        r.begin()
+        return r.status, json.loads(r.read()), time.monotonic() - t0
+    except (OSError, http.client.HTTPException) as e:
+        return None, repr(e), time.monotonic() - t0
+
+
+def text_of(body):
+    return "\n".join(c["text"] for c in body["result"]["content"]) if isinstance(body, dict) else str(body)
+
+
+class queue_proxy:
+    """Прокси с медленным qmd на время теста; ask(запрос) → соединение с отправленным запросом."""
+
+    def __init__(self, **kw):
+        sys.path.insert(0, LIB)
+        import ondemand
+        self.od, self.qmd, self.lst = ondemand, SlowQmd(), FakeListener()
+        if "gate" not in kw:
+            kw["gate"] = ondemand.Gate(wait=60)
+        self.proxy = ondemand.Proxy([self.lst], lambda port: self.qmd, 0, connect=self.qmd.connect,
+                                    new_port=lambda: 1, **kw)
+        self.thread = threading.Thread(target=self.proxy.run, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.qmd.hold.set()
+        self.proxy.stop.set()
+        self.thread.join(15)
+
+    def ask(self, raw):
+        c = self.lst.dial()
+        c.sendall(raw)
+        return c
+
+    def until(self, cond, t=10):
+        end = time.monotonic() + t
+        while not cond() and time.monotonic() < end:
+            time.sleep(0.02)
+        return cond()
+
+
+def test_queue_burst():
+    """24 поиска при стоящем qmd: 20 отказов и status сразу; отпустили — четыре места получают ответ."""
+    with queue_proxy() as q:
+        code, body, _ = read_reply(q.ask(http_req("status")))
+        check("очередь: status при свободном qmd — его собственный ответ", text_of(body) == "Total documents: 7",
+              f"{code} {body}")
+        out = {}
+
+        def one(i):
+            out[i] = read_reply(q.ask(http_req("query", i)), 60)
+        ts = [threading.Thread(target=one, args=(i,), daemon=True) for i in range(24)]
+        for t in ts:
+            t.start()
+        check("очередь: 20 из 24 получили ответ, пока qmd стоит", q.until(lambda: len(out) == 20), str(len(out)))
+        early = dict(out)
+        check("очередь: отказ быстрый, isError, со своим id и словами «очередь занята» и «не выполнялся»",
+              early and all(c == 200 and b["id"] == i and b["result"]["isError"] is True and s < 5
+                            and b["result"]["resultType"] == "complete" and "занята" in text_of(b)
+                            and "НЕ выполнялся" in text_of(b) for i, (c, b, s) in early.items()), str(early)[:500])
+        code, body, sec = read_reply(q.ask(http_req("status", "st")))
+        check("очередь: status при занятой очереди — быстрее 5 с, прежние сведения и пометка прокси",
+              code == 200 and sec < 5 and body["id"] == "st" and "Total documents: 7" in text_of(body)
+              and "занят" in text_of(body) and not q.qmd.hold.is_set(), f"{code} {body} {sec}")
+        code, body, _ = read_reply(q.ask(http_req("query", path="/query")))
+        check("очередь: REST /query сверх предела — 503 с причиной", code == 503 and "занята" in body["error"],
+              f"{code} {body}")
+        check("очередь: к qmd ушёл один поиск, остальные ждут у прокси", len(q.qmd.searches) == 1, str(q.qmd.searches))
+        q.qmd.hold.set()
+        for t in ts:
+            t.join(20)
+        good = [i for i, (c, b, _) in out.items() if c == 200 and text_of(b) == "нашёл"]
+        check("очередь: четыре места (1 + QUEUE_WAITING) получили ответ qmd",
+              len(good) == q.od.QUEUE_WAITING + 1 == 4 and len(out) == 24, f"{good} {len(out)}")
+        code, body, _ = read_reply(q.ask(http_req("query", 99)))
+        check("очередь: после пачки одиночный поиск проходит", text_of(body) == "нашёл", f"{code} {body}")
+
+
+def test_queue_off():
+    """Контроль: без очереди (gate=None) отказов нет, а status ждёт стоящий qmd, — на откате test_queue_burst красный."""
+    with queue_proxy(gate=None) as q:
+        cs = [q.ask(http_req("query", i)) for i in range(6)]
+        q.until(lambda: q.qmd.searches)
+        code, body, _ = read_reply(q.ask(http_req("status")), 1)
+        check("контроль: без очереди status ждёт поиск внутри qmd", code is None, f"{code} {body}")
+        check("контроль: без очереди отказа нет", read_reply(cs[5], 0.5)[0] is None)
+
+
+def test_queue_gone():
+    """Клиент ушёл: из очереди — место свободно сразу, посреди поиска — когда qmd досчитал; долгое ожидание — отказ."""
+    with queue_proxy() as q:
+        cs = []
+        for i in range(4):
+            cs.append(q.ask(http_req("query", i)))
+            q.until(lambda n=i + 1: q.proxy.gate.size() == n)
+        check("очередь: все четыре места заняты", q.proxy.gate.size() == 4, str(q.proxy.gate.size()))
+        cs[2].close()
+        check("очередь: ждавший клиент ушёл — место свободно, хотя qmd стоит",
+              q.until(lambda: q.proxy.gate.size() == 3) and not q.qmd.hold.is_set(), str(q.proxy.gate.size()))
+        cs.append(q.ask(http_req("query", 4)))
+        check("очередь: на свободное место встал новый", q.until(lambda: q.proxy.gate.size() == 4))
+        cs[0].close()  # этот поиск уже считает qmd
+        q.qmd.hold.set()
+        check("очередь: остальные получили ответ, ушедший из очереди до qmd не дошёл",
+              [text_of(read_reply(cs[i])[1]) for i in (1, 3, 4)] == ["нашёл"] * 3 and q.qmd.searches == [0, 1, 3, 4],
+              str(q.qmd.searches))
+        check("очередь: пуста", q.until(lambda: q.proxy.gate.size() == 0), str(q.proxy.gate.size()))
+    import ondemand
+    with queue_proxy(gate=ondemand.Gate(wait=0.5)) as q:
+        q.ask(http_req("query", 0))
+        q.until(lambda: q.qmd.searches)
+        code, body, _ = read_reply(q.ask(http_req("query", 1)), 10)
+        check("очередь: ждал дольше предела — тот же отказ", code == 200 and "занята" in text_of(body), f"{code} {body}")
+
+
+def test_queue_hung():
+    """qmd молчит: на status прокси отвечает сам, поиск через SEARCH_MAX освобождает место."""
+    with queue_proxy() as q:
+        old = q.od.STATUS_WAIT
+        q.od.STATUS_WAIT = 0.5
+        try:
+            with q.qmd.loop:  # qmd занят не поиском, очередь пуста
+                code, body, sec = read_reply(q.ask(http_req("status")))
+            check("status: qmd молчит без очереди — прокси отвечает сам, сведений ещё нет",
+                  code == 200 and sec < 5 and "Сведений об индексе пока нет" in text_of(body), f"{code} {body} {sec}")
+        finally:
+            q.od.STATUS_WAIT = old
+        ask = q.proxy._ask
+        q.proxy._ask = lambda conn, req: ask(conn, req, 0.5)
+        code, body, _ = read_reply(q.ask(http_req("query")))
+        check("поиск: qmd молчит дольше предела — ответ «не ответил», место свободно",
+              code == 200 and "не ответил" in text_of(body) and q.until(lambda: q.proxy.gate.size() == 0),
+              f"{code} {body}")
+
+
+def test_queue_keepalive():
+    """Обычные запросы и поиск на одном соединении; чужой Origin сведений прокси не получает."""
+    with queue_proxy() as q:
+        c = q.ask(http_req("get", 1))
+        first = read_reply(c)
+        c.sendall(http_req("get", 2)[:30])  # запрос двумя кусками
+        time.sleep(0.1)
+        c.sendall(http_req("get", 2)[30:])
+        second = read_reply(c)
+        q.qmd.hold.set()
+        c.sendall(http_req("query", 3))
+        third = read_reply(c)
+        check("keep-alive: два обычных запроса и поиск на одном соединении",
+              [text_of(r[1]) for r in (first, second, third)] == ["прочее", "прочее", "нашёл"]
+              and [r[1]["id"] for r in (first, second, third)] == [1, 2, 3], f"{first} {second} {third}")
+        q.qmd.hold.clear()
+        q.ask(http_req("query", 4))
+        q.until(lambda: 4 in q.qmd.searches)
+        evil = q.ask(http_req("status", 5, extra="Origin: http://evil.example\r\n"))
+        check("status с Origin: прокси сам не отвечает, решает qmd", read_reply(evil, 1)[0] is None)
+
+
+def test_cut_request():
+    sys.path.insert(0, LIB)
+    import ondemand as od
+
+    def kind(raw):
+        n, r = od.cut_request(raw)
+        return n if r is None else r.kind
+    q = http_req("query")
+    batch = json.dumps([json.loads(q.partition(b"\r\n\r\n")[2])]).encode()
+    head = b"POST /mcp HTTP/1.1\r\n"
+    for name, raw, want in (
+            ("поиск", q, "query"), ("status", http_req("status"), "status"), ("REST", http_req("x", path="/search?a=1"), "rest"),
+            ("поиск в пачке JSON-RPC", head + b"Content-Length: %d\r\n\r\n" % len(batch) + batch, "query"),
+            ("обычный — длина", http_req("get"), len(http_req("get"))), ("неполный", q[:-1], 0), ("начало", b"PO", 0),
+            ("GET без тела", b"GET / HTTP/1.1\r\n\r\n", 18), ("не HTTP", b"ping", -1),
+            ("битый JSON", head + b"Content-Length: 1\r\n\r\n{", len(head) + 22),
+            ("chunked", head + b"Transfer-Encoding: chunked\r\n\r\n", -1),
+            ("битая длина", head + b"Content-Length: x\r\n\r\n", -1),
+            ("огромное тело", head + b"Content-Length: 9999999\r\n\r\n", -1)):
+        check(f"разбор запроса: {name}", kind(raw) == want, f"{kind(raw)} вместо {want}")
+    raw = od.cut_request(http_req("query", extra="Connection: keep-alive\r\n"))[1].raw
+    check("поиск к qmd — с Connection: close, без keep-alive, тело то же",
+          raw.count(b"Connection:") == 1 and b"Connection: close\r\n" in raw
+          and raw.partition(b"\r\n\r\n")[2] == q.partition(b"\r\n\r\n")[2], str(raw))
+
+
 # --- весь путь службы: pantheon qmd serve (Python 3.11+) ------------------------------------------------------------
 def env_for(tmp, extra=None):
     home = os.path.join(tmp, "home")
@@ -768,6 +1023,12 @@ def test_launchctl_unknown():
 if __name__ == "__main__":
     test_proxy_inproc()
     test_proxy_persistent()
+    test_cut_request()
+    test_queue_burst()
+    test_queue_off()
+    test_queue_gone()
+    test_queue_hung()
+    test_queue_keepalive()
     test_launchctl_unknown()
     listen = can_listen()
     if listen:
