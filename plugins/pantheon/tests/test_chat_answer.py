@@ -760,6 +760,8 @@ for ans, want in (("Да, кроме mt-dir", False), ("А — Да, тольк�
                   ("Да, исключая main", False), ("Да — без пропусков", False),
                   ("Да, пропуская тесты", False), ("Да, пропустив тесты", False), ("Да, исключив main", False),
                   ("Да, except for main", False), ("Да, excluding main", False), ("Да, skipping tests", False),
+                  ("Да, за вычетом main", False), ("Да, помимо mt-dir", False), ("Да, опуская тесты", False),
+                  ("Да, минус main", False),
                   ("Да", True), ("да, пушить", True), ("Да — отправить", True),
                   ("Б — Да и впредь — класс push-pr", True), ("Да — запушить, ноутбук", True),
                   ("Да — только-что собранную", True)):
@@ -768,6 +770,7 @@ for ans, want in (("Да, кроме mt-dir", False), ("А — Да, тольк�
 # metis-1137: метка push Гестии — только по «да» на вопрос о push или записи в PR
 for qid, q, want in (("metis-0747", "[metis-0747] Перезапустить окна: mt-dir, push-x?", False),
                      ("metis-0748", "[metis-0748] Перезапустить окно: mt-dir?", False),
+                     ("metis-0752", "[METIS-0752] Перезапустить окно: push-x?", False),
                      ("metis-0749", "[metis-0749] Пересобрать роли?", False),
                      ("metis-0750", "[metis-0750] Открыть PR ветки fix?", True),
                      ("metis-0751", "[metis-0751] Отправить ветку fix на GitHub?", True)):
