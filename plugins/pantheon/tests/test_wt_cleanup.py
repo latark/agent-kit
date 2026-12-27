@@ -554,7 +554,7 @@ def test_change_after_save_keeps_copy():
             return {} if default is None else default
 
     saved_p, orig = watch.P, watch.wt_save
-    watch.set_core(types.SimpleNamespace(HOME=e.home, path=lambda *a: e.st(*a), read_json=read_json))
+    watch.set_core(types.SimpleNamespace(HOME=e.home, path=lambda *a: e.st(*a), read_json=read_json, tilde=str))
     try:
         for name, late in (("w-race", True), ("w-norace", False)):
             wt = copy(folder, g, name)
