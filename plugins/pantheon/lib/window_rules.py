@@ -185,7 +185,7 @@ def direction_rules(names):
 
 def coordinator_auto_allow(repos, rules=None, consent=True):
     """autoMode.allow окна координатора: "$defaults", правило слияния и правило сдачи работы лида (push рабочей ветки,
-    argus, night report, gh pr create; metis-0215) по репозиториям направления из [merge_repos] (только вида
+    argus, night report, pantheon pr create; metis-0215) по репозиториям направления из [merge_repos] (только вида
     owner/repo; нет таких — обоих правил нет), правила направления — имена DIRECTION_RULES из его строки [auto_rules]
     policy.toml (metis-0933; direction_rules) — и правило записей проверок; сверка согласия (metis-0161) — только при
     consent: окну с доступом к личному (mnemo-brain) её не даёт решение лида по #440 (как правило слияния, metis-0156).
