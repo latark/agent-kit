@@ -851,8 +851,8 @@
   блокировкой `board-git` в `STATE/hq-rw/locks` (metis-0882): команду зовёт окно Зевса, а `STATE/locks/pantheon-git` ему не
   открыт. `pantheon commit` и `pantheon archive` берут `board-git` под `pantheon-git`; она занята дольше 60 с — board
   archive отказывает кодом 1 («повтори», ничего не записано). Коммит тогда ждёт следующего прохода, а `pantheon archive`
-  пропускает только доску: тревоги и STATUS.md архивирует (metis-1002). Код у обоих 75; тревога одна, когда замок не
-  взят и синхронизации (`commit-ok.json`), а если её не было — с первого отказа (`board-locked.json` в STATE), нет
+  пропускает только доску: тревоги и STATUS.md архивирует (metis-1002). Код у обоих 75; тревога одна, когда блокировка не
+  взята и синхронизации (`commit-ok.json`), а если её не было — с первого отказа (`board-locked.json` в STATE), нет
   больше 6 ч.
   `pantheon archive` (плановая задача, по шаблону `name = "archive"`, `command = "pantheon archive"`, `every = 1440`,
   `class = "light"`, `hosts = "primary"`) переносит из длинных STATUS.md разделы `## ` с датой старше суток в

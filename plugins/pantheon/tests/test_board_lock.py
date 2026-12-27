@@ -232,7 +232,7 @@ with open(LOCKF, "a") as held:
 
     stuck_reset()
     write(BM, SRC)
-    write(ALERTS, "# Тревоги\n\n- 2026-10-01 10:00 · t · старая тревога\n- 2026-11-03 11:00 · t · свежая тревога\n")
+    write(ALERTS, "# Тревоги\n\n2026-10-01 10:00 · t · старая тревога\n2026-11-03 11:00 · t · свежая тревога\n")
     stdir = os.path.join(pan, "directions", "x")
     os.makedirs(stdir, exist_ok=True)
     st = os.path.join(stdir, "STATUS.md")
@@ -250,7 +250,7 @@ with open(LOCKF, "a") as held:
     run("commit")
 check("2б. замок взят снова → отметка первого отказа убрана", run("commit").returncode == 0 and not os.path.exists(STUCK))
 git("add", "-A")
-git("commit", "-q", "-m", "после 2б")
+git("commit", "-q", "--allow-empty", "-m", "после 2б")  # run("commit") выше уже всё закоммитил
 write(STUCK, json.dumps({"t": NOW - 9 * 3600}))
 r = run("archive")
 check("2б. archive при свободном замке убирает отметку первого отказа",
