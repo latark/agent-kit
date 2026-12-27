@@ -5104,6 +5104,11 @@ def _wt_drop_text(cmd, cwd):
     return WT_TEXT_HEREDOC.sub(lambda m: m.group("line"), cmd)
 
 
+# Строка, которую разбор не понял: bash выполнит всё до ошибки, поэтому `w=worktree⏎pantheon $w add x⏎echo (x` — вызов.
+# Безвредны только папка pantheon внутри пути и строка «pantheon <другая подкоманда> …» без раскрытий и второй команды
+WT_SAFE = re.compile(r"/pantheon(?=/)|^[ \t]*pantheon[ \t]+(?!worktree(?![\w-]))[a-z][a-z-]*(?=[ \t]|$)[^$`*?\[\]{}~;&|<>()=]*$")
+
+
 def check_worktree_cmd(event, tool, tool_input):
     if tool != "Bash":
         return None
@@ -5116,8 +5121,9 @@ def check_worktree_cmd(event, tool, tool_input):
     if not raw:
         targets, cmds = bash_analysis(cmd, os.path.realpath(event.get("cwd") or os.getcwd()))
         failed = not cmds and targets == [UNRESOLVED]
-        # слова — на одной строке: `git worktree` и «pantheon …» в тексте heredoc на разных — не вызов пульта (metis-1608)
-        words = any(WORKTREE_WORDS.search(ln) and re.search(r"(?<![\w-])worktree(?![\w-])", ln) for ln in norm.split("\n"))
+        # исключение (metis-1608): каждое упоминание pantheon — заведомо не вызов worktree (WT_SAFE), остальное — отказ
+        words = re.search(r"(?<![\w-])worktree(?![\w-])", norm) and any(
+            WORKTREE_WORDS.search(WT_SAFE.sub("", ln)) for ln in norm.split("\n"))
         if not (failed and words) and not any(_wt_named(n, t) for n, t in cmds):
             return None
     if WORKTREE_LINE.match(cmd) and ".." not in cmd:

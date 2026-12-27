@@ -74,6 +74,7 @@ try:
           "pantheon worktree add x --branch b --base origin/main --repo ~/r --detach",
           # metis-1608: разбор упал (лишняя скобка), но pantheon и worktree — на разных строках, вызова пульта нет
           "for w in a b; do git worktree remove $w; done\ncat > n.md <<'EOF'\npantheon merge request 5\nEOF\necho (x",
+          "git worktree remove a\ncat ~/ai/pantheon/handoff/x.md\necho (x",
           "git worktree list", "echo worktree", "pantheon merge request 5 -R o/r",
           "pantheon task set metis-1 --note 'pantheon worktree add x — сделано'")
     for cmd in OK:
@@ -104,6 +105,11 @@ try:
            # разбор упал целиком, а пульт не первым словом — слова pantheon и worktree в тексте
            "for w in a b; do pantheon worktree remove $w; done\ncat > n.md <<'EOF'\ntext\nEOF\necho (x",
            "git worktree list\necho a; pantheon \\\nworktree add x (",
+           # разбор упал, слова на разных строках, но bash успеет выполнить вызов
+           "w=worktree\npantheon $w add /tmp/x\necho (x", "p=pantheon\n$p worktree add /tmp/x\necho (x",
+           "read p <<< pantheon\n$p worktree add x\necho (x", "set -- worktree\npantheon $1 add x\necho (x",
+           "echo pantheon |\nxargs -I% % worktree add x\necho (x", "alias q=pantheon\nq worktree add x\necho (x",
+           "pantheon {worktre,}e add x\necho worktree\necho (x", "~/x/pantheon/bin/pantheon $w add x\n: worktree\necho (x",
            "echo $(pantheon worktree add x", "echo `pantheon worktree add x", "echo ok (pantheon worktree add x",
            "pantheon worktree add /tmp/x", "pantheon worktree add ~/x", "pantheon worktree add x*",
            "pantheon worktree move a b", "pantheon worktree prune", "pantheon worktree", "pantheon worktree add",
@@ -147,10 +153,10 @@ try:
     m = load(fn_replace(src, "check_worktree_cmd", fl, "        failed = False\n"))
     check("мутант: без отказа при сбое разбора — `echo $(pantheon worktree add x` проходит",
           run("echo $(pantheon worktree add x", m) is None)
-    same = 'for ln in norm.split("\\n"))'
-    check("самопроверка мутантов: слова на одной строке — одно место", fn_count(src, "check_worktree_cmd", same) == 1)
-    m = load(fn_replace(src, "check_worktree_cmd", same, "for ln in [norm])"))
-    check("мутант: слова где угодно в тексте — прежний ложный отказ",
+    same = 'WT_SAFE.sub("", ln)'
+    check("самопроверка мутантов: исключение WT_SAFE — одно место", fn_count(src, "check_worktree_cmd", same) == 1)
+    m = load(fn_replace(src, "check_worktree_cmd", same, "ln"))
+    check("мутант: без WT_SAFE — прежний ложный отказ",
           bool(run("git worktree list\ncat <<'EOF'\npantheon merge request 5\nEOF\necho (x", m)))
     m = load(src.replace("|--detach)){0,4})", "|--detach)){0,5})"))
     check("мутант Д2: пять флагов вместо четырёх — образец пропускает",
