@@ -402,6 +402,15 @@ def ondemand_mod():
     return m
 
 
+def warm_report(why):
+    """Неудачный прогрев — одна строка в alerts.md на серию; удачный снимает отметку серии (metis-1658)."""
+    if why:
+        P.alert_once("qmd-warm", "fail", f"прогрев qmd не удался: {why} — поиск qmd может не отвечать; "
+                     "подробности в журнале службы qmd", "qmd")
+    else:
+        P.clear_once("qmd-warm")
+
+
 def serve():
     """Служба launchd: сервер MCP qmd на переднем плане (без --daemon — за перезапуск отвечает launchd).
 
@@ -437,7 +446,7 @@ def serve():
         except ValueError:
             idle = 0.0
         return od.Proxy(listeners, lambda port: subprocess.Popen(argv(port), env=env, stdin=subprocess.DEVNULL),
-                        idle).run()
+                        idle, report=warm_report).run()
     os.execve(binary, argv(cfg["port"]), qmd_env(binary))
 
 
