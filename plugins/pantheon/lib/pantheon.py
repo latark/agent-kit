@@ -10224,13 +10224,13 @@ def tails_board(items):
         write_atomic(pp, text)
 
 
-def tail_alert(T, items, hold):
+def tail_alert(T, items, hold=None):
     """Тревоги «хвосты не теряются» (metis-0504): items — [(вид, ключ, место)], вид хвост | отчёт | ревью, место — id
     задачи и строка журнала либо файл:строка; один раз на ключ, только о новых. Первый проход (STATE/tail-seen.json нет
     или испорчен) запоминает всё и даёт одну сводную тревогу без перечня (metis-0572). Чего в наборе больше нет — из
     файла уходит; по виду называется не больше TAIL_SHOWN. hold — tailfiles.Hold, что не прочиталось (metis-1255,
     metis-0541): у придержанных ключей прежние остаются, тревог по ним нет."""
-    tail_hold(hold.failed)
+    tail_hold((hold := hold or tasks_mod().Hold()).failed)  # без hold — ничего не придержано
     p = path("tail-seen.json")
     try:
         with open(p, encoding="utf-8") as fh:

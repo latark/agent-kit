@@ -309,7 +309,7 @@ def waits_word():
     board = read(os.path.join(tmp, "view", "Доска", "Хвосты.md"))  # папку создаём до check: без неё файла нет
     got = lines_with(home, "в журнале")
     check("0542: «ждёт вас» из журнала не попадает в alerts.md и Хвосты.md",
-          len(got) == 1 and "ждёт-вас" in got[0] and "ждёт вас" not in alerts_of(home)
+          len(got) == 1 and "ждёт-вас" in got[0] and "ждёт вас" not in got[0]  # в шапке alerts.md эти слова есть всегда
           and "ждёт-вас" in board and "ждёт вас с пятницы" not in board, f"{alerts_of(home)} {board}")
 
 
