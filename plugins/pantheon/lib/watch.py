@@ -67,6 +67,7 @@ import random
 import shutil
 import stat
 import re
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -1194,7 +1195,10 @@ GIT_LOCAL_OK = re.compile(
     r"eol|safecrlf|sparsecheckout|sparsecheckoutcone|quotepath|checkstat|trustctime|preloadindex|abbrev)|"
     r"remote\.[^.]+\.(url|pushurl|fetch|push|tagopt|prune|mirror)|branch\.[^.]+\.(remote|merge|rebase|pushremote)|"
     r"extensions\.(worktreeconfig|objectformat|refstorage)|user\.(name|email)|pull\.(rebase|ff)|"
-    r"push\.(default|autosetupremote)|fetch\.prune|init\.defaultbranch|gc\.auto")
+    r"push\.(default|autosetupremote)|fetch\.prune|init\.defaultbranch|gc\.auto|"
+    # metis-1562: читают только git-lfs и git-remote-gcrypt при push/fetch, уборка их не зовёт; программ и аргументов
+    # в этих ключах нет (gcrypt.gpg-args, gcrypt-rsync-put-flags и lfs.* сверх одного — по-прежнему отказ)
+    r"lfs\.repositoryformatversion|remote\.[^.]+\.gcrypt-(id|participants|publish-participants|signingkey)")
 
 
 def _git(*args, timeout=30, env=None):
@@ -1317,10 +1321,10 @@ def _own_target(target, repo):
     return first.lower() not in (".git", ".claude")
 
 
-def outward_links(wt, deadline=None, repo=None):
+def outward_links(wt, deadline=None, repo=None, limit=None):
     """Символические ссылки копии, чья цель (realpath) лежит вне неё. Обход без перехода по ссылкам, папку .git
     копии пропускаем; цель в основной копии repo или у интерпретатора uv (_own_target, metis-1468) — не наружу. Записи внутри LINK_SKIP (node_modules, .next, .venv и т. п.; у слитой копии BA ~45 тыс. файлов) считаются отдельно, под
-    DEPS_LIMIT, остальные — под WALK_LIMIT. Превышение любого лимита — копия считается небезопасной (None, «не знаю»)
+    DEPS_LIMIT, остальные — под limit (по умолчанию WALK_LIMIT). Превышение любого лимита — копия считается небезопасной (None, «не знаю»)
     и не удаляется. Возвращает (число, первая как (путь относительно копии, цель)) или None. deadline вышел посреди
     обхода — _OutOfTime (metis-1236: обход node_modules под нагрузкой диска не держит проход до таймаута)."""
     root = os.path.realpath(wt)
@@ -1337,7 +1341,7 @@ def outward_links(wt, deadline=None, repo=None):
                     return None
             else:
                 seen += 1
-                if seen > WALK_LIMIT:
+                if seen > (limit or WALK_LIMIT):
                     return None
             p = os.path.join(d, name)
             if not os.path.islink(p):
@@ -1412,6 +1416,8 @@ WT_REQ_DAYS = 7             # заявку `pantheon wt done`, которую т
 UNTRACKED_MAX_MB = 200      # неотслеживаемое и игнорируемое копии больше — архив не собираем, копию не убираем
 SAVE_MAX_FILES = 2000       # файлов в архив копии больше — тоже не собираем: копия цела, тревога (обход копии
                             # outward_links и так держит её при WALK_LIMIT записей вне LINK_SKIP)
+CMD_MAX_MB = 5120           # пределы для `pantheon wt done` (metis-1562): тревога называет эту команду, поэтому она
+CMD_MAX_FILES = 50000       # убирает и то, что проход сам не берёт; сверх — отказ с причиной, копия цела
 # игнорируемое (.gitignore), которое при уборке не сохраняем: зависимости, сборка, кэши; остальное (.env.local и т. п.)
 # идёт в архив копии вместе с неотслеживаемым (metis-0835, D2)
 IGNORED_SKIP = LINK_SKIP + ("dist", "build", "out", ".output", "coverage", "target", "__pycache__", ".pytest_cache",
@@ -1577,11 +1583,11 @@ def _git_bytes(*args, env=None, timeout=120):
     return subprocess.run(["git", *GIT_SAFE, *args], capture_output=True, timeout=timeout, env=env)
 
 
-def _untracked(wt, env):
+def _untracked(wt, env, max_files=SAVE_MAX_FILES):
     """Неотслеживаемые файлы копии без зависимостей и кэшей (LINK_SKIP) и игнорируемые (.gitignore: .env.local и т. п.)
     без зависимостей, сборки и кэшей (IGNORED_SKIP, metis-0835 D2) → [(путь, имя в архиве)] или None (git не ответил).
     Вложенный репозиторий и целиком игнорируемую папку git выдаёт папкой «x/» — её файлы берём обходом без перехода по
-    ссылкам. Список длиннее SAVE_MAX_FILES обрывается (вызывающий видит превышение и копию не трогает). Ссылки,
+    ссылкам. Список длиннее max_files обрывается (вызывающий видит превышение и копию не трогает). Ссылки,
     устройства и каналы отсеивает _tar_regular при записи архива (O_NOFOLLOW и fstat — без гонки проверки и чтения)."""
     out = []
     for extra, skip in (((), LINK_SKIP), (("--ignored", "--directory"), IGNORED_SKIP)):
@@ -1600,11 +1606,11 @@ def _untracked(wt, env):
                         if f not in skip:
                             q = os.path.join(d, f)
                             out.append((q, os.path.relpath(q, wt)))
-                    if len(out) > SAVE_MAX_FILES:
+                    if len(out) > max_files:
                         return out
             else:
                 out.append((p.rstrip("/"), rel.rstrip("/")))
-            if len(out) > SAVE_MAX_FILES:
+            if len(out) > max_files:
                 return out
     return out
 
@@ -1651,27 +1657,29 @@ def _tar_regular(tf, src, arc, budget):
     return n
 
 
-def wt_save(wt, env, clean=False):
+def wt_save(wt, env, clean=False, full=False):
     """Копия до удаления (metis-0835): `git diff HEAD --binary` → wt-archive/patches/<имя>.patch, неотслеживаемое
     (без LINK_SKIP) и игнорируемое (.env.local и т. п., без IGNORED_SKIP; у чистой копии — только оно) →
     wt-archive/untracked/<имя>.tar.gz. → (True, [пути]; у чистой без игнорируемого — пусто) или (False, причина):
     архив не собрался, файлов больше SAVE_MAX_FILES или больше UNTRACKED_MAX_MB, у грязной сохранить нечего (status
-    грязный, а патч и список пусты) — тогда копию не убираем, недописанные файлы архива снимаются."""
+    грязный, а патч и список пусты) — тогда копию не убираем, недописанные файлы архива снимаются. full (`wt done`,
+    metis-1562) — пределы CMD_MAX_FILES и CMD_MAX_MB вместо SAVE_MAX_FILES и UNTRACKED_MAX_MB, сжатие быстрое."""
+    max_files, max_mb = (CMD_MAX_FILES, CMD_MAX_MB) if full else (SAVE_MAX_FILES, UNTRACKED_MAX_MB)
     d = _git_bytes("-C", wt, "diff", "HEAD", "--binary", "--no-ext-diff", "--no-textconv", env=env)
     if d.returncode != 0:
         return False, "git diff HEAD не прошёл"
-    files = _untracked(wt, env)
+    files = _untracked(wt, env, max_files)
     if files is None:
         return False, "список неотслеживаемого не прочитан"
     total = 0
     for p, _ in files:
         with contextlib.suppress(OSError):
             total += os.lstat(p).st_size
-    if len(files) > SAVE_MAX_FILES:
-        return False, f"неотслеживаемых и игнорируемых файлов больше {SAVE_MAX_FILES} — архив не собираю"
-    if total > UNTRACKED_MAX_MB * 1024 * 1024:
+    if len(files) > max_files:
+        return False, f"неотслеживаемых и игнорируемых файлов больше {max_files} — архив не собираю"
+    if total > max_mb * 1024 * 1024:
         return False, (f"неотслеживаемого и игнорируемого {total / 1048576:.0f} МБ — больше предела "
-                       f"{UNTRACKED_MAX_MB} МБ")
+                       f"{max_mb} МБ")
     stem = _free_stem(os.path.basename(wt))
     made = []
     try:
@@ -1685,11 +1693,11 @@ def wt_save(wt, env, clean=False):
         if files:
             p = wt_archive("untracked", stem + ".tar.gz")
             os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
-            budget = UNTRACKED_MAX_MB * 1024 * 1024
+            budget = max_mb * 1024 * 1024
             # O_EXCL: чужой файл на этом месте не затрём и не снимем; 0600 — в архиве бывают .env.local и ключи
             fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             made.append(p)
-            with os.fdopen(fd, "wb") as fh, tarfile.open(fileobj=fh, mode="w:gz") as tf:
+            with os.fdopen(fd, "wb") as fh, tarfile.open(fileobj=fh, mode="w:gz", compresslevel=1 if full else 9) as tf:
                 for src, arc in files:
                     budget -= _tar_regular(tf, src, arc, budget)
                 members = len(tf.getmembers())
@@ -1698,7 +1706,7 @@ def wt_save(wt, env, clean=False):
                 os.remove(p)
     except _TooBig:
         _unmake(made)
-        return False, f"неотслеживаемого и игнорируемого больше предела {UNTRACKED_MAX_MB} МБ (по прочитанному)"
+        return False, f"неотслеживаемого и игнорируемого больше предела {max_mb} МБ (по прочитанному)"
     except (OSError, tarfile.TarError) as e:
         _unmake(made)
         return False, f"архив не собрался ({getattr(e, 'strerror', None) or e})"
@@ -1760,6 +1768,7 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     сам откажет, если она не слита); detached со своими коммитами — сначала ветка archive/wt-<имя>; правки и
     неотслеживаемое, а у любой копии игнорируемое вне IGNORED_SKIP (.env.local) — сначала в патч и архив (wt_save).
     Прямо перед `git worktree remove` — перепроверка (_busy_now: процесс, субагент, правки); копия ожила — цела.
+    requested ещё и поднимает пределы (metis-1562): обход — QUIET_LIMIT записей, архив — CMD_MAX_FILES и CMD_MAX_MB.
     deadline (time.monotonic, metis-1236) — срок обходов до первой правки (свежие правки, ссылки наружу): вышел —
     _OutOfTime, копия цела и ждёт следующего прохода; после начала сохранения срок не проверяется."""
     t = ctx.t
@@ -1818,9 +1827,10 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     if not _quiet_since(wt, since, deadline):
         return "live", (f"lock субагента {agent}: meta не найден, " if alive is None and am else "") + \
             f"в копии правки моложе {_dur(quiet)} — похоже, в ней ещё работают"
-    out = outward_links(wt, deadline, repo=root)
+    walk = QUIET_LIMIT if requested else WALK_LIMIT
+    out = outward_links(wt, deadline, repo=root, limit=walk)
     if out is None or out[0]:
-        what = ("обход длиннее лимита (%d / %d записей)" % (WALK_LIMIT, DEPS_LIMIT) if out is None else
+        what = ("обход длиннее лимита (%d / %d записей)" % (walk, DEPS_LIMIT) if out is None else
                 "ссылки наружу (%d, первая: %s → %s)" % (out[0], out[1][0], out[1][1].replace(P.HOME, "~")))
         return "keep", f"в ней {what}"
     archive = branch is None and not empty and not on_origin
@@ -1833,7 +1843,7 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
         if not made:
             return "keep", f"ветка archive/wt-{name} не создана"
         branch = made
-    ok, saved = wt_save(wt, env, clean=clean)
+    ok, saved = wt_save(wt, env, clean=clean, full=requested)
     if not ok:
         return "keep", saved
     busy = _busy_now(wt, agent, t, since)
@@ -1877,8 +1887,9 @@ def _busy_now(wt, agent, t, since):
 def _req_dirs(doms):
     """[(папка заявок, папки реестра, которые ей можно)]: STATE/wt-req — ваши сессии (все папки реестра);
     <кэш окна>/wt-req — окно роли, только папки направления с его именем (как у `pantheon outside`)."""
-    real = lambda fs: [os.path.realpath(os.path.expanduser(f)) for f in (fs if isinstance(fs, list) else [])  # noqa: E731
-                       if isinstance(f, str)]
+    def real(fs):  # и основные копии (wt_roots): тревога называет `wt done` и для вложенных репозиториев папки
+        fs = [f for f in (fs if isinstance(fs, list) else []) if isinstance(f, str)]
+        return [os.path.realpath(os.path.expanduser(f)) for f in fs] + P.wt_roots(fs)
     out = [(P.path(WT_REQ_DIR), [r for fs in doms.values() for r in real(fs)])]
     with contextlib.suppress(OSError):
         for name in sorted(os.listdir(sandbox_root())):
@@ -2048,10 +2059,13 @@ def worktrees(agents, registry, doms, t):
             if verdict == "removed":
                 removed.append(text)
                 P.clear_once(f"watch-wt-{wt}")
+                P.clear_once(f"watch-wt-req-{wt}")
                 _drop(req)
             elif verdict == "keep":
-                P.alert_once(f"watch-wt-{wt}", text, f"копия {short} ({name}) не убрана: {text} — "
-                             "координатору: разобрать и убрать вручную", "watch")
+                # отказ по заявке — своим ключом: иначе та же причина, что уже в alerts.md, промолчала бы
+                arg = short if re.fullmatch(r"[\w./~-]+", short) else shlex.quote(wt)
+                P.alert_once(f"watch-wt-{'req-' if req else ''}{wt}", text, f"копия {short} ({name}) не убрана: "
+                             f"{text} — координатору: pantheon wt done {arg}", "watch")
                 _drop(req)
         for root in seen:
             need_prune, blockers = _prune_state(root, ctx.live)
@@ -2156,7 +2170,8 @@ def _find_copy(path, roots):
 def wt_cmd(rest):
     """pantheon wt done <путь> [--dry-run] | pantheon wt plan [<папка> …] (metis-0835).
     done — убрать копию .claude/worktrees/<имя> сразу после отчёта субагента или слияния PR, без вопроса и без сырого
-    git: те же проверки, что у дежурного (wt_one), но без сроков. В окне роли (есть PANTHEON_TMP) запись в STATE и
+    git: те же проверки, что у дежурного (wt_one), но без сроков и с пределами архива CMD_MAX_MB и
+    CMD_MAX_FILES (metis-1562): эту команду называет тревога «копия не убрана». В окне роли (есть PANTHEON_TMP) запись в STATE и
     чужие процессы закрыты — команда кладёт заявку в <кэш окна>/wt-req, её исполняет плановый проход (раз в 5 мин).
     Вне окна — сразу; копия занята (живая сессия, субагент ещё работает, правки моложе WT_DONE_QUIET) — заявка в
     STATE/wt-req, проход уберёт её, когда освободится. Код: 0 — убрана или заявка принята, 1 — убрать нельзя (причина
@@ -2213,6 +2228,7 @@ def wt_cmd(rest):
     if verdict == "removed":
         print(f"убрана: {text}")
         P.clear_once(f"watch-wt-{wt}")
+        P.clear_once(f"watch-wt-req-{wt}")
         return 0
     if verdict == "plan":
         print(f"{short}: {text}")

@@ -9,6 +9,7 @@
 """
 import json
 import os
+import shlex
 import stat
 import subprocess
 import sys
@@ -837,6 +838,92 @@ def test_links_into_main_1468():
           f"ссылки в основную копию и на uv: копия не убрана: {r.returncode} {r.stdout!r} {r.stderr!r}")
     check(os.path.isfile(os.path.join(nm, "pkg", "index.js")) and os.path.isfile(os.path.join(uv, "python3.14")),
           "уборка копии задела цели ссылок")
+
+
+def test_alert_command_removes_big_and_many_1562():
+    """metis-1562: тревога называет `pantheon wt done <путь>`, и эта команда убирает копию больше UNTRACKED_MAX_MB,
+    с числом файлов больше SAVE_MAX_FILES и с обходом длиннее WALK_LIMIT, сохранив всё в архив; сверх пределов команды
+    (CMD_MAX_MB) — отказ с причиной, копия цела."""
+    e, folder, g = repo()
+    big, many, walk, huge = (copy(folder, g, n) for n in ("w-big", "w-many", "w-walk", "w-huge"))
+    for w, mb in ((big, 201), (huge, 5121)):
+        with open(os.path.join(w, "data.bin"), "wb") as fh:
+            fh.truncate(mb * 1024 * 1024)  # разреженный: места на диске не занимает
+    for w, n in ((many, 2001), (walk, 5001)):
+        os.makedirs(os.path.join(w, "logs"))
+        for i in range(n):
+            open(os.path.join(w, "logs", f"{i}.log"), "w").close()
+    for w in (big, many, walk, huge):
+        age(w, 4 * DAY)
+    e.run("watch", t=T0)
+    for w in (big, many, walk, huge):
+        check(os.path.isdir(w), f"1562: проход без команды убрал {os.path.basename(w)}")
+        line = [ln for ln in e.alerts().splitlines() if f"{os.path.basename(w)} (g-dir) не убрана" in ln]
+        check(len(line) == 1 and "координатору: pantheon wt done " in line[0] and "вручную" not in line[0],
+              f"1562: тревога без команды: {line}")
+    for w in (big, many, walk):
+        name = os.path.basename(w)
+        line = next(ln for ln in e.alerts().splitlines() if f"{name} (g-dir) не убрана" in ln)
+        arg = shlex.split(line.split("координатору: pantheon wt done ", 1)[1])[0]
+        r = e.run("wt", "done", arg, t=T0)
+        check(r.returncode == 0 and not os.path.exists(w), f"1562: {name} не убрана: {r.stdout!r} {r.stderr[-300:]!r}")
+        check(os.path.isfile(e.st("wt-archive", "untracked", name + ".tar.gz")), f"1562: {name}: нет архива")
+    with tarfile.open(e.st("wt-archive", "untracked", "w-many.tar.gz")) as tf:
+        check(sum(m.isfile() for m in tf) == 2001, f"1562: в архиве не все файлы: {len(tf.getnames())}")
+    with tarfile.open(e.st("wt-archive", "untracked", "w-big.tar.gz")) as tf:
+        check(tf.getmember("data.bin").size == 201 * 1024 * 1024, "1562: большой файл в архиве не целиком")
+    r = e.run("wt", "done", huge, t=T0)
+    check(r.returncode == 1 and "больше предела 5120 МБ" in r.stderr and os.path.isfile(os.path.join(huge, "data.bin")),
+          f"1562: сверх предела команды нет отказа: {r.returncode} {r.stderr!r}")
+    # заявка из окна: отказ виден в alerts.md, даже если та же причина там уже была
+    cache = os.path.join(e.home, "Library", "Caches", "pantheon-sandbox", "g-dir", "tmp")
+    os.makedirs(cache)
+    for _ in range(2):
+        e.run("wt", "done", huge, t=T0, extra={"PANTHEON_TMP": cache})
+        e.run("watch", t=T0)
+    said = [ln for ln in e.alerts().splitlines() if "w-huge (g-dir) не убрана" in ln and "5120 МБ" in ln]
+    check(len(said) == 1 and os.path.isdir(huge), f"1562: отказ по заявке не записан ровно раз: {said}")
+
+
+def test_gcrypt_and_lfs_config_1562():
+    """metis-1562: lfs.repositoryformatversion и ключи gcrypt-получателей уборке не мешают (незакоммиченное — в патч);
+    ключ с аргументами или программой (gcrypt.gpg-args, filter.*, lfs.url) — по-прежнему отказ, копия цела."""
+    e, folder, g = repo()
+    wt = copy(folder, g, "w-crypt")
+    open(os.path.join(wt, "base.txt"), "w").write("правка\n")
+    age(wt, 3600)
+    g("config", "lfs.repositoryformatversion", "0")
+    for k in ("id", "participants", "publish-participants", "signingkey"):
+        g("config", f"remote.backup.gcrypt-{k}", "ABC123")
+    for k in ("gcrypt.gpg-args", "remote.backup.gcrypt-rsync-put-flags", "filter.x.clean", "lfs.url"):
+        g("config", k, "x")
+        r = e.run("wt", "done", wt, t=T0)
+        check(r.returncode == 1 and f"конфигурация git: {k}" in r.stderr and os.path.isdir(wt),
+              f"1562: {k}: нет отказа: {r.returncode} {r.stderr!r}")
+        g("config", "--unset", k)
+    r = e.run("wt", "done", wt, t=T0)
+    check(r.returncode == 0 and not os.path.exists(wt), f"1562: gcrypt и lfs: не убрана: {r.stdout!r} {r.stderr!r}")
+    check(os.path.isfile(e.st("wt-archive", "patches", "w-crypt.patch")), "1562: правка не сохранена в патч")
+
+
+def test_window_request_nested_repo_1562():
+    """metis-1562: папка направления без .git с репозиторием внутри — заявка `wt done` из окна исполняется."""
+    e, folder, _g = repo()
+    parent = os.path.join(os.path.dirname(folder), "g-area")
+    app = os.path.join(parent, "app")
+    os.makedirs(app)
+    ga = lambda *a, cwd=app: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=cwd,  # noqa: E731
+                                            capture_output=True, text=True, env=dict(os.environ, HOME=e.home))
+    ga("init", "-q", "-b", "main")
+    ga("commit", "-q", "--allow-empty", "-m", "x")
+    wt = copy(app, ga, "w-in")
+    age(wt, 3600)
+    _domains(e, [parent])
+    cache = os.path.join(e.home, "Library", "Caches", "pantheon-sandbox", "g-dir", "tmp")
+    os.makedirs(cache)
+    e.run("wt", "done", wt, t=T0, extra={"PANTHEON_TMP": cache})
+    e.run("watch", t=T0)
+    check(not os.path.exists(wt), f"1562: заявка на копию вложенного репозитория снята без уборки: {e.alerts()[-300:]}")
 
 
 if __name__ == "__main__":
