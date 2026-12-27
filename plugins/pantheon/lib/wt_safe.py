@@ -142,12 +142,14 @@ ARCHIVE_MIN_AGE = 86400  # с: моложе предел не трогает —
 # свои имена в wt-archive и двух его папках: их пишут watch.wt_save и wt_journal, прочее не наше
 ARCHIVE_FILES = (("", re.compile(r"removed-\d{4}-\d\d-\d\d\.txt")), ("patches", re.compile(r".+\.patch", re.S)),
                  ("untracked", re.compile(r".+\.tar\.gz", re.S)))
+# флаги, с которыми unlink откажет (chflags uchg, uappnd и системные): у файла или у его папки
+LOCKED = stat.UF_IMMUTABLE | stat.UF_APPEND | stat.SF_IMMUTABLE | stat.SF_APPEND
 
 
 @contextlib.contextmanager
 def _dirs(base):
     """({sub: fd}, [что не вышло], прочитаны ли все) для base, patches и untracked: fd папки без перехода по ссылке.
-    Папки нет — не сбой; ссылка вместо папки — не наша; не открылась по правам — «не все»."""
+    Папки нет — не сбой; ссылка или файл вместо папки — не наша; любой другой сбой открытия — «не все» (metis-1679)."""
     fds, bad, whole = {}, [], True
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
@@ -158,7 +160,7 @@ def _dirs(base):
                 pass
             except OSError as e:
                 bad.append(f"{sub or 'папка архива'}: {e.strerror}")
-                whole = whole and e.errno not in (errno.EACCES, errno.EPERM)
+                whole = whole and e.errno in (errno.ELOOP, errno.ENOTDIR)
             if "" not in fds:
                 break
         yield fds, bad, whole
@@ -196,8 +198,8 @@ def _copies(fds, bad, whole):
 
 
 def _remove(fds, rows):
-    """Удалить файлы одной группы → ([удалённые байты по файлу], [что не вышло]). Файл подменён после осмотра или папка
-    не даёт удалять — целы все; не удалился первый — второй не трогаем."""
+    """Удалить файлы одной группы → ([удалённые байты по файлу], [что не вышло]). Файл подменён после осмотра, папка не
+    даёт удалять или на файле либо папке флаг LOCKED — целы все; не удалился первый — второй не трогаем."""
     gone = []
     try:
         for sub, name, st in rows:
@@ -206,6 +208,9 @@ def _remove(fds, rows):
                 return gone, []
             if not os.access(".", os.W_OK, dir_fd=fds[sub]):
                 raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+            # st_flags есть на macOS и BSD, на Linux его нет
+            if (getattr(now, "st_flags", 0) | getattr(os.fstat(fds[sub]), "st_flags", 0)) & LOCKED:
+                raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
         for sub, name, st in rows:
             os.unlink(name, dir_fd=fds[sub])
             gone.append(st.st_size)

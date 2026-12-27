@@ -367,14 +367,20 @@ def test_embed_codes():
         qmd.time = types.SimpleNamespace(monotonic=lambda: clock[0])
         qmd.run = lambda args, timeout=None: calls.append((args[0], timeout)) or 0
 
-        def embed(result):
+        def embed(result, cleanup=0):
+            def step(args, timeout=None):
+                calls.append((args[0], timeout))
+                if args[0] == "cleanup" and isinstance(cleanup, BaseException):
+                    raise cleanup
+                return 0
+
             def rebuild(timeout):
                 calls.append(("rebuild", timeout))
                 clock[0] += 40
                 if isinstance(result, BaseException):
                     raise result
                 return result
-            clock[0], calls[:], qmd.rebuild_vectors = 0.0, [], rebuild
+            clock[0], calls[:], qmd.rebuild_vectors, qmd.run = 0.0, [], rebuild, step
             with contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()):
                 code = qmd.embed()
             return code, [c[0] for c in calls], (err.getvalue().strip().splitlines() or [""])[-1]
@@ -389,7 +395,10 @@ def test_embed_codes():
               and names == ["embed", "rebuild"] and "перекладка векторов qmd: код 1" in last, f"{code} {names} {last}")
         code, names, last = embed(subprocess.TimeoutExpired("node", 1))
         check("перекладка не уложилась — код 1 и причина", code == 1 and names == ["embed", "rebuild"]
-              and "перекладка векторов qmd) не уложилась" in last, f"{code} {names} {last}")
+              and f"перекладка векторов qmd) не уложилась в {limit} с" in last, f"{code} {names} {last}")
+        code, names, last = embed(0, subprocess.TimeoutExpired("qmd", 1))
+        check("cleanup не уложился — назван его срок, а не срок обоих шагов", code == 1
+              and f"(qmd cleanup) не уложилась в {limit - 40} с" in last, f"{code} {names} {last}")
 
 
 def test_rebuild_call():
