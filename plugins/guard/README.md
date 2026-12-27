@@ -1455,7 +1455,9 @@ owner-edit применяет плановый проход только по е
    слитый в base после ответвления, мог добавить в сборку вызов функции, которую правит этот PR (argus-b PR #160, Б1).
    Вершину не получить или её нет в git папки — ядро, подсказка `git fetch`.
    С metis-0552 в ядре и запуск окон с `--settings`: `_start_session`, `_fresh_start`, `start` и окно цели
-   `fresh_target` в `plugins/pantheon/lib/sessions.py`, `_resume_session` и `parse_command` в pantheon.py. С ними —
+   `fresh_target` в `plugins/pantheon/lib/sessions.py`, `_resume_session` и `parse_command` в pantheon.py; с metis-1003 — и
+   вызывающие их `resume_session`, `fresh_start`, `wake_hestia`, `wake_lead` (`SESSIONS_CALLERS`) с тем, что они берут из
+   pantheon.py: `browser_mod`, `lead_session`, `maintenance_active`. С ними —
    защиты запуска (Б1 и Б2 argus PR #394): `CLAUDE_VALUE_FLAGS`, `ROLE_ENV`, `claude_env`, `job_window_problem`,
    `cwd_allow_problems`, `start_target`, окно `--settings` цели `direction_target`, `live_copies`, `stop_copies`,
    `agents_all`, отказ без окна `window_missing` и `no_window_reason`, снятие прежних копий `rm_previous`, текст старта

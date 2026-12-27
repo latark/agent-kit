@@ -1293,7 +1293,9 @@ LAUNCH_ROOTS = ("_resume_session", "parse_command", "CLAUDE_VALUE_FLAGS", "ROLE_
                 # запуск по расписанию: launch поднимает процесс run-job, а run_job и run_direction_job (jobs.py) берут
                 # отсюда вид задачи, окно направления и недельный потолок. Полноту по sessions.py и jobs.py сверяет
                 # t_core_launch_names в test_merge_gate_sandbox
-                "launch", "direction_job", "direction_job_problem", "job_cap_hold")
+                "launch", "direction_job", "direction_job_problem", "job_cap_hold",
+                # metis-1003: их берут через P. вызывающие корни sessions.py (SESSIONS_CALLERS)
+                "browser_mod", "lead_session", "maintenance_active")
 # Ворота, а не запуск (metis-0550): личная роль не получает hooks, settings, mcpServers и permissionMode и ставится
 # только по галочке владельца; direction_gate — ворота нового направления, «да» владельца в них подтверждает
 # owner_approved. Прежде — в ядре через os.remove
@@ -1306,12 +1308,15 @@ SANDBOX_BUILD_OPTIONAL = frozenset({"window_launch", *LAUNCH_ROOTS, *GATE_ROOTS}
 SESSIONS_FILE = "plugins/pantheon/lib/sessions.py"
 # Запуск окон в sessions.py (metis-0552): _start_session, _fresh_start и start собирают argv `claude … --settings
 # <окно>`, fresh_target даёт _fresh_start окно цели (Д1 обоих argus PR #394). Замыкание полное, как у pantheon.py;
-# fresh_target может не быть в версии — пропажа в одной версии — правка имени, ядро
-SESSIONS_ROOTS = ("_start_session", "_fresh_start", "start", "fresh_target")
+# fresh_target может не быть в версии — пропажа в одной версии — правка имени, ядро. Вызывающие эти корни
+# resume_session, fresh_start, wake_hestia, wake_lead — тоже корни (metis-1003): подменённый в них запуск или прямой argv
+# claude без --settings шлюз иначе не видел бы; их тоже может не быть
+SESSIONS_CALLERS = ("resume_session", "fresh_start", "wake_hestia", "wake_lead")
+SESSIONS_ROOTS = ("_start_session", "_fresh_start", "start", "fresh_target", *SESSIONS_CALLERS)
 # файл → (корни замыкания, корни, которых может не быть). Один признак на шлюз, окно Touch ID merge.py и доску
 # autoclose.py (metis-0551) — sandbox_build_changes по каждому файлу
 BUILD_ROOTS = {SANDBOX_BUILD_FILE: ((*SANDBOX_BUILD_ROOTS, *LAUNCH_ROOTS, *GATE_ROOTS), SANDBOX_BUILD_OPTIONAL),
-               SESSIONS_FILE: (SESSIONS_ROOTS, frozenset({"fresh_target"}))}
+               SESSIONS_FILE: (SESSIONS_ROOTS, frozenset({"fresh_target", *SESSIONS_CALLERS}))}
 MUTATORS = frozenset({"append", "extend", "insert", "update", "setdefault", "pop", "popitem", "remove", "clear", "add",
                       "discard", "sort", "reverse", "__setitem__", "__delitem__", "__iadd__", "__ior__"})
 # Функции модулей, чьё имя совпало с методом-мутатором (metis-0550): `os.remove(файл)` модуль os не меняет, а связывал

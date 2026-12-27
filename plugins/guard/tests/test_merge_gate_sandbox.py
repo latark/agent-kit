@@ -258,6 +258,11 @@ def t_core_lists_unit(h):
         check(f"настоящий sessions.py: запуск через window_launch в {name} есть", real.count(a) == 1)
         got = mg.sandbox_build_changes(real, real.replace(a, b, 1), path=P)
         check(f"настоящий sessions.py: снятие --settings в {name} — ядро", got == [name], got)
+    # metis-1003: вызывающие корни запуска — тоже корни: вставка в них — ядро; новая функция рядом — нет (ниже)
+    for name in mg.SESSIONS_CALLERS:
+        new = _edit_def(real, name, "return None")
+        got = new and mg.sandbox_build_changes(real, new, path=P)
+        check(f"настоящий sessions.py: {name} → return None — ядро", got == [name], got)
     # сам --settings — в window_launch (pantheon.py): его снятие там — ядро
     pan_path = os.path.join(os.path.dirname(real_path), "pantheon.py")
     pan = open(pan_path, encoding="utf-8").read()
