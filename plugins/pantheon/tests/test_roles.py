@@ -766,6 +766,9 @@ def main():
         # metis-0512: правило шлюза о номере версии и ядро .github — в тексте слияния лида
         check(f"{f}: PR не трогает version и releases.json, номер — workflow release, .github — ядро",
               all(x in t for x in lead_release))
+        # metis-0687: кто сливает ядро — мутант «PR ядра сливает лид» краснеет
+        check(f"{f}: PR ядра сливает только владелец",
+              "PR ядра сливает только владелец: в текстах ему — «PR #N ждёт вашего слияния»." in t)
     # упрощение п. 9: список ядра в тексте лидов — тот же, что у шлюза guard (CORE_DIR, CORE_FILES), второго списка нет
     import ast as _ast
     gate_src = read(os.path.join(os.path.dirname(os.path.dirname(real)), "guard", "hooks",

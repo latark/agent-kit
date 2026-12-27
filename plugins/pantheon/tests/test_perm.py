@@ -217,6 +217,10 @@ for cmd, who in (("pnpm dev --port 3000", "outside"),
                  ("launchctl print gui/$(id -u)/com.pantheon.svc.qmd 2>&1 | head -5; launchctl list | grep pantheon",
                   "Гестия"),
                  ("osascript -e 'tell app \"iTerm\" to activate'", "Гестия"),
+                 # metis-1464: sudo, после «;», внутри $(…) — каждая своей веткой HESTIA_CMD
+                 ("sudo launchctl list", "Гестия"),
+                 ("cd build; osascript script.scpt", "Гестия"),
+                 ("echo $(osascript script.scpt)", "Гестия"),
                  ("curl -s 127.0.0.1:9333/health", "Харон"),
                  ("git worktree remove .claude/worktrees/x", "Touch ID")):
     env_r = place([ZEUS])
