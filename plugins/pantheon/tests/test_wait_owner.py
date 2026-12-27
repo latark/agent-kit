@@ -323,7 +323,7 @@ W = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(W)
 os.environ.pop("PANTHEON_STATE")
 got = (W.claim("w2", T0), W.claim("w2", T0 + 1), W.claim("w2", T0 + 121))
-check("вторая попытка при живой отметке — нет; протухшую занимает", got == (True, False, True), got)
+check("вторая попытка при живой отметке — нет; протухшую занимает", got == (W.OURS, W.WAIT, W.OURS), got)
 real_recent = W.recent
 
 
@@ -340,7 +340,75 @@ for th in both:
     th.start()
 for th in both:
     th.join()
-check("два одновременных запроса одного окна — тревогу шлёт один", sorted(got) == [False, True], got)
+check("два одновременных запроса одного окна — тревогу шлёт один", sorted(got) == [W.OURS, W.WAIT], got)
+
+W.recent = real_recent
+
+# 10г. metis-1627: второй запрос, пока идёт alert первого, ждёт итога. Первый удался — одна тревога; упал, завис до
+# срока или его хук убит посреди alert — тревогу шлёт второй. Заглушка первого ждёт, пока тест не создаст файл GO.
+with open(os.path.join(STUB, "bin", "pantheon"), "w") as fh:
+    fh.write('#!/bin/sh\n[ "$1" = alert ] || exit 0\necho "start-$WHO" >> "$OUT"\n'
+             'if [ -n "$GO" ]; then while [ ! -e "$GO" ]; do sleep 0.05; done; fi\n'
+             '[ "${ALERT_RC:-0}" = 0 ] && echo "sent-$WHO" >> "$OUT"\nexit "${ALERT_RC:-0}"\n')
+
+
+def two(first_rc, limit_s="15", go=True, kill=False):
+    """Первый хук с долгим alert, второй приходит посреди него → (строки до итога первого, строки после, коды, отметка)."""
+    _, state = place()
+    out, gate = state + ".out", state + ".go"
+    env = {"PATH": "/usr/bin:/bin", "HOME": ROOT, "TMPDIR": ROOT, "PANTHEON_STATE": state, "PANTHEON_NOW": str(T0),
+           "PANTHEON_ROLE": "workshop", "PANTHEON_SESSION": "w1", "PANTHEON_WAIT_OWNER_DELAY": "0", "OUT": out,
+           "PANTHEON_WAIT_OWNER_LIMIT": limit_s}
+
+    def start(who, **more):
+        p = subprocess.Popen([sys.executable, "-I", os.path.join(STUB, "hooks", "wait-owner.py")], stdin=subprocess.PIPE,
+                             env=dict(env, WHO=who, **more), text=True)
+        p.stdin.write(json.dumps(EV))
+        p.stdin.close()
+        return p
+
+    def rec():
+        return open(out).read().split() if os.path.exists(out) else []
+    a = start("a", GO=gate, ALERT_RC=str(first_rc))
+    end = time.monotonic() + 30
+    while not rec() and time.monotonic() < end:
+        time.sleep(0.05)
+    if kill:
+        a.kill()
+    b = start("b")
+    time.sleep(1)
+    early = rec()
+    if go:
+        open(gate, "w").close()
+    codes = (a.wait(40), b.wait(40))
+    got = rec()[1:]
+    open(gate, "w").close()   # осиротевшая заглушка первого не остаётся жить
+    mark = os.path.join(state, "ctx", "wait-owner", "w1")
+    return early, got, codes, open(mark).read() if os.path.exists(mark) else None
+
+
+early, got, codes, left = two(0)
+check("1627: первый alert долгий и удался → второй ждал и промолчал, тревога одна",
+      early == ["start-a"] and got == ["sent-a"] and codes == (0, 0) and left == str(T0), (early, got, codes, left))
+early, got, codes, left = two(1)
+check("1627: первый alert долгий и упал → тревогу шлёт второй", early == ["start-a"] and got == ["start-b", "sent-b"]
+      and left == str(T0), (early, got, codes, left))
+early, got, codes, left = two(0, limit_s="3", go=False)
+check("1627: первый alert завис до срока → тревогу шлёт второй", early == ["start-a"] and got == ["start-b", "sent-b"]
+      and left == str(T0), (early, got, codes, left))
+early, got, codes, left = two(0, limit_s="3", go=False, kill=True)
+check("1627: хук первого убит посреди alert, отметка «run» осталась → тревогу шлёт второй",
+      early == ["start-a"] and got == ["start-b", "sent-b"] and left == str(T0), (early, got, codes, left))
+W.claim("w4", T0)
+with open(W.mark_path("w4"), "w") as fh:
+    fh.write(f"{T0} run 1")
+W.settle("w4", False)
+check("1627: сбой своего alert чужую отметку не снимает", os.path.exists(W.mark_path("w4")))
+with open(os.path.join(PLUGIN, "hooks", "hooks.json"), encoding="utf-8") as fh:
+    hook_limits = [h["timeout"] for groups in json.load(fh)["hooks"].values() for g in groups for h in g["hooks"]
+                   if "wait-owner.py" in h["command"]]
+check("1627: ожидание чужого alert, свой alert и уведомление укладываются в срок хука",
+      hook_limits and min(hook_limits) > W.DELAY + 1 + 2 * W.ALERT_LIMIT + W.NOTIFY_LIMIT, hook_limits)
 
 # 10. сбой уведомления (PANTHEON_NOTIFY_LOG — папка): код 0, строка alert есть, запись в журнал хука
 home, state = place()

@@ -1,6 +1,7 @@
 """Темп недельного лимита и ночной цикл Пантеона (metis-0127 п. 1 и 3, metis-0128, metis-0129; решения владельца 16.10).
 
-  pantheon night [status]   неделя, линия, запас, зона; ночь; давность снимка лимита; потолок владельца и запас до него
+  pantheon night [status]   неделя, линия, запас, зона; ночь; давность снимка лимита; потолок владельца и запас до него;
+                            доли недели — Пантеон и проекты — и потолок по доле (metis-0484, lib/night_share.py)
   pantheon night report     блок «Лимит» для ежедневной сводки: неделя, потолок, линия, запас, зона, ночь, тревоги, сброс
   pantheon night ask <id> <направление> [ГГГГ-ММ-ДД]   вопрос о ночной пачке для окна вопросов Зевса (ниже)
   pantheon night agent-gate хук PreToolUse Agent|Task окон координаторов и штаба: отказ новому субагенту при потолке (ниже)
@@ -14,9 +15,10 @@
 учитываются, неделя — максимум по замерам после неё и полю max отметки: его дописывает snapshot, и неделя после
 отметки не убывает, хотя простаивающее окно перезаписывает seven-day старым pct. Отметка хранит и pre — максимум
 окна до неё: замер после отметки, равный pre (допуск 0,5), — старый pct окна, простаивавшего с запроса до сброса, в
-неделю не входит (metis-1075); старый pct ниже pre от настоящего не отличить — он держит неделю, как раньше. Новая
-отметка — max заново;
-отметка другого окна не действует. Из окна роли — отказ (код 2).
+неделю не входит (metis-1075); старый pct ниже pre от настоящего не отличить — он держит неделю, как раньше. Замер
+около pre, когда max уже подошёл к нему на NEAR_RISE_PP (5 п. п.), повторённый через NEAR_REPEAT_SEC (30 мин) и позже
+без замера ниже между ними, — настоящий рост, он в неделю входит (metis-1079, near_repeated в night_snap.py). Новая
+отметка — max и счёт повтора заново; отметка другого окна не действует. Из окна роли — отказ (код 2).
 Досрочный сброс плановый проход признаёт и сам (план 23.12, В2 п. 7): пробный запрос (ниже) вернул недельный расход
 ниже известного на RESET_DROP_PP и больше при том же resets_at — та же отметка (mark_write) с полями auto, max (расход
 по пробе), probed и refuted, и одна строка владельцу. Признаёт только проба: строки статуса простаивающих окон отстают.
@@ -404,6 +406,7 @@ def primary():
 
 _SNAP = _part("night_snap")
 _SNAP._finite = _finite
+_part("night_share").num = lambda x: num(x)  # доли недели Пантеон/проекты и потолок по доле (metis-0484)
 
 
 def measure(t, cfg=None, target=None):
@@ -637,6 +640,12 @@ def night_open(st, m, cfg):
     return True, ""
 
 
+def night_new(st, m, cfg, t, target):
+    """Новый ночной заход: ночь открыта и потолок по доле ([week_share] policy.toml, night_share) не достигнут."""
+    ok, why = night_open(st, m, cfg)
+    return share_hold(t, m, target) if ok else (ok, why)
+
+
 # --- запреты (контракт с awake.py) -------------------------------------------------------------------------------
 
 def _held(name):
@@ -721,7 +730,7 @@ def gate(kind, t, agents=None, registry=None, heavy=None, target=None, owner=Fal
     if heavy >= hmax:
         return False, f"тяжёлых уже {heavy} из {hmax:g}"
     if d is not None:
-        ok, why = night_open(load(d), m, cfg)
+        ok, why = night_new(load(d), m, cfg, t, target)
         if not ok:
             return False, why
         return morning(t, d, cfg)
@@ -1255,7 +1264,7 @@ def status_lines(t=None):
     m = measure(t, cfg)
     d = evening(t, cfg)
     night = night_line(load(d), d, t, cfg) if d else NIGHT_CLOSED
-    return ([week_line(m), "Ночь: " + night, snap_line(m, cfg), cap_line(t, m)] + allow_lines(t, m)
+    return ([week_line(m), "Ночь: " + night, snap_line(m, cfg), cap_line(t, m)] + share_lines(t, m) + allow_lines(t, m)
             + [f"Порог не действует: {x}" for x in config_notes()] + [f"Разовый запуск {x}" for x in oneshot_lines(t)])
 
 
@@ -1363,7 +1372,7 @@ def report_lines(t=None):
     m = measure(t, cfg)
     d = last_evening(t, cfg)
     st = load(d)
-    out = [week_line(m), cap_line(t, m)] + allow_lines(t, m)
+    out = [week_line(m), cap_line(t, m)] + share_notes() + allow_lines(t, m)
     nl = night_line(st, d, t, cfg, now_night=evening(t, cfg) is not None)
     al = st.get("alerts") or []
     out.append(f"Ночь {d.strftime('%d.%m')}: {nl}" + (f" · тревоги: {', '.join(f'{x} %' for x in al)}" if al else
@@ -1412,7 +1421,7 @@ def limit_main(rest):
     терминал владельца, как --over-cap: в окне роли (PANTHEON_ROLE задан) — отказ, код 2. Окно недели по снимку
     строки статуса неизвестно или уже сброшено — отметка не пишется, код 1. Пишет STATE/limit/reset-mark.json:
     at (сейчас), resets_at самого свежего замера, pre (максимум окна до отметки, metis-1075), без max: snapshot() не
-    учитывает замеры этого окна раньше at и замеры, равные pre (старый pct простаивающего окна), а максимум после
+    учитывает замеры этого окна раньше at и неповторённые замеры около pre (старый pct простаивающего окна), а максимум после
     отметки копит заново."""
     if rest[:1] in (["request"], ["status"]):   # metis-1459: разрешение на расход по «да» владельца
         return _limit_req().main(rest, _NightRules)

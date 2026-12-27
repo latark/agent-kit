@@ -271,6 +271,10 @@ def cuts_cases(P, out):
     """metis-1014: 77 — исключение только для board; 20 раз подряд — одна тревога."""
     go = job_runner(P)
     out("1014: другая задача с кодом 77 — сбой", (r := go("view", "exit 77")) == (77, 1, 1), r)
+    out("1629: у другой задачи счёта cuts в состоянии нет", "cuts" not in P.job_state("view"), P.job_state("view"))
+    P.save_job_state("view", {"cuts": 0})  # осталось от прежнего кода
+    go("view", "true", None)
+    out("1629: прежний cuts у другой задачи снят", "cuts" not in P.job_state("view"), P.job_state("view"))
     cut_lines = lambda: len(lines(P, "бюджет времени кончился"))  # noqa: E731 — две строки случая
     before = cut_lines()
     P.save_job_state("board", {})
@@ -308,6 +312,8 @@ def run(lib, tag):
 MUTANTS = {
     "77 — не сбой у любой задачи": ("jobs.py", 'name == "board" and rc == P.BUDGET_CUT', "rc == P.BUDGET_CUT"),
     "доска: тревога на каждом разе после 20": ("jobs.py", 'st["cuts"] == BOARD_CUTS:', 'st["cuts"] >= BOARD_CUTS:'),
+    "cuts у каждой задачи": ("jobs.py", 'if name == "board":\n        board_cuts', "if True:\n        board_cuts"),
+    "прежний cuts остаётся": ("jobs.py", 'st.pop("cuts", None)', "pass"),
     "доска: счёт не сбрасывается": ("jobs.py", "if cut else 0", 'if cut else int(st.get("cuts") or 0)'),
     "после таймаута другой код молчит": ("jobs.py", ' or (rc != 124 and bool(st.get("quiet_timeout")))', ""),
     "пометка таймаута не снимается": ("jobs.py", 'st.pop("quiet_timeout", None)', "pass"),
