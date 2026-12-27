@@ -1,5 +1,6 @@
-"""Помощники `pantheon direction check` (metis-1043, 1046): чтение чужого AGENTS.md и итог project-tools.
-Лист: ядро (P) не берёт, нужное приходит аргументами — pantheon.py зовёт отсюда функции из __all__ (pantheon._attach).
+"""Помощники `pantheon direction check` (metis-1043, 1046, 1318): чтение чужого AGENTS.md, итог project-tools и
+пометка «из окна не видно» у строки о «да» владельца. Лист: ядро (P) не берёт, нужное приходит аргументами —
+pantheon.py зовёт отсюда функции из __all__ (pantheon._attach).
 """
 import json
 import os
@@ -7,10 +8,11 @@ import re
 import stat
 import subprocess
 
-__all__ = ["TOOL_REFUSAL", "folder_tools_warning", "read_plain"]
+__all__ = ["TOOL_REFUSAL", "folder_tools_warning", "mark_unseen_yes", "read_plain"]
 
 TOOL_REFUSAL = "Отказ: <инструмент> — причина"
 READ_MAX = 4 << 20
+YES_ROW = "ваше «Да…»"   # начало строки ворот о галочке и окне вопросов (pantheon.direction_gate)
 
 
 def read_plain(path, limit=READ_MAX):
@@ -50,3 +52,18 @@ def folder_tools_warning(cmd, folder, shown):
     return (f"ВНИМАНИЕ {shown}: стек есть, инструмента нет — " + ", ".join(f"{t} ({st})" for t, st in todo)
             + ". Подключить: навык project-tools (`project-tools check`); отказ — строка в AGENTS.md "
             + f"проекта «{TOOL_REFUSAL}»")
+
+
+def mark_unseen_yes(rows, read_log, unreadable):
+    """Строки ворот, где у «НЕТ» на «Да…» владельца сказано, что журнал окна вопросов отсюда не прочесть (окну роли он
+    закрыт, metis-1318): «НЕТ» остаётся, но это не «владелец не отвечал». read_log — чтение журнала, unreadable —
+    его исключение «не читается». Строка готова или журнал читается — без изменений."""
+    if not any(not ok and text.startswith(YES_ROW) for ok, text in rows):
+        return rows
+    try:
+        read_log()
+        return rows
+    except unreadable:
+        note = (" — не видно из окна — сверка consent: `pantheon consent <id вопроса>` отдельным вызовом "
+                "(журнал окна вопросов отсюда не читается)")
+    return [(ok, text + note if not ok and text.startswith(YES_ROW) else text) for ok, text in rows]

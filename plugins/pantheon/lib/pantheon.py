@@ -7443,8 +7443,8 @@ def direction_gate(name):
 def direction_check(name):
     """Навык new-direction (ROLE-05, STATE-11): всё ли готово у направления. → [(готово, что)]."""
     res, d = direction_gate(name)
+    res = mark_unseen_yes(res, lambda: zeus_log_text("direction " + name), ConsentLogError)
     add = lambda ok, text: res.append((bool(ok), text))
-    god = name.split("-", 1)[0]
     folders = [os.path.realpath(os.path.expanduser(f)) for f in d.get("folders") or []]
     if d.get("planned") is True and not (folders and all(os.path.isdir(f) for f in folders)):
         # запланировано (metis-1043): папок ещё нет — не ошибка; строки ворот о «да» остаются, без «да» код 1 (metis-1046)
@@ -7502,7 +7502,7 @@ def direction_check(name):
         names = open(names_path, encoding="utf-8").read()
     except OSError:
         names = ""
-    add(f"({name})" in names, f"бог направления ({god}) и его род — в _parts/names.part"
+    add(f"({name})" in names, f"бог направления ({name.split('-', 1)[0]}) и его род — в _parts/names.part"
         + ("" if names_path == mine else " (личной нет: скопировать общую из плагина в ~/.claude/agents/_parts/ и дописать)"))
     for lead in d.get("leads") or []:
         short = name.split("-", 1)[-1]
@@ -10594,7 +10594,7 @@ _attach("layout")         # карта «что где» и папки вне р
 _attach("core_review")    # pantheon gate core-review off|on|status — заявкой owner-edit (metis-1445)
 _attach("notify_now")     # pantheon notify: код доставки и учёт в политике (metis-0917)
 _attach("cardcheck")      # check: задача без карточки и карточка без задачи (metis-0579)
-_attach("dircheck")       # direction check: AGENTS.md проекта, project-tools (metis-1046)
+_attach("dircheck")       # direction check: AGENTS.md проекта, project-tools, «не видно из окна» (metis-1046, 1318)
 
 
 def main(argv):

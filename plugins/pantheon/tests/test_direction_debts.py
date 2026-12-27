@@ -129,11 +129,34 @@ def test_planned():
           code == 1 and "запланировано" not in out and "готово  папки направления есть" in out, out)
 
 
+def test_unseen_log():
+    zlog = os.path.join(STATE, "owner-log", "zeus.md")
+    note = "не видно из окна — сверка consent"
+    ask = lambda out: next((l for l in out.splitlines() if ASK in l), "")
+    if os.path.exists(BOARD):
+        os.remove(BOARD)
+    write(zlog, "")
+    code, out, _ = run("iris-demo")
+    check("журнал окна вопросов читается, «да» нет — просто «НЕТ»",
+          code == 1 and ask(out).startswith("НЕТ") and note not in out, out)
+    os.chmod(zlog, 0)
+    for name in ("iris-demo", "iris-later"):
+        code, out, err = run(name)
+        check(f"{name}: журнал закрыт (окно роли) — «{note}», по-прежнему «НЕТ», код 1",
+              code == 1 and ask(out).startswith("НЕТ") and note in ask(out) and "pantheon consent" in ask(out), out + err)
+    yes("iris-demo")
+    _, out, _ = run("iris-demo")
+    check("журнал закрыт, но галочка на доске есть — «готово» без пометки",
+          ask(out).startswith("готово") and note not in out, out)
+    os.chmod(zlog, 0o600)
+
+
 def main():
     setup()
     test_agents_md()
     test_not_dict()
     test_planned()
+    test_unseen_log()
     print(f"\n{sum(results)} из {len(results)} прошли")
     return 0 if all(results) else 1
 
