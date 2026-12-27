@@ -55,7 +55,7 @@ requirements*.txt, либо файл) → какие MCP-серверы и пл�
 а подсказка при старте сессии говорит вам и Claude, если запись изменилась. Принять — apply --accept ИМЯ,
 отказаться — skip ИМЯ.
 
-Сервер, одобренный репозиторием (общий settings.json), не из карты и без отпечатка на этом Mac, подсказка и check
+Сервер, одобренный репозиторием (общий settings.json или settings.local.json из git), не из карты и без отпечатка на этом Mac, подсказка и check
 называют отдельной строкой («проверьте git log -p .mcp.json до apply»), а apply его отпечаток без --accept не пишет.
 Личное одобрение (settings.local.json не из git, ~/.claude.json, ~/.claude/settings.json) — ваше, предупреждения нет.
 При общем enableAllProjectMcpServers: true (~/.claude/settings.json, .claude/settings.json или settings.local.json из git)
@@ -507,16 +507,19 @@ def blanket_files(user, shared, local):
 
 
 def repo_only(cmap, root, is_git, servers, layers, local_approved, blanket):
-    """metis-1152: одобрение из общего settings.json приходит с git pull. → серверы, которые одобрил только
+    """metis-1152: одобрение из общего settings.json и из settings.local.json в git приходит с git pull. → серверы, которые одобрил только
     репозиторий и которых нет в карте (не та команда под именем из карты — тоже нет): без отпечатка apply их своими
     не считает, отпечаток — только по --accept. blanket — при общем enableAllProjectMcpServers одобрен любой сервер
     (metis-1623)."""
     shared, user, proj = layers
     own = set(proj.get("enabledMcpjsonServers") or []) | set(user.get("enabledMcpjsonServers") or [])
-    if not (is_git and _tracked(root, ".claude/settings.local.json")):  # личный файл из git — тоже от репозитория
+    listed = set(shared.get("enabledMcpjsonServers") or [])
+    if is_git and _tracked(root, ".claude/settings.local.json"):   # личный файл из git — тоже от репозитория (metis-1624)
+        listed |= local_approved
+    else:
         own |= local_approved
     out = set()
-    for name in set(servers if blanket else shared.get("enabledMcpjsonServers") or []) - own:
+    for name in set(servers if blanket else listed) - own:
         want = (cmap["tools"].get(name) or {}).get("mcp")
         if name in servers and not (want and same_server(servers[name], want)):
             out.add(name)
@@ -692,7 +695,7 @@ def make_plan(root, is_git, update=(), accept=(), tolerant=False):
             p.foreign.append(name)
             shown = safe_name(name)
             by = (f"общим enableAllProjectMcpServers ({', '.join(p.blanket)})" if p.blanket
-                  else "репозиторием (.claude/settings.json)")
+                  else "репозиторием (.claude/settings.json или settings.local.json из git)")
             p.notes.append(f"⚠ {shown}: одобрен {by}, не из карты и без отпечатка на этом "
                            f"Mac: «{describe(new_servers[name])}». Отпечаток не записываю. Проверьте `git log -p .mcp.json` "
                            f"до apply; ваше — `project-tools apply --accept {shown}`, не ваше — `project-tools skip {shown}`")

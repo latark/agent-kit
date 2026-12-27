@@ -5,12 +5,12 @@
       "version": "0.5.153"
     },
     "pantheon": {
-      "tree": "00eda61c145e91d74faac8ea1ad90145d9667d40161f3066748e86110bc34b8c",
-      "version": "0.11.587"
+      "tree": "42e3737f32615bb8ff3427e59b1caeb8dd2a24086d927039ec34fcbadba86ce3",
+      "version": "0.11.590"
     },
     "project-tools": {
-      "tree": "8c048ce79c068db439f4a9588e9040cfc100da8b51fba9716f4e748c933fd2e4",
-      "version": "0.1.24"
+      "tree": "55dd60648eacd20dc0f4dda07b1d9af201fc8508befda2e64b147d585a755f81",
+      "version": "0.1.25"
     }
   },
   "v": 1

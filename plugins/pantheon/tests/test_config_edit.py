@@ -16,7 +16,10 @@ lib/config_edit.py).
   [проход]  из окна Claude Code — отказ; тик зовёт проход только при заявке;
   [без GitHub] репозиторий без remote (metis-1474): «да» → коммит файлов заявки и merge --ff-only в main; лишний коммит,
             main ушёл вперёд, грязная основная копия, другие байты, команда в конфиге клона — не влито, тревога;
-            с remote (APP) — как раньше.
+            с remote (APP) — как раньше;
+  [обход]   metis-1150: чужой или пустой sid в заявке не снимает отказ из-за флага у другой сессии окна, старый флаг и
+            флаг чужого окна не держат; подмена предка worktree между сверкой и записью — отказ, подставная папка не
+            тронута; папки нет в списке worktree основной копии — отказ.
 """
 import atexit
 import contextlib
@@ -58,7 +61,9 @@ OTHER = os.path.join(HOME, "projects", "other")
 WT = os.path.join(APP, ".claude", "worktrees", "w1")
 WORK = os.path.join(_ROOT, "work")
 TAINT = os.path.join(HOME, ".local", "state", "tg-taint")
+PROJECTS = os.path.join(HOME, ".claude", "projects")   # истории сессий: чья сессия с флагом и когда активна
 SID = "0b6f2c1e-1111-4222-8333-444455556666"
+HOT = "7c1d9a20-2222-4333-8444-555566667777"   # другая сессия, с флагом tg-taint
 os.makedirs(WORK)
 
 FAILS, TOTAL = [], [0]
@@ -140,7 +145,7 @@ def fresh(code=0, during=None):
     os.environ.update(dict(BASE_ENV, HOME=HOME))
     P.HOME, P.STATE = HOME, STATE
     for d in (os.path.join(STATE, "config-edit"), os.path.join(STATE, "owner-log"), os.path.join(STATE, "logs"), CACHES,
-              TAINT, os.path.join(WT, ".claude", "hooks")):
+              TAINT, PROJECTS, os.path.join(WT, ".claude", "hooks")):
         shutil.rmtree(d, ignore_errors=True)
     for p in (os.path.join(WT, ".claude", "settings.json"), os.path.join(WT, ".mcp.json"), os.path.join(APP, ".mcp.json")):
         with contextlib.suppress(FileNotFoundError):
@@ -399,6 +404,181 @@ run()
 check("папка .claude подменена ссылкой после заявки — не записано", not os.listdir(os.path.join(HOME, "elsewhere"))
       and journal()[-1]["state"] in ("refused", "failed"), journal())
 os.remove(os.path.join(WT, ".claude"))
+
+# --- [обход] metis-1150: sid из заявки, подмена предка, поддельный .git ----------------------------------------------
+def aged(p, age):
+    write(p, "{}\n")
+    os.utime(p, (time.time() - age,) * 2)
+
+
+def hot(folder, age=0, sub=None, flag_age=None, sid=HOT):
+    """Флаг у сессии sid; её транскрипт — в истории папки folder (None — транскрипта нет), записан age секунд назад;
+    sub — столько же для файла субагента."""
+    aged(os.path.join(TAINT, sid), age if flag_age is None else flag_age)
+    if folder:
+        base = os.path.join(PROJECTS, "".join(c if c.isascii() and c.isalnum() else "-" for c in folder))
+        aged(os.path.join(base, sid + ".jsonl"), age)
+        if sub is not None:
+            aged(os.path.join(base, sid, "subagents", "agent-1.jsonl"), sub)
+
+
+def after_request(setup, change=None):
+    """Заявка .mcp.json из чистой сессии → setup() → правка текста заявки change → «да» → проход → последний итог."""
+    fresh()
+    request([(MCP_P, MCP_NEW)])
+    p, r, _ = reqs()[0]
+    setup()
+    if change:
+        with open(p, "w", encoding="utf-8") as fh:
+            json.dump(dict(r, **change), fh)
+    answer(q_of(r), "А — Да, записать")
+    run()
+    return (journal() or [{"state": "итога нет", "note": ""}])[-1]
+
+
+def tg_refused(j):
+    return j["state"] == "refused" and "Telegram" in j["note"] and read(MCP_P) == MCP_OLD
+
+
+def passed(j):
+    return j["state"] == "done" and read(MCP_P) == MCP_NEW
+
+
+DAY = 24 * 3600
+j = after_request(lambda: hot(APP))
+check("sid в заявке чистый, флаг у другой живой сессии окна — refused и с «да»", tg_refused(j) and HOT[:8] in j["note"], j)
+j = after_request(lambda: hot(WT))
+check("то же, сессия с флагом запущена в worktree проекта — refused", tg_refused(j), j)
+j = after_request(lambda: hot(APP, age=2 * DAY, sub=60))
+check("то же, активен только субагент сессии с флагом — refused", tg_refused(j), j)
+j = after_request(lambda: hot(APP, sid=SID), {"sid": HOT})
+check("роль вписала чужой чистый sid вместо своего — refused", tg_refused(j), j)
+j = after_request(lambda: hot(APP), {"sid": ""})
+check("пустой sid в заявке — refused, taint не проверить", j["state"] == "refused" and "taint не проверить" in j["note"]
+      and read(MCP_P) == MCP_OLD, j)
+j = after_request(lambda: hot(APP), {"created": float("nan")})
+check("время заявки NaN не отключает проверку флагов — refused", tg_refused(j), j)
+j = after_request(lambda: hot(APP, age=2 * DAY))
+check("старая сессия окна с флагом (молчит двое суток) заявку не держит — записано", passed(j), j)
+j = after_request(lambda: hot(OTHER))
+check("флаг у живой сессии чужого окна заявку не держит — записано", passed(j), j)
+j = after_request(lambda: hot(None, age=60))
+check("флаг без транскрипта, свежий — чья сессия, не узнать: refused", tg_refused(j), j)
+j = after_request(lambda: hot(None, age=2 * DAY))
+check("флаг без транскрипта старше суток заявку не держит — записано", passed(j), j)
+j = after_request(lambda: (aged(os.path.join(TAINT, HOT + ".dumps"), 0), aged(os.path.join(TAINT, HOT + ".tmp12"), 0)))
+check("рядом с флагами только .dumps и .tmp — не флаги: записано", passed(j), j)
+
+LISTDIR = os.listdir
+
+
+def closed_flags(d="."):
+    if d == TAINT:
+        raise PermissionError(1, "Operation not permitted")
+    return LISTDIR(d)
+
+
+fresh()
+hot(APP)
+rc, _, errs = request([(MCP_P, MCP_NEW)])
+check("флаг у другой сессии окна виден уже при подаче — отказ, код 2, причина последней строкой", rc == 2 and not reqs()
+      and "Telegram" in errs.strip().splitlines()[-1], errs)
+os.listdir = closed_flags
+try:
+    rc, _, errs = request([(MCP_P, MCP_NEW)])
+    check("папка флагов окну не читается — заявка подаётся, решит проход", rc == 0 and len(reqs()) == 1, errs)
+    answer(q_of(reqs()[0][1]), "А — Да, записать")
+    run()
+finally:
+    os.listdir = LISTDIR
+j = (journal() or [{"state": "итога нет", "note": ""}])[-1]
+check("папка флагов не читается в проходе — refused, а не «флагов нет»", tg_refused(j) and "не прочитать" in j["note"], j)
+
+# палец: флаг появился, пока окно открыто, а время в заявке — из будущего
+fresh(during=lambda: hot(APP))
+request([(MCP_P, MCP_NEW)])
+p0, req, _ = reqs()[0]
+with open(p0, "w", encoding="utf-8") as fh:
+    json.dump(dict(req, created=time.time() + 30 * DAY), fh)
+run()
+j = (journal() or [{"state": "итога нет", "note": ""}])[-1]
+check("Touch ID: время заявки из будущего, флаг появился при открытом окне — refused", ASKED and tg_refused(j), (ASKED, j))
+
+TREES = os.path.dirname(WT)        # предок worktree: APP/.claude/worktrees
+ASIDE = os.path.join(_ROOT, "aside")
+DECOY = os.path.join(_ROOT, "decoy")
+
+
+def swap_trees(link):
+    """Предка worktree увели в ASIDE, на его место — подставная папка с такими же .git и .mcp.json."""
+    write(os.path.join(DECOY, "w1", ".git"), read(os.path.join(WT, ".git")))
+    write(os.path.join(DECOY, "w1", ".mcp.json"), MCP_OLD)
+    os.rename(TREES, ASIDE)
+    if link:
+        os.symlink(DECOY, TREES)
+    else:
+        os.rename(DECOY, TREES)
+
+
+def swapped(link, name):
+    """«Да» и проход, подмена — один раз, на входе в CE.<name> (после сверки) → (итог, .mcp.json настоящий, подставной)."""
+    fresh()
+    request([(MCP_P, MCP_NEW)])
+    _, r, _ = reqs()[0]
+    if name == "journal_open":
+        answer(q_of(r), "А — Да, записать")   # approve_line зовёт только палец
+    real, did = getattr(CE, name), []
+
+    def hook(*a):
+        if not did:
+            did.append(1)
+            swap_trees(link)
+        return real(*a)
+
+    setattr(CE, name, hook)
+    try:
+        run()
+        got = (journal() or [{"state": "итога нет", "note": ""}])[-1]
+        return got, read(os.path.join(ASIDE, "w1", ".mcp.json")), read(MCP_P)
+    finally:
+        setattr(CE, name, real)
+        if did:
+            if os.path.islink(TREES):
+                os.remove(TREES)
+            else:
+                shutil.rmtree(TREES)
+            shutil.rmtree(DECOY, ignore_errors=True)
+            os.rename(ASIDE, TREES)
+
+
+for link, what in ((True, "ссылкой"), (False, "другой папкой")):
+    j, kept, decoy = swapped(link, "journal_open")
+    check(f"предка worktree подменили {what} между сверкой и записью — refused, обе папки не тронуты",
+          j["state"] == "refused" and kept == MCP_OLD and decoy == MCP_OLD, (j, kept, decoy))
+    j, kept, decoy = swapped(link, "approve_line")
+    check(f"предка подменили {what} уже после последней сверки пути — подставная не тронута, тревога, не влито",
+          decoy == MCP_OLD and kept == MCP_NEW and j.get("merged") is False
+          and any(a[0] == "config-edit-ff" for a in ALERTS), (j, kept, decoy, ALERTS))
+
+FAKE = os.path.join(TREES, "fake")
+write(os.path.join(FAKE, ".git"), f"gitdir: {os.path.join(APP, '.git', 'worktrees', 'w1')}\n")
+write(os.path.join(FAKE, ".mcp.json"), MCP_OLD)
+fresh()
+rc, _, errs = request([(os.path.join(FAKE, ".mcp.json"), MCP_NEW)])
+check("папка с поддельным .git (запись чужой worktree) — отказ: нет в списке worktree", rc == 2 and not reqs()
+      and "нет в списке worktree" in errs and "fake" not in git("worktree", "list", cwd=APP).stdout, errs)
+shutil.rmtree(FAKE)
+BACK = os.path.join(APP, ".git", "worktrees", "w1", "gitdir")
+back0 = read(BACK)
+j = after_request(lambda: write(BACK, os.path.join(TREES, "moved", ".git") + "\n"))
+write(BACK, back0)
+check("worktree пропала из списка основной копии после заявки — refused", j["state"] == "refused"
+      and "нет в списке worktree" in j["note"] and read(MCP_P) == MCP_OLD, j)
+j = after_request(lambda: write(BACK, os.path.relpath(os.path.join(WT, ".git"), os.path.dirname(BACK)) + "\n"))
+write(BACK, back0)
+check("относительная запись worktree (worktree.useRelativePaths) — в списке, записано", passed(j), j)
+j = after_request(lambda: None)
+check("обычная заявка из своей worktree после всех проверок — записано", passed(j), j)
 
 # --- [Touch ID] ----------------------------------------------------------------------------------------------------
 fresh()

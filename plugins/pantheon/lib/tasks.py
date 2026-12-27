@@ -100,6 +100,12 @@ MODES = {"self": "сам", "single": "один исполнитель", "paralle
 # как режим называется на показе (таблица «Состав», строка на карточке, вид .base); ключ — mode из карточки задачи (metis-0500)
 MODE_VIEW = {"self": "координатор сам", "single": "один разработчик", "parallel": "несколько разработчиков параллельно"}
 MODE_UNSET = "не решено"
+
+
+def mode_label(head):
+    """«Кто делает» словами; не решено: у пачки «—», у закрытой задачи пусто, у открытой MODE_UNSET (metis-0509)."""
+    closed = head.get("status") in ("done", "dropped")
+    return MODE_VIEW.get(head.get("mode")) or ("—" if head.get("type") == "story" else "" if closed else MODE_UNSET)
 EXECUTORS = ("auto", "claude", "codex")
 # metis-0505: «не решено» — законное значение у задачи вне пачки (ставит разовая pantheon task migrate-mode открытым
 # задачам без mode); пачке и порядку запуска оно не годится — там нужен решённый режим (mode_decided)
@@ -1042,6 +1048,8 @@ def task_set(pantheon, t, tid, changes, note=None, actor="агент", precheck=
         raise ValueError(f"нет задачи {tid} (или её шапка не проходит проверку)")
     if changes.get("depends_on"):
         check_depends(tasks, tid, changes["depends_on"])
+    if changes.get("project"):  # metis-0453: то же правило, что у task new
+        resolve_project(pantheon, tasks[tid][1].get("direction"), changes["project"])
     if changes.get("parent"):  # прежний неверный parent не мешает другим правкам — его показывает check (metis-0802)
         bad = parent_problem(tasks, tid, changes["parent"])
         if bad:
@@ -1068,6 +1076,11 @@ def rest_ids(pantheon, tid):
             if h.get("source") == tid and REST_TAG in (h.get("tags") or [])]
 
 
+def _split_project(h0):
+    """Проект остатка: как у исходной; «входящие» вне inbox — проект направления (metis-0453)."""
+    return None if h0.get("project") == INBOX_PROJECT and h0.get("direction") != "inbox" else h0.get("project")
+
+
 def task_split(pantheon, t, tid, title, done_when=None, text=None, actor="агент", mode=None, mode_why=None):
     """Остаток задачи tid — новой задачей одной командой (metis-0502): то же направление, проект, пачка и режим, from=остаток,
     source=tid, тег «остаток»; пункты — done_when, иначе неотмеченные пункты исходной. В журнале обеих — строка со ссылкой.
@@ -1091,7 +1104,7 @@ def task_split(pantheon, t, tid, title, done_when=None, text=None, actor="аге
     fields.update({k: v for k, v in (("mode", mode), ("mode_why", mode_why)) if v})  # у исходной в пачке нет режима — задаётся здесь
     fields.update({"from": "остаток", "source": tid, "tags": sorted({*(h0.get("tags") or []), REST_TAG})})
     desc = text if text else f"Остаток задачи {tid} «{h0.get('title')}»."
-    nid, p = task_new(pantheon, t, h0["direction"], title, project=h0.get("project"), actor=actor, text=desc,
+    nid, p = task_new(pantheon, t, h0["direction"], title, project=_split_project(h0), actor=actor, text=desc,
                       done_when=items, created_note=f"остаток задачи {tid}", **fields)
     try:
         res = h0.get("result")  # result ссылается на остаток: по нему ручной done проходит без --force (metis-0503)
@@ -1981,7 +1994,7 @@ def story_text(sid, tasks):
     for n, i in enumerate(inf["ids"], 1):
         h = tasks[i][1]
         lines.append(f"{n}. {i} · {label_of(h)} · {h.get('estimate') or 'без оценки'} · "
-                     f"{MODE_VIEW.get(h.get('mode')) or 'кто делает: ' + MODE_UNSET} · {one_line(h.get('title'))}")
+                     f"{'кто делает: ' if mode_label(h) == MODE_UNSET else ''}{mode_label(h)} · {one_line(h.get('title'))}")
     lines.append((NO_ESTIMATES if sum_text(inf) == NO_ESTIMATES else f"сумма {sum_text(inf)}")
                  + (f" из бюджета {pct_text(inf['budget'])}" if inf["budget"] is not None else " (бюджет не задан)")
                  + (" — больше бюджета" if over_budget(inf) else "")
@@ -2157,7 +2170,7 @@ def render_story_card(head, body, src_rel, t, tasks, project=None, **kw):
         prev = next((j for j in reversed(inf["chain"][:k]) if j not in inf["closed"]), None)  # ближайшее незакрытое
         if prev and cell(prev) not in waits and h.get("status") in NOT_STARTED:
             waits.append(cell(prev))
-        mode = MODE_VIEW.get(h.get("mode")) or ("—" if h.get("type") == "story" else MODE_UNSET)
+        mode = mode_label(h)
         rows.append(f"| {n} | {cell(i)} | {_plain(one_line(h.get('title'))).replace('|', '/')} | {label_of(h)} | "
                     f"{_plain(h.get('estimate') or '—').replace('|', '/')} | {mode} | "
                     f"{', '.join(waits) or 'нет'} |")
@@ -2391,7 +2404,7 @@ PULT_FILE = """filters:
     - '!file.inFolder("Доска/Узлы")'
 formulas:
   prio_rank: 'if(note["Приоритет"].isEmpty(), 2, number(note["Приоритет"]))'
-  mode_view: 'if(note["Режим"].isEmpty(), "не решено", if(note["Режим"] == "параллельно", "⇉ несколько разработчиков параллельно", if(note["Режим"] == "сам", "● координатор сам", "→ один разработчик")))'
+  mode_view: 'if(note["Режим"].isEmpty(), if(note["Тип"] == "пачка", "—", if(note["Статус"] == "Готово" || note["Статус"] == "Отменено", "", "не решено")), if(note["Режим"] == "параллельно", "⇉ несколько разработчиков параллельно", if(note["Режим"] == "сам", "● координатор сам", "→ один разработчик")))'
   waits: 'if(note["Зависит от"].isEmpty(), "", "⏳ ждёт " + note["Зависит от"].join(", "))'
   cross: 'if(note["Пересечения"].isEmpty(), "", "✂ " + note["Пересечения"].join(", "))'
   areas: 'if(note["Области"].isEmpty(), "❔ не указаны", note["Области"].join(", "))'
@@ -3151,7 +3164,7 @@ formulas:
   stage: 'if(note["Статус"] == "Нужен ответ", 0, if(note["Статус"] == "Входящие", 1, if(note["Статус"] == "На проверке", 2, if(note["Статус"] == "В работе", 3, if(note["Статус"] == "Ждёт", 4, if(note["Статус"] == "Очередь", 5, if(note["Статус"] == "Готово", 6, 7)))))))'
   status_view: 'if(note["Статус"] == "Нужен ответ", "🔴 Нужен ответ", if(note["Статус"] == "Входящие", "📥 Входящие", if(note["Статус"] == "В работе", "🟡 В работе", if(note["Статус"] == "На проверке", "🔵 На проверке", if(note["Статус"] == "Ждёт", "⏸ Ждёт", if(note["Статус"] == "Очередь", "⚪ Очередь", if(note["Статус"] == "Готово", "🟢 Готово", if(note["Статус"] == "Отменено", "⚫ Отменено", note["Статус"]))))))))'
   prio_view: 'if(note["Приоритет"].isEmpty(), "", if(number(note["Приоритет"]) == 0, "🔥🔥 0 срочно", if(number(note["Приоритет"]) == 1, "🔥 1 высокий", if(number(note["Приоритет"]) == 2, "2 обычный", "▫️ 3 низкий"))))'
-  mode_view: 'if(note["Режим"].isEmpty(), "не решено", if(note["Режим"] == "параллельно", "⇉ несколько разработчиков параллельно", if(note["Режим"] == "сам", "● координатор сам", "→ один разработчик")))'
+  mode_view: 'if(note["Режим"].isEmpty(), if(note["Тип"] == "пачка", "—", if(note["Статус"] == "Готово" || note["Статус"] == "Отменено", "", "не решено")), if(note["Режим"] == "параллельно", "⇉ несколько разработчиков параллельно", if(note["Режим"] == "сам", "● координатор сам", "→ один разработчик")))'
   waits: 'if(note["Зависит от"].isEmpty(), "", "⏳ ждёт " + note["Зависит от"].join(", "))'
   cross: 'if(note["Пересечения"].isEmpty(), "", "✂ " + note["Пересечения"].join(", "))'
   warn: 'if(note["Режим"] == "параллельно" && note["Области"].isEmpty(), "⚠ области не указаны", if(note["Режим"] == "параллельно" && !note["Пересечения"].isEmpty(), "⚠ параллельно при общей области", if(note["Режим"] == "параллельно" && !note["Зависит от"].isEmpty(), "⚠ параллельно, но ждёт", "")))'
@@ -4738,6 +4751,8 @@ def resolve_project(pantheon, direction, project):
     dirs = load_directions(pantheon)
     if dirs is None:
         return project or direction
+    if project == INBOX_PROJECT and direction != "inbox":
+        raise ValueError(f"project «{INBOX_PROJECT}» — только у входящих; без --project берётся проект направления")
     if project and not project_ok({"project": project, "direction": direction}, dirs, known_projects(dirs)):
         raise ValueError(f"project «{project[:60]}» — не проект из directions.toml (есть: "
                          f"{', '.join(sorted(known_projects(dirs)))}); без --project берётся проект направления")
@@ -4773,6 +4788,14 @@ def project_aliases(dirs):
     return {n: next(iter(ps)) for n, ps in found.items() if len(ps) == 1}
 
 
+def _project_still(old):
+    """precheck под блокировкой: project сменили, пока шёл перенос, — чужую правку не затираем (metis-0453)."""
+    def check(head):
+        if head.get("project") != old:
+            raise ValueError("project изменён одновременно — пропущено, повторите")
+    return check
+
+
 def migrate_projects(pantheon, t, dirs, dry_run=True, actor="агент"):
     """Карточки с project не из реестра → проект по прежнему имени (направление, папка), иначе проект направления
     карточки. Запись — task_set со строкой в журнал и прежним updated: перенос не движение работы, старые закрытые
@@ -4793,7 +4816,7 @@ def migrate_projects(pantheon, t, dirs, dry_run=True, actor="агент"):
         if not dry_run:
             try:
                 task_set(pantheon, t, tid, {"project": new}, note=f"project «{old}» → «{new}» (по directions.toml)",
-                         actor=actor, keep_updated=True)
+                         actor=actor, keep_updated=True, precheck=_project_still(old))
             except ValueError as e:
                 lines.append(f"  не записано: {e}")
                 failed += 1

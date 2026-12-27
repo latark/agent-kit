@@ -558,6 +558,11 @@ def digest():
     into = {"a-0": ({}, "", "main влит в #696")}
     check("0389: «main влит в #696» — не слияние PR", M.merged_index(into) == set(), M.merged_index(into))
 
+    back = {f"a-{i}": ("p", {}, x) for i, x in enumerate(
+        ["#287 влит main, head a3ba8e7c", "#150 влит origin/main (f64e3e5)", "#7 влит в main", "#8 слит, head 1a2b"])}
+    check("1624: «#N влит main» — не слияние PR; «#N влит в main» и «#N слит» — слияние",
+          M.merged_index(back) == {"a-2", "a-3"}, M.merged_index(back))
+
     # 0389 п.1–2: напечатанная строка замера — токенов на принятую (все круги) и вмешательства на задачу
     s = M.summary([row(1, 1, tokens_total=1000), row(2, 3, tokens_total=5000, owner_answers=1)], t)
     check("0389: строка замера — 3K токенов на принятую, заметок 1.00 и ответов 0.50 на задачу",

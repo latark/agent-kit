@@ -1307,10 +1307,26 @@ except OSError:
 check("стоп своего окна при занятом проходе тестов: stopped за ≤10 с (× нагрузка), `stop` дождался, код 0, тест идёт",
       rc == 0 and "stopped" in out and dt <= 10 * _slack and th_t.is_alive() and state(q, rid_t) == "running",
       (rc, out, round(dt, 1), round(_slack, 1)))
-check("стоп: порт свободен, погашены сервер, «turbo» и задача в своей группе, копия снята",
-      not port_open(port) and not any(pid_alive(p) for p in pids + [srvpid])
-      and rid_s not in O.servers() and not os.path.exists(work_of(rid_s)),
-      [(p, pid_alive(p, 0)) for p in pids + [srvpid]])
+def stop_left(port, pids, rid, sec):
+    """Что ещё не ушло после «стоп», с ожиданием до sec секунд → список строк, пустой — всё снято. Итог stopped проход
+    пишет ДО снятия копии (снимать node_modules — секунды), поэтому `stop` возвращается, пока копия ещё на диске."""
+    def left():
+        alive = [p for p in pids if pid_alive(p, 0)]
+        return [why for why, bad in (("порт отвечает", port_open(port)), (f"живы процессы {alive}", alive),
+                                     ("запись в servers.json", rid in O.servers()),
+                                     ("копия на диске", os.path.exists(work_of(rid)))) if bad]
+    wait_for(lambda: not left(), sec)
+    return left()
+
+
+_left = stop_left(port, pids + [srvpid], rid_s, 30)
+check("стоп: порт свободен, погашены сервер, «turbo» и задача в своей группе, копия снята", not _left, _left)
+with socket.socket() as _live:
+    _live.bind(("127.0.0.1", 0))
+    _live.listen()
+    _left = stop_left(_live.getsockname()[1], [os.getpid()], rid_s, 0.5)
+check("проба честная: живой сервер (порт слушает, процесс жив) после предела ожидания назван",
+      _left == ["порт отвечает", f"живы процессы {[os.getpid()]}"], _left)
 # сирота по папке копии ищется через /usr/sbin/lsof — путь macOS
 check_mac("стоп: сирота по папке копии (lsof) погашена", MAC and _gone(_orphan), _orphan.poll())
 th_s.join(15)
