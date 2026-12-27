@@ -9,6 +9,7 @@
 - 1384: срок задачи check не ниже TIMEOUT_FLOOR, как бы ни стоял timeout в schedule.toml;
 - 1025: одиночный таймаут частой задачи (LOAD_JOBS) — без тревоги; пятый подряд, другой код и другая задача — тревога;
 - 1537: другой код сразу после одиночного таймаута — тревога; все имена LOAD_JOBS; сумма таймаутов за сутки в jobs;
+- 1014: код 77 не сбой только у board; 20 проходов доски по бюджету подряд — одна тревога;
 - 1385: тревога о длинных CLAUDE.md не повторяется при каждом изменении числа строк.
 Мутанты внутри теста (подмена исходника в копии lib/): без счётчика серии, без свёртки inbox, без пола срока, без
 свёртки инструкций, без повтора gh, сброс серии при count=False (metis-1402, 1406), 403 как сетевой сбой (metis-1407)
@@ -251,6 +252,20 @@ def timeout_cases(P, out):
         P.load_schedule, P.parse_command = keep
     out("1537: pantheon jobs — одиночные таймауты за сутки суммой, старые не в счёт",
         "одиночные таймауты за сутки: 3 (view 2, commit 1)\n" in buf.getvalue(), buf.getvalue()[:400])
+    # metis-1014: 77 — исключение только для board; 20 раз подряд — одна тревога
+    out("1014: другая задача с кодом 77 — сбой", (r := go("view", "exit 77")) == (77, 1, 1), r)
+    cut_lines = lambda: len(lines(P, "бюджет времени кончился"))  # noqa: E731 — две строки случая
+    before = cut_lines()
+    P.save_job_state("board", {})
+    got = [go("board", "exit 77", None) for _ in range(19)]
+    out("1014: board, 19 раз по бюджету подряд — тихо, не сбой",
+        got == [(77, 0, 0)] * 19 and cut_lines() == before, (got[-1], cut_lines() - before))
+    go("board", "exit 77", None)
+    out("1014: board, 20-й раз подряд — тревога", cut_lines() - before == 1, cut_lines() - before)
+    go("board", "exit 77", None)
+    out("1014: board, 21-й раз — без повтора", cut_lines() - before == 1, cut_lines() - before)
+    go("board", "true", None)
+    out("1014: board, удачный проход сбрасывает счёт", P.job_state("board").get("cuts") == 0, P.job_state("board"))
 
 
 def run(lib, tag):
@@ -273,6 +288,9 @@ def run(lib, tag):
 
 
 MUTANTS = {
+    "77 — не сбой у любой задачи": ("jobs.py", 'name == "board" and rc == P.BUDGET_CUT', "rc == P.BUDGET_CUT"),
+    "доска: тревога на каждом разе после 20": ("jobs.py", 'st["cuts"] == BOARD_CUTS:', 'st["cuts"] >= BOARD_CUTS:'),
+    "доска: счёт не сбрасывается": ("jobs.py", "if cut else 0", 'if cut else int(st.get("cuts") or 0)'),
     "после таймаута другой код молчит": ("jobs.py", ' or (rc != 124 and bool(st.get("quiet_timeout")))', ""),
     "пометка таймаута не снимается": ("jobs.py", 'st.pop("quiet_timeout", None)', "pass"),
     "agents не в LOAD_JOBS": ("jobs.py", '"check", "agents", "autoclose-fetch"', '"check", "autoclose-fetch"'),

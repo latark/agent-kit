@@ -117,7 +117,9 @@ def run_job(name):
                 st["waiting"] = tempfail_reason(out)
             else:
                 st.pop("waiting", None)
-                st["fails"] = 0 if rc in (0, P.BUDGET_CUT) else int(st.get("fails") or 0) + 1
+                cut = name == "board" and rc == P.BUDGET_CUT  # 77 — «бюджет кончился» только у доски (metis-1014)
+                st["fails"] = 0 if rc == 0 or cut else int(st.get("fails") or 0) + 1
+                board_cuts(name, st, cut, log)
             alarm = fail_alarm(name, rc, st)  # до записи состояния: помечает одиночный таймаут
             P.save_job_state(name, st)
             if heavy:
@@ -178,6 +180,17 @@ LOAD_JOBS = frozenset({"view", "commit", "domains", "check", "agents", "autoclos
 
 def lone_timeout(name, rc, fails):
     return rc == 124 and fails == 1 and name in LOAD_JOBS
+
+
+BOARD_CUTS = 20  # столько проходов доски подряд кончились по бюджету — одна тревога
+
+
+def board_cuts(name, st, cut, log):
+    """Счёт проходов подряд, оборванных бюджетом: сбоем они не считаются, но и доходить до конца проход должен."""
+    st["cuts"] = int(st.get("cuts") or 0) + 1 if cut else 0
+    if st["cuts"] == BOARD_CUTS:
+        P.alert(f"задача {name}: бюджет времени кончился {BOARD_CUTS} раз подряд — проход не доходит до конца; журнал "
+                f"{log.replace(P.HOME, '~')}", "pantheon-tick")
 
 
 def lone_recent(st):
