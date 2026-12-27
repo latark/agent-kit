@@ -615,7 +615,32 @@ rc, q, rid = role_request("athena-x", APP, "serve", "--script", "slow")
 serve_pass()
 res = O.load_result(q, rid) or {}
 check("порт не открылся: failed, процесс погашен", res.get("state") == "failed" and "не открылся" in res.get("why", "")
-      and not O.servers() and not os.path.exists(work_of(rid)), res)
+      and "за 2 с" in res.get("why", "") and not O.servers() and not os.path.exists(work_of(rid)), res)
+# metis-1604: порт ждут max(READY_SEC, --wait). Клиент тут не ждёт итога: прохода, кроме serve_pass ниже, нет
+_wait_result, _sweep_every, _mem = O.wait_result, O.SWEEP_EVERY, O.SERVER_MEM_MB
+O.wait_result = lambda *a: 0
+try:
+    rc, q, rid = role_request("athena-x", APP, "serve", "--script", "late", "--wait", "60")
+    serve_pass()
+    res = O.load_result(q, rid) or {}
+    check("--wait больше READY_SEC: порт открылся позже READY_SEC — сервер живёт", res.get("state") == "serving"
+          and rid in O.servers() and port_open(res.get("port") or 0), res)
+    kill_all_servers()
+    for _w, _secs in (("3", 3), ("1", 2)):
+        rc, q, rid = role_request("athena-x", APP, "serve", "--script", "slow", "--wait", _w)
+        serve_pass()
+        res = O.load_result(q, rid) or {}
+        check(f"--wait {_w} при READY_SEC 2: отказ называет срок {_secs} с", res.get("state") == "failed"
+              and f"не открылся за {_secs} с" in res.get("why", "") and not O.servers(), res)
+    O.SWEEP_EVERY, O.SERVER_MEM_MB = 0.2, 0
+    rc, q, rid = role_request("athena-x", APP, "serve", "--script", "slow", "--wait", "30")
+    serve_pass()
+    res = O.load_result(q, rid) or {}
+    check("память больше лимита в ожидании порта: отказ «память», процесс погашен, копия снята",
+          res.get("state") == "failed" and "память" in res.get("why", "") and not O.servers()
+          and not os.path.exists(work_of(rid)), res)
+finally:
+    O.wait_result, O.SWEEP_EVERY, O.SERVER_MEM_MB = _wait_result, _sweep_every, _mem
 O.READY_SEC = 15
 rc, _, _ = role_request("athena-x", APP, "serve", "--minutes", "500")
 check("срок больше 120 минут: код 2", rc == 2)
@@ -1545,6 +1570,9 @@ _fmt = "%Y-%m-%dT%H:%M:%S%z"
 _ok = {"v": 1, "id": "r1", "kind": "serve", "dir": "/x", "wait": 5}
 check("check_request: время сейчас — принята",
       O.check_request({**_ok, "time": time.strftime("%Y-%m-%d %H:%M")}, "r1") is None)
+check("check_request: испорченное ожидание в заявке — отказ (metis-1604)",
+      all(O.check_request({**_ok, "wait": w, "time": time.strftime("%Y-%m-%d %H:%M")}, "r1")
+          for w in (O.WAIT_MAX + 1, -1, "600", None, True)))
 check("check_request: время на час вперёд — отклонена (формат P.stamp)",
       O.check_request({**_ok, "time": time.strftime("%Y-%m-%d %H:%M", time.localtime(time.time() + 3600))}, "r1"))
 check("check_request: время на час вперёд — отклонена (формат с секундами и поясом)",
