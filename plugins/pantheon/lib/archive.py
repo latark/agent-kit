@@ -13,7 +13,7 @@ import sys
 from datetime import datetime, timedelta
 
 __all__ = [
-    "VIEW_INBOX", "VIEW_INBOX_LIMIT", "VIEW_INBOX_GROWTH", "view_inbox_count", "view_inbox_check", "view", "PUSH_POST_BUFFER", "PUSH_FAIL_LIMIT", "PUSH_SERVER_ERR", "push_failed", "commit", "data_guard", "_append_ignore", "DATA_MAX_BYTES", "DATA_EXT",
+    "VIEW_INBOX", "VIEW_INBOX_LIMIT", "VIEW_INBOX_GROWTH", "view_inbox_count", "view_inbox_check", "view", "PUSH_POST_BUFFER", "PUSH_FAIL_LIMIT", "PUSH_SERVER_ERR", "push_failed", "commit", "data_guard", "_append_ignore", "DATA_MAX_BYTES", "DATA_EXT", "BIG_BYTES", "check_big_files",
     "DONE_HEAD", "DATE_ISO", "DATE_RU", "line_date", "archive", "archive_status",
     "ALERTS_KEEP_DAYS", "ALERTS_MAX_BYTES", "ALERTS_MIN_KEEP", "ALERT_HEAD", "alerts_split",
 ]
@@ -169,10 +169,82 @@ def data_guard():
     return n
 
 
+# metis-1544: git-crypt не даёт сжать версии, и большой файл передачи дел, коммиченный каждые 5 минут, растил .git на
+# десятки МБ в сутки. Изменённый файл больше BIG_BYTES уходит в коммит не чаще раза в BIG_EVERY; последняя версия ждёт
+# в рабочей копии. alerts.md не в счёт: у него своя ротация (ALERTS_MAX_BYTES).
+BIG_BYTES = 300 * 1024
+BIG_EVERY = 86400
+
+
+def _big_size(rel):
+    """Размер обычного файла плана, если он больше BIG_BYTES, иначе 0."""
+    if rel == "alerts.md":
+        return 0
+    try:
+        st = os.lstat(os.path.join(P.PANTHEON, rel))
+    except OSError:
+        return 0
+    return st.st_size if stat.S_ISREG(st.st_mode) and st.st_size > BIG_BYTES else 0
+
+
+def _big_deferred():
+    """Изменённые большие файлы, которые этот проход не коммитит: их уже коммитили меньше BIG_EVERY назад. Новый файл
+    (его нет в HEAD) не откладывается. Идёт слияние — не откладываем ничего: его коммит должен быть целым."""
+    if os.path.exists(os.path.join(P.PANTHEON, ".git", "MERGE_HEAD")):
+        return []
+    out = P.git("diff", "--name-only", "--no-renames", "--diff-filter=M", "-z", "HEAD", check=False).stdout
+    since = f"--since=@{int(P.now() - BIG_EVERY)}"
+    return [rel for rel in filter(None, out.split("\0")) if _big_size(rel)
+            and P.git("log", "-1", "--format=%H", since, "--", f":(top,literal){rel}", check=False).stdout.strip()]
+
+
+def _commit_local(skip):
+    """add и commit всего изменённого, кроме skip. Отложенное не попадает и в add: иначе его версия всё равно легла бы
+    в .git."""
+    if not P.git("status", "--porcelain").stdout.strip():
+        return
+    P.git("add", "-A", "--", ".", *(f":(exclude,top,literal){rel}" for rel in skip))
+    if skip and P.git("diff", "--cached", "--quiet", check=False).returncode == 0:
+        return      # изменено только отложенное
+    P.git("commit", "-q", "-m", f"pantheon: {P.host()} {P.stamp()}")
+
+
+def _pull(deferred):
+    """pull без rebase. Другой Mac менял отложенный файл — незакоммиченная правка не даёт слить: коммитим его сейчас
+    и повторяем (дальше — обычное слияние или конфликт)."""
+    def once():
+        return P.git("pull", "--no-rebase", "--no-edit", "-q", check=False)
+
+    pull = once()
+    if pull.returncode == 0:
+        return pull
+    incoming = P.git("diff", "--name-only", "--no-renames", "-z", "HEAD...@{u}", check=False).stdout.split("\0")
+    if set(incoming).isdisjoint(deferred):
+        return pull
+    _commit_local([rel for rel in deferred if rel not in incoming])
+    return once()
+
+
+def check_big_files(quiet):
+    """pantheon check: строка на каждый отслеживаемый файл больше BIG_BYTES. Тик (--quiet) молчит: тревог не заводим.
+    → список имён."""
+    if quiet or not os.path.isdir(os.path.join(P.PANTHEON, ".git")):
+        return []
+    found = []
+    for rel in filter(None, P.git("ls-files", "-z", check=False).stdout.split("\0")):
+        size = _big_size(rel)
+        if size:
+            found.append(rel)
+            print(f"предупреждение · большой файл · {rel}: {size // 1024} КБ при пороге {BIG_BYTES // 1024} КБ — "
+                  "плановый проход коммитит его не чаще раза в сутки; сократить, старое — в archive/")
+    return found
+
+
 def commit():
     """commit → pull без rebase → push, как Obsidian Git. Слияние шифрованных файлов — git-crypt-merge.sh
     (дописываемые файлы — объединением). Без сети — код TEMPFAIL и тишина; тревога, только если синхронизации
     нет дольше 6 часов. Конфликт — слияние отменяется, тревога одна на каждый новый коммит другого Mac.
+    Изменённый файл больше BIG_BYTES — не чаще раза в BIG_EVERY (_big_deferred).
     Под pantheon-git берётся и P.BOARD_LOCK (блокировка в hq-rw, его держит `pantheon board archive`): не взят за
     HQ_LOCK_WAIT — TEMPFAIL без коммита (metis-0882)."""
     if not os.path.isdir(os.path.join(P.PANTHEON, ".git")):
@@ -188,9 +260,8 @@ def commit():
             return P.TEMPFAIL
         P.clear_once("commit-board-lock")
         data_guard()
-        if P.git("status", "--porcelain").stdout.strip():
-            P.git("add", "-A")
-            P.git("commit", "-q", "-m", f"pantheon: {P.host()} {P.stamp()}")
+        deferred = _big_deferred()
+        _commit_local(deferred)
         if not P.git("remote", check=False).stdout.strip():
             return 0
 
@@ -203,7 +274,7 @@ def commit():
             print(stderr.strip(), file=sys.stderr)
             return P.TEMPFAIL
 
-        pull = P.git("pull", "--no-rebase", "--no-edit", "-q", check=False)
+        pull = _pull(deferred)
         if pull.returncode != 0:
             if os.path.exists(os.path.join(P.PANTHEON, ".git", "MERGE_HEAD")):
                 files = P.git("diff", "--name-only", "--diff-filter=U", check=False).stdout.split()
