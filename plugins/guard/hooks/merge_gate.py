@@ -174,6 +174,8 @@ CORE_FILES = ("plugins/guard/hooks/merge_gate.py", "plugins/guard/hooks/protect_
               # Пантеона (hooks.json), слияние ядра по Touch ID (merge.py), карта плагинов и MCP окон и ролей
               # (plugin_map.py и её данные plugins-by-role.toml)
               "plugins/pantheon/hooks/ctx.py", "plugins/pantheon/hooks/hooks.json", "plugins/pantheon/lib/merge.py",
+              # metis-1533: обход принятых PR вынесен из merge.py (его грузит merge.py) — ядром и остаётся
+              "plugins/pantheon/lib/merge_stuck.py",
               "plugins/pantheon/lib/plugin_map.py", "plugins/pantheon/plugins-by-role.toml",
               # metis-0858 (решение владельца 05.11): что ядро берёт из других файлов, тоже ядро — правило вердиктов
               # argus шлюза владельца (review_rules.py, его зовёт merge.py) и разбор ваших ответов (answers.py, его
@@ -1997,7 +1999,8 @@ DELTA_DEPTH = 4
 # переименование в дельте — отказ (Д1 argus #420): git (-M) и GitHub compare (status renamed) находят его по-разному
 DELTA_RENAME = "в дельте переименование — дельтой не засчитать (git и GitHub считают его по-разному): нужен полный круг"
 DELTA_GATE_FILES = ("plugins/guard/hooks/merge_gate.py", "plugins/guard/hooks/guard_rules.py",
-                    "plugins/pantheon/lib/merge.py", "plugins/pantheon/lib/review_rules.py")
+                    "plugins/pantheon/lib/merge.py", "plugins/pantheon/lib/merge_stuck.py",
+                    "plugins/pantheon/lib/review_rules.py")
 
 
 def delta_problem(rows, core=None):

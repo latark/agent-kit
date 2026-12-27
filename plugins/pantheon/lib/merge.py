@@ -204,6 +204,7 @@ TEST = None
 CORE_FILES = ("plugins/guard/hooks/merge_gate.py", "plugins/guard/hooks/protect_config.py",
               "plugins/guard/managed-settings.json", "plugins/pantheon/lib/window_rules.py",
               "plugins/pantheon/hooks/ctx.py", "plugins/pantheon/hooks/hooks.json", "plugins/pantheon/lib/merge.py",
+              "plugins/pantheon/lib/merge_stuck.py",
               "plugins/pantheon/lib/plugin_map.py", "plugins/pantheon/plugins-by-role.toml",
               "plugins/pantheon/lib/review_rules.py", "plugins/pantheon/lib/answers.py",
               "plugins/pantheon/lib/supabase_migrate.py", ".claude-plugin/marketplace.json")
@@ -1127,7 +1128,8 @@ DELTA_DEPTH = 4
 # переименование в дельте — отказ (Д1 argus #420): git (-M) и GitHub compare (status renamed) находят его по-разному
 DELTA_RENAME = "в дельте переименование — дельтой не засчитать (git и GitHub считают его по-разному): нужен полный круг"
 DELTA_GATE_FILES = ("plugins/guard/hooks/merge_gate.py", "plugins/guard/hooks/guard_rules.py",
-                    "plugins/pantheon/lib/merge.py", "plugins/pantheon/lib/review_rules.py")
+                    "plugins/pantheon/lib/merge.py", "plugins/pantheon/lib/merge_stuck.py",
+                    "plugins/pantheon/lib/review_rules.py")
 
 
 def delta_problem(rows, core=None):
@@ -1826,6 +1828,7 @@ def build_helper(quiet=True):
 # области. Сначала точные файлы, потом папки; путь не из списка — сам путь (окно не молчит о ядре без названия).
 AREA_FILES = {
     "plugins/guard/hooks/merge_gate.py": "шлюз слияния", "plugins/pantheon/lib/merge.py": "шлюз слияния",
+    "plugins/pantheon/lib/merge_stuck.py": "шлюз слияния",
     "plugins/guard/hooks/protect_config.py": "защита настроек", "plugins/guard/managed-settings.json":
     "управляемые настройки", "plugins/pantheon/lib/window_rules.py": "правила окон",
     "plugins/pantheon/hooks/ctx.py": "хуки Пантеона", "plugins/pantheon/hooks/hooks.json": "хуки Пантеона",
