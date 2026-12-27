@@ -3319,8 +3319,9 @@ def head_verdicts(verdicts, sha):
 # вне ядра считался ядром. Принудительная отправка (--force, --force-with-lease, +ветка) судится так же: amend и
 # force сжигают вердикты, как новый коммит (metis-0809, случай #296). Push пропускается: нет записей «принять» на
 # вершине ветки, ветка remote по адресу (не имени), PR не открыт, не та ветка, другой head, конфликт с base,
-# отправляется тот же коммит, строка «Б: <причина>» в коммитах PR (правка блокера от argus или владельца, красные
-# тесты; коммиты base — main, подтянутый слиянием, — не в счёт, metis-0809), подтянут base без правок (в новых
+# отправляется тот же коммит, строка «Б: <причина>» в новых коммитах PR (правка блокера от argus или владельца, красные
+# тесты; свои коммиты ветки и слияния — _push_says_why, metis-0884; коммиты base — main, подтянутый слиянием, — не в
+# счёт, metis-0809), подтянут base без правок (в новых
 # коммитах есть слияние, а собственный дифф PR — отпечаток _fingerprint, как у переноса «принять» шлюзом, — тот же
 # или его не посчитать), сбой git или gh. Модель угроз — ошибка агента, не обход (README guard).
 CORE_ACCEPTS = 2  # «принять» argus на Opus в PR ядра — как MIN_ACCEPTS шлюза владельца (pantheon/lib/merge.py)
@@ -3397,6 +3398,20 @@ def _push_base_merged(d, repo, view, tip, new, bases):
     return old is None or cur is None or old == cur
 
 
+def _push_says_why(d, tip, new, bases):
+    """Есть ли в новых коммитах «Б: <причина>»; git не ответил — да (сбой — пропуск, как в правиле push). Берутся только
+    свои коммиты ветки и сообщения слияний (--first-parent): «Б:» из подтянутой чужой ветки не в счёт. Переписанная
+    ветка (tip не предок new: amend, rebase) — сообщение, дословно бывшее у старых коммитов, не новое (metis-0884)."""
+    msgs = _git(d, "log", "--first-parent", "-z", "--format=%B", f"{tip}..{new}", "--not", *bases)
+    if msgs is None:
+        return True
+    found = [m.strip() for m in msgs.split("\0") if PUSH_BLOCKER_RE.search(m)]
+    if not found:
+        return False
+    old = _git(d, "log", "-z", "--format=%B", tip, "--not", new, *bases)
+    return old is None or bool(set(found) - {m.strip() for m in old.split("\0")})
+
+
 def _light_again(repo, pr, tip, view):
     """Лёгкий PR ядра в правиле push (metis-1065): файлы шли параллельно с gh pr view, push в PR между запросами дал бы
     файлы другого head — после них gh pr view ещё раз, head и changedFiles те же (light_same_head). Время хука
@@ -3443,8 +3458,7 @@ def accepted_push_problem(d, remote, pairs):
                 continue
             # «Б:» — только в коммитах PR: коммиты base (main, подтянутый слиянием) не в счёт (metis-0809)
             bases = _push_bases(d, remote, view)
-            msgs = _git(d, "log", "--format=%B", f"{tip}..{new}", "--not", *bases)
-            if msgs is None or PUSH_BLOCKER_RE.search(msgs) or _push_base_merged(d, repo, view, tip, new, bases):
+            if _push_says_why(d, tip, new, bases) or _push_base_merged(d, repo, view, tip, new, bases):
                 continue
             n, need = push_accepts(records, repo, pr, tip, True, view), CORE_ACCEPTS
             if n < need and push_accepts(records, repo, pr, tip, False, view) >= 1:
@@ -3465,7 +3479,7 @@ def accepted_push_problem(d, remote, pairs):
                         f"{remote}/<base>` без своих коммитов: собственный дифф PR тот же, push пройдёт, а шлюз "
                         "перенесёт «принять» сам; с правкой конфликта — строка «Б: …» и новый круг. Правка "
                         "блокера (Б от argus или владельца, красные тесты) — строка «Б: <причина>» в сообщении нового "
-                        "коммита, тогда push пройдёт; «вернуть» argus на этот head тоже снимает остановку.")
+                        "своего коммита ветки или слияния (не в подтянутой ветке и не дословно прежнее после amend), тогда push пройдёт; «вернуть» argus на этот head тоже снимает остановку.")
     return None
 
 
