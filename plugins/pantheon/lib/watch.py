@@ -1490,12 +1490,13 @@ def subagent_live(agent, wt, t):
     return False
 
 
-QUIET_LIMIT = 50000   # записей копии (без LINK_SKIP) для _quiet_since; больше — «не знаю», копия считается занятой
+QUIET_LIMIT = 50000   # записей копии (без LINK_SKIP) для _quiet_since; больше — проверить нечем, копия не убирается
 
 
 def _quiet_since(wt, since, deadline=None):
     """Ни одна запись копии (папки и файлы, без LINK_SKIP, без перехода по ссылкам) не менялась после since. Обход
-    длиннее QUIET_LIMIT или ошибка чтения — False: при сомнении копию не трогаем. deadline вышел — _OutOfTime."""
+    длиннее QUIET_LIMIT — None (проверить нечем: это не «занята», ждать бесполезно), ошибка чтения — False: при сомнении
+    копию не трогаем. deadline вышел — _OutOfTime."""
     stack, n = [wt], 0
     while stack:
         _over(deadline)
@@ -1507,7 +1508,7 @@ def _quiet_since(wt, since, deadline=None):
                 for e in it:
                     n += 1
                     if n > QUIET_LIMIT:
-                        return False
+                        return None
                     st = e.stat(follow_symlinks=False)
                     if st.st_mtime > since:
                         return False
@@ -1824,7 +1825,11 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     # lock называет субагента, а его meta не найден (жив ли — неизвестно) — и у `wt done` ждём, пока копия затихнет
     quiet = WT_DONE_QUIET if requested and not (alive is None and am) else LIVE_SUBAGENT_MAX
     since = t - quiet
-    if not _quiet_since(wt, since, deadline):
+    still = _quiet_since(wt, since, deadline)
+    if still is None:
+        return "keep", (f"в копии больше {QUIET_LIMIT} записей, свежие правки проверить не могу — удалить из неё "
+                        "лишнее (сборку, кэши, выгрузки) и повторить")
+    if not still:
         return "live", (f"lock субагента {agent}: meta не найден, " if alive is None and am else "") + \
             f"в копии правки моложе {_dur(quiet)} — похоже, в ней ещё работают"
     walk = QUIET_LIMIT if requested else WALK_LIMIT

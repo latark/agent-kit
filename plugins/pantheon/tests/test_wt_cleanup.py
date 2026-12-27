@@ -953,6 +953,59 @@ def test_req_alert_cleared_1562():
         check(not os.path.exists(wt) and not marks(), f"1562: {os.path.basename(wt)}: метка не снята: {marks()}")
 
 
+def test_too_many_entries_refused_1562():
+    """metis-1562: в копии записей больше QUIET_LIMIT (предел подменён) — это не «занята»: `wt done` отказывает с
+    причиной и кодом 1, заявку не оставляет; проход пишет тревогу и снимает заявку. Копия цела. В процессе."""
+    import contextlib
+    import io
+    import types
+    sys.path.insert(0, os.path.join(W.ROOT, "lib"))
+    import watch  # noqa: E402
+    e, folder, g = repo()
+    wt = copy(folder, g, "w-huge-walk")
+    age(wt, 4 * 3600)
+
+    @contextlib.contextmanager
+    def taken(name, block=True):
+        yield True
+
+    said = []
+    noop = lambda *a, **k: None  # noqa: E731
+
+    def read_json(p, default=None):
+        if p == e.st("domains.json"):
+            return {"domains": {"g-dir": [folder]}}
+        return {} if default is None else default
+
+    saved_p, saved_limit, saved_tmp = watch.P, watch.QUIET_LIMIT, os.environ.pop("PANTHEON_TMP", None)
+    watch.set_core(types.SimpleNamespace(HOME=e.home, path=lambda *a: e.st(*a), read_json=read_json, lock=taken,
+                                         now=lambda: T0, agents_all=lambda: [], sessions_registry=lambda: {},
+                                         wt_roots=lambda fs: [os.path.realpath(f) for f in fs], clear_once=noop,
+                                         alert=noop, write_json=noop,
+                                         alert_once=lambda key, val, text, src: said.append(text)))
+    watch.QUIET_LIMIT = 1
+    try:
+        err, out = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+            code = watch.wt_cmd(["done", wt])
+        check(code == 1 and "больше 1 записей" in err.getvalue() and "повторить" in err.getvalue(),
+              f"1562: предел обхода: код {code}, {out.getvalue()!r} {err.getvalue()!r}")
+        rq = e.st("wt-req")
+        check(not os.path.isdir(rq) or not os.listdir(rq), "1562: предел обхода: оставлена заявка, будто копия занята")
+        os.makedirs(rq, exist_ok=True)
+        req = os.path.join(rq, "0123456789abcdef.json")
+        json.dump({"path": wt, "time": T0 - 60}, open(req, "w"))
+        watch.worktrees([], [], {"g-dir": [folder]}, T0)
+        check(len(said) == 1 and "больше 1 записей" in said[0] and not os.path.exists(req),
+              f"1562: предел обхода в проходе: тревога {said}, заявка цела: {os.path.exists(req)}")
+        check(os.path.isdir(wt), "1562: копия сверх предела обхода убрана")
+    finally:
+        watch.set_core(saved_p)
+        watch.QUIET_LIMIT = saved_limit
+        if saved_tmp is not None:
+            os.environ["PANTHEON_TMP"] = saved_tmp
+
+
 def test_alert_command_quotes_space_1562():
     """metis-1562: путь копии с пробелом в команде тревоги — в кавычках, одним аргументом."""
     e, folder, g = repo()
