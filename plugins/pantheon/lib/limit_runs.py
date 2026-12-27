@@ -4,7 +4,8 @@
 Запуск берётся ДО старта окна, проверка и списание — под одним замком limit-runs: два одновременных старта при runs = 1
 не пройдут оба (раньше проверял шлюз, а списывал уже удачный старт). Старт не вышел — запуск возвращается; срок старта
 вышел (код 124, TimeoutExpired) или процесс убит — окно могло подняться, запуск остаётся взятым: лучше недодать, чем
-превысить runs.
+превысить runs. Старт ответил неудачей, а у имени появилась новая живая сессия (claude вышел не 0, но окно поднял) —
+запуск тоже остаётся взятым (metis-1603).
 
 STATE/limit-runs.json: {"<decision>": сколько взято, "holders": {"<decision>": [имена взявших]}}; прежний вид — без
 holders. Файл есть, но не читается (не JSON, не объект, счёт не целое от 0) — разрешения с runs считаются
@@ -159,6 +160,14 @@ def give_back(name, decision):
               file=sys.stderr)
 
 
+def _live(name):
+    """id сессий разговоров живых копий name; claude agents не ответил — пусто."""
+    try:
+        return {a.get("sessionId") for a in P.live_copies(name, P.agents_all() or []) if a.get("id")}
+    except (OSError, subprocess.SubprocessError):
+        return set()
+
+
 def one_run(name, start, lost, allow_for, t):
     """Старт окна name: взять запуск, вызвать start() (код или кортеж с кодом первым), при неудаче вернуть. Шлюз
     пропустил запуск по разрешению с runs, а его уже забрали — start не зовётся, ответ — lost(причина)."""
@@ -177,12 +186,13 @@ def one_run(name, start, lost, allow_for, t):
             print(f"pantheon: {name} — пропуск, {why}", file=sys.stderr)
             return lost(why)
         return start()
-    keep = True
+    keep, got, before = True, None, _live(name)
     _CAME.discard(name)
     try:
         with riding(name, took):
             got = start()
-        keep = (got[0] if isinstance(got, tuple) else got) in (0, START_TIMED_OUT)
+        got_code = got[0] if isinstance(got, tuple) else got
+        keep = got_code in (0, START_TIMED_OUT)
         return got
     except subprocess.TimeoutExpired:
         raise
@@ -191,5 +201,6 @@ def one_run(name, start, lost, allow_for, t):
         raise
     finally:
         _LEAN.pop(name, None)
-        if not keep and name not in _CAME:
+        # пропуск (SKIPPED) — claude не запускался: новая копия имени чужая
+        if not keep and name not in _CAME and (got in (P.SKIPPED, (P.SKIPPED, None)) or not _live(name) - before):
             give_back(name, took)
