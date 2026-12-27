@@ -22,7 +22,8 @@ process.cwd(), а его `--cwd` только загружает .env. Кома�
 разрешается как без ключа — `npx -y -p <пакет>@<версия> -c 'command -v <bin>'` из SAFE_CWD с тем же окружением (ни
 node_modules, ни .npmrc папки проекта npx не видит), путь бинарника (realpath) — только внутри $HOME/.npm/_npx; затем
 chdir в папку и exec `node <путь> [аргументы]`: node по абсолютному пути берёт модули рядом со скриптом, не из папки;
-node ищется по PATH ещё из SAFE_CWD и не из папки --chdir, а в PATH сервера — только абсолютные звенья. Данные папки сервер читает сам: shadcn
+node ищется по PATH ещё из SAFE_CWD и не из папки --chdir, запускается по пути which и сам называет свой бинарник
+(шимы volta, mise и asdf выбирают по argv[0] и папке, metis-1242), а в PATH сервера — только абсолютные звенья. Данные папки сервер читает сам: shadcn
 грузит её .env* (dotenvx) — переменные, в том числе NODE_OPTIONS, задаёт окно; кода из папки он не исполняет (как и с
 прежним `--cwd`). Поэтому --chdir не сочетается с .env-файлом: адреса и заголовки реестров (`${ИМЯ}`) задаёт
 components.json, который пишет окно, и ключи .env ушли бы туда. Имя bin — последняя часть имени пакета (`@scope/x` →
@@ -120,6 +121,29 @@ def npx_bin(cmd, env):
     return path, cmd[3:]
 
 
+def node_path(env, chdir):
+    """Настоящий бинарник node (metis-1242): шим volta, mise или asdf выбирает по argv[0] и рабочей папке, поэтому он
+    запускается по пути which и называет process.execPath — из SAFE_CWD: настройки версий папки --chdir (их пишет окно,
+    в .tool-versions бывает `path:`) шим не читает. Ни путь which, ни ответ не в папке --chdir."""
+    def inside(p):
+        return p == chdir or p.startswith(chdir + "/")
+
+    found = shutil.which("node", path=env.get("PATH") or os.defpath)
+    if not found:
+        raise OSError("node не найден по PATH")
+    found = os.path.abspath(found)
+    via = (found, os.path.realpath(found), os.path.realpath(os.path.dirname(found)))
+    if any(map(inside, via)):
+        raise OSError(f"node лежит в папке --chdir ({found})")
+    r = subprocess.run([found, "-p", "process.execPath"], cwd=SAFE_CWD, env=env, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.PIPE, text=True, timeout=RESOLVE_TIMEOUT)
+    lines = (r.stdout or "").strip().splitlines()
+    real = os.path.realpath(lines[-1]) if r.returncode == 0 and lines and os.path.isabs(lines[-1]) else ""
+    if not real or inside(real) or not os.path.isfile(real):
+        raise OSError(f"node по {found} не назвал свой бинарник вне папки --chdir (код {r.returncode}, {real or '—'})")
+    return real
+
+
 def main(argv):
     chdir = None
     if argv[:1] == ["--chdir"]:
@@ -156,10 +180,7 @@ def main(argv):
         os.chdir(SAFE_CWD)
         if chdir is not None:
             path, rest = npx_bin(cmd, env)
-            node = shutil.which("node", path=env.get("PATH") or os.defpath)  # ещё из SAFE_CWD
-            node = node and os.path.realpath(node)
-            if not node or node == chdir or node.startswith(chdir + "/"):
-                raise OSError(f"node не найден по PATH или лежит в папке --chdir ({node})")
+            node = node_path(env, chdir)  # ещё из SAFE_CWD
             os.chdir(chdir)
             os.execve(node, [node, path, *rest], env)
         os.execvpe(cmd[0], cmd, env)
