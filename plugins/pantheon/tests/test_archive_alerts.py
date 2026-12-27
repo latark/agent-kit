@@ -6,6 +6,7 @@ alerts.md шифрует git-crypt, и каждый коммит кладёт в
 - строки старше 7 дней уходят в archive/alerts-ГГГГ-ММ.md, строки за 7 дней остаются; шапка без даты остаётся;
 - остаток больше 150 КБ — уходят самые старые, пока файл не уложится, порядок строк не меняется;
 - строки моложе суток не уходят и при потоке тревог больше предела;
+- справка `pantheon archive` и шапка нового alerts.md называют срок и предел из констант (metis-1500);
 - недельные строки («без вашего слова» — обзор Зевса, «что ушло … откат» с owner/repo#N — шлюз слияния) предел не
   уносит, только срок 7 дней; «откат» без ссылки на PR — обычная строка;
 Мутанты внутри теста (подмена исходника): срок 30 дней, без предела, без защиты суток, новые первыми, недельные не
@@ -63,6 +64,17 @@ def rotate(P, body):
 
 
 def cases(P, out):
+    # metis-1500: справка и шапка нового alerts.md называют срок и предел из констант
+    want = (f"{P.ALERTS_KEEP_DAYS} дней", f"{P.ALERTS_MAX_BYTES // 1000} КБ")
+    about = [ln for ln in P.__doc__.splitlines() if ln.startswith("  pantheon archive ")]
+    out("справка `pantheon archive`: срок и предел тревог — из констант, «30» нет",
+        len(about) == 1 and all(w in about[0] for w in want) and "30" not in about[0], about)
+    P.alert("проба шапки", "watch")
+    p = os.path.join(P.PANTHEON, "alerts.md")
+    head = open(p, encoding="utf-8").read().split("\n\n")[1] if os.path.exists(p) else ""
+    out("шапка нового alerts.md: срок и предел — из констант, «30 дней» нет",
+        all(w in head for w in want) and "30 дней" not in head, head)
+
     al, moved = rotate(P, [line(10 * DAY, "десять дней"), line(8 * DAY + 3600, "восемь дней"),
                            line(6 * DAY, "шесть дней"), line(3600, "час назад")])
     out("срок: старше 7 дней ушло в архив, за 7 дней осталось, шапка цела",
@@ -123,6 +135,9 @@ def run(lib, tag):
 
 
 MUTANTS = {
+    "справка врёт о сроке": ("pantheon.py", "доски и тревоги старше 7 дней, тревоги и сверх 150 КБ",
+                             "доски старше 7 дней и тревоги старше 30"),
+    "шапка врёт о сроке": ("pantheon.py", "старше 7 дней и сверх 150 КБ уносит", "старше 30 дней уносит"),
     "срок 30 дней": ("archive.py", "ALERTS_KEEP_DAYS = 7\n", "ALERTS_KEEP_DAYS = 30\n"),
     "без предела": ("archive.py", "ALERTS_MAX_BYTES = 150_000\n", "ALERTS_MAX_BYTES = 10**12\n"),
     "без защиты суток": ("archive.py", " or t - stamps[i].timestamp() < ALERTS_MIN_KEEP:", ":"),

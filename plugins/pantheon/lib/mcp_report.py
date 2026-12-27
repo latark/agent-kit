@@ -262,16 +262,29 @@ def _install_read(dfd, fname):
 
 def _install_dir_problem(w, folder):
     """metis-1421: dir заявки окна w — только папка его направления (domains.json из directions.toml) или её
-    .claude/worktrees/<имя>; папка в кэшах окон (pantheon-sandbox) — никогда: там настройки под управлением окна,
-    а claude plugin идёт вне песочницы. → причина отказа или None."""
+    .claude/worktrees/<имя>, если это настоящая копия из `git worktree list` (metis-1426: простую папку с таким именем и
+    своими настройками окно может создать само); папка в кэшах окон (pantheon-sandbox) — никогда: там настройки под
+    управлением окна, а claude plugin идёт вне песочницы. Окно мастерской (metis-1427) — прямая подпапка
+    <мастерская>/<задача> любой задачи: окно и кэш у мастерской одни, свою задачу от чужой не различить, и заявка на
+    папку чужой задачи проходит (п. 1 metis-1427 не выполнен). Подпапка направления и вложенный
+    проект без своего git — отказ: нужен он отдельно — строка в directions.toml. → причина отказа или None."""
     caches = os.path.realpath(os.path.join(P.HOME, "Library", "Caches", "pantheon-sandbox"))
     if folder == caches or folder.startswith(caches + os.sep):
         return "dir — в кэше окон (pantheon-sandbox)"
-    doms = P.read_json(P.path("domains.json"), {}).get("domains") or {}
+    reg = P.read_json(P.path("domains.json"), {})
+    if w == "workshop":
+        shop = reg.get("workshop")
+        if isinstance(shop, str) and shop and os.path.dirname(folder) == os.path.realpath(os.path.expanduser(shop)):
+            return None
+        return "dir — не папка задачи мастерской <мастерская>/<задача>"
+    doms = reg.get("domains") or {}
     own = doms.get(w) if isinstance(doms.get(w), list) else []
     for f in (os.path.realpath(os.path.expanduser(x)) for x in own if isinstance(x, str)):
-        if folder == f or os.path.dirname(folder) == os.path.join(f, ".claude", "worktrees"):
+        if folder == f:
             return None
+        if os.path.dirname(folder) == os.path.join(f, ".claude", "worktrees"):
+            bad = P.wt_copy_problem(f, folder)
+            return f"dir — не настоящая копия: {bad}" if bad else None
     return f"dir — не папка направления {w} и не её .claude/worktrees/<имя> (directions.toml)"
 
 
