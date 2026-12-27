@@ -6,28 +6,38 @@ dev-stop-verify.py разработчиков, но проверка друга�
 
 Что проверяет — по отчёту исполнителя (поле last_assistant_message события, иначе последний текст ассистента в
 agent_transcript_path) и файлу, который отчёт называет:
-  1. в отчёте есть строка «Итог: <путь к файлу .md или .txt>» (путь абсолютный или от ~), файл есть и не пустой;
+  1. в отчёте есть строка «Итог: <путь к файлу .md или .txt>» (путь абсолютный или от ~), файл лежит в
+     ~/ai/pantheon/directions/<имя>/drafts/ (после realpath), есть и не пустой;
   2. в файле есть таблица Markdown «утверждение → источник»: в шапке столбцы со словами «утверждение» и «источник»,
      хотя бы одна строка, и у каждой строки обе ячейки заполнены — не пусто, не «—», не «?», не «нет»;
   3. в файле нет запрещённых слов: заглушек и следов черновика (TODO, TBD, FIXME, XXX, lorem ipsum, «[источник]»,
-     «[вставить …]», «как языковая модель»).
+     «[вставить …]», «как языковая модель»), а также слов направления из directions/<имя>/stop-words.txt той папки, где
+     лежит итог: по слову или фразе на строку, «#» в начале строки или после пробела — комментарий; целое слово без
+     учёта регистра (словоформы — отдельными строками). Файла нет — только встроенные; не читается — возврат.
 Не так — выход 2 и что поправить; не больше трёх возвратов подряд на одного исполнителя: дальше хук отпускает, а
 исполнитель пишет в отчёте «заблокировано».
 
-Границы: списка стоп-слов направления хук не читает — запрещённые слова заданы только в самом хуке. Нет
-last_assistant_message и agent_transcript_path — хук отпускает: transcript_path в SubagentStop — транскрипт главной сессии, его не читаем.
+Счётчик возвратов не прочитался или не записался — возвраты не сосчитать: хук возвращает один раз (stop_hook_active
+ложно), на следующей сдаче отпускает со словом «заблокировано»; оба раза — строка в logs/ctx-hooks.log.
+
+Границы: нет last_assistant_message и agent_transcript_path — хук отпускает: transcript_path в SubagentStop —
+транскрипт главной сессии, его не читаем. Запись palamedes только в drafts/ держит guard, а не этот хук.
 
 Хук только читает: файл итога не запускает и не печатает его текст — только номера строк и найденное слово.
-Python 3.11+: хуки запускает hooks/python.sh (metis-0571). Состояние — ~/.local/state/pantheon/ctx/text-stop/<agent_id>.
+Python 3.11+: хуки запускает hooks/python.sh (metis-0571). Состояние — ~/.local/state/pantheon/ctx/text-stop/<agent_id>;
+папки — PANTHEON_HOME, PANTHEON_STATE.
 PANTHEON_TEXT_STOP_OFF=1 — выключить (как PANTHEON_DEV_STOP_OFF у разработчиков).
 """
 import json
 import os
 import re
 import sys
+import unicodedata
 
 HOME = os.path.expanduser("~")
 STATE = os.path.realpath(os.environ.get("PANTHEON_STATE") or os.path.join(HOME, ".local", "state", "pantheon"))
+PANTHEON = os.path.realpath(os.environ.get("PANTHEON_HOME") or os.path.join(HOME, "ai", "pantheon"))
+DIRECTIONS = os.path.join(PANTHEON, "directions")
 MAX_RETURNS = 3
 MAX_BYTES = 2 * 1024 * 1024
 SUFFIXES = (".md", ".txt")
@@ -58,7 +68,7 @@ def report_text(ev):
     if not isinstance(path, str) or not path:
         return None
     try:
-        fh = open(path, encoding="utf-8")
+        fh = open(path, encoding="utf-8", errors="replace")  # битый байт не отменяет проверку (metis-0481)
     except OSError:
         return None
     last = None
@@ -121,6 +131,54 @@ def source_table(lines):
     return None
 
 
+def log(text):
+    try:
+        os.makedirs(os.path.join(STATE, "logs"), exist_ok=True)
+        with open(os.path.join(STATE, "logs", "ctx-hooks.log"), "a") as fh:
+            fh.write(f"text-stop-verify\t{text}\n")
+    except OSError:
+        pass
+
+
+def draft_direction(real):
+    """Имя направления, в чьей папке drafts/ лежит файл; None — файл не в черновиках."""
+    parts = os.path.relpath(real, DIRECTIONS).split(os.sep)
+    return parts[0] if len(parts) > 2 and parts[0] != ".." and parts[1] == "drafts" else None
+
+
+def word_rules(direction):
+    """→ ([(шаблон, слово)] из stop-words.txt направления, [что не так]). Файла нет — пусто."""
+    try:
+        with open(os.path.join(DIRECTIONS, direction, "stop-words.txt"), encoding="utf-8-sig", errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except FileNotFoundError:
+        return [], []
+    except OSError as e:
+        log(f"stop-words.txt {direction}: {type(e).__name__}: {e}")
+        return [], [f"слова направления directions/{direction}/stop-words.txt не прочитать ({type(e).__name__}) — "
+                    "это не в твоей задаче: статус «заблокировано»"]
+    rules = []
+    for line in lines:
+        parts = re.sub(r"(^|\s)#.*", "", unicodedata.normalize("NFC", line)).split()
+        if parts:
+            rx = r"(?<!\w)" + r"\s+".join(map(re.escape, parts)) + r"(?!\w)"
+            rules.append((re.compile(rx, re.I), " ".join(parts)))
+    return rules, []
+
+
+def forbidden_words(lines, rules):
+    """Встроенные запрещённые слова и слова направления → [что не так]: только слово и номер строки."""
+    found = []
+    for n, line in enumerate(lines, 1):
+        line = unicodedata.normalize("NFC", line)
+        for rx, word in FORBIDDEN + rules:
+            if rx.search(line):
+                found.append(f"«{word}» (строка {n})")
+    if not found:
+        return []
+    return ["запрещённые слова: " + ", ".join(found[:10]) + (" и ещё" if len(found) > 10 else "")]
+
+
 def problems(report):
     """→ (путь итога или None, [что не так])."""
     m = list(RESULT_LINE.finditer(report or ""))
@@ -133,6 +191,10 @@ def problems(report):
     real = os.path.realpath(path)
     if not real.lower().endswith(SUFFIXES):
         return real, [f"итог «{raw}» — не .md и не .txt"]
+    direction = draft_direction(real)
+    if direction is None:
+        return real, [f"итог «{raw}» не в папке черновиков направления — запиши его в "
+                      f"{DIRECTIONS}/<направление>/drafts/ и назови этот путь в «Итог:»"]
     if not os.path.isfile(real):
         return real, [f"файла итога «{raw}» нет — сначала запиши черновик"]
     if os.path.getsize(real) > MAX_BYTES:
@@ -155,13 +217,9 @@ def problems(report):
                        + (" и ещё" if len(bad) > 10 else "")
                        + " — у каждого утверждения источник: файл:строка, статья, ссылка; без источника — убери "
                        "утверждение из текста")
-    found = []
-    for n, line in enumerate(lines, 1):
-        for rx, word in FORBIDDEN:
-            if rx.search(line):
-                found.append(f"«{word}» (строка {n})")
-    if found:
-        out.append("запрещённые слова: " + ", ".join(found[:10]) + (" и ещё" if len(found) > 10 else ""))
+    rules, unread = word_rules(direction)
+    out += unread
+    out += forbidden_words(lines, rules)
     return real, out
 
 
@@ -170,13 +228,26 @@ def counter(agent_id, value=None):
     p = os.path.join(d, re.sub(r"[^\w-]", "_", agent_id or "none"))
     if value is None:
         try:
-            return int(open(p).read().strip() or 0)
-        except (OSError, ValueError):
-            return 0
+            with open(p) as fh:
+                return int(fh.read().strip() or 0)
+        except (FileNotFoundError, ValueError):
+            return 0  # прочие OSError — наверх: иначе счёт вечно «1» и возвраты без конца
     os.makedirs(d, exist_ok=True)
     with open(p, "w") as fh:
         fh.write(str(value))
     return value
+
+
+def no_counter(ev, why, err):
+    """Счётчик возвратов недоступен: один возврат по stop_hook_active, дальше отпуск — не молча и не по кругу."""
+    log(f"счётчик возвратов: {type(err).__name__}: {err}")
+    said = f"счётчик возвратов недоступен ({type(err).__name__}); " + "; ".join(why)
+    if ev.get("stop_hook_active") is False:
+        print(f"СТОП: итог не сдан — {said}. Поправь файл итога и отчёт; не выходит — статус «заблокировано». "
+              "Следующую сдачу отпущу без проверки счёта.", file=sys.stderr)
+        return 2
+    print(f"Итог не прошёл проверку, отпускаю: {said}. В отчёте статус «заблокировано».", file=sys.stderr)
+    return 0
 
 
 def main():
@@ -194,13 +265,15 @@ def main():
     if not why:
         counter(agent, 0)
         return 0
-    n = counter(agent) + 1
+    try:
+        n = counter(agent) + 1
+        counter(agent, 0 if n > MAX_RETURNS else n)
+    except OSError as e:
+        return no_counter(ev, why, e)
     if n > MAX_RETURNS:
-        counter(agent, 0)
         print(f"Итог не прошёл проверку после {MAX_RETURNS} возвратов — отпускаю. В отчёте статус «заблокировано»: "
               + "; ".join(why), file=sys.stderr)
         return 0
-    counter(agent, n)
     print(f"СТОП ({n} из {MAX_RETURNS}): итог не сдан — " + "; ".join(why) + ". Поправь файл итога и отчёт. Если "
           "причина вне твоей задачи — опиши её в отчёте и закончи со статусом «заблокировано».", file=sys.stderr)
     return 2
@@ -210,10 +283,5 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except Exception as e:  # сбой хука не держит исполнителя, но остаётся в журнале
-        try:
-            os.makedirs(os.path.join(STATE, "logs"), exist_ok=True)
-            with open(os.path.join(STATE, "logs", "ctx-hooks.log"), "a") as fh:
-                fh.write(f"text-stop-verify\t{type(e).__name__}: {e}\n")
-        except OSError:
-            pass
+        log(f"{type(e).__name__}: {e}")
         sys.exit(0)
