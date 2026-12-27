@@ -719,7 +719,7 @@ LIGHT_NOT_RE = re.compile(r"(?:^|/)(?:\.|(?:roles|skills|agents|commands|hooks|t
                           r"|(?:^|/)(?:agents|claude|gemini|skill)(?:\.[a-z0-9_-]+)*\.md$|\.tmpl(?:\.|$)|(?:^|/)run-tests\.py$"
                           r"|plugins/[a-z0-9_-]+/tests/(?:[^/]+/)*(?!test_[^/]*\.py$)[^/]*\.(?:py[cdowx]?|so|pth)$"
                           r"|plugins/[a-z0-9_-]+/tests/(?:[^/]+/)*test_(?:context|criteria_tick|hookd|merge|night"
-                          r"|owner_cap|push_accepted|read|read_pick|watch|watch_infra|wt_cleanup)\.py$", re.I)
+                          r"|owner_cap|push_accepted|read|read_pick|shell_diff|watch|watch_infra|wt_cleanup)\.py$", re.I)
 LIGHT_WEAK_RE = re.compile(
     r"^\+(?:.*(?:\b_exit\b|\bsys\.exit\b|\bSystemExit\b|\b(?:exit|quit)\s*\("
     r"|skip|\bprint\s*\(.*(?:пропуск|пропущен)|xfail|expectedFailure"
