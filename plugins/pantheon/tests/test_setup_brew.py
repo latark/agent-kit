@@ -8,6 +8,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import re
 import sys
 import tempfile
 
@@ -102,8 +103,8 @@ with tempfile.TemporaryDirectory(prefix="tmp-setup-brew-") as root:
     check("копия: git-crypt export-key вне PATH отдаёт ключ", key == S.base64.b64encode(b"key").decode(), key)
     with open(os.path.join(LIB, "setup.py"), encoding="utf-8") as f:
         src = f.read()
-    check("gh и git-crypt нигде не зовутся по голому имени",
-          not any(x in src for x in ('["gh"', '["git-crypt"', 'which("gh")', 'which("git-crypt")')))
+    bare = re.compile(r'\["(?:gh|git-crypt)"|(?<!brew_)which\("(?:gh|git-crypt)"')
+    check("gh и git-crypt нигде не зовутся по голому имени", not bare.search(src), bare.findall(src))
 
 print(f"\n{sum(results)}/{len(results)} прошли")
 sys.exit(0 if all(results) else 1)
