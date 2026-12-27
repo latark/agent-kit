@@ -95,6 +95,7 @@ GA = _load_beside("ghost_ask")        # вопрос владельцу из у�
 RO = _load_beside("restart_owner")    # перезапуск окон по «да» владельца (metis-1143)
 SW = _load_beside("sandbox_walk")     # возраст записей кэша песочниц, память обходов (metis-1243)
 WS = _load_beside("wt_safe")          # уборка копий: что нельзя сохранить (metis-1629)
+OL = _load_beside("owner_log_keep")   # срок журналов ваших слов, общий с копиями (COMM-10, metis-1028)
 ST = _load_beside("wt_storm")         # разрастание копий: число и объём по репозиториям (metis-0619)
 _open_paths, _open_dir, _unlock_tree = SW.open_paths, SW.open_dir, SW.unlock_tree
 _du_mb, _top_sig = SW.du_mb, SW.top_sig
@@ -127,7 +128,6 @@ AUTOSTART_FAILS_MAX = 3      # три сбоя подряд — самозапу
 AUTOSTART_HEALTHY = 1800     # сессия проработала столько — сбои забыты
 OWNER_SANCTION_DAYS = 30     # решение владельца по задаче старше — не основание будить
 MAINT_HOURS = 2              # метка технического перезапуска живёт столько, потом снимается с тревогой
-OWNER_LOG_DAYS = 30          # журналы ваших слов (COMM-10)
 HOOK_LOG_MAX = 400_000       # журнал сбоев хуков ctx-hooks.log, байт
 WAKE_PUSH = ("[Пантеон: передача задания] Посмотри входящие: inbox/ и задачи направления, STATUS.md. Продолжай со своего "
              "следующего шага; что ждёт владельца — Зевсу строкой.")
@@ -1446,7 +1446,8 @@ CMD_MAX_MB = 5120           # пределы для `pantheon wt done` (metis-15
 CMD_MAX_FILES = 50000       # убирает и то, что проход сам не берёт; сверх — отказ с причиной, копия цела
 # игнорируемое (.gitignore), которое при уборке не сохраняем: зависимости, сборка, кэши; остальное (.env.local и т. п.)
 # идёт в архив копии вместе с неотслеживаемым (metis-0835, D2). Сюда — только то, что инструмент соберёт заново: .idea
-# нельзя, в .idea/shelf лежат отложенные правки JetBrains, единственная копия (metis-0912)
+# нельзя, в .idea/shelf лежат отложенные правки JetBrains, единственная копия (metis-0912). Имя — не доказательство: .env*
+# из этих папок архивируются, а out, build, dist и target пропускаются только рядом с файлом сборки (WS.BUILT, metis-1654)
 IGNORED_SKIP = LINK_SKIP + ("dist", "build", "out", ".output", "coverage", "target", "__pycache__", ".pytest_cache",
                             ".mypy_cache", ".ruff_cache", ".parcel-cache", ".svelte-kit", ".nuxt", ".vercel", ".tox",
                             ".gradle", ".DS_Store", "playwright-report", "test-results")
@@ -1616,35 +1617,9 @@ def _git_bytes(*args, env=None, timeout=120):
 
 
 def _untracked(wt, env, max_files=SAVE_MAX_FILES):
-    """Неотслеживаемые файлы копии без зависимостей и кэшей (LINK_SKIP) и игнорируемые (.gitignore: .env.local и т. п.)
-    без зависимостей, сборки и кэшей (IGNORED_SKIP, metis-0835 D2) → [(путь, имя в архиве)] или None (git не ответил).
-    Вложенный репозиторий и целиком игнорируемую папку git выдаёт папкой «x/» — её файлы берём обходом без перехода по
-    ссылкам. Список длиннее max_files обрывается (вызывающий видит превышение и копию не трогает). Ссылки,
-    устройства и каналы отсеивает _tar_regular при записи архива (O_NOFOLLOW и fstat — без гонки проверки и чтения)."""
-    out = []
-    for extra, skip in (((), LINK_SKIP), (("--ignored", "--directory"), IGNORED_SKIP)):
-        r = _git_bytes("-C", wt, "ls-files", "-o", *extra, "--exclude-standard", "-z", env=env)
-        if r.returncode != 0:
-            return None
-        for raw in r.stdout.split(b"\0"):
-            rel = os.fsdecode(raw)
-            if not rel or any(part in skip for part in rel.split("/")):
-                continue
-            p = os.path.join(wt, rel)
-            if rel.endswith("/") and os.path.isdir(p) and not os.path.islink(p.rstrip("/")):
-                for d, dirs, files in os.walk(p, followlinks=False):
-                    dirs[:] = [x for x in dirs if x not in skip]
-                    for f in files:
-                        if f not in skip:
-                            q = os.path.join(d, f)
-                            out.append((q, os.path.relpath(q, wt)))
-                    if len(out) > max_files:
-                        return out
-            else:
-                out.append((p.rstrip("/"), rel.rstrip("/")))
-            if len(out) > max_files:
-                return out
-    return out
+    """Что из копии идёт в архив (WS.untracked, metis-1654): неотслеживаемое без LINK_SKIP и игнорируемое без IGNORED_SKIP,
+    но .env* — и из них; [(путь, имя в архиве)] или None. Ссылки и каналы отсеет _tar_regular (O_NOFOLLOW и fstat)."""
+    return WS.untracked(_git_bytes, wt, env, LINK_SKIP, IGNORED_SKIP, max_files)
 
 
 def _free_stem(name):
@@ -1794,12 +1769,13 @@ def wt_journal(t, root, wt, branch, head, kind, saved):
     return p
 
 
+@WS.keep_on_timeout
 def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     """Одна копия <root>/.claude/worktrees/<имя> (metis-0835). block — её запись `git worktree list --porcelain`.
     → (итог, текст):
       live    — в копии живая сессия (cwd), процесс (lsof) или работающий субагент: не трогаем ни при каком условии;
       wait    — рано по возрасту (или lsof не ответил);
-      keep    — пора, но убрать нельзя: текст — причина для тревоги;
+      keep    — пора, но убрать нельзя: текст — причина для тревоги; сюда же — git не ответил в срок (metis-1649);
       plan    — убрал бы (dry: ничего не меняет);
       removed — убрана, текст — для сводки.
     Сроки по mtime папки копии: пустая чистая (HEAD в основной ветке) — LIVE_SUBAGENT_MAX (копия, в которой Claude
@@ -1810,7 +1786,7 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     (сессия сделала cd в копию, субагент без worktreePath), выдают свежие правки (metis-0835, D1). Lock «claude agent …»
     без живого субагента не держит; lock с другой причиной — держит. Ветку не удаляем (кроме `branch -d` пустой: git
     сам откажет, если она не слита); detached со своими коммитами — сначала ветка archive/wt-<имя>; правки и
-    неотслеживаемое, а у любой копии игнорируемое вне IGNORED_SKIP (.env.local) — сначала в патч и архив (wt_save).
+    неотслеживаемое, а у любой копии игнорируемое (.env.local; состав — WS.untracked) — сначала в патч и архив (wt_save).
     Прямо перед `git worktree remove` — перепроверка (_busy_now: процесс, субагент, правки); копия ожила — цела.
     requested ещё и поднимает пределы (metis-1562): обход — QUIET_LIMIT записей, архив — CMD_MAX_FILES и CMD_MAX_MB.
     deadline (time.monotonic, metis-1236) — срок обходов до первой правки (свежие правки, ссылки наружу): вышел —
@@ -1904,7 +1880,8 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     if rm.returncode != 0:
         return "keep", f"git worktree remove: {(rm.stderr or rm.stdout).strip()[:160]}"
     if empty and branch:
-        _git("-C", root, "branch", "-d", branch)
+        with contextlib.suppress(subprocess.TimeoutExpired):  # копии уже нет: строка в журнале нужнее
+            _git("-C", root, "branch", "-d", branch)
     j = wt_journal(t, root, wt, branch, head, kind, saved)
     return "removed", f"{name} ({kind}" + (f", ветка {branch}" if branch else "") + \
         (", архив: " + ", ".join(os.path.basename(x) for x in saved) if saved else "") + \
@@ -2053,6 +2030,28 @@ def _in_worktrees(wt):
     return os.sep + os.path.join(".claude", "worktrees") + os.sep in wt + os.sep
 
 
+def _root_in_time(root, fn, *args):
+    """fn(*args) с git репозитория root; git не ответил в срок — тревога и None: репозиторий ждёт следующего прохода,
+    остальные идут дальше (metis-1649)."""
+    try:
+        return fn(*args)
+    except subprocess.TimeoutExpired:
+        P.alert_once(f"watch-wt-git-{root}", "timeout", f"уборка копий: git в {P.tilde(root)} не ответил в срок — "
+                     "следующий проход повторит", "watch")
+
+
+def _prune(root, live):
+    """`git worktree prune` репозитория, если пропавшие записи есть и ничего не мешает (_prune_state). → True."""
+    need_prune, blockers = _prune_state(root, live)
+    for path, ex in blockers:
+        P.alert_once(f"watch-prune-{path}", "unreadable", f"запись копии {P.tilde(path)} недоступна ({ex}) — prune отложен", "watch")
+    if need_prune and not blockers:
+        # без --expire: git worktree prune по умолчанию убирает записи без папки сразу (срок
+        # gc.worktreePruneExpire — только у gc); locked-записи git не трогает
+        _git("-C", root, "worktree", "prune")
+    return True
+
+
 def worktrees(agents, registry, doms, t):
     """Копии .claude/worktrees/* (QA-05, metis-0616, metis-0835) — решает wt_one: дежурный убирает сам пустые (почти
     сразу), слитые (через сутки), неслитые (ветка остаётся) и грязные (сначала патч и архив) — без живой сессии,
@@ -2070,19 +2069,20 @@ def worktrees(agents, registry, doms, t):
     ctx = WtCtx(agents, registry, t)
     reqs = wt_requests(doms, t)
     removed = []
-    seen = []
+    seen, mute = [], []  # mute — git репозитория не ответил: его копии ждут следующего прохода
     deferred = []
-    with P.lock("worktrees") as got:
-        if not got:  # lock не взят (подложенный файл и т. п.; причину печатает P.lock) — копий не трогаем (D5)
+    with P.lock("worktrees") as locked:
+        if not locked:  # lock не взят (подложенный файл и т. п.; причину печатает P.lock) — копий не трогаем (D5)
             return
         items = []
         for name, folders in doms.items():
             # основные копии папок направления: и worktree другого репозитория, и подпапки-репозитории (metis-1468)
             for root in P.wt_roots(folders if isinstance(folders, list) else []):
-                if root in seen:
+                if root in seen or root in mute:
                     continue
-                seen.append(root)
-                items += [(name, root, wt, block) for wt, block in _copies(root, _reg_dirs(doms))]
+                got = _root_in_time(root, _copies, root, _reg_dirs(doms))
+                (seen if got is not None else mute).append(root)
+                items += [(name, root, wt, block) for wt, block in got or ()]
         before = P.read_json(P.path(WT_DEFERRED), [])
         order = {x: n for n, x in enumerate(before if isinstance(before, list) else []) if isinstance(x, str)}
         # отложенные прошлым проходом — первыми и в своём порядке, прочие — после них в прежнем порядке (sort стабилен)
@@ -2133,14 +2133,9 @@ def worktrees(agents, registry, doms, t):
                              f"{text} — координатору: pantheon wt done {arg}", "watch")
                 _drop(req)
         for root in seen:
-            need_prune, blockers = _prune_state(root, ctx.live)
-            for path, ex in blockers:
-                P.alert_once(f"watch-prune-{path}", "unreadable", f"запись копии {P.tilde(path)} "
-                             f"недоступна ({ex}) — prune отложен", "watch")
-            if need_prune and not blockers:
-                # без --expire: git worktree prune по умолчанию убирает записи без папки сразу (срок
-                # gc.worktreePruneExpire — только у gc); locked-записи git не трогает
-                _git("-C", root, "worktree", "prune")
+            if _root_in_time(root, _prune, root, ctx.live):
+                P.clear_once(f"watch-wt-git-{root}")
+        WS.expire_told(wt_archive(), t, P)  # срок хранения архива (metis-1649)
         if deferred:
             P.write_json(P.path(WT_DEFERRED), deferred)
             print(f"уборка копий: срок {budget:g} с вышел за {time.monotonic() - start:.0f} с — отложено "
@@ -2150,7 +2145,7 @@ def worktrees(agents, registry, doms, t):
                 os.remove(P.path(WT_DEFERRED))
     wait = set(deferred)
     for wt, left in reqs.items():  # копии больше нет в списке git — заявка исполнена или не нужна; отложенная ждёт
-        if wt not in wait:
+        if wt not in wait and not any(_has_inside(root, [wt]) for root in mute):
             _drop(left)
     if removed:
         P.alert_once("watch-wt-removed", today(t), f"уборка копий: убрано {len(removed)} — " + "; ".join(removed[:3])
@@ -2232,6 +2227,7 @@ def _find_copy(path, roots):
     return None, f"{path}: такой копии нет в `git worktree list` репозитория {P.tilde(root)}"
 
 
+@WS.fail_on_timeout
 def wt_cmd(rest):
     """pantheon wt done <путь> [--dry-run] | pantheon wt plan [<папка> …] (metis-0835).
     done — убрать копию .claude/worktrees/<имя> сразу после отчёта субагента или слияния PR, без вопроса и без сырого
@@ -3975,8 +3971,6 @@ def start_timeout():
 # журналов: если старая часть журнала изменилась не уборкой — тревога. Сбои хуков ctx-hooks.log за сутки — тревога,
 # журнал длиннее HOOK_LOG_MAX — обрезается.
 
-ENTRY_HEAD = re.compile(r"^## (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(.*)$")
-
 
 def daily(t):
     mark = P.path("watch-daily")
@@ -3986,18 +3980,6 @@ def daily(t):
     owner_logs(t)
     hook_log(t)
     P.write_atomic(mark, today(t) + "\n")
-
-
-def _log_entries(text):
-    out, cur = [], None
-    for ln in text.split("\n"):
-        m = ENTRY_HEAD.match(ln)
-        if m:
-            cur = [m.group(1), m.group(2), []]
-            out.append(cur)
-        elif cur is not None:
-            cur[2].append(ln)
-    return out
 
 
 def _sha(b):
@@ -4010,9 +3992,8 @@ def owner_logs(t):
         return
     hashes_p = P.path("owner-log-hashes.json")
     hashes = P.read_json(hashes_p, {})
-    edge = datetime.fromtimestamp(t - OWNER_LOG_DAYS * 86400).strftime("%Y-%m-%d %H:%M:%S")
+    edge = OL.edge(t)
     future = datetime.fromtimestamp(t + 300).strftime("%Y-%m-%d %H:%M:%S")
-    edge_iso = edge.replace(" ", "T")
     files = []
     for sub in ("", "unconfirmed"):
         d = os.path.join(base, sub)
@@ -4041,13 +4022,8 @@ def owner_logs(t):
                 os.chmod(f, 0o600)
                 P.alert_once(f"owner-log-perm-{key}", "1", f"журнал ваших слов {key} был открыт другим — права сужены "
                              "до 0600", "watch")
-            text = raw.decode("utf-8", "replace")
-            if f.endswith(".jsonl"):
-                # только по \n: splitlines() режет и по U+2028, U+0085, которые json.dumps не экранирует (ревью argus)
-                lines = [ln for ln in text.split("\n") if ln]
-                keep = [ln for ln in lines if not _old_json(ln, edge_iso)]
-            else:
-                items = _log_entries(text)
+            if f.endswith(".md"):
+                items = OL.entries(raw.decode("utf-8", "replace"))
                 if any(ts > future for ts, _, _ in items):
                     P.alert_once(f"owner-log-future-{key}", "1", f"журнал ваших слов {key}: запись с временем из "
                                  "будущего — подделка или сбой часов", "watch")
@@ -4055,22 +4031,18 @@ def owner_logs(t):
                 if empty:
                     P.alert_once(f"owner-log-empty-{key}", empty[-1], f"журнал ваших слов {key}: заголовок без текста "
                                  f"({empty[-1]}) — запись оборвана", "watch")
-                keep_items = [x for x in items if x[0] >= edge]
-                lines = items
-                keep = keep_items
-            if len(keep) != len(lines):
-                if not keep:
+            new = OL.trim(raw, key, edge)
+            if new != raw:
+                if not new:
                     os.remove(f)
                     hashes.pop(key, None)
                     continue
-                new = ("\n".join(keep) + "\n") if f.endswith(".jsonl") else "".join(
-                    f"## {ts}{note}\n" + "\n".join(body).strip("\n") + "\n\n" for ts, note, body in keep)
                 tmp = f + ".tmp"
                 fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                with os.fdopen(fd, "wb") as fh:
                     fh.write(new)
                 os.replace(tmp, f)
-                raw = new.encode("utf-8")
+                raw = new
             hashes[key] = {"size": len(raw), "sha": _sha(raw), "time": t}
     for key in list(hashes):
         if key not in seen:
@@ -4092,13 +4064,6 @@ def _file_lock(p):
         yield
     finally:
         os.close(fd)
-
-
-def _old_json(line, edge_iso):
-    try:
-        return str(json.loads(line).get("time", ""))[:19] < edge_iso
-    except (ValueError, AttributeError):
-        return False
 
 
 HOOK_FAIL = re.compile(r"\b[A-Z]\w*(?:Error|Exception|Exit)\b: |без доставки")

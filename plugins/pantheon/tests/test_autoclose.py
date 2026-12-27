@@ -977,6 +977,72 @@ def test_board_problems_old_closed():
     check("board_problems: дата введения полей — константа RELEASE_FIELDS_FROM", T.RELEASE_FIELDS_FROM == "2026-10-20")
 
 
+def close_err(home, tid, changes=None, **kw):
+    """task_set(status=done) → текст отказа или "" (закрыта)."""
+    try:
+        T.task_set(home, T0, tid, {"status": "done", **(changes or {})}, **kw)
+        return ""
+    except ValueError as e:
+        return str(e)
+
+
+def test_close_bypasses():
+    """metis-0543: обходы правила «неотмеченное не закрывается» — новый текст без раздела, `task new --status done`,
+    чужой id вместо остатка; кто освобождён от правила — только pantheon role, плановый проход и владелец."""
+    tmp, home, state, gh, env = make()
+    try:
+        two = "Готово, когда:\n- [x] сделано одно\n- [ ] сделано второе\n"
+
+        def card(n, body=two):
+            return f"metis-{n:04d}", put(home, "metis-pantheon", f"metis-{n:04d}", body=body, created="2026-10-27")
+
+        # остаток есть, но result назван по другой задаче: id в result сверяется с остатком, а не с любым id
+        tid, p = card(30)
+        other, _ = card(31)  # до split: остаток берёт следующий свободный номер, card(31) после него затёр бы его файл
+        nid, _ = T.task_split(home, T0, tid, "Второе")
+        err = close_err(home, tid, {"result": f"остаток в {other}"})
+        check("0543: остаток есть, а result называет чужой id → отказ, статус прежний", "неотмечено 1" in err
+              and T.read(p)[0].get("status") == "doing", err)
+        err = close_err(home, tid, {"result": f"остальное — {nid}"})
+        check("0543: result с id своего остатка → done", err == "" and T.read(p)[0].get("status") == "done", err)
+        for n, actor in enumerate(("pantheon role", "плановый проход", "владелец"), 32):
+            tid, p = card(n)
+            err = close_err(home, tid, actor=actor)
+            check(f"0543: «{actor}» освобождён от правила → done", err == "" and T.read(p)[0].get("status") == "done", err)
+        tid, _ = card(35)
+        check("0543: «агент» не освобождён", "неотмечено 1" in close_err(home, tid, actor="агент"))
+        # новый текст вместе с закрытием
+        for n, new_body, name in ((36, "Всё переписано", "без раздела"),
+                                  (37, "Цель\n\nГотово, когда:\n- [ ] " + T.DONE_WHEN_HINT, "с одной заглушкой")):
+            tid, p = card(n)
+            before = text(p)
+            err = close_err(home, tid, body=new_body)
+            check(f"0543: текст {name} + status=done при неотмеченных в старом → отказ, файл не тронут",
+                  "неотмечено 1" in err and text(p) == before, err)
+        tid, p = card(38)
+        r = pan(env, T0, "task", "set", tid, "--body", "Всё переписано", "status=done")
+        check("0543 CLI: --body без раздела + status=done → код не 0, «неотмечено 1»", r.returncode != 0
+              and "неотмечено 1" in r.stderr and T.read(p)[0].get("status") == "doing", f"{r.returncode} {r.stderr}")
+        err = close_err(home, tid, body="Цель\n\nГотово, когда:\n- [x] сделано одно\n- [x] сделано второе")
+        check("0543: новый текст со своими отмеченными пунктами → done", err == "" and T.read(p)[0].get("status") == "done", err)
+        tid, p = card(39, "Просто текст\n")
+        check("0543: в старом тексте пунктов нет → --body и done проходят", close_err(home, tid, body="Другой текст") == "")
+        # task new --status done
+        d = os.path.join(home, "directions", "demo", "tasks")
+        base = ("task", "new", "--direction", "demo", "--title", "Сразу закрытая", "--status", "done")
+        for extra in (("--body", "Цель\n\n" + two), ("--body", "Цель", "--done-when", "проверено"),
+                      ("--body", "Цель\n\n## Готово, когда\n\n1. без чекбокса")):
+            r = pan(env, T0, *base, *extra)
+            check(f"0543 CLI: task new --status done {extra[-1]!r}: неотмеченные → код 2, файла нет", r.returncode == 2
+                  and "неотмечено: 1" in r.stderr and os.listdir(d) == [], f"{r.returncode} {r.stderr}")
+        for extra in (("--body", "Цель без пунктов"), ("--body", "Цель\n\nГотово, когда:\n- [x] проверено")):
+            r = pan(env, T0, *base, *extra)
+            check(f"0543 CLI: task new --status done {extra[-1]!r}: закрывать нечего → создана", r.returncode == 0,
+                  f"{r.returncode} {r.stderr}")
+    finally:
+        shutil.rmtree(tmp, True)
+
+
 def test_close_criteria():
     """metis-0503: слитый PR и ручной done не закрывают задачу с неотмеченными «Готово, когда» (случай metis-0421)."""
     tmp, home, state, gh, env = make()
@@ -1336,6 +1402,7 @@ def main():
     edge_dates()
     test_attention_on_card()
     test_close_criteria()
+    test_close_bypasses()
     test_tick()
     test_fetch_same_pass_primary_only()
     test_old_and_errors()

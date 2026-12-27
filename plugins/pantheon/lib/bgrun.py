@@ -5,7 +5,6 @@
 /usr/bin/true; не вышло или taskpolicy нет (Linux) — argv без изменений: работа важнее класса. Подключает _attach."""
 import subprocess
 
-P = None  # модуль pantheon — ставит _attach
 TASKPOLICY = "/usr/sbin/taskpolicy"
 __all__ = ["background"]
 

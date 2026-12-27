@@ -42,12 +42,12 @@ def write(p, text):
         fh.write(text)
 
 
-def run(name):
-    """(код, stdout, stderr) direction check; завис — код None."""
+def run(name, verb="check"):
+    """(код, stdout, stderr) direction <verb>; завис — код None."""
     env = {"PATH": os.environ["PATH"], "HOME": HOME, "PANTHEON_HOME": PAN, "PANTHEON_STATE": STATE,
            "PANTHEON_NO_NOTIFY": "1"}
     try:
-        r = subprocess.run([PY311, "-I", os.path.join(LIB, "run.py"), "direction", "check", name], env=env,
+        r = subprocess.run([PY311, "-I", os.path.join(LIB, "run.py"), "direction", verb, name], env=env,
                            capture_output=True, text=True, timeout=60)
     except subprocess.TimeoutExpired:
         return None, "", "завис"
@@ -89,8 +89,25 @@ def test_agents_md():
         fh.write(b"\xff\xfe\n" + refusal.encode())
     check("AGENTS.md не в UTF-8: без падения, отказ виден", dircheck.folder_tools_warning(tool, REPO, "demo") is None)
     os.remove(AGENTS)
-    check("нет AGENTS.md и папка вместо файла — пусто",
-          dircheck.read_plain(AGENTS) == "" and dircheck.read_plain(REPO) == "")
+    target, missing = os.path.join(ROOT, "target.md"), os.path.join(ROOT, "нет-такого")
+    write(target, refusal)
+    os.symlink(target, AGENTS)
+    check("AGENTS.md — ссылка на обычный файл: читается", dircheck.read_plain(AGENTS) == refusal)
+    os.remove(AGENTS)
+    os.mkdir(AGENTS)
+    code, out, err = run("iris-demo")
+    check("AGENTS.md — папка: проверка не падает, предупреждение об инструментах есть",
+          code == 1 and "ВНИМАНИЕ" in out and "Traceback" not in err, f"{code} {out[-300:]} {err[-300:]}")
+    fifo = os.path.join(ROOT, "fifo")
+    os.mkfifo(fifo)
+    spare = os.open(os.devnull, os.O_RDONLY)  # наименьший свободный fd: утечка сдвинула бы его
+    os.close(spare)
+    got = [dircheck.read_plain(p) for p in (AGENTS, fifo, missing, os.devnull, target)]
+    after = os.open(os.devnull, os.O_RDONLY)
+    os.close(after)
+    check("папка, FIFO, нет файла, устройство — пусто, обычный файл — текст", got == ["", "", "", "", refusal], got)
+    check("файловые дескрипторы не утекают", after == spare, f"{spare} → {after}")
+    os.rmdir(AGENTS)
 
 
 def fake_tool(path, answer):
@@ -144,6 +161,9 @@ def test_unseen_log():
         code, out, err = run(name)
         check(f"{name}: журнал закрыт (окно роли) — «{note}», по-прежнему «НЕТ», код 1",
               code == 1 and ask(out).startswith("НЕТ") and note in ask(out) and "pantheon consent" in ask(out), out + err)
+    code, out, err = run("iris-demo", "init")
+    check("direction init: журнал закрыт — та же приписка у «НЕТ», код 1, ничего не создано",
+          code == 1 and ask(out).startswith("НЕТ") and note in ask(out) and "ничего не создано" in out, out + err)
     yes("iris-demo")
     _, out, _ = run("iris-demo")
     check("журнал закрыт, но галочка на доске есть — «готово» без пометки",

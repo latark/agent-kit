@@ -9,7 +9,7 @@
 import contextlib
 import time
 
-P = None  # модуль pantheon (lib/pantheon.py) — ставит pantheon._attach
+# P — модуль pantheon: его ставит загрузчик pantheon._attach до выполнения файла, «P = None» здесь затёр бы его.
 
 __all__ = ["tick_len"]
 LOG = "tick-runs.log"

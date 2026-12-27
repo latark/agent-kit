@@ -94,7 +94,7 @@ hosts = "primary" идут только на главном Mac (primary_host).
   pantheon supabase migrate <файл> [--dry-run]   миграция Supabase только из ветки по умолчанию origin, со сверкой схемы
                                         (lib/supabase_migrate.py, metis-1051); из окна роли — заявкой плановому
                                         проходу (lib/outside_migrate.py, metis-1133): ключ базы — pantheon outside key
-  pantheon outside test|serve|claude-sync|login|status|stop|run   проверка вне окна роли (lib/outside.py, [sb-simplify] п. 7):
+  pantheon outside test|serve|claude-sync|login|status|stop|extend|run   проверка вне окна роли (lib/outside.py, [sb-simplify] п. 7):
                                         тесты проекта или dev-сервер (своя копия на коммите, порт 4300–4399, не
                                         больше двух) под sandbox-exec без ключей, браузеров и
                                         местного прокси → код и хвост журнала или адрес; сам тесты после «принять»
@@ -133,6 +133,8 @@ hosts = "primary" идут только на главном Mac (primary_host).
   pantheon traces [--markers ФАЙЛ] | install-hook   личные следы до push (lib/traces.py, metis-0414): та же проверка, что CI
                                         check-traces; маркеры — файл вне репозитория; нет файла — отказ, код 2; install-hook ставит pre-push
   pantheon mmv [--days N]               минуты владельца на систему по дням (по меткам owner-log) → STATE/mmv.jsonl
+  pantheon logs-backup status | run [--fresh] | restore [снимок] [журнал…] [--apply]   местные копии owner-log и записей
+                                        шлюза (lib/logs_backup.py, metis-1028): restore — проба; --apply — только в вашем терминале
   pantheon bench list | check | run --model <id> [--task ID] [--runs N] [--max-usd X] | report [--json]   замер модели
                                         на задачах из слитых PR agent-kit (lib/bench.py): тест, время, токены, $
   pantheon sync-answers                 ваш ответ на доске по карантину ~/.claude — применить сразу (sync.sh), без новой сессии
@@ -1656,6 +1658,7 @@ def tick():
         handoff_kick()
         owner_edit_kick()
         probes_tick(t)
+        _plugin_map_mod("logs_backup").tick(t, STATE, alert_once, clear_once)  # копии журналов, на каждом Mac (metis-1028)
         try:
             roles_tick()  # личные роли по вашей галочке на доске (metis-0262 PR 4)
         except Exception as e:  # сбой ролей не должен останавливать тик
@@ -1673,7 +1676,6 @@ def tick():
                 alert_once("autoclose-tick", type(e).__name__, f"автозакрытие задач: проход упал ({type(e).__name__}: {e})",
                            "pantheon-tick")
             release_ticks(t)
-
 
 
 def release_ticks(t):
@@ -2280,10 +2282,10 @@ def status():
     section("Плановый проход", lines)
 
     # сессии
-    data = agents_all()
+    data, why = _plugin_map_mod("status_words").sessions(agents_all)
     lines = []
     if data is None:
-        lines.append("claude agents не ответил")
+        lines.append(why)
         warn.append("claude agents")
     else:
         by = {}
@@ -7544,7 +7546,7 @@ def direction_init(name):
     """pantheon direction init <имя>: папка нового направления по вашей галочке. → код выхода."""
     res, d = direction_gate(name)
     if not all(ok for ok, _ in res):
-        for ok, text in res:
+        for ok, text in mark_unseen_yes(res, lambda: zeus_log_text("direction " + name), ConsentLogError):
             print(("готово  " if ok else "НЕТ     ") + text)
         print("ничего не создано: ворота не пройдены")
         return 1
@@ -7958,10 +7960,10 @@ def outside_kick():
     """Проверки вне окна роли ([sb-simplify] п. 7, lib/outside.py) — отдельные процессы со своими замками: две
     дорожки тестов (metis-1081: `outside run` — полный набор, `outside run --quick` — узкие и другие проекты; тесты идут
     минутами и часами, дорожки — параллельно, в каждой один прогон) и проход серверов (`outside run --serve`, сторож
-    живёт, пока есть серверы). Сервер и «стоп» не ждут тестов (metis-0614). Замок занят — второй проход не зовётся. `outside run --env-pass` — скрипты с ключами (metis-1287), `--migrate-pass` — миграции Supabase (metis-1133)."""
+    живёт, пока есть серверы). Сервер и «стоп» не ждут тестов (metis-0614). Блокировка занята — второй проход не зовётся. `outside run --env-pass` — скрипты с ключами (metis-1287), `--migrate-pass` — миграции Supabase (metis-1133), `--watch` — сторож зависших заходов обеих дорожек (metis-1093)."""
     for name, flag, due in (("outside-run", [], "pending_test"), ("outside-quick", ["--quick"], "pending_quick"),
                             ("outside-serve", ["--serve"], "pending_serve"), ("outside-run-env", ["--env-pass"], "pending_env"),
-                            ("outside-migrate", ["--migrate-pass"], "pending_migrate")):
+                            ("outside-migrate", ["--migrate-pass"], "pending_migrate"), ("outside-watch", ["--watch"], "pending_watch")):
         try:
             if locked(name) or not getattr(outside_mod(), due)():
                 continue
@@ -8581,11 +8583,7 @@ def mcp_report_mod():
 
 def denials_mod():
     """lib/denials.py — журнал и отчёт отказов окон (metis-1135 Д); самостоятельный модуль."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("pantheon_denials", os.path.join(LIB, "denials.py"))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    return _plugin_map_mod("denials")
 
 
 _BROWSER = None
@@ -9367,7 +9365,7 @@ def batch_suggest_run(rest):
         return 0
     T, B = tasks_mod(), batchsuggest_mod()
     tasks = T.load_tasks(PANTHEON, T.WORK_TYPES)
-    dirs = sorted({h.get("direction") for _, h, _ in tasks.values() if h.get("type") == "task" and h.get("direction")})
+    dirs = B.directions(tasks)
     results = [B.suggest(tasks, d) for d in dirs]
     applied, skipped = [], []
     for res in results:  # «уверенно» прикрепляет сам проход (metis-0940); журнал задачи и пачки пишет task_attach
@@ -10564,7 +10562,7 @@ _attach("notify_now")     # pantheon notify: код доставки и учёт
 _attach("cardcheck")      # check: задача без карточки и карточка без задачи (metis-0579)
 _attach("bgrun")          # qmd и учёт метрик под taskpolicy -b (metis-0700)
 _attach("ticklog")        # длительность планового прохода целиком (metis-1629)
-_attach("hookd_svc")      # установщик демона хуков под сторожем и «всё совпало» (metis-0845, 1629)
+_attach("hookd_svc")      # установщик демона хуков под следящим процессом и «всё совпало» (metis-0845, 1629)
 _attach("dircheck")       # direction check: AGENTS.md проекта, project-tools, «не видно из окна» (metis-1046, 1318)
 
 
@@ -10760,6 +10758,8 @@ def main(argv):
         return traces_mod().main(rest)
     if cmd == "mmv":
         return mmv_mod().main(rest, STATE, now())
+    if cmd == "logs-backup":
+        return _plugin_map_mod("logs_backup").main(rest, STATE, now())
     if cmd == "bench":
         return _plugin_map_mod("bench").main(rest, STATE, AGENT_KIT_DIR, bench_launch)
     if cmd == "qmd":

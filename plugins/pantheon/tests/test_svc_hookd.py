@@ -470,6 +470,9 @@ def test_manual_after_failure():
         flag(h, mode, False)
         subprocess.run(["/bin/sh", os.path.join(tree, "scripts", "hookd-install.sh"), "--no-probe"],
                        env={"HOME": h, "PATH": os.environ["PATH"]}, check=True, capture_output=True, timeout=60)
+        pin = os.path.join(h, ".cache", "pantheon", "hookd", "bin", "pantheon-hookd.hooks")
+        ns = os.stat(pin).st_mtime_ns + 10**9  # запись руками заведомо позже сбоя: часы ФС Linux шагают по ~4 мс
+        os.utime(pin, ns=(ns, ns))
         n = len(ilog(h))
         sync(h, T0 + 120)
         check(f"{mode}, затем установка руками: метка запомнена, тревоги «пересобран» нет, установщик не зовётся",
@@ -484,6 +487,8 @@ def test_same_failure_again():
         flag(h, mode)
         sync(h)
         first = alerts(h).count("не прошла (код 1)")
+        if mode == "install-last":  # служба загружена, хотя установщик вышел с 1: сухой прогон сам этого не помечает
+            write(os.path.join(h, "state", "svc-dry.json"), '{"hookd": 0}')
         flag(h, mode, False)
         sync(h, T0 + t1)  # install-fail — удачный повтор (_hookd_sync); install-last — ставить нечего (_hookd_settled)
         fixed = "failed_tree" not in state(h) and len(ilog(h)) == (2 if mode == "install-fail" else 1)
@@ -511,7 +516,7 @@ def test_killed_tick_leaves_no_orphan():
     while child and not gone(child) and time.monotonic() < end:
         time.sleep(0.1)
     dead = bool(child) and gone(child)
-    check("проход убит SIGKILL — установщик и его ребёнок погашены сторожем", alive and dead, (child, alive, dead))
+    check("проход убит SIGKILL — установщик и его ребёнок погашены следящим процессом", alive and dead, (child, alive, dead))
     if child and not dead:
         os.kill(int(child), signal.SIGKILL)
 

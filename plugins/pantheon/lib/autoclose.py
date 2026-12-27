@@ -87,6 +87,12 @@ def part_refs(body):
     return find_ids(*ids), nums
 
 
+def part_keys(body):
+    """Задачи после «часть» одним списком строк — id и голые номера без ведущих нулей (сверка overlap, metis-0676)."""
+    ids, nums = part_refs(body)
+    return ids + [str(n) for n in nums]
+
+
 def named_ids(branch, body, tasks):
     """Задачи, которые слитый PR называет (metis-1235): Closes и id ветки (closing_ids), затем «часть <id>» и «часть
     №<номер>» — номер без префикса берёт задачу tasks с тем же числом, если она одна. Порядок — как в тексте."""
@@ -512,7 +518,7 @@ def fetch(cache_file, state_file, t, repos, env=None, budget=FETCH_BUDGET, core=
                                          if isinstance(f, dict) and _path_ok(f.get("path"))],
                                "ids": find_ids(p.get("headRefName"), p.get("body")),
                                "closes": closing_ids(p.get("headRefName"), p.get("body")),
-                               "part": is_part(p.get("body")),
+                               "part": is_part(p.get("body")), "parts": part_keys(p.get("body")),
                                "mergeable": str(p.get("mergeable") or "")[:20],  # CONFLICTING и др. (metis-1170)
                                "core": open_core(repo, p, core, sandbox, rleft)}
                               for p in o if isinstance(p, dict) and isinstance(p.get("number"), int)]

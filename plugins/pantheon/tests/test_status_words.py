@@ -94,6 +94,28 @@ for name, want in ((".sync-incoming", "правка с другого компь
     check(f"1247: {name} — прежние слова", W.sync_lines(cfg) == [want], W.sync_lines(cfg))
     os.remove(p)
 
+# --- 1247: claude нет или он молчит — экран цел, причина в разделе «Сессии» -------------------------------------------
+CLAUDE = os.path.join(ROOT, "bin", "claude")
+AGENTS = '#!/bin/sh\n[ "$1" = agents ] || exit 0\n'
+for what, body, mode, want in (
+        ("claude нет", None, 0, "claude agents не запустился: FileNotFoundError"),
+        ("claude не запускается", "#!/нет/такого\n", 0o755, "claude agents не запустился: FileNotFoundError"),
+        ("claude молчит дольше срока", AGENTS + "exec sleep 5\n", 0o755, "claude agents не ответил за 0.3 с"),
+        ("ответ не JSON", AGENTS + "echo junk\n", 0o755, "claude agents не ответил"),
+        ("сессий нет", AGENTS + "echo '[]'\n", 0o755, "фоновых сессий нет")):
+    if body is not None:
+        with open(CLAUDE, "w", encoding="utf-8") as fh:
+            fh.write(body)
+        os.chmod(CLAUDE, mode)
+    # короткий срок — только молчащему: на загруженной машине 0.3 с мало и исправному
+    r = status(**({"PANTHEON_AGENTS_TIMEOUT": "0.3"} if "sleep" in (body or "") else {}))
+    first = (r.stdout.splitlines() or [""])[0]
+    check(f"1247: {what} — строка раздела «Сессии», остальной экран на месте",
+          section(r.stdout, "Сессии") == [want] and section(r.stdout, SYNC) == ["в порядке"]
+          and ("claude agents" in first) == want.startswith("claude agents") and "Traceback" not in r.stderr,
+          (section(r.stdout, "Сессии"), first, r.stderr[-300:]))
+os.remove(CLAUDE)
+
 # --- 1030: первая строка экрана -------------------------------------------------------------------------------------
 SCUTIL = os.path.join(ROOT, "bin", "scutil")
 

@@ -1,9 +1,14 @@
 """Уборка копий .claude/worktrees: что нельзя сохранить — нельзя и убирать (metis-1629). Модуль без ядра: git ему передают
 функцией (watch._git_bytes), решает и удаляет lib/watch.py (wt_one, wt_save). Любое «не знаю» — отказ с причиной. Здесь
-же тексты уборки: где в копии слишком много записей и чья заявка снята неисполненной (metis-0912)."""
+же тексты уборки: где в копии слишком много записей и чья заявка снята неисполненной (metis-0912); состав архива копии
+(metis-1654) и срок его хранения (metis-1649)."""
+import functools
 import os
 import re
 import shlex
+import stat
+import subprocess
+import sys
 from collections import Counter
 
 # --ignore-submodules=dirty: внутрь подмодуля git не заходит (его фильтры и хуки не наши), но сдвиг коммита и снятие
@@ -11,6 +16,209 @@ from collections import Counter
 DIFF_HEAD = ("HEAD", "--binary", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty")
 # строки заголовка патча о подмодуле; строки содержимого начинаются с «+», «-» или пробела и сюда не попадают
 GITLINK = re.compile(rb"^(?:index [0-9a-f.]+ 160000|(?:new file|deleted file|old|new) mode 160000)$", re.M)
+
+NEVER = ("node_modules", ".venv")   # чужие пакеты: внутрь не заходим даже за .env*
+# папка с таким именем — сборка, только если рядом с ней обычный файл сборщика; иначе это чья-то работа (metis-1654)
+BUILT = {
+    "target": ("Cargo.toml", "pom.xml", "build.sbt", "dbt_project.yml"),
+    "build": ("package.json", "build.gradle", "build.gradle.kts", "CMakeLists.txt", "meson.build", "setup.py",
+              "pyproject.toml", "pubspec.yaml"),
+    "dist": ("package.json", "tsconfig.json", "setup.py", "pyproject.toml", ".goreleaser.yml", ".goreleaser.yaml"),
+    "out": ("package.json", "tsconfig.json", "foundry.toml"),
+}
+TAKE, SKIPPED, ENVS = "take", "skipped", "envs"   # где мы: обычное место, внутри пропускаемой папки, внутри её .env*
+
+
+def _built(parent, name):
+    """Рядом с папкой name есть признак сборки (обычный файл, не ссылка)."""
+    for sign in BUILT[name]:
+        try:
+            if stat.S_ISREG(os.lstat(os.path.join(parent, sign)).st_mode):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _step(place, parent, name, folder, skip):
+    """Запись name папки parent при place → её место или None (в архив не идёт). folder — это папка."""
+    if name in NEVER:
+        return None
+    if place == SKIPPED and name.lower().startswith(".env"):
+        return ENVS
+    if place == TAKE and name in skip and (name not in BUILT or (folder and _built(parent, name))):
+        place = SKIPPED
+    return None if place == SKIPPED and not folder else place
+
+
+def _collect(wt, rel, skip):
+    """Запись rel списка git («x/» — папка: вложенный репозиторий или целиком игнорируемая) → имена файлов для архива.
+    Обход без перехода по ссылкам; папка не прочиталась — OSError."""
+    parts = rel.rstrip("/").split("/")
+    top = os.path.join(wt, *parts)
+    folder = rel.endswith("/") and os.path.isdir(top) and not os.path.islink(top)
+    place, parent = TAKE, wt
+    for i, name in enumerate(parts):
+        place = _step(place, parent, name, folder or i < len(parts) - 1, skip)
+        if place is None:
+            return
+        parent = os.path.join(parent, name)
+    if not folder:
+        yield "/".join(parts)
+        return
+    stack = [("/".join(parts), place)]
+    while stack:
+        cur, place = stack.pop()
+        base = os.path.join(wt, cur)
+        with os.scandir(base) as it:
+            for e in it:
+                sub = e.is_dir(follow_symlinks=False)
+                got = _step(place, base, e.name, sub, skip)
+                if got and sub:
+                    stack.append((f"{cur}/{e.name}", got))
+                elif got:
+                    yield f"{cur}/{e.name}"
+
+
+def untracked(git, wt, env, deps, junk, max_files):
+    """Файлы копии, которых нет в git, для архива → [(путь, имя в архиве)] или None: git не ответил или папка не
+    прочиталась — тогда копия остаётся. Неотслеживаемое — без папок deps, игнорируемое (.gitignore) — без junk
+    (metis-0835 D2). Имя папки не решает само (metis-1654): .env* берём и из пропускаемых (.vercel/.env.development.local
+    — единственная копия), кроме NEVER, а out, build, dist и target пропускаем только с признаком сборки рядом (BUILT).
+    Папку, где игнорируется всё, git выдаёт дважды — «x/» и «x/файл»: каждый файл берём один раз.
+    Список длиннее max_files обрывается: вызывающий видит превышение и копию не трогает."""
+    out, seen = [], set()
+    for extra, skip in (((), deps), (("--ignored", "--directory"), junk)):
+        r = git("-C", wt, "ls-files", "-o", *extra, "--exclude-standard", "-z", env=env)
+        if r.returncode != 0:
+            return None
+        try:
+            for raw in filter(None, r.stdout.split(b"\0")):
+                for name in _collect(wt, os.fsdecode(raw), skip):
+                    if name in seen:
+                        continue
+                    seen.add(name)
+                    out.append((os.path.join(wt, name), name))
+                    if len(out) > max_files:
+                        return out
+        except OSError:
+            return None
+    return out
+
+
+CLOCK_FILE = "wt-archive-clock.json"   # STATE: {last — прошлый проход, since — с какого времени часы идут ровно}
+CLOCK_WAIT = 3 * 86400   # с: столько ровного хода часов нужно до удаления; прыжок дольше — отсчёт заново
+ARCHIVE_DAYS = 90    # срок хранения архива копий; назван в README — менять вместе
+# свои имена в wt-archive и двух его папках: их пишут watch.wt_save и wt_journal, прочее не наше
+ARCHIVE_FILES = (("", re.compile(r"removed-\d{4}-\d\d-\d\d\.txt")), ("patches", re.compile(r".+\.patch", re.S)),
+                 ("untracked", re.compile(r".+\.tar\.gz", re.S)))
+
+
+def expire(base, t, days=ARCHIVE_DAYS):
+    """Удалить из архива копий base файлы старше days (metis-1649) → (сколько удалено, [что не вышло]). Удаление
+    необратимо, поэтому сомнение — оставить: только обычные файлы со своими именами в самом base, patches и untracked,
+    через fd папки без перехода по ссылке. Возраст — от позднейшего из mtime и ctime (вернули из копии с прежним mtime —
+    срок заново); время нулевое или из будущего — неясно, остаётся."""
+    gone, bad = 0, []
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        top = os.open(base, flags)
+    except FileNotFoundError:
+        return 0, []
+    except OSError as e:
+        return 0, [f"папка архива: {e.strerror}"]
+    try:
+        for sub, names in ARCHIVE_FILES:
+            try:
+                fd = os.open(sub or ".", flags, dir_fd=top)
+            except FileNotFoundError:
+                continue
+            except OSError as e:
+                bad.append(f"{sub}: {e.strerror}")
+                continue
+            try:
+                n, more = _expire_dir(fd, sub, names, t - days * 86400)
+            finally:
+                os.close(fd)
+            gone, bad = gone + n, bad + more
+    finally:
+        os.close(top)
+    return gone, bad
+
+
+def _expire_dir(fd, sub, names, limit):
+    """Одна папка архива (fd): снять свои обычные файлы не новее limit → (сколько, [что не вышло])."""
+    gone, bad = 0, []
+    try:
+        found = sorted(os.listdir(fd))
+    except OSError as e:
+        return 0, [f"{sub or 'wt-archive'}: {e.strerror}"]
+    for name in filter(names.fullmatch, found):
+        try:
+            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if stat.S_ISREG(st.st_mode) and min(st.st_mtime, st.st_ctime) > 0 and max(st.st_mtime, st.st_ctime) < limit:
+                os.unlink(name, dir_fd=fd)
+                gone += 1
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            bad.append(f"{clean(os.path.join(sub, name))}: {e.strerror}")
+    return gone, bad
+
+
+def clock_steady(t, core):
+    """Часам можно верить: проходы идут без перерыва и прыжка дольше CLOCK_WAIT, и так не меньше CLOCK_WAIT подряд
+    (metis-1649). Прошлый проход и начало ровного хода — STATE/CLOCK_FILE. Часы, ушедшие вперёд, стёрли бы весь архив;
+    первый проход, прыжок в любую сторону и долгий простой Mac начинают отсчёт заново."""
+    was = core.read_json(core.path(CLOCK_FILE), {})
+    last, since = (was.get("last"), was.get("since")) if isinstance(was, dict) else (None, None)
+    good = all(isinstance(x, (int, float)) for x in (last, since)) and 0 <= t - last <= CLOCK_WAIT and since <= last
+    since = since if good else t
+    core.write_json(core.path(CLOCK_FILE), {"last": t, "since": since})
+    return t - since >= CLOCK_WAIT
+
+
+def expire_told(base, t, core):
+    """expire прохода, если часам можно верить (clock_steady): итог — в вывод, сбой — тревогой. core — ядро (path,
+    read_json, write_json, tilde, alert_once, clear_once)."""
+    try:
+        if not clock_steady(t, core):
+            return
+        gone, bad = expire(base, t)
+    except OSError as e:   # время прохода не записалось: сверить часы нечем
+        gone, bad = 0, [f"{CLOCK_FILE}: {e.strerror}"]
+    if gone:
+        print(f"архив копий: удалено файлов старше {ARCHIVE_DAYS} дн. — {gone}")
+    if bad:
+        core.alert_once("watch-wt-archive", "; ".join(bad), f"архив копий {core.tilde(base)}: старое не убрано — "
+                        + "; ".join(bad[:3]), "watch")
+    else:
+        core.clear_once("watch-wt-archive")
+
+
+def keep_on_timeout(fn):
+    """Решение о копии (watch.wt_one): git не ответил в срок — («keep», причина), а не исключение на весь проход
+    (metis-1649). Копия цела; уже собранный архив остаётся — после `worktree remove` он может быть единственным."""
+    @functools.wraps(fn)
+    def inner(*args, **kw):
+        try:
+            return fn(*args, **kw)
+        except subprocess.TimeoutExpired as e:
+            return "keep", f"git не ответил за {e.timeout:g} с"
+    return inner
+
+
+def fail_on_timeout(fn):
+    """Команда (watch.wt_cmd): git не ответил в срок — причина последней строкой и код 1, а не трассировка
+    (metis-1649)."""
+    @functools.wraps(fn)
+    def inner(*args, **kw):
+        try:
+            return fn(*args, **kw)
+        except subprocess.TimeoutExpired as e:
+            print(f"git не ответил за {e.timeout:g} с — ничего не убрано, повторите позже", file=sys.stderr)
+            return 1
+    return inner
 
 
 def hidden(git, wt, env):
@@ -35,10 +243,29 @@ def clean(text, n=120):
     return re.sub(r"[^\w./~ @+,=-]", "?", str(text))[:n]
 
 
+def _heaviest(counts):
+    """{путь папки (кортеж частей): записей} → путь «a/b/c» до самой крупной; "" — корень копии. Ниже
+    верхней спускаемся, только пока в подпапке больше половины записей: иначе крупная — сама папка."""
+    path, total = (), 0
+    while True:
+        sub = Counter()
+        for key, n in counts.items():
+            if len(key) > len(path) and key[:len(path)] == path:
+                sub[key[len(path)]] += n
+        if not sub:
+            break
+        name, n = sub.most_common(1)[0]
+        if n * 2 <= total if path else n <= counts[()]:
+            break
+        path, total = (*path, name), n
+    return "/".join(path)
+
+
 def why_long(wt, limit, deps_limit, skip, over):
     """Где в копии слишком много записей (metis-0912): тот же обход и счёт, что у watch.outward_links, — вне зависимостей и
     сборки (skip) до limit, внутри — до deps_limit. → хвост причины или "" (копия изменилась, предел не превышен). Без
-    самих чисел: причина — значение alert_once, меняющийся счёт повторял бы тревогу. over() бросает, когда срок вышел."""
+    самих чисел: причина — значение alert_once, меняющийся счёт повторял бы тревогу. Вне skip называет путь до самой
+    крупной папки (_heaviest, metis-1665). over() бросает, когда срок вышел."""
     root = os.path.realpath(wt)
     free, deps = Counter(), Counter()
     for d, dirs, files in os.walk(root, followlinks=False):
@@ -52,13 +279,13 @@ def why_long(wt, limit, deps_limit, skip, over):
             if deps.total() > deps_limit:
                 return f"в зависимостях и сборке больше {deps_limit}, больше всего в «{clean(deps.most_common(1)[0][0])}»"
         else:
-            free[parts[0] if parts else ""] += len(dirs) + len(files)
+            free[tuple(parts)] += len(dirs) + len(files)
             if free.total() > limit * 4:  # хватает, чтобы назвать папку; дальше не обходим
                 break
     if free.total() <= limit:
         return ""
-    top = free.most_common(1)[0][0]
-    return f"вне зависимостей и сборки больше {limit}, больше всего " + (f"в «{clean(top)}»" if top else "в корне копии")
+    top = _heaviest(free)
+    return f"вне зависимостей и сборки больше {limit}, больше всего " + (f"в «{clean(top, 300)}»" if top else "в корне копии")
 
 
 def foreign(wt, when, t, days):

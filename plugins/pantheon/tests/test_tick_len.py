@@ -21,9 +21,12 @@ LIBDIR = os.environ.get("TEST_PANTHEON_LIB") or os.path.join(os.path.dirname(os.
 T0 = 1_792_000_000
 LINE = re.compile(rf"{T0} {T0} \d+\.\d")
 FAILS = []
+CHECKS = 0
 
 
 def check(name, cond, detail=""):
+    global CHECKS
+    CHECKS += 1
     print(("ok   " if cond else "FAIL ") + name + ("" if cond or not detail else f"\n     {detail}"))
     if not cond:
         FAILS.append(name)
@@ -66,5 +69,5 @@ r, rows, log = run("trim", f"open(P.path('tick-runs.log'), 'w').write('{T0} {T0}
 check("журнал усечён целыми строками, неделя проходов (10 080) помещается", r.returncode == 0
       and 10_080 < len(rows) < 30_000 and all(LINE.fullmatch(x) for x in rows), (r.stderr[-400:], len(rows), rows[:1]))
 
-print(f"не прошло: {len(FAILS)}")
+print(f"тестов: {CHECKS}, не прошло: {len(FAILS)}")
 sys.exit(1 if FAILS else 0)
