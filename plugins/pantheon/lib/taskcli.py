@@ -279,10 +279,11 @@ def _cache_ts(x):
 
 
 def _overlap_shared():
-    """Общее на одну сверку: срок всех вызовов gh (until) и разобранный кэш планового прохода; битые поля — пустые."""
+    """Общее на одну сверку: срок всех вызовов gh (until), уже полученные PR по репозиториям (got, metis-0693) и
+    разобранный кэш планового прохода; битые поля — пустые."""
     cache = P.read_json(P.path("autoclose-prs.json"), {})
     cache = cache if isinstance(cache, dict) else {}  # кэш не словарь — как нет кэша
-    return {"until": time.monotonic() + OVERLAP_BUDGET, "fetched": _cache_ts(cache.get("fetched")),
+    return {"until": time.monotonic() + OVERLAP_BUDGET, "got": {}, "fetched": _cache_ts(cache.get("fetched")),
             **{k: cache[k] if isinstance(cache.get(k), dict) else {} for k in ("open_prs", "errors", "stale")}}
 
 
@@ -333,21 +334,25 @@ def _repo_prs(A, T, repo, shared):
     return _cache_rows(A, T, repo, rows) if usable else [], [note]
 
 
-def overlap_open_prs(direction):
+def overlap_open_prs(direction, shared=None):
     """Открытые PR репозиториев направления с файлами (metis-0665) → (prs, notes). Сначала свежий (до
     OVERLAP_CACHE_FRESH) кэш планового прохода autoclose-prs.json без ошибки по репозиторию (metis-1333: в песочнице
     окна Связка закрыта, gh там без входа); PR кэша без списка файлов — строкой. Кэша нет, он старше или с ошибкой —
     gh; не ответил — прежний кэш и строка, что взят кэш и почему; нет и его — строка «не проверено». Молча PR не
-    пропускаются: notes уходят в вывод. На все репозитории — общее время OVERLAP_BUDGET (metis-0676)."""
+    пропускаются: notes уходят в вывод. На все репозитории — общее время OVERLAP_BUDGET (metis-0676).
+    shared (_overlap_shared) — одна сверка на несколько направлений: репозиторий, что уже спрошен, — без второго gh и
+    без повтора его notes (metis-0693)."""
     A, T = P.autoclose_mod(), P.tasks_mod()
     repos, err = _merge_repos(direction)
     if not repos:
         return [], [err]
-    shared, prs, notes = _overlap_shared(), [], [err] if err else []
+    shared, prs, notes = shared or _overlap_shared(), [], [err] if err else []
     for repo in repos:
-        got, said = _repo_prs(A, T, repo, shared)
-        prs += got
-        notes += said
+        key = repo.lower()
+        if key not in shared["got"]:
+            shared["got"][key], said = _repo_prs(A, T, repo, shared)
+            notes += said
+        prs += shared["got"][key]
     return prs, notes
 
 
@@ -376,15 +381,16 @@ def _warn_overlap(T, tid):
 
 def ready_overlap_lines(T, rows):
     """Для `task ready` (metis-0667): по строке на готовую задачу с touches, чьи области пересекаются с открытым PR →
-    "TID: пересечение с PR #N (файлы …)". Нет пересечений — пусто. Открытые PR берутся один раз на направление; нет
-    touches ни у кого — gh не зовётся. Строки «не проверено» (gh не ответил, нет policy) — один раз на направление."""
-    out, per_dir = [], {}
+    "TID: пересечение с PR #N (файлы …)". Нет пересечений — пусто. gh — один раз на репозиторий, даже общий
+    у направлений (metis-0693); нет touches ни у кого — не зовётся. Строки «не проверено» (gh не ответил) — тоже один
+    раз на репозиторий, «нет policy» — на направление."""
+    out, per_dir, shared = [], {}, _overlap_shared()
     for tid, h in rows:
         if not h.get("touches"):
             continue
         d = h.get("direction")
         if d not in per_dir:
-            per_dir[d] = overlap_open_prs(d)
+            per_dir[d] = overlap_open_prs(d, shared)
             out += [f"не проверено: {n}" for n in per_dir[d][1]]
         for pr, common in T.overlap_prs(tid, h, per_dir[d][0]):
             more = f" и ещё {len(common) - 6}" if len(common) > 6 else ""
@@ -825,7 +831,7 @@ def _task_cmd(rest):
             for tid, h in rows:
                 print(f"{tid}\t{T.PRIORITY.get(h.get('priority', 2), '')}\t{h.get('due') or '—'}\t{h.get('title')}")
             try:  # сверка — подсказка в stderr: список задач и код выхода она не меняет
-                warns = ready_overlap_lines(T, [r for r in rows if r[1].get("type", "task") == "task"])
+                warns = ready_overlap_lines(T, rows)  # пачек (story) в rows нет: T.ready берёт только type: task
             except Exception as e:  # noqa: BLE001
                 warns = [f"не проверено: сверка с открытыми PR не прошла ({type(e).__name__}: {e})"]
             for ln in warns:

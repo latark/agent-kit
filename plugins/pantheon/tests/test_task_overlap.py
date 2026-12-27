@@ -532,12 +532,58 @@ def slow_gh():
           and all("общее время сверки" in n for n in notes[2:]) and "общее время" not in notes[0], notes)
 
 
+def ready_once():
+    """metis-0693: `task ready` — сбой сверки не роняет список, без touches и для пачек gh не зовётся, общий у
+    направлений репозиторий спрашивается один раз."""
+    tmp, home, state, gh, env = make(
+        policy='[merge_repos]\nmetis-pantheon = ["latark/agent-kit"]\ndemo = ["Latark/Agent-Kit"]\n')
+    put(home, "metis-pantheon", "metis-0001")
+    put(home, "metis-pantheon", "metis-0002", touches=[GATE])
+    p = os.path.join(home, "directions", "metis-pantheon", "tasks", "metis-0002.md")
+    text = open(p, encoding="utf-8").read()
+    open(p, "w", encoding="utf-8").write(text.replace("type: task", "type: story"))
+    gh_prs(gh, "latark/agent-kit", [PR248])
+    r = pan(env, "task", "ready")
+    check("0693: у задач нет touches, touches только у пачки (story) — gh не зовётся, предупреждений нет",
+          r.returncode == 0 and "metis-0001\t" in r.stdout and calls(gh) == "" and "предупреждение" not in r.stderr,
+          (r.stdout, r.stderr, calls(gh)))
+    code = (f"import sys; sys.path.insert(0, {LIB!r}); import pantheon as P\n"
+            "seen = []\nP.task_cmd.__globals__['ready_overlap_lines'] = lambda T, rows: seen.extend(i for i, _ in rows) or []\n"
+            "P.main(['task', 'ready'])\nprint('в сверку:', ','.join(seen))\n")
+    r = subprocess.run([PY311, "-I", "-c", code], env=dict(env, PANTHEON_NOW=str(T0)), capture_output=True, text=True,
+                       timeout=120)
+    check("0693: в сверку уходят только задачи, пачка отфильтрована", r.stdout.endswith("в сверку: metis-0001\n"),
+          (r.stdout, r.stderr[-300:]))
+
+    open(p, "w", encoding="utf-8").write(text)
+    put(home, "demo", "demo-0001", touches=[GATE])
+    r = pan(env, "task", "ready")
+    check("0693: два направления, один репозиторий (в разном регистре) — gh позван один раз, строка есть у обеих задач",
+          r.returncode == 0 and calls(gh).count("pr list") == 1 and "metis-0002: пересечение с PR #248" in r.stderr
+          and "demo-0001: пересечение с PR #248" in r.stderr, (r.stderr, calls(gh)))
+    plain = r.stdout
+    open(os.path.join(gh, "fail"), "w").close()
+    r = pan(env, "task", "ready")
+    check("0693: gh не ответил — «не проверено» по общему репозиторию один раз", r.returncode == 0
+          and r.stderr.count("не проверено") == 1, r.stderr)
+    code = (f"import sys; sys.path.insert(0, {LIB!r}); import pantheon as P\n"
+            "def boom(*a, **k):\n    raise RuntimeError('сломано')\n"
+            "P.task_cmd.__globals__['ready_overlap_lines'] = boom\n"
+            "sys.exit(P.main(['task', 'ready']))\n")
+    r = subprocess.run([PY311, "-I", "-c", code], env=dict(env, PANTHEON_NOW=str(T0)), capture_output=True, text=True,
+                       timeout=120)
+    check("0693: сверка упала — task ready с кодом 0, обычный список цел, в stderr одна строка почему",
+          r.returncode == 0 and r.stdout == plain and "metis-0002\t" in plain and r.stderr.count("\n") == 1
+          and "сверка с открытыми PR не прошла (RuntimeError: сломано)" in r.stderr, (r.returncode, r.stdout, r.stderr))
+
+
 def main():
     pure()
     cli()
     own_or_mention()
     gh_env_and_case()
     slow_gh()
+    ready_once()
     fetch_cache()
     print(f"\n{sum(results)}/{len(results)}")
     sys.exit(0 if all(results) else 1)
