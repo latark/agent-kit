@@ -2,7 +2,7 @@
 
 Время до принятия — p50 и p90 часов от взятия до закрытия принятых задач. «Ждёт владельца» — по журналу уведомлений
 STATE/notify-log.jsonl: от первого показа вопроса задачи до ответа или закрытия цикла; «работа» — остальное. Задача,
-взятая раньше первой строки журнала, в деление не идёт; журнала нет — «нет данных».
+взятая раньше первой строки журнала или с циклом без времени показа, в деление не идёт; журнала нет — «нет данных».
 
 Действия владельца за неделю: «вход», «необратимое», «прочее» (цель «прочего» — 0). Считаются:
 - строки owner-log/*-approve.log (Touch ID) — «вход»;
@@ -50,33 +50,39 @@ def _records(path):
 # --- время до принятия ---------------------------------------------------------------------------------------------
 
 def waits(log_path):
-    """→ (время первой строки журнала, {id: [(начало, конец), …]}) — когда задача ждала владельца; None — журнала нет."""
+    """→ (время первой строки журнала, {id: [(начало, конец), …]}, {id: [конец, …]}) — когда задача ждала владельца и
+    циклы без начала; None — журнала нет. Закрытие без строки показа берёт начало из своего поля shown: это время
+    последнего показа, то есть нижняя граница ожидания. Нет и его — начало неизвестно."""
     try:
         records = _records(log_path)
     except OSError:
         return None
-    since, opened, out = None, {}, {}
+    since, opened, out, unknown = None, {}, {}, {}
     for rec in records:
         t, tid = _ts(rec.get("time")), rec.get("id")
         if t is None or not isinstance(tid, str):
             continue
         since = t if since is None else min(since, t)
-        start = opened.setdefault(tid, t)
         if not rec.get("outcome"):
+            opened.setdefault(tid, t)
             continue
-        del opened[tid]
+        start = opened.pop(tid) if tid in opened else _ts(rec.get("shown"))
         end = (_ts(rec.get("answered")) if rec.get("answered") else None) or t
-        if end > start:
+        if start is None:
+            unknown.setdefault(tid, []).append(end)
+        elif end > start:
             out.setdefault(tid, []).append((start, end))
     for tid, start in opened.items():  # вопрос ещё открыт: ждёт до конца задачи
         out.setdefault(tid, []).append((start, math.inf))
-    return None if since is None else (since, out)
+    return None if since is None else (since, out, unknown)
 
 
 def split(row, log):
     """(часы работы, часы ожидания владельца) задачи или None — данных об ожидании нет."""
     a, b = _ts(row.get("start_at")), _ts(row.get("closed_at"))
     if log is None or a is None or b is None or a < log[0] or not isinstance(row.get("hours"), (int, float)):
+        return None
+    if any(end > a for end in log[2].get(row.get("id"), [])):  # цикл без начала закрыт после взятия: не ноль
         return None
     wait = sum(max(0, min(b, end) - max(a, start)) for start, end in log[1].get(row.get("id"), [])) / 3600
     wait = min(wait, row["hours"])
