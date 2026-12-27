@@ -91,6 +91,15 @@ def budget_checks(pantheon, git, repo):
     r = pantheon("review", "test", "--", "true", cwd=repo, extra={"PANTHEON_REVIEW_TEST_BUDGET": "1"})
     head = git("rev-parse", "HEAD", cwd=repo).stdout.strip()  # прежние проверки сдвигали HEAD
     check("test — команда в бюджете: код 0 и SHA, как раньше", r.returncode == 0 and head in r.stdout, r.stderr)
+    # metis-0644: форму вызова команда не видит — одной строкой на каждом прогоне, и зелёном, и красном
+    for cmd, rc in (("true", 0), ("false", 1)):
+        r = pantheon("review", "test", "--", cmd, cwd=repo)
+        line = [ln for ln in r.stdout.splitlines() if "форму вызова команда не видит" in ln]
+        check(f"test ({cmd}): строка о верной форме вызова — простой командой не в фоне, без cd, && и |",
+              r.returncode == rc and len(line) == 1 and all(x in line[0] for x in (
+                  "`pantheon review test -- <команда>`", "не в фоне", "`cd … &&`", "`|`")), r.stdout + r.stderr)
+    r = pantheon("review", cwd=repo)
+    check("review без аргументов: справка называет форму записи тестов", "не в фоне" in r.stderr, r.stderr)
 
 
 FAKE_GH = """#!/bin/sh
@@ -101,8 +110,8 @@ if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
 fi
 if [ "$1" = "api" ]; then
   case "$2" in
-    */actions/runs\?*) [ -f "$d/runs.json" ] && exec cat "$d/runs.json"; exit 1;;
-    */check-runs\?*) [ -f "$d/checks.json" ] && exec cat "$d/checks.json"; exit 1;;
+    *"/actions/runs?"*) [ -f "$d/runs.json" ] && exec cat "$d/runs.json"; exit 1;;
+    *"/check-runs?"*) [ -f "$d/checks.json" ] && exec cat "$d/checks.json"; exit 1;;
   esac
   [ -f "$d/behind" ] && exec cat "$d/behind"
   exit 1

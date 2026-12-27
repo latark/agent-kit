@@ -31,7 +31,8 @@ __all__ = [
 REVIEW_SHA = re.compile(r"[0-9a-f]{40}")
 REVIEW_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 REVIEW_PR = re.compile(r"[1-9][0-9]{0,8}")
-REVIEW_USAGE = ("pantheon review test -- <команда…> | accept <owner/repo> <PR> <SHA 40 знаков> --opened \"<что "
+REVIEW_USAGE = ("pantheon review test -- <команда…> (запись делает хук guard только на эту простую команду не в "
+                "фоне: без cd, &&, |, перенаправлений) | accept <owner/repo> <PR> <SHA 40 знаков> --opened \"<что "
                 "открыл>\" --ran \"<что запустил>\" --unchecked \"<что не проверял>\" | reject <owner/repo> <PR> <SHA> "
                 "[те же флаги] (у accept и reject ещё --criteria \"<id>#<N> <хеш> да|нет|проба <опора>\" на пункт «Готово, "
                 "когда»; у accept — на каждый неотмеченный пункт задач из Closes и пунктов «пункт N <id>» тела PR) | talos <owner/repo> <PR> <SHA> | begin <owner/repo> <PR> <SHA> | miss "
@@ -732,6 +733,12 @@ def _review_test_run(cmd, M=None):
         return 75, True
 
 
+# metis-0644: свою форму вызова команда не видит (запись делает хук guard по всей строке Bash) — говорит это всегда
+REVIEW_TEST_FORM = ("pantheon review test: форму вызова команда не видит — хук guard пишет запись только на отдельную "
+                    "простую команду не в фоне: `pantheon review test -- <команда>`, без `cd … &&`, `;`, `|`, "
+                    "перенаправлений и run_in_background, timeout до 600000 мс")
+
+
 def _review_test_cmd(rest):
     if len(rest) < 3 or rest[1] != "--":
         print(f"pantheon review: {REVIEW_USAGE}", file=sys.stderr)
@@ -753,8 +760,9 @@ def _review_test_cmd(rest):
               f"чистое: {'да' if clean2 else 'нет'}) — запись не делается", file=sys.stderr)
         return 3
     print(head)
-    print(f"pantheon review test: код {rc} на {head}" + (" — запись тестов сделает хук guard" if rc == 0 else
+    print(f"pantheon review test: код {rc} на {head}" + (" — запись тестов делает хук guard" if rc == 0 else
                                                          " — тесты не прошли, записи не будет"))
+    print(REVIEW_TEST_FORM)
     return rc
 
 
