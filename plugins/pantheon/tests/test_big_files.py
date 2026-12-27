@@ -220,6 +220,23 @@ aborted("удалён на другом Mac, проход 1", bare, pan, run(pan
 put(pan, BIG, body("v3"))
 aborted("удалён на другом Mac, проход 2", bare, pan, run(pan, "sys.exit(p.commit())", NOW), "v3")
 
+# большой отложен (другой Mac его не менял), и в тот же проход конфликт в другом файле: слияние отменено, отложенный
+# так и не закоммичен, его последняя версия цела (metis-1554)
+bare, pan = fresh()
+other_side(bare, "a.md", "remote\n")
+put(pan, BIG, body("v2"))
+put(pan, "a.md", "local\n")
+for i in (1, 2):
+    r = run(pan, "sys.exit(p.commit())", NOW)
+    alerts = os.path.join(pan, "alerts.md")
+    said = open(alerts, encoding="utf-8").read() if os.path.exists(alerts) else ""
+    check(f"отложен и конфликт в другом, проход {i}: код 76, тревога про a.md, слияние отменено",
+          r.returncode == 76 and "конфликт слияния" in said and "(a.md)" in said
+          and not os.path.exists(os.path.join(pan, ".git", "MERGE_HEAD")), (r.returncode, r.stderr, said))
+    check(f"отложен и конфликт в другом, проход {i}: большой не в коммите, в копии v2, в remote v1 без маркеров",
+          head(pan, BIG) == "v1" and open(os.path.join(pan, BIG)).read().startswith("v2\n")
+          and head(bare, BIG, "main") == "v1" and "<<<<<<<" not in remote_files(bare), head(pan, BIG))
+
 # git-crypt-merge.sh вышел с кодом 2 (git-crypt не сработал) — отмена и тревога
 bare, pan = fresh()
 script = os.path.join(os.path.dirname(LIB), "scripts", "git-crypt-merge.sh")
