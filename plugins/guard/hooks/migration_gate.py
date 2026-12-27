@@ -40,7 +40,7 @@ SQL_UPDATE = re.compile(r"\bupdate\s+(?:only\s+)?[\w.]+(?:\s*\*)?(?:\s+(?:as\s+)
 SQL_UPDATE_PART = re.compile(r"[()]|\b(?:where|update)\b", re.I)
 # ALTER PUBLICATION … DROP TABLE убирает таблицу из публикации, а не из базы. Только целиком и до конца выражения:
 # чужой DROP TABLE рядом остаётся в счёт. Пробелы к этому месту уже одиночные
-SQL_PUBLICATION = re.compile(r"\balter publication \w+ drop table (?:only )?[\w.]+(?: ?\*)?"
+SQL_PUBLICATION = re.compile(r"^ ?alter publication \w+ drop table (?:only )?[\w.]+(?: ?\*)?"
                              r"(?: ?, ?(?:table )?(?:only )?[\w.]+(?: ?\*)?)* ?$", re.I)
 # узкий список (metis-1438): строки или таблица пропадают. DROP POLICY, FUNCTION, TRIGGER, INDEX, VIEW, CONSTRAINT,
 # DEFAULT, NOT NULL данных не удаляют. Второе выражение ищем после первого
@@ -154,8 +154,10 @@ def migration_loss(files):
             out.append(f"{name}: дифф не виден")
             continue
         new = "\n".join(";" if r.startswith("@@") else r[1:] for r in rows if r[:1] in ("+", " ", "@"))
-        text = sql_plain(new) if f.get("status") == "added" else SQL_EDIT_NOTE.sub(r"\1 ", new).replace('"', " ")
-        got = sql_loss(re.sub(r"\s*\.\s*", ".", text))
+        # у правки — оба чтения: «--» всегда комментарий и «--» бывает в строке. WHERE из комментария находку не снимет
+        texts = [sql_plain(new)] if f.get("status") == "added" else [
+            t.replace('"', " ") for t in (re.sub(r"--[^\n]*", " ", new), SQL_EDIT_NOTE.sub(r"\1 ", new))]
+        got = list(dict.fromkeys(x for t in texts for x in sql_loss(re.sub(r"\s*\.\s*", ".", t))))
         if got:
             out.append(f"{name}: {', '.join(got)}")
     return out

@@ -259,7 +259,7 @@ def test_gate_ci_full():
         got = {}
     st = {k: v[0] for k, v in got.items()}
     want = {"ok_dev": "ok", "ok_main": "ok", "epic": "fail", "red": "fail", "dup": "fail", "pend": "wait",
-            "kit": "fail", "epic_tests": "ok", "wf": "fail", "pkg": "fail", "rc": "fail", "apkg": "fail",
+            "kit": "fail", "epic_tests": "ok", "wf": "fail", "pkg": "fail", "rc": "fail", "apkg": "fail", "ts": "fail",
             "sfoo": "fail", "lock": "fail", "wf_tests": "ok",
             "pkg_tests": "ok", "nofiles": "wait",
             # metis-1312: настоящий pr_files — список полный, changedFiles больше списка, переименование из scripts/
