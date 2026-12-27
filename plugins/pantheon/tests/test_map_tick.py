@@ -97,6 +97,9 @@ if "--update" in sys.argv:
 '''
 
 
+SAFE_PATH = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+
+
 class World:
     """Временный мир: origin и STATE. commits — темы коммитов после «начало» по порядку; check — код --check заглушки,
     update — ok | fail | extra."""
@@ -137,6 +140,7 @@ class World:
                                                                      if fail else self.cleared.append(key)),
             net_error=lambda text: False,
             pid_alive=lambda pid: pid == os.getpid(),
+            outside_mod=lambda: types.SimpleNamespace(SAFE_PATH=SAFE_PATH),
             merge_mod=lambda: M, release_tick_mod=lambda: RT, catalog_repo=lambda: OWN[0])
         M.allowed_repos = lambda: {REPO, "latark/other"}
         RT.set_core(core)
@@ -271,8 +275,24 @@ def advance(job):
 MT.spawn = advance
 MT.tick(T)
 MT.tick(T + MT.CHECK_EVERY + 1)
-check("main ушёл вперёд → push отклонён, не сбой, карта не лезет в чужую историю",
-      not w.alerts and not any(s.startswith("карта:") for s in w.origin_log()) and "отклонён" in w.tick_log(),
+check("1541: main ушёл вперёд → готовая карта ложится поверх нового main, чужой коммит цел",
+      not w.alerts and w.origin_log()[0].startswith("карта:") and w.origin_log()[1] == "Merge pull request #9",
+      (w.alerts, w.origin_log(), w.tick_log()))
+w = World("race-map")
+
+
+def advance_map(job):
+    open(os.path.join(w.work, MT.MAP_REL), "w").write("чужая карта\n")
+    git(w.work, "commit", "-q", "-am", "Merge pull request #10")
+    git(w.work, "push", "-q", "origin", "main")
+    return MT.work(job)
+
+
+MT.spawn = advance_map
+MT.tick(T)
+MT.tick(T + MT.CHECK_EVERY + 1)
+check("1541: карту в main поменяли → своя не перекрывает, push отклонён, не сбой",
+      not w.alerts and w.origin_log()[0] == "Merge pull request #10" and "отклонён" in w.tick_log(),
       (w.alerts, w.origin_log(), w.tick_log()))
 
 # --- [строгое узнавание карты] ------------------------------------------------------------------------------------

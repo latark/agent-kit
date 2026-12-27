@@ -214,8 +214,9 @@ def _days(a, b):
 
 
 def asks_text(P, T, name, verb, asked, since):
-    """Хвост текста запуска по вопросам окна asked — [(id сессии, вопрос)]; since — {id сессии: её начало}. Отвеченный —
-    где ответ, без ответа — «задай снова», больше ASK_REPEAT_MAX раз — не спрашивать, с тревогой."""
+    """→ (хвост текста запуска, count) по вопросам окна asked — [(id сессии, вопрос)]; since — {id сессии: её начало}.
+    Отвеченный — где ответ, без ответа — «задай снова», больше ASK_REPEAT_MAX раз — не спрашивать. count() пишет счётчик
+    и тревогу; зовётся только после удачного подъёма: окно, которое текста не получило, повтора не тратит (metis-1540)."""
     t = P.now()
     log, dec = _read(P.path("owner-log", "zeus.md")), _read(os.path.join(P.PANTHEON, "decisions.md"))
     try:
@@ -226,7 +227,7 @@ def asks_text(P, T, name, verb, asked, since):
     st = P.read_json(p, {})
     st = {k: v for k, v in (st if isinstance(st, dict) else {}).items()
           if isinstance(v, list) and len(v) == 2 and all(type(x) in (int, float) for x in v) and t - v[1] < ASK_REPEAT_DAYS * 86400}
-    done, maybe, later, again, stop = [], [], [], [], []
+    done, maybe, later, again, stop, alerts = [], [], [], [], [], []
     for aid, q in asked:
         got = ask_answer(q, since.get(aid, t), log, dec, heads, time.strftime("%Y-%m-%d", time.localtime(t)), name)
         key = f"{name}|{_qkey(q)[:160]}"
@@ -238,9 +239,13 @@ def asks_text(P, T, name, verb, asked, since):
         st[key] = [n, t]
         (again if n <= ASK_REPEAT_MAX else stop).append(f"«{q[:160]}»")
         if n == ASK_REPEAT_MAX + 1:
-            P.alert(f"{name}: вопрос «{q[:120]}» возвращался {ASK_REPEAT_MAX} раза без ответа — окно больше его не "
-                    "повторяет; ответьте Зевсу, когда удобно", "watch")
-    P.write_json(p, st)
+            alerts.append(f"{name}: вопрос «{q[:120]}» возвращался {ASK_REPEAT_MAX} раза без ответа — окно больше его не "
+                          "повторяет; ответьте Зевсу, когда удобно")
+
+    def count():
+        P.write_json(p, st)
+        for a in alerts:
+            P.alert(a, "watch")
     out = ""
     if done:
         out += (" Перед смертью окно спрашивало владельца, и ответ уже есть: " + "; ".join(done)
@@ -259,4 +264,4 @@ def asks_text(P, T, name, verb, asked, since):
     if stop:
         out += (" Эти вопросы уже задавались несколько раз и ждут владельца: " + "; ".join(stop) + " — не повторяй их и "
                 "не продолжай по догадке; бери другую работу, а если её нет — отчёт «Статус: заблокировано».")
-    return out
+    return out, count

@@ -666,6 +666,23 @@ def test_ghost_question_repeat_limit_1453():
     check(e.alerts().count("возвращался 2 раза") == 1, f"1453: тревога не одна: {e.alerts()!r}")
 
 
+def test_ghost_question_failed_start_keeps_repeat_1540():
+    """metis-1540: подъём, который не вышел, повтора не тратит — окно текста не получило."""
+    t = T0 + 60
+    e = _ghost_env("zz-ga", updated=T0 - 1000)
+    e.task("zz-0002", "zz-ga", status="doing")
+    for i in range(1, 5):
+        rec = dict(bg("zz-ga", "blocked", f"ccccccc{i}-1"), waitingFor="какую базу брать?")  # метка ответа — на id
+        live = [bg("zz-ga", "busy", "dddddddd-1")] if i < 4 else []  # три раза окно уже работает — подъёма нет
+        e.agents([rec, *live])
+        open(e.log, "w").close()
+        _zeus_answer(e, t + i * 600, "[zz-0002] Запустить zz-ga?", "Да — запустить zz-ga")
+        e.run("watch", t=t + i * 600 + 30)
+    sent = _sent_1453(e)
+    check("задай вопрос снова" in sent and "не повторяй их" not in sent, f"1540: повтор потрачен впустую: {sent[-500:]}")
+    check("возвращался" not in e.alerts(), f"1540: тревога без подъёма: {e.alerts()!r}")
+
+
 if __name__ == "__main__":
     sys.path.append(os.path.join(os.path.dirname(ROOT), "guard", "tests"))
     from _par import run_cases  # случаи параллельно, каждый в своём fork (metis-0544)

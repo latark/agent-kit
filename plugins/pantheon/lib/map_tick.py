@@ -52,6 +52,8 @@ REPO_NAME = "agent-kit"   # имя репозитория каталога; вл
 LOG_DEPTH = 200
 CHECK_TIMEOUT = 300
 UPDATE_TIMEOUT = 3 * 3600
+PUSH_RETRIES = 3  # сколько раз переложить готовую карту на ушедший вперёд main
+PUSH_BEHIND = re.compile(r"rejected|non-fast-forward|fetch first")
 PUSH_TIMEOUT = 120
 DIED_GRACE = 120     # с: «running» без живого процесса дольше этого — работник погиб
 ALERT_KEY = "map-tick"
@@ -224,6 +226,20 @@ def _broken_left(copy):
     return sorted(str(b) for b in raw if b not in BROKEN_OK), None
 
 
+def _onto_main(copy, env, sha):
+    """Коммит карты — поверх нового main: сборка идёт около получаса, и main за это время уходит вперёд (metis-1541).
+    Карта хранит хеши содержимого, поэтому изменённое после сборки раннер считает устаревшим сам, как и после обычного
+    слияния поверх карты. Карту в main поменял кто-то ещё или git отказал — False, остаётся прежний повтор сборки."""
+    if _git(copy, env, "fetch", "-q", "origin", "main")[0] != 0:
+        return False
+    if _git(copy, env, "diff", "--quiet", sha, "FETCH_HEAD", "--", MAP_REL)[0] != 0:
+        return False
+    mine = _git(copy, env, "rev-parse", "HEAD")
+    return (mine[0] == 0 and _git(copy, env, "checkout", "-q", "--detach", "FETCH_HEAD")[0] == 0
+            and _git(copy, env, "-c", "user.name=pantheon-tick", "-c", "user.email=pantheon-tick@localhost",
+                     "cherry-pick", mine[1])[0] == 0)
+
+
 def publish(job, env, left=None):
     """Проверка, коммит и push → (итог строкой, ok: True | False | None — push отклонён). left — список: в него
     кладутся упавшие при сборке файлы (без BROKEN_OK); карту они не держат (metis-1169)."""
@@ -243,8 +259,12 @@ def publish(job, env, left=None):
         if code != 0:
             return f"git {args[0] if args[0] != '-c' else 'commit'}: {last}", False
     code, last = _git(copy, env, "push", "origin", "HEAD:main", keep=8)
+    for _ in range(PUSH_RETRIES):
+        if code in (0, None) or not PUSH_BEHIND.search(last) or not _onto_main(copy, env, sha):
+            break
+        code, last = _git(copy, env, "push", "origin", "HEAD:main", keep=8)
     if code != 0:
-        if re.search(r"rejected|non-fast-forward|fetch first", last):
+        if PUSH_BEHIND.search(last):
             return f"main ушёл вперёд, push отклонён — повтор со следующей проверкой ({last})", None
         return f"git push код {code}: {last}", False
     note = (f"; упали при сборке ({len(got)}, идут всегда): {', '.join(got)[:250]} — хвосты в map-tick.json broken_tails"
@@ -277,14 +297,11 @@ def work(job):
     return 0 if ok is not False else 1
 
 
-WORKER_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-
-
 def worker_env():
     """Окружение release_tick, но PATH — Homebrew первым, как в CI и окнах (metis-1010). Команды /usr/bin на Mac —
     обёртки Xcode: git читает gitconfig из Xcode и при GIT_CONFIG_NOSYSTEM=1 (credential.helper — отказ уборки копий),
     а git и python3 добавляют детям SDKROOT и CPATH. От этого пять файлов тестов падали при каждой сборке карты."""
-    env = dict(P.release_tick_mod()._env(), PATH=WORKER_PATH)
+    env = dict(P.release_tick_mod()._env(), PATH=":".join(P.outside_mod().SAFE_PATH))
     for k in ("SDKROOT", "CPATH", "LIBRARY_PATH", "MANPATH"):
         env.pop(k, None)
     return env
