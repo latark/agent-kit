@@ -66,7 +66,7 @@ BOARD = ("# Доска\n\n" + B.EMBED + "\n\nПравит только штаб.
 # --- 1. блок: только числа, SHA, перечисления, [id]; предел длины; запись только при изменении --------------------
 data = {"week": 11, "prs": [{"repo": "latark/agent-kit", "number": 117, "head": "9abc1234ffff", "ids": ["metis-0384"],
                              "core": False}],
-        "reviews": {117: {"a": {"verdict": "иное", "head": "", "repo": "", "mtime": 1}}},
+        "reviews": {117: {("a", ""): {"verdict": "иное", "head": "", "mtime": 1}}},
         "batches": [("metis-0380", [("metis-0393", "doing")], 1, 4)], "statuses": [("metis-pantheon", T0)],
         "decisions": [(T0, "zeus-metis-4", "", "окно вопросов")], "files": 7}
 txt = B.render(data, T0)
@@ -106,8 +106,10 @@ write(os.path.join(d, "review-118-argus.md"), "# Ревью PR latark/agent-kit#
 write(os.path.join(d, "review-0239-argus1.md"), "Вердикт: принять\n", T0)  # ревью задачи, не PR
 revs = B.reviews(pan)
 check("2. ревью: у дорожки самый свежий файл, вердикт и head; слово вне перечня → «иное»; файл задачи — не PR",
-      set(revs) == {117, 118} and revs[117]["a"]["verdict"] == "принять" and revs[117]["a"]["head"] == "9abc1234ffff"
-      and revs[117]["b"]["verdict"] == "вернуть" and revs[118][""]["verdict"] == "иное", revs)
+      set(revs) == {117, 118} and revs[117]["a", "latark/agent-kit"]["verdict"] == "принять"
+      and revs[117]["a", "latark/agent-kit"]["head"] == "9abc1234ffff"
+      and revs[117]["b", "latark/agent-kit"]["verdict"] == "вернуть"
+      and revs[118]["", "latark/agent-kit"]["verdict"] == "иное", revs)
 line = B.pr_line({"repo": "latark/agent-kit", "number": 117, "head": "9abc1234ffff0000", "ids": ["metis-0384"], "core": False},
                  revs)
 check("2. строка PR: номер, задачи, head, вердикт на старом head помечен, кто сливает",
@@ -115,6 +117,38 @@ check("2. строка PR: номер, задачи, head, вердикт на �
       and "b вернуть на старом head 5dc4791" in line and "«принять» Зевса" in line and "старом head 9abc" not in line, line)
 core = B.pr_line({"repo": "latark/agent-kit", "number": 116, "head": "0089995", "ids": [], "core": True}, revs)
 check("2. PR ядра без ревью → «ревью нет», сливает владелец", "ревью нет" in core and "сливает владелец" in core, core)
+
+# metis-0407: репозиторий — из шапки, а не только из первой строки; чужой вердикт у PR с тем же номером не виден
+pan2 = os.path.join(ROOT, "u", "pantheon-repo")
+d2 = os.path.join(pan2, "directions", "x")
+write(os.path.join(d2, "review-7-argus-a.md"), "модель: claude-opus-5-5\nHead: 1111111\nВердикт: принять\n\n"
+      "# Ревью PR latark/agent-kit #7\n", T0 - 900)
+write(os.path.join(d2, "review-7-argus.md"), "модель: claude-opus-5-5\n\n# Ревью PR acme/site#7\n\nВердикт: вернуть\n",
+      T0 - 800)
+write(os.path.join(d2, "review-7-argus-a2.md"), "модель: m\nPR acme/site#7\nВердикт: отклонить\n", T0 - 100)
+write(os.path.join(d2, "review-8-argus.md"), "модель: claude-opus-5-5\nHead: 1111111\nВердикт: принять\n"
+      + "\n" * B.REPO_LINES + "см. acme/site#8\n", T0)
+revs2 = B.reviews(pan2)
+pr = lambda repo, n: {"repo": repo, "number": n, "head": "1111111", "ids": [], "core": False}
+own = B.pr_line(pr("latark/agent-kit", 7), revs2)
+check("0407. «модель:» первой строкой: вердикт другого репозитория не показан и свой той же дорожки не вытеснил",
+      "argus: a принять ·" in own and "вернуть" not in own and "отклонить" not in own and "не привязан" not in own, own)
+alien = B.pr_line(pr("acme/site", 7), revs2)
+check("0407. у PR того репозитория — его вердикты", "вернуть" in alien and "a отклонить" in alien
+      and "принять ·" not in alien, alien)
+check("0407. репозиторий не назван (ссылка ниже шапки — не он), номер один → вердикт показан",
+      "argus: принять ·" in B.pr_line(pr("latark/agent-kit", 8), revs2), revs2.get(8))
+write(os.path.join(d2, "review-9-argus-a.md"), "модель: m\nВердикт: принять\n", T0 - 10)
+write(os.path.join(d2, "review-9-argus-a2.md"), "# Ревью PR latark/agent-kit#9\nВердикт: вернуть\n", T0 - 500)
+check("0407. у дорожки свой файл и файл без репозитория, номер один → свежий из двух",
+      "argus: a принять ·" in B.pr_line(pr("latark/agent-kit", 9), B.reviews(pan2)))
+two = B.render({"prs": [pr("acme/site", 8), pr("latark/agent-kit", 8)], "reviews": revs2, "files": 1}, T0)
+check("0407. репозиторий не назван, а номер у двух открытых PR → «вердикт не привязан» у обоих",
+      two.count("argus: вердикт не привязан") == 2 and "принять ·" not in two, two)
+write(os.path.join(d2, "review-8-argus-b.md"), "# Ревью PR acme/site#8\nВердикт: вернуть\n", T0)
+line8 = B.pr_line(pr("latark/agent-kit", 8), B.reviews(pan2))
+check("0407. номер известен по ревью другого репозитория → файл без репозитория не привязан",
+      "argus: вердикт не привязан ·" in line8, line8)
 st = os.path.join(ROOT, "u", "state", "owner-log")
 zeus = write(os.path.join(st, "zeus.md"),
              "## 2026-10-24 01:02:10 · окно вопросов\nвопрос: [zeus-metis-4] Сколько исполнителей?\nответ: Нет, оставить 3\n\n"

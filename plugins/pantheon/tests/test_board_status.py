@@ -63,12 +63,13 @@ def task(tid, status, kind="task", parent=None, direction="metis-pantheon", body
 
 
 def worktree(root, name, branch):
-    """Запись worktree, как её пишет git: <root>/.git/worktrees/<имя>/{HEAD,gitdir}, папка копии на месте."""
+    """Запись worktree, как её пишет git: <root>/.git/worktrees/<имя>/{HEAD,gitdir}, в папке копии файл .git."""
     wt = os.path.join(root, ".claude", "worktrees", name)
     os.makedirs(wt, exist_ok=True)
     d = os.path.join(root, ".git", "worktrees", name)
     write(os.path.join(d, "HEAD"), f"ref: refs/heads/{branch}\n")
     write(os.path.join(d, "gitdir"), os.path.join(wt, ".git") + "\n")
+    write(os.path.join(wt, ".git"), f"gitdir: {d}\n")
     return wt
 
 
@@ -180,8 +181,10 @@ shutil.rmtree(gone)                                   # запись есть, �
 write(os.path.join(repo, ".git", "worktrees", "agent-4", "HEAD"), "0123456789abcdef0123456789abcdef01234567\n")
 write(os.path.join(repo, ".git", "worktrees", "agent-4", "gitdir"), os.path.join(repo, ".claude", "worktrees", "agent-4", ".git"))
 os.makedirs(os.path.join(repo, ".claude", "worktrees", "agent-4"))  # отделённый HEAD — не ветка
+husk = worktree(repo, "agent-5", "metis-0514-husk")
+os.remove(os.path.join(husk, ".git"))                 # папка осталась, файла .git нет — не живая (metis-0407)
 tasks = dict([task("metis-0510", "todo"), task("metis-0511", "todo"), task("metis-0512", "todo"),
-              task("metis-0513", "todo"), task("metis-0500", "todo", "story"),
+              task("metis-0513", "todo"), task("metis-0514", "todo"), task("metis-0500", "todo", "story"),
               task("metis-0520", "todo", parent="metis-0500"), task("metis-0510x", "todo")])
 tasks["metis-0510"][1]["parent"] = "metis-0500"
 moves, stale = S.plan(tasks, doms)
@@ -191,6 +194,8 @@ check("2. та же задача в пачке → пачка doing в том ж
       ("metis-0500", {"status": "doing"}, "пачка по составу: есть задача в работе или на проверке → doing") in moves, moves)
 check("2. копия без папки, отделённый HEAD, задача без следа — не трогаем",
       not any(m[0] in ("metis-0512", "metis-0513") for m in moves) and "metis-0512" not in stale, (moves, stale))
+check("2. папка копии без файла .git — не живая: задача не в doing и без тревоги (metis-0407)",
+      "metis-0514" not in [m[0] for m in moves] and "metis-0514" not in stale, (moves, stale))
 check("2. worktree в репозитории чужого направления — не двигаем, тревога", "metis-0511" not in [m[0] for m in moves]
       and stale.get("metis-0511") == "worktree на ветке metis-0511-fix", (moves, stale))
 back = dict(tasks)
@@ -202,7 +207,7 @@ check("2. задачу уже двигали этой веткой, а её ве
 check("2. doing, review, done при живой worktree — не трогаем",
       all(S.plan(dict([task("metis-0510", st)]), doms) == ([], {}) for st in ("doing", "review", "done", "waiting")))
 check("2. отпечаток: HEAD записей worktree по корням направлений",
-      sorted(os.path.basename(os.path.dirname(p)) for p in S.wt_heads(repo)) == ["agent-1", "agent-3", "agent-4"])
+      sorted(os.path.basename(os.path.dirname(p)) for p in S.wt_heads(repo)) == ["agent-1", "agent-3", "agent-4", "agent-5"])
 
 # --- 3. открытый PR → review (автозакрытие), вернули в todo — тревога -------------------------------------------------
 check("3. строка журнала review у автозакрытия и у прохода доски — одна и та же", A.REVIEW_MARK == S.REVIEW_MARK)

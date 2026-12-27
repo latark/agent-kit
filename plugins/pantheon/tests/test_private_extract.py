@@ -273,12 +273,18 @@ check("сбой записи: старая копия цела, временно
 
 # [закрыта] папка копии — внутри [private] paths или web_paths, иначе копия не пишется (metis-1585)
 for name, closed in (("нет в [private]", '[private]\npaths = ["~/ai/p"]\n'),
-                     ("закрыта соседняя папка с тем же началом", '[private]\nweb_paths = ["~/ai/bb", "~/ai/b/sub"]\n'),
+                     ("закрыта папка глубже", '[private]\nweb_paths = ["~/ai/b/sub"]\n'),
                      ("закрыт только сам файл", '[private]\npaths = ["~/ai/b/copy.md"]\n'),
                      ("путь не «~/»", '[private]\npaths = ["ai/b"]\n')):
     w = World(closed=closed)
     refused(f"папка копии открыта: {name}", w, "не закрыта от чужих ролей")
     check(f"папка копии открыта: {name} — копии нет", os.listdir(os.path.dirname(w.dst)) == [])
+w = World(pairs='[["~/ai/a/src.md", "~/ai/bb/copy.md"]]', closed='[private]\nweb_paths = ["~/ai/b"]\n')
+os.mkdir(os.path.join(w.ai, "bb"))
+refused("соседняя папка с тем же началом", w, "не закрыта от чужих ролей")
+check("соседняя папка с тем же началом: копии нет", os.listdir(os.path.join(w.ai, "bb")) == [])
+check("отказ называет: web_paths считается закрытой",
+      "папка из web_paths тоже считается закрытой" in str(ALERTS) + printed(M.check), ALERTS)
 for name, closed in (("paths", '[private]\npaths = ["~/ai/b"]\n'), ("web_paths", '[private]\nweb_paths = ["~/ai/b"]\n'),
                      ("папкой выше", '[private]\nweb_paths = ["~/ai"]\n'),
                      ("рядом запись с NUL", '[private]\npaths = ["~/ai/\\u0000x", "~/ai/b"]\n')):
@@ -369,12 +375,12 @@ for name, before in (("отставшая", header(b"old") + b"old"), ("нова
 
 
 # [окно роли] песочница отвечает EPERM — «не проверено», а не отказ; прочее — отказ, как прежде (metis-1585)
-def denied(code, var=None):
-    """Вывод check, когда чтение источника падает с code; var — переменная окна роли."""
+def denied(code, var=None, fn=None, name="src.md"):
+    """Вывод check (или fn), когда чтение файла name падает с code; var — переменная окна роли."""
     real = os.open
 
     def fake(p, *a, **kw):
-        if os.path.basename(p) == "src.md":
+        if os.path.basename(p) == name:
             raise OSError(code, os.strerror(code), p)
         return real(p, *a, **kw)
 
@@ -382,7 +388,7 @@ def denied(code, var=None):
     if var:
         os.environ[var] = "1"
     try:
-        return printed(M.check)
+        return printed(fn or M.check)
     finally:
         os.open = real
         if var:
@@ -399,6 +405,18 @@ for var in ("PANTHEON_ROLE", "SANDBOX_RUNTIME"):
     check(f"окно роли ({var}): права файла — отказ", "предупреждение" in out and "не прочитать" in out, out)
 out = denied(errno.EPERM)
 check("вне окна: EPERM — отказ", "предупреждение" in out and "не прочитать" in out, out)
+
+# [окно роли, tick] невидимая пара — не тревога и не повод снять прежнюю (metis-1629)
+ALERTS.clear()
+CLEARED.clear()
+denied(errno.EPERM, "PANTHEON_ROLE", lambda: M.tick(1))
+check("окно роли, tick: тревоги нет, прежняя не снята", not ALERTS and not CLEARED, f"{ALERTS} {CLEARED}")
+w = World(pairs='[["~/ai/a/src.md", "~/ai/b/copy.md"], ["~/ai/a/two.md", "~/ai/b/two.md"]]')
+put(os.path.join(w.ai, "a", "two.md"), b"two\n")
+put(os.path.join(w.ai, "b", "two.md"), b"hand made\n")
+denied(errno.EPERM, "PANTHEON_ROLE", lambda: M.tick(0))
+check("окно роли, tick: настоящая проблема рядом с невидимой парой — тревога только о ней",
+      len(ALERTS) == 1 and "правлена руками" in ALERTS[0][2] and "src.md" not in ALERTS[0][1] and not CLEARED, ALERTS)
 
 # [раздел] нет раздела, пустой список, неверный вид, битый policy.toml, нет файла
 for name, kw in (("раздела нет", {"section": False}), ("пустой список", {"pairs": "[]"})):

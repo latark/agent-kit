@@ -97,6 +97,57 @@ def test_close_failure_keeps_request():
           r.returncode == 0 and exports == 1 and len(queue(b)) == 1, (r.stdout + r.stderr, b.st(rid), queue(b)))
 
 
+def card_file(b):
+    for d, _, files in os.walk(os.path.join(b.pantheon, "inbox")):
+        for x in files:
+            p = os.path.join(d, x)
+            with open(p, encoding="utf-8") as fh:
+                if ASK in fh.read():
+                    return p
+
+
+def edit(p, old, new):
+    with open(p, encoding="utf-8") as fh:
+        text = fh.read()
+    with open(p, "w", encoding="utf-8") as fh:
+        fh.write(text.replace(old, new, 1))
+
+
+def test_card_gone():
+    b, rid = asked()
+    os.remove(card_file(b))
+    b.cli(["read", "cancel", rid], t=T0 + 20)
+    check("карточки уже нет: очередь пуста", not queue(b), queue(b))
+
+
+def test_card_broken_stays_queued():
+    b, rid = asked()
+    edit(card_file(b), "type: task", "type: ?")
+    b.cli(["read", "cancel", rid], t=T0 + 20)
+    check("шапка карточки не читается: закрытие ждёт в очереди", len(queue(b)) == 1, queue(b))
+
+
+def test_card_closed_by_zeus():
+    b, rid = asked()
+    p = card_file(b)
+    edit(p, "status: waiting", "status: dropped\nresult: \"снял Зевс\"")
+    b.cli(["read", "cancel", rid], t=T0 + 20)
+    with open(p, encoding="utf-8") as fh:
+        text = fh.read()
+    check("закрытая Зевсом: dropped и result сохранены, очередь пуста",
+          "status: dropped" in text and "снял Зевс" in text and "status: done" not in text and not queue(b),
+          (text, queue(b)))
+
+
+def test_chats_bad():
+    b, rid = asked()
+    with open(os.path.join(b.folder(rid), "chats.json"), "w", encoding="utf-8") as fh:
+        fh.write("[]")
+    b.run(T0 + 30)
+    check("chats-bad: карточка согласия закрыта сразу", b.st(rid).get("error") == "chats-bad"
+          and b.cards(ASK) == ["done"] and "ask_card" not in b.st(rid), (b.cards(ASK), b.st(rid)))
+
+
 def test_pick_state_before_removal():
     b = Box()
     rid, _ = b.go("--chat", "двор")
