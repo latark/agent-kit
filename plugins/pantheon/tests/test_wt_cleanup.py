@@ -1231,10 +1231,12 @@ def test_long_walk_says_where_0912():
             check(watch.WS.why_long(link, 10, 20, watch.IGNORED_SKIP, lambda: None) == "", "0912: место при целых пределах")
             # metis-1665: путь до самой крупной папки, целиком (metis-1666); поровну в подпапках — сама папка
             long = "/".join(c * 60 for c in "abc") + "/d"
+            over = "/".join(c * 60 for c in "abcdef")   # 365 знаков — длиннее предела: обрезан с «…» (metis-1672)
             for name, parts, want in (
                     ("w-deep", {"ui/app/shots": 30, "ui/other": 3, "ec": 5}, "в «ui/app/shots»"),
                     ("w-four", {"a/b/c/d": 30}, "в «a/b/c/d»"),
                     ("w-long", {long: 30}, f"в «{long}»"),
+                    ("w-over", {over: 30}, f"в «{over[:299]}…»"),
                     ("w-even", {"ui/a": 15, "ui/b": 15}, "в «ui»"),
                     ("w-root", {"": 30, "s": 2}, "в корне копии")):
                 wt = copy(folder, g, name)

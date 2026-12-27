@@ -5,7 +5,8 @@
 Проверяет: прогон, чья настройка Playwright поднимет установленный браузер (channel), — отказ до запуска с советом:
 прямо, через вложенный скрипт, --config, --app и путь браузера в команде; channel в комментарии, свой Chromium,
 --project, `cd …`, ссылка наружу копии и channel по условию — не отказ; полный Chromium (channel "chromium",
-headless: false, metis-1665, `--headed`, metis-1666) — отказ; профиль закрывает запуск установленных браузеров.
+headless: false, metis-1665, `--headed`, metis-1666) — отказ, кроме firefox и webkit, а аргументы вложенному скрипту и
+`--` учтены (metis-1672); профиль закрывает запуск установленных браузеров.
 sandbox-exec подменён заглушкой, которая команду не исполняет: ни Playwright, ни браузер тест не запускает.
 """
 import atexit
@@ -163,6 +164,47 @@ refused("--headed рядом с channel — причина настройки", 
         {"e2e": "playwright test --headed"})
 passes("--project решает браузер", {CFG: CHROME}, {"e2e": "playwright test --project=own"})
 passes("--headed с --project", {CFG: OWN}, {"e2e": "playwright test --headed --project=firefox"})
+# metis-1672: другой движок — не полный Chromium
+_HD = {"e2e": "playwright test --headed"}
+for _name, _text in (("browserName firefox", 'x({ use: { browserName: "firefox" } })'),
+                     ("defaultBrowserType webkit", "x({ use: { defaultBrowserType: 'webkit' } })"),
+                     ("devices Firefox и Safari",
+                      'x({ projects: [{ use: { ...devices["Desktop Firefox"] } }, { use: devices["iPhone 15"] }] })'),
+                     ("browserName выражением", "x({ use: { browserName: process.env.B } })")):
+    passes(f"--headed: {_name}", {CFG: _text}, _HD)
+passes("headless: false у firefox", {CFG: 'x({ use: { browserName: "firefox", headless: false } })'})
+passes("--headed --browser=firefox", {CFG: OWN}, {"e2e": "playwright test --headed --browser=firefox"})
+passes("--headed --browser webkit", {}, {"e2e": "playwright test --browser webkit --headed"})
+for _name, _text in (("firefox и chromium",
+                      'x({ projects: [{ use: devices["Desktop Firefox"] }, { use: devices["Desktop Chrome"] }] })'),
+                     ("browserName chromium", 'x({ use: { browserName: "chromium" } })'),
+                     ("firefox только в комментарии", '// browserName: "firefox"\n' + OWN)):
+    refused(f"--headed: {_name}", "playwright test --headed", {CFG: _text}, _HD)
+refused("--headed --browser=chromium", "--headed", {CFG: 'x({ use: { browserName: "firefox" } })'},
+        {"e2e": "playwright test --headed --browser=chromium"})
+refused("channel chrome рядом с firefox — отказ прежний", 'channel: "chrome"',
+        {CFG: 'x({ projects: [{ use: { browserName: "firefox" } }, { use: { channel: "chrome" } }] })'})
+# metis-1672: аргументы вложенному скрипту
+for _pm, _sep in (("npm run", " --"), ("npm -s run", " --"), ("pnpm run", ""), ("yarn", ""), ("pnpm run", " --")):
+    passes(f"{_pm} pwh{_sep} --project=ff", {CFG: OWN},
+           {"e2e": f"{_pm} pwh{_sep} --project=ff", "pwh": "playwright test --headed"})
+passes("--project через два скрипта", {CFG: CHROME},
+       {"e2e": "npm run a -- --project=ff", "a": "pnpm run pw", "pw": "playwright test"})
+passes("--project после имени теста с точкой с запятой", {CFG: CHROME},
+       {"e2e": "npm run pw -- -g 'a; b' --project=ff", "pw": "playwright test"})
+refused("--project соседней команде — не наш", CFG, {CFG: CHROME},
+        {"e2e": "npm run pw && npm run o -- --project=ff", "pw": "playwright test", "o": "true"})
+refused("скрипт с --project и без него — отказ по второму", CFG, {CFG: CHROME},
+        {"e2e": "npm run pw -- --project=ff && npm run pw", "pw": "playwright test"})
+refused("npm без ` -- ` ключ себе и берёт", CFG, {CFG: CHROME},
+        {"e2e": "npm run pw --project=ff", "pw": "playwright test"})
+refused("--headed вложенному скрипту", "--headed", {CFG: OWN}, {"e2e": "npm run pw -- --headed", "pw": "playwright test"})
+passes("скрипт зовёт себя с новым аргументом", {CFG: OWN}, {"e2e": "npm run b -- x", "b": "npm run b -- x"})
+# metis-1672: после `--` и внутри кавычек — не ключ
+passes("--headed после --", {CFG: OWN}, {"e2e": "playwright test -- --headed"})
+passes("pnpm отдаёт -- скрипту: --headed не ключ", {CFG: OWN},
+       {"e2e": "pnpm run pw -- --headed", "pw": "playwright test"})
+passes("--headed в имени теста", {CFG: OWN}, {"e2e": 'playwright test -g "a --headed b"'})
 passes("cd: папка настройки неизвестна", {CFG: CHROME, f"web/{CFG}": OWN}, {"e2e": "cd web && playwright test"})
 passes("cd: вложенный скрипт — другой папки", {CFG: CHROME}, {"e2e": "cd web && pnpm run pw", "pw": "playwright test"})
 passes("первая настройка — та, что берёт Playwright", {CFG: OWN, "playwright.config.js": CHROME})
