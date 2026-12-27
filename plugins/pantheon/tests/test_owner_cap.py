@@ -94,11 +94,13 @@ def test_criterion_cap50_week50():
           and "[zeus-limit-budget]" in body, f"карточка: {h}")
     check(cap_alerts(e) == 1, f"тревога потолка должна быть одна: {e.alerts()!r}")
     st = json.load(open(os.path.join(e.state, "owner-cap.json")))
-    check(st.get("card_id") in cards, f"owner-cap.json: {st}")
+    check([c.get("card_id") for c in st["cards"].values()] == list(cards), f"owner-cap.json: {st}")
     # новая неделя (другой сброс) — новый вопрос; та же неделя, другой pct — тоже
     e.snap(T + WEEK, 50.0, e.resets + WEEK)
     N.gate("wake", T + WEEK, heavy=0)
     check(len(e.cards()) == 2 and cap_alerts(e) == 2, f"новая неделя без нового вопроса: {len(e.cards())}")
+    st = json.load(open(os.path.join(e.state, "owner-cap.json")))
+    check(len(st["cards"]) == 1, f"запись прошлой недели не убрана: {st}")
 
 
 def test_watch_alone_notices():
