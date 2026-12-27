@@ -111,7 +111,7 @@ hosts = "primary" идут только на главном Mac (primary_host).
                                         отправка и удаление — Touch ID или «да» на каждую; оплата и важные формы — нет
   pantheon handoff route|touch|status|cancel|run   отказ роли → кто умеет (lib/handoff.py, metis-0832, 0775): route —
                                         подсказка (Харон, Гестия, outside, read, «да» через Зевса); touch — действие из
-                                        белого списка (worktree-remove, deploy, cdp-restart) → проход вне окна → окно
+                                        белого списка (worktree-remove, deploy, cdp-restart, service-restart) → окно
                                         Touch ID с этим действием целиком → исполнение один раз по sha256 текста
   pantheon denials report|backfill      журнал и отчёт отказов окон по классам (lib/denials.py, metis-1135 Д)
   pantheon brew request install|upgrade <формула> [--cask] --task ID --why "…" | status [ID] | cancel ID | run
