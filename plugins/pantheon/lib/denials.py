@@ -34,13 +34,20 @@ from datetime import date, datetime, timedelta
 LIB = os.path.dirname(os.path.realpath(__file__))
 REASON_MAX = 200
 SOURCES = ("classifier", "sandbox")
+VALUE = r"""(?:"[^"]*"|'[^']*'|\S+)"""                                  # значение, в кавычках — целиком
 CLS_RE = re.compile(r"[\w.+:-]{1,60}")
 WINDOW_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 ENV_ASSIGN = re.compile(r"[A-Za-z_]\w*=")
 SECRET_RX = (
+    re.compile(r"""(?i)\b(?:set-)?cookie\s*:\s*[^'"]*[^'"\s]"""),      # заголовок Cookie: — весь, до кавычки
+    re.compile(r"(?i)(?<!\S)--(?:[\w-]*(?:password|passwd|token|secret|api-?key)|cookie)(?:\s+|=)" + VALUE),
+    re.compile(r"(?<=sshpass )-p\s*" + VALUE),
+    # слитное -pX (mysql и т. п.); ключи find, perl и сборки с тем же началом не трогаем
+    re.compile(r"(?<!\S)-p(?!(?:rint0?|rune|erm|ath|thread|e)(?!\S))\S+"),
+    re.compile(r"(?i)[\w-]*(?<![a-z])pass\s*=\s*" + VALUE),                # pass=X, DB_PASS=X
     re.compile(r"(?i)\b(?:basic|bearer)\s+\S+"),
-    re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]*@"),                       # https://user:pass@host
+    re.compile(r"(?<=://)[^/\s@]+@"),                                  # https://user:pass@host, https://TOKEN@host
     re.compile(r"(?<!\S)(?:-u|--user)(?:\s+|=)\S+"),                    # curl -u user:pass
     re.compile(r"(?i)[\w-]*(?:key|secret|passw(?:or)?d|token|authorization)\s*[=:]\s*\S+"),   # PGPASSWORD=, *_KEY=
     re.compile(r"\b(?:sk|pk|ghp|gho|ghs|github_pat|xox[abpr]|AKIA|AIza)[-_A-Za-z0-9]{8,}"),
@@ -251,7 +258,9 @@ def window_of(path):
         d = os.path.dirname(os.path.dirname(d))
     slug = lambda x: re.sub(r"[^a-z0-9-]", "-", x.lower()).strip("-")  # noqa: E731
     name, hs = slug(os.path.basename(d)), slug(home())
-    if hs and name.startswith(hs + "-"):
+    if name == hs or re.fullmatch(r"(?:users|home)-[^-]+", name):   # сессия в самом HOME: имя пользователя не берём
+        name = "home"
+    elif hs and name.startswith(hs + "-"):
         name = name[len(hs) + 1:]
     else:
         name = re.sub(r"^(?:users|home)-[^-]+-", "", name)

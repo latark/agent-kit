@@ -21,6 +21,8 @@ PR и коммита, слияние и закрытие по нему из та
 держит окно, поэтому проход открывает её по компонентам с O_NOFOLLOW и работает только через dir_fd (open_queue).
 Нет задачи или заявка не по образцу — снята, итог — строка STATE/logs/task-note.jsonl; карточка занята — ждёт
 следующего прохода, но не дольше REQ_TTL от min(created, mtime, ctime) файла (потом снята, тревога одна на заявку).
+Заявка на несуществующую задачу снята без тревоги при любом возрасте. Сбой прохода — одна тревога на окно и набор
+видов сбоя (тип и errno, без имени файла); проход без сбоев её забывает.
 Другой сбой после переименования и .taking прерванного прохода — _recover: строка уже в карточке — снята, иначе
 снова в очереди. Не файл с именем заявки (папка, ссылка) — убран через dir_fd или пропущен с одной тревогой.
 Имена файлов в тревогах и журнале — только [a-z0-9.-].
@@ -220,10 +222,10 @@ def _line(T, win, req):
 
 
 def _expire(win, dfd, take, req, why):
-    """Заявка старше REQ_TTL — снята; тревога одна на заявку (ключ — окно и задача, значение — id заявки)."""
+    """Заявка старше REQ_TTL — снята; тревога одна на заявку (ключ — окно, значение — id заявки)."""
     os.unlink(take, dir_fd=dfd)
     _journal({"id": req["id"], "window": win, "task": req["task"], "state": "failed", "note": str(why)[:300]})
-    return P.alert_once(f"task-note-ttl-{win}-{req['task']}", req["id"], f"заметка окна {win} в {req['task']} не "
+    return P.alert_once(f"task-note-ttl-{win}", req["id"], f"заметка окна {win} в {req['task']} не "
                         f"записана за сутки: {str(why)[:200]} — заявка {req['id']} снята", "task-note")
 
 
@@ -265,7 +267,10 @@ def _recover(T, win, dfd, take):
         return _journal({"window": win, "file": _safe(take), "state": "dropped", "note": "заявка не по образцу"})
     req, born = got
     card = T.load_tasks(P.PANTHEON, T.WORK_TYPES).get(req["task"])
-    if card and _line(T, win, req) in card[2]:
+    if card is None:  # задачи нет — снять без тревоги, и тогда, когда заявка уже старше REQ_TTL
+        os.unlink(take, dir_fd=dfd)
+        return _journal({"id": req["id"], "window": win, "task": req["task"], "state": "dropped", "note": "нет задачи"})
+    if _line(T, win, req) in card[2]:
         os.unlink(take, dir_fd=dfd)
         return _journal({"id": req["id"], "window": win, "task": req["task"], "state": "done",
                          "note": "записана до сбоя прохода"})
@@ -295,17 +300,22 @@ def _junk(win, dfd):
 
 def _run_queue(T, win, dfd):
     """Очередь одного окна: мусор, затем .taking прошлых сбоев, затем заявки (возвращённые — уже среди них)."""
-    rc = 0
+    bad = set()  # виды сбоев прохода: тип и errno — без имени файла и текста ошибки (в нём бывает имя)
     _junk(win, dfd)
     for fn, suffix in ((_recover, ".taking"), (_process, ".req.json")):
         for name in _reqs(dfd, suffix):
             try:
                 fn(T, win, dfd, name)
             except Exception as e:  # noqa: BLE001 — одна заявка не останавливает остальные
-                rc = 1
-                P.alert_once(f"task-note-run-{win}", f"{type(e).__name__}:{_safe(name)}", f"заметки чужих окон: "
-                             f"заявка {win}/{_safe(name)} — {type(e).__name__}: {str(e)[:200]}", "task-note")
-    return rc
+                errno = getattr(e, "errno", None)
+                bad.add(type(e).__name__ + ("" if errno is None else f", errno {errno}"))
+    if bad:
+        kinds = "; ".join(sorted(bad))
+        P.alert_once(f"task-note-run-{win}", kinds, f"заметки чужих окон: заявка окна {win} не прошла — {kinds}",
+                     "task-note")
+    else:
+        P.clear_once(f"task-note-run-{win}")  # очередь прошла — следующий такой же сбой снова с тревогой
+    return 1 if bad else 0
 
 
 def task_note_run():
