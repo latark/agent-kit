@@ -8092,7 +8092,11 @@ def metrics_ctx():
             repos = tomllib.load(fh).get("merge_repos")
     except (OSError, ValueError, tomllib.TOMLDecodeError):  # ValueError — в том числе UnicodeDecodeError
         repos = None
-    return metrics_mod().Ctx(PANTHEON, STATE, HOME, now(), BOARD, repos if isinstance(repos, dict) else None)
+    ctx = metrics_mod().Ctx(PANTHEON, STATE, HOME, now(), BOARD, repos if isinstance(repos, dict) else None)
+    ctx.acts = lambda: owner_acts()[0]  # metis-1055: тот же счёт ответов, что у уведомлений
+    ctx.to_owner = lambda text, who: notify_mod().alert_route(text, False, who)[0] == "owner" \
+        and not notify_mod().journal_line(text)
+    return ctx
 
 
 def metrics_on_close(T, tid):
@@ -8125,8 +8129,7 @@ def metrics_cmd(rest):
         print(f"учёт: строк дописано {len(rows)}; свод — {tilde(os.path.dirname(ctx.rows_path))}")
         return 0
     if sub == "summary":
-        print(M.week_md(M.summary(M.read_rows(ctx.rows_path), ctx.t, M.post_merge_index(tasks),
-                                M.merged_index(tasks)), ctx.t))
+        print(M.week_md(M.weekly(ctx, tasks), ctx.t))
         return 0
     if sub == "backfill":
         opts, dry, i = {}, False, 0
