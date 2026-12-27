@@ -93,6 +93,21 @@ def test_cap_keeps_fresh_and_says():
     check(said and notify.alert_route(said[0][1])[0] == "zeus", f"предел: превышение не Зевсу: {said}")
 
 
+def test_unreadable_and_undeletable():
+    """Папка архива не читается — строка Зевсу, не исключение; файл не удаляется — остаётся в счёте предела."""
+    root = archive("keep-ro-")
+    d = os.path.dirname(put(root, "untracked", "a.tar.gz", 40, 11 * 1024 ** 3))
+    for mode, key in ((0o000, "watch-wt-archive-read"), (0o500, "watch-wt-archive-over")):
+        os.chmod(d, mode)
+        try:
+            said = swept(root)
+        finally:
+            os.chmod(d, 0o700)
+        check([k for k, _ in said] == [key], f"права {mode:o}: не та строка: {said}")
+        check(said and notify.alert_route(said[0][1])[0] == "zeus", f"права {mode:o}: не Зевсу: {said}")
+        check(os.path.exists(os.path.join(d, "a.tar.gz")), f"права {mode:o}: файл пропал")
+
+
 def test_pass_sweeps_archive():
     """Проход дежурного убирает старый архив."""
     e, _, _ = C.repo()
