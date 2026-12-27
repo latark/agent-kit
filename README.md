@@ -117,8 +117,9 @@
   уведомления). Тест — `plugins/pantheon/tests/test_setup.py`, все внешние программы в нём — заглушки.
 - Резервная копия (metis-0476): шаг установщика после входа в GitHub и `pantheon-setup --add backup` на готовой
   установке. Идёт, только если gh вошёл и стоит git-crypt (`brew install git-crypt`), и только после «да» на вопрос;
-  иначе строка «копии нет: при потере Mac данные пропадут». Уже задан `origin` — пропуск, второй репозиторий не
-  заводится. Порядок: `git-crypt init` → ключ (`git-crypt export-key` во временный файл в `$TMPDIR`, сразу удаляется)
+  иначе строка «копии нет: при потере Mac данные пропадут». Уже задан `origin` — второй репозиторий не
+  заводится. Чужой `origin` или копия, чья ветка уже на сервере, — пропуск. Ветки на сервере нет (прошлый push упал) —
+  повторный `--add backup` отправляет её снова; не вышло или сервер не проверить — «не вышло» и код 1. Порядок: `git-crypt init` → ключ (`git-crypt export-key -`, через stdout, файлом на диск не ложится)
   base64 в Связку ключей через stdin (`security -i`, ключа нет в аргументах процесса; запись после добавления проверяется), служба `pantheon-git-crypt` (запись уже есть — отказ, старый ключ не перезаписывается) →
   `.gitattributes` (`* filter=git-crypt diff=git-crypt`, `.gitattributes` и `.gitignore` открыты) → снимок: коммит
   без родителей, ветка переставляется на него, прежняя история остаётся локально в `refs/pantheon/pre-backup`, при повторе после сбоя — `pre-backup-2` и т. д., коммиты между попытками не теряются (иначе
@@ -126,7 +127,12 @@
   только потом `gh repo create <имя> --private` (`--backup-name ИМЯ`, по умолчанию `pantheon-hq`), `origin` и
   `git push -u`. Сбой до GitHub ничего снаружи не создаёт. Связка ключей не уходит в iCloud, поэтому установщик
   просит сохранить ключ ещё и вне Mac (менеджер паролей; показать — `security find-generic-password -s
-  pantheon-git-crypt -w`). Вернуть на другом Mac, положив ключ в его Связку под той же службой: `git clone <адрес> ~/ai/pantheon`, затем в этой папке
+  pantheon-git-crypt -w`). Открытыми (без шифрования) в GitHub уходят имена файлов и
+  папок, сами `.gitignore` и `.gitattributes` (и вложенные) и сообщения коммитов.
+  Вернуть на другом Mac — всё до `pantheon-setup` (на непустой `~/ai/pantheon` он откажет в установке, дальше —
+  только `--add`). Ключ из менеджера паролей скопировать в буфер обмена и положить в Связку под той же службой:
+  `printf 'add-generic-password -a pantheon -s pantheon-git-crypt -w "%s"\n' "$(pbpaste)" | security -i` (ключа нет
+  в аргументах процесса и истории оболочки). Затем клон: `git clone <адрес> ~/ai/pantheon` и в этой папке
   `security find-generic-password -s pantheon-git-crypt -w | base64 -d > "$TMPDIR/k" && git-crypt unlock "$TMPDIR/k"`
   и `rm "$TMPDIR/k"`.
 - Настройки человека — `STATE/config.toml` (`~/.local/state/pantheon/`, свои у каждого Mac): `python`, таблица
