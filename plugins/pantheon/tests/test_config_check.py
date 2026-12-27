@@ -198,6 +198,8 @@ BASH_CASES = [
     (">&2 — не файл", "cat {p} >&2", "READ"),
     ("перенос строки перед целью вывода", "cat {o} >\\\n {p}", "WRITE"),
     ("перенос строки внутри пути", "echo x > /h/.claude/sy\\\nnc.sh", "WRITE"),
+    ("«\\» в конце комментария не склеивает", "true # x \\\necho y > {p}", "WRITE"),
+    ("«#» в кавычках — не комментарий", "echo \"a # b\" >\\\n {p}", "WRITE"),
     ("heredoc в файл", "cat <<'EOF' > {p}\nit's\nEOF", "WRITE"),
     ("tee", "echo x | sudo tee -a {p} >/dev/null", "WRITE"),
     ("cp в файл", "cp {o} {p}", "WRITE"),
