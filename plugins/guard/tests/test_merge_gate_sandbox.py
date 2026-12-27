@@ -422,9 +422,10 @@ def t_core_os_calls(h):
     check("0550: то же без мутанта — не ядро", diff(loc, loc.replace("снято", "снята")) == [])
 
 
-# metis-0550: запуск по расписанию — корни LAUNCH_ROOTS; ворота личных ролей и «да» владельца — GATE_ROOTS
+# metis-0550: запуск по расписанию — корни LAUNCH_ROOTS; ворота личных ролей и нового направления — GATE_ROOTS
 SCHEDULE_ROOTS = ("launch", "direction_job", "direction_job_problem", "job_cap_hold")
-ROLE_GATES = ("ROLE_HEAD_DENY", "role_head_problem", "role_static_gate", "role_apply", "owner_approved")
+ROLE_GATES = ("ROLE_HEAD_DENY", "role_head_problem", "role_static_gate", "role_apply", "owner_approved",
+              "direction_gate")
 # P.имя запуска, которые в ядро не входят намеренно: sessions.py — метка окна hq, замер пробы, «ждёт владельца» (не было
 # и до metis-0550); jobs.py — коды итога задачи, отпечаток входов и обрезка журнала: окно и его argv они не задают
 LAUNCH_NOT_CORE = {"asks_owner", "hq_mark", "probe_value",
@@ -448,8 +449,8 @@ def _launch_lost(mg, pan, used):
 
 def t_core_launch_names(h):
     """metis-0550: всё, что запуск окон в sessions.py и jobs.py (run_job, run_direction_job) берёт из pantheon.py, — в
-    ядре; без любого корня расписания проверка краснеет. Правка корней расписания, ворот личных ролей и owner_approved
-    — ядро."""
+    ядре; без любого корня расписания проверка краснеет. Правка корней расписания, ворот личных ролей и нового
+    направления (direction_gate, owner_approved) — ядро; снятый в direction_gate вызов owner_approved — тоже."""
     mg = _load_merge_gate("merge_gate_launch")
     lib = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(GUARD))), "pantheon", "lib")
     pan, ses, jobs = (open(os.path.join(lib, f), encoding="utf-8").read()
@@ -478,6 +479,10 @@ def t_core_launch_names(h):
     check("настоящий pantheon.py: ROLE_HEAD_DENY есть", pan.count(a) == 1)
     got = mg.sandbox_build_changes(pan, pan.replace(a, 'ROLE_HEAD_DENY = ("hooks", "settings", "mcpservers")'))
     check("настоящий pantheon.py: permissionMode разрешён личной роли — ядро", got == ["ROLE_HEAD_DENY"], got)
+    a = "    add(owner_approved(name), "
+    check("настоящий pantheon.py: direction_gate зовёт owner_approved", pan.count(a) == 1)
+    got = mg.sandbox_build_changes(pan, pan.replace(a, "    add(True, "))
+    check("настоящий pantheon.py: «да» владельца снято из direction_gate — ядро", got == ["direction_gate"], got)
     # каждое имя ворот — корень сам, а не через соседний
     for name in ROLE_GATES:
         mg.BUILD_ROOTS[SB] = (tuple(r for r in roots if r not in ROLE_GATES or r == name), optional)
@@ -485,7 +490,7 @@ def t_core_launch_names(h):
         mg.BUILD_ROOTS[SB] = (tuple(r for r in roots if r not in ROLE_GATES), optional)
         check(f"мутант: корней ворот нет — {name} не ядро", name not in mg._defs_closure(pan)[1])
     mg.BUILD_ROOTS[SB] = (roots, optional)
-    check("ворота ролей и owner_approved — в списке корней", set(ROLE_GATES) <= set(roots))
+    check("ворота ролей и нового направления — в списке корней", set(ROLE_GATES) <= set(roots))
 
 
 def t_core_sandbox(h):

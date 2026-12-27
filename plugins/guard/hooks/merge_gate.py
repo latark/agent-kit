@@ -1248,8 +1248,10 @@ LAUNCH_ROOTS = ("_resume_session", "parse_command", "CLAUDE_VALUE_FLAGS", "ROLE_
                 # t_core_launch_names в test_merge_gate_sandbox
                 "launch", "direction_job", "direction_job_problem", "job_cap_hold")
 # Ворота, а не запуск (metis-0550): личная роль не получает hooks, settings, mcpServers и permissionMode и ставится
-# только по галочке владельца; owner_approved подтверждает его «да» новому направлению. Прежде — в ядре через os.remove
-GATE_ROOTS = ("ROLE_HEAD_DENY", "role_head_problem", "role_static_gate", "role_apply", "owner_approved")
+# только по галочке владельца; direction_gate — ворота нового направления, «да» владельца в них подтверждает
+# owner_approved. Прежде — в ядре через os.remove
+GATE_ROOTS = ("ROLE_HEAD_DENY", "role_head_problem", "role_static_gate", "role_apply", "owner_approved",
+              "direction_gate")
 # Корни, которых может ещё не быть в файле: запуск окна window_launch (metis-0951) приходит отдельным PR, в старых
 # версиях файла нет части корней запуска. Нет его в версии — замыкание идёт по остальным корням; появился, пропал или
 # изменился — правка его имени, ядро. Без остальных корней — по-прежнему None (ядро)

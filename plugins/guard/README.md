@@ -1457,7 +1457,7 @@ owner-edit применяет плановый проход только по е
    `tests/test_merge_gate_sandbox.py`; коды итога задачи, отпечаток входов и обрезка журнала там названы исключениями.
    Явные корни и у ворот, которые окно не запускают (`GATE_ROOTS`): личная роль без hooks, settings, mcpServers и
    permissionMode и только по галочке владельца — `ROLE_HEAD_DENY`, `role_head_problem`, `role_static_gate`,
-   `role_apply`; «да» владельца новому направлению — `owner_approved`. Из 40 последних слияний pantheon.py и sessions.py (до 1fde3eb9) по сборке окон Touch ID
+   `role_apply`; ворота нового направления — `direction_gate` и «да» владельца в них, `owner_approved`. Из 40 последних слияний pantheon.py и sessions.py (до 1fde3eb9) по сборке окон Touch ID
    нужен в 22, было в 29. Ложных среди них три: #633, #554 и #546 меняли только тревоги, которые зовут сборка и
    `_fresh_start`. Правка комментария или другой функции — не ядро.
    Тот же признак — у окна Touch ID (`merge.is_core` совпадает с `_is_core`, файлы сборки `merge.BUILD_FILES` окно
