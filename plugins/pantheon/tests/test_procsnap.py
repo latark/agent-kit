@@ -7,6 +7,7 @@ Mac тест не читает.
 """
 import atexit
 import fcntl
+import importlib.util
 import json
 import os
 import shutil
@@ -160,13 +161,90 @@ os.mkdir(WIN_LOG)
 code, out = run(in_window=True)
 check(code == 1 and "не записан в журнал" in out.splitlines()[-1], f"журнал не пишется — код 1: {code} {out}")
 
+# глубоко вложенный JSON (metis-1586): заявка и снимок не роняют вызов
+os.rmdir(WIN_LOG)
+DEEP = "[" * 900_000
+bad_req = os.path.join(window, "outside", "20261227-100200-cccccc.req.json")
+put(bad_req, DEEP)
+code, out = run("--snapshot")
+check(code == 0 and "Traceback" not in out, f"вложенная заявка не роняет снимок: {code} {out[-300:]}")
+good = open(SNAP, encoding="utf-8").read()
+put(SNAP, DEEP)
+code, out = run(in_window=True)
+check(code == 75 and "Traceback" not in out, f"вложенный снимок — код 75: {code} {out[-300:]}")
+broken = json.loads(good)
+broken["queues"]["more"] = [1]
+put(SNAP, json.dumps(broken))
+code, out = run(in_window=True)
+check(code == 75 and "Traceback" not in out, f"чужой тип поля снимка — код 75: {code} {out[-300:]}")
+put(SNAP, good)
+os.remove(bad_req)
+
+# предел заявок на окно: 1 прежняя + 25 новых → 20 в снимке, 6 числом
+many = [os.path.join(window, "outside", f"20261227-11{i:02d}00-dddddd.req.json") for i in range(25)]
+for path in many:
+    put(path, json.dumps({"kind": "test"}))
+code, out = run("--snapshot")
+q = json.loads(open(SNAP, encoding="utf-8").read())["queues"]
+listed = [r for r in q["outside"] if r["state"] == "заявка"]
+check(code == 0 and len(listed) == 20 and q["more"] == {"metis-pantheon": 6}, f"предел заявок: {len(listed)} {q['more']}")
+code, out = run(in_window=True)
+check("очередь outside: 27" in out and "ещё 6 заявок metis-pantheon" in out, f"остаток назван числом: {out}")
+for path in many:
+    os.remove(path)
+
+# окна hq и hestia без PANTHEON_TMP: state/logs закрыт (здесь — папка на месте журнала), журнал — в кэше окна
+os.remove(OUT_LOG)
+os.mkdir(OUT_LOG)
+for role in ("hq", "hestia"):
+    cache = os.path.join(home, "Library", "Caches", "pantheon-sandbox", role)
+    code, out = run(PANTHEON_ROLE=role, XDG_CACHE_HOME=os.path.join(cache, "xdg"))
+    got = rows(os.path.join(cache, "ps", "calls.jsonl"))
+    check(code == 0 and [(r["window"], r["role"]) for r in got] == [(role, role)],
+          f"окно {role}: журнал в кэше окна: {code} {got} {out[-200:]}")
+os.rmdir(OUT_LOG)
+own = os.path.join(ROOT, "owncache")
+code, out = run(XDG_CACHE_HOME=os.path.join(own, "xdg"))
+check(code == 0 and len(rows(OUT_LOG)) == 1 and not os.path.exists(os.path.join(own, "ps")),
+      f"свой XDG_CACHE_HOME вне окна — журнал в state/logs: {code} {out[-200:]}")
+
+# вызов упал посреди работы — строка журнала всё равно есть
+spec = importlib.util.spec_from_file_location("procsnap_t", os.path.join(PLUGIN, "lib", "procsnap.py"))
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+for key in ("PANTHEON_TMP", "XDG_CACHE_HOME"):
+    os.environ.pop(key, None)
+
+
+def boom(*_):
+    raise RuntimeError("boom")
+
+
+class Core:
+    class P:
+        trim_log = staticmethod(lambda path: None)
+
+
+mod.collect = boom
+before = len(rows(OUT_LOG))
+try:
+    mod.main([], Core, state, home)
+    raised = False
+except RuntimeError:
+    raised = True
+added = rows(OUT_LOG)[before:]
+check(raised and [(r["mode"], r["code"]) for r in added] == [("error", 1)], f"упавший вызов в журнале: {added}")
+
 code = subprocess.run([PY311, "-I", "-c",
                        "import sys; sys.path.insert(0, %r); import pantheon as p; j = {x['name']: x for x in "
-                       "p.default_jobs()}['ps']; sys.exit(0 if p.parse_command(j['command']) and j['every'] == 5 else 1)"
+                       "p.default_jobs()}['ps']; sys.exit(0 if p.parse_command(j['command']) and j['every'] == 5 "
+                       "and not any(p.parse_command(c) for c in ('pantheon ps', 'pantheon ps --all', "
+                       "'pantheon ps --snapshot --all', 'pantheon reap --apply', 'pantheon read', "
+                       "'pantheon batch-suggest run --force')) else 1)"
                        % os.path.join(PLUGIN, "lib")],
                       env={"PATH": os.environ["PATH"], "HOME": home, "PANTHEON_HOME": pan, "PANTHEON_STATE": state},
                       timeout=60).returncode
-check(code == 0, "задача ps в schedule-defaults.toml каждые 5 мин проходит parse_command")
+check(code == 0, "задача ps каждые 5 мин проходит parse_command; иные аргументы ps, reap, read, batch-suggest — нет")
 
 os.close(held)
 if FAILS:
