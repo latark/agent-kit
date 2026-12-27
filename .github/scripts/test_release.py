@@ -165,6 +165,18 @@ def t_dry_run():
     check("обычный запуск после dry-run выпускает", rc == 0 and version(work, "guard") == "0.5.18", out)
     rc, out = run(work, "--dry-run")
     check("dry-run после выпуска: поднимать нечего", rc == 0 and "поднимать нечего" in out, out)
+    # releases.json-ссылка: dry-run отказывает так же, как настоящий запуск
+    merge_pr(work, {"plugins/guard/hooks/a.py": "a = 3\n"}, "ещё правка")
+    os.remove(os.path.join(work, REL))
+    os.symlink("../README.md", os.path.join(work, REL))
+    g(work, "add", "-A")
+    g(work, "commit", "-qm", "link")
+    head = g(work, "rev-parse", "HEAD")
+    for args in (("--dry-run",), ()):
+        rc, out = run(work, *args)
+        check(f"releases.json-ссылка {args}: код 1, ничего не записано", rc == 1
+              and out.strip().splitlines()[-1] == f"release: {REL} — не обычный файл"
+              and g(work, "rev-parse", "HEAD") == head and g(work, "status", "--porcelain") == "", out)
 
 
 def t_rules():

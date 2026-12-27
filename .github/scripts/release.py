@@ -198,6 +198,9 @@ def release_once(root, dry=False):
         raise Refuse("дерево не чистое — выпуск делается только с чистого main")
     if not plugin_names(root):
         raise Refuse("в plugins/ нет ни одного plugin.json — не тот репозиторий, выпускать нечего")
+    path = os.path.join(root, RELEASES)
+    if os.path.lexists(path) and (os.path.islink(path) or not os.path.isfile(path)):
+        raise Refuse(f"{RELEASES} — не обычный файл")  # до dry: пробный запуск отказывает так же
     todo = plan(root)
     if dry:
         return would_release(root, todo)
@@ -205,11 +208,8 @@ def release_once(root, dry=False):
         with open(os.path.join(root, manifest(n)), "w", encoding="utf-8") as fh:
             fh.write(fixed)
     rec = records(root)
-    path = os.path.join(root, RELEASES)
     old = None
     if os.path.lexists(path):
-        if os.path.islink(path) or not os.path.isfile(path):
-            raise Refuse(f"{RELEASES} — не обычный файл")
         try:
             old = json.loads(read(root, RELEASES))
         except ValueError:
