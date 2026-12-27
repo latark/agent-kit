@@ -57,7 +57,7 @@ def owner_named(qid, names):
     found = P.consent_found(qid, P.HESTIA_CONSENT_DAYS)[0]
     final = {}
     for _, _, body in found:  # позднее «нет» на тот же вопрос отменяет прежнее «да» (как pantheon consent)
-        final[body.split("\nответ:")[0].strip()] = body
+        final[body.split("\nответ:")[0].strip().casefold()] = body  # id любым регистром — один вопрос
     out = set()
     for q, body in final.items():
         if P.consent_is_yes(body):

@@ -285,6 +285,10 @@ check("[C1] pantheon consent видит галочку доски (общий р
 answer(T0 - 300, "[metis-0999] Читать example.com для анкеты?", "Нет")
 res = run(req("read", url="https://example.com/a", task="metis-0999"))
 check("позднее «нет» на тот же вопрос — снова отказ", res["state"] == "refused", res)
+answer(T0 - 400, "[CASE-1162] Читать example.com?", "Да")
+answer(T0 - 350, "[case-1162] Читать example.com?", "Нет")
+check("id вопроса другим регистром — тот же вопрос: позднее «нет» отменяет «да»",
+      B.owner_yes("case-1162", lambda q: True) is None)
 
 # --- C7, C8: сайт вне списка по словам владельца за 24 ч (решение владельца 03.11) ---------------------------------
 

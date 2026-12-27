@@ -77,8 +77,8 @@ CONSENT_ANSWER = re.compile(r"^ответ:[ \t]*(.*)$", re.M)
 CONSENT_YES = re.compile(r"да(?![\w-])", re.I)
 CONSENT_NO = re.compile(r"(?<![\w-])(?:не|нет|no)(?![\w-])", re.I)
 # metis-1139: «да» с оговоркой — не полное «да»: «Да, кроме mt-dir», «Да, только ветку fix», «Да, но потом»
-CONSENT_BUT = re.compile(r"(?<![\w-])(?:кроме|но|если|только|без|частично|за\s+исключением|исключая|пропусти(?:ть|те|м)?|пропуская|"
-                         r"except|but|unless|only|skip)(?![\w-])", re.I)
+CONSENT_BUT = re.compile(r"(?<![\w-])(?:кроме|но|если|только|без|частично|исключ\w*|пропус[кт]\w*|пропущ\w*|"
+                         r"except\w*|exclud\w*|but|unless|only|skip\w*)(?![\w-])", re.I)
 # метка варианта перед его текстом (metis-0405, Б1 argus): одна буква или номер, затем тире, точка, скобка или
 # двоеточие — «А — Да, пушить», «1. Да», «б) Нет»; или в скобках — «(а) Да». Так пишет ответ хук owner-log для
 # вариантов-букв в чате (lib/answers.py, chat_record) и так модель подписывает варианты в окне вопросов и на карточке.
@@ -90,7 +90,7 @@ def consent_is_yes(body):
     """Явное «да» владельца в записи ответа: текст варианта в строке «ответ: …» — без его метки «А — », «1. », «(б) »
     в начале — начинается словом «да», и в строке нет «не», «нет» («Да — отправить», «А — Да, пушить», «Да, по consent»
     — да; «Нет», «Б — Нет», «А — Да, но не сегодня», «Другое», «А — Другое» — нет). Метка снимается одна. «Да» с
-    оговоркой (CONSENT_BUT: «кроме», «только», «если», «без», «за исключением», «пропусти»…) — не «да» (metis-1139)."""
+    оговоркой (CONSENT_BUT: «кроме», «только», «если», «без», «исключая», «пропусти»…) — не «да» (metis-1139)."""
     m = CONSENT_ANSWER.search(body or "")
     ans = m.group(1).strip() if m else ""
     lab = CONSENT_LABEL.match(ans)
@@ -480,7 +480,7 @@ def standing_state(cls):
             t = datetime.strptime(at, "%Y-%m-%d %H:%M:%S").timestamp()
         except ValueError:
             continue
-        final[body.split("\nответ:")[0].strip()] = (t, at + " " + rest.strip() + " у Зевса", body)
+        final[body.split("\nответ:")[0].strip().casefold()] = (t, at + " " + rest.strip() + " у Зевса", body)
     hits = sorted((v for v in final.values() if standing_class(v[2]) == cls), key=lambda v: v[0])
     granted, revoked = (hits[-1] if hits else None), standing_revoked(cls)
     ok = (cls in standing_policy()[0] and not standing_strict(cls) and granted is not None
@@ -744,10 +744,10 @@ def consent(rest):
     # решает последний ответ на каждый вопрос: позднее «нет» на тот же вопрос отменяет прежнее «да» (metis-0656)
     final = {}
     for _, head, body in found:
-        final[body.split("\nответ:")[0].strip()] = (head, body)
+        final[body.split("\nответ:")[0].strip().casefold()] = (head, body)
     said_yes = any(consent_is_yes(body) for _, body in final.values())
     last_yes = next(((head, body) for _, head, body in reversed(found) if consent_is_yes(body)
-                     and final[body.split("\nответ:")[0].strip()][1] is body), ("", ""))
+                     and final[body.split("\nответ:")[0].strip().casefold()][1] is body), ("", ""))
     reap_q = last_yes[1].split("\nответ:")[0]
     reap_q = reap_q if CONSENT_REAP_Q in reap_q else None
     found = [(head, body if len(body) <= CONSENT_MAX else body[:CONSENT_MAX] + "…")

@@ -758,6 +758,9 @@ for ans, want in (("Да, кроме mt-dir", False), ("А — Да, тольк�
                   ("Да, only main", False), ("Да, unless red", False), ("Да, except main", False),
                   ("Да, за исключением mt-dir", False), ("Да, mt-dir пропусти", False), ("Да, пропустить тесты", False),
                   ("Да, исключая main", False), ("Да — без пропусков", False),
+                  ("Да, пропуская тесты", False), ("Да, пропустив тесты", False), ("Да, исключив main", False),
+                  ("Да, except for main", False), ("Да, excluding main", False), ("Да, skipping tests", False),
+                  ("Да", True), ("да, пушить", True), ("Да — отправить", True),
                   ("Б — Да и впредь — класс push-pr", True), ("Да — запушить, ноутбук", True),
                   ("Да — только-что собранную", True)):
     got = P.consent_is_yes(f"вопрос: [x-1] Пушим?\nответ: {ans}")
