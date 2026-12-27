@@ -35,7 +35,8 @@ review-*.md направления с id в заголовке (строка «�
 Доска/Учёт/*.md для видов «Учёт недели» и «Учёт с начала» на Пульте.
 
 Свод недели несёт ещё «Скорость конвейера» (metis-1610): что и откуда — metrics_speed.py;
-«Исходы задач» и «Ревью argus» (metis-0112) — metrics_outcome.py и metrics_gate.py.
+«Исходы задач» и «Ревью argus» (metis-0112) — metrics_outcome.py и metrics_gate.py;
+«Цена обвязки» — metrics_spend.py.
 """
 import fcntl
 import glob
@@ -44,6 +45,7 @@ import json
 import os
 import re
 import time
+import types
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
@@ -128,6 +130,18 @@ def outcome_mod():
 def gate_mod():
     """Ревью argus: «подозрительно чисто» и снятые «вернуть» (metis-0112)."""
     return lib_mod("metrics_gate.py")
+
+
+def spend(ctx, tasks):
+    """Цена обвязки (metis-0112) — читает транскрипты, минуты: только для `pantheon metrics summary`."""
+    return lib_mod("metrics_spend.py").collect(cost_mod(), ctx, tasks, week_start(ctx.t), CORE_DIRECTION)
+
+
+def cost_mod():
+    """taskcost.py; учёт, на котором он стоит, — этот модуль."""
+    mod = lib_mod("taskcost.py")
+    mod.M = types.SimpleNamespace(**globals())
+    return mod
 
 
 def usage_mod():
@@ -885,6 +899,8 @@ def week_md(s, t):
     if "owner_known" in s:
         parts += outcome_mod().section(s["accepted_rows"].get(s["week_name"], []), s["owner_known"], s["owner"], FEW)
     parts += s.get("gate", [])
+    if "spend" in s:
+        parts += lib_mod("metrics_spend.py").section(cost_mod(), s["spend"], CORE_DIRECTION)
     if "speed" in s:
         parts += speed_mod().section(s["speed"])
     if s.get("misses"):
@@ -981,20 +997,22 @@ def owner_week(ctx, tasks):
         {tid: str(h.get("title") or "") for tid, (_, h, _) in tasks.items()}, ctx.to_owner, week_start(ctx.t), ctx.t)
 
 
-def weekly(ctx, tasks):
-    """Свод по записанным строкам со всем, что берётся из журналов: пропуски, ожидания, действия владельца, скорость."""
+def weekly(ctx, tasks, transcripts=True):
+    """Свод по записанным строкам со всем, что берётся из журналов: пропуски, ожидания, действия владельца, скорость,
+    исходы, ревью. transcripts=False — без чтения транскриптов: их гигабайты, а плановый проход идёт раз в полчаса."""
     s = summary(read_rows(ctx.rows_path), ctx.t, post_merge_index(tasks), merged_index(tasks), miss_stats(ctx),
                    owner_mod().waits(os.path.join(ctx.state, "notify-log.jsonl")), owner_week(ctx, tasks))
     s["owner_known"] = outcome_mod().owner_known(ctx.state)
     s["gate"] = gate_mod().section(_jsonl(os.path.join(ctx.state, "merge-gate", "records.jsonl")), epoch,
                                    week_start(ctx.t), ctx.t)
+    s["spend"] = spend(ctx, tasks) if transcripts else None
     s["speed"] = speed_mod().speed(ctx.state, week_start(ctx.t), ctx.t)
     return s
 
 
 def publish(ctx, tasks):
     """Свод → metrics/week-<неделя>.md и заметки Пульта (если задана доска). → свод."""
-    s = weekly(ctx, tasks)
+    s = weekly(ctx, tasks, transcripts=False)
     write_if_changed(os.path.join(ctx.pantheon, "metrics", f"week-{s['week_name']}.md"), week_md(s, ctx.t))
     if ctx.board and os.path.isdir(ctx.board):
         sync_pult(ctx.board, pult_notes(s, ctx.t))

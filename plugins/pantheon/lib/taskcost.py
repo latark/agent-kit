@@ -170,6 +170,13 @@ class Sum:
             self.usd[name] = self.usd.get(name, 0.0) + usd
         self.links[link] += usd or 0.0
 
+    def merge(self, other):
+        """Прибавить чужой расход целиком; сообщения уже разведены по суммам (week_cost)."""
+        for name, c in other.models.items():
+            self.models[name].update(c)
+        for name, usd in other.usd.items():
+            self.usd[name] = self.usd.get(name, 0.0) + usd
+
     def tokens(self):
         out = Counter()
         for c in self.models.values():
@@ -487,11 +494,13 @@ def _folders(dirs):
     return sorted(out, key=lambda x: -len(x[0]))
 
 
-def week_cost(ctx, tasks, dirs, days=7):
+def week_cost(ctx, tasks, dirs, days=7, limit=None):
     """→ ({направление: Sum}, сколько не открылось): весь расход за days дней. Направление сообщения — по id задачи в
-    ветке или папке, затем по папке реестра, затем по имени окна (координатор носит имя направления)."""
+    ветке или папке, затем по папке реестра, затем по имени окна (координатор носит имя направления). limit — предел в
+    секундах, дольше — TooLate."""
     since = ctx.t - days * DAY
-    files, out, seen = Files(ctx.projects, since), defaultdict(Sum), {}  # ключ → [направление, message, usage, запись]
+    files = Files(ctx.projects, since, None if limit is None else time.monotonic() + limit)
+    out, seen = defaultdict(Sum), {}  # ключ → [направление, message, usage, запись]
     folders, names, cache = _folders(dirs or []), {d.get("name") for d in dirs or []}, {}
 
     def by_cwd(cwd):

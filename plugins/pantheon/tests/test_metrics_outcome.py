@@ -123,7 +123,61 @@ def gate():
     check("ревью: вердикты недели", out["Вердикты"] == "«принять» — 4, «вернуть» — 4", out["Вердикты"])
 
 
+SEQ = [0]
+
+
+def msg(at, usd=1.0, cwd="/w/core", model="sonnet-5-5", **kw):
+    """Сообщение модели в минуту at: sonnet-5-5 — 10 $ за 1M вывода."""
+    SEQ[0] += 1
+    return {"type": "assistant", "timestamp": M.iso(at), "cwd": cwd, "gitBranch": "main", "requestId": f"r{SEQ[0]}",
+            "message": {"id": f"m{SEQ[0]}", "model": f"claude-{model}",
+                        "usage": {"input_tokens": 0, "output_tokens": int(usd * 100_000)}}, **kw}
+
+
+def registry(tmp):
+    os.makedirs(os.path.join(tmp, "pantheon"), exist_ok=True)
+    with open(os.path.join(tmp, "pantheon", "directions.toml"), "w", encoding="utf-8") as fh:
+        for name, folder in ((M.CORE_DIRECTION, "/w/core"), ("athena-shop", "/w/shop"), ("hermes-demo", "/w/demo")):
+            fh.write(f'[[direction]]\nname = "{name}"\nfolders = ["{folder}"]\n')
+
+
+def wrap():
+    tmp, ctx = world()
+    core, products = f"Цена обвязки ({M.CORE_DIRECTION})", "Продуктовые направления вместе"
+    outside = "Вне направлений (окна и папки без направления)"
+    log = ".claude/projects/-w/s1.jsonl"
+    put(tmp, log, [msg(T - 60)])
+    check("обвязка: реестра направлений нет — «нет данных»", any(
+        x.startswith("- Цена обвязки: нет данных — реестр") for x in M.week_md(M.weekly(ctx, {}), T).split("\n")))
+    registry(tmp)
+    put(tmp, log, [msg(T - 9 * 86400, 70.0)])
+    got = lines(ctx)
+    check("обвязка: сообщений недели нет — «нет данных», а не 0",
+          got["Цена обвязки"].startswith("нет данных — сообщений"), got["Цена обвязки"])
+    put(tmp, log, [msg(T - 60, 3.0), msg(T - 50, 4.0, cwd="/w/shop"), msg(T - 40, 2.0, cwd="/w/demo/x"),
+                   msg(T - 30, 1.0, cwd="/w/none"), msg(T - 5 * 86400, 70.0)])
+    got = lines(ctx)
+    check("обвязка: ядро против суммы продуктов, «вне направлений» отдельно, прошлая неделя не в счёт",
+          [got.get(k) for k in (core, products, outside)] == ["300 тыс. токенов, ≈ $3.00 (30%)",
+           "600 тыс. токенов, ≈ $6.00 (60%)", "100 тыс. токенов, ≈ $1.00 (10%)"], got)
+    check("обвязка: всё прочитано — оговорки нет", "Число неполное" not in got)
+    s = M.weekly(ctx, {})
+    s["spend"]["wrap"]["denied"] = 2
+    check("обвязка: не открылись транскрипты — «число неполное»",
+          "- Число неполное: не открылось транскриптов или папок: 2" in M.week_md(s, T))
+    mod = M.lib_mod("metrics_spend.py")
+    mod.LIMIT = -1
+    late = mod.wrap(M.cost_mod(), ctx, {}, M.week_start(T), M.CORE_DIRECTION)
+    check("обвязка: не уложились в предел — причина вместо чисел", isinstance(late, str) and "не прочитаны" in late, late)
+    M.publish(ctx, {})
+    with open(os.path.join(tmp, "pantheon", "metrics", "week-2026-W43.md"), encoding="utf-8") as fh:
+        text = fh.read()
+    check("обвязка: плановый проход транскрипты не читает — в файле недели отсылка к команде",
+          mod.SKIPPED in text and core not in text, text[-1500:])
+
+
 outcomes()
 gate()
+wrap()
 print(f"{sum(results)} из {len(results)} прошли")
 sys.exit(0 if all(results) else 1)
