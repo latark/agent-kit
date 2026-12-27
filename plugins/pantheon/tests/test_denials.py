@@ -139,6 +139,21 @@ rc, out, _ = run([REF, "fail"], {"tool_name": "Bash", "tool_input": {"command": 
                  PANTHEON_STATE=bad)
 check("fail: журнал не пишется (STATE — файл) → код 0", rc == 0, (rc, out))
 
+# metis-1158: модуля отказов нет или он падает при загрузке — подсказка handoff и код 0 всё равно
+for label, body in (("нет lib/denials.py", None), ("lib/denials.py падает при загрузке", "raise RuntimeError('boom')\n")):
+    copy = os.path.join(ROOT, "plug-" + ("none" if body is None else "broken"))
+    shutil.copytree(os.path.join(PLUGIN, "lib"), os.path.join(copy, "lib"), ignore=shutil.ignore_patterns("__pycache__"))
+    os.makedirs(os.path.join(copy, "hooks"))
+    shutil.copy(REF, os.path.join(copy, "hooks", "refusal.py"))
+    broken = os.path.join(copy, "lib", "denials.py")
+    os.unlink(broken)
+    if body is not None:
+        with open(broken, "w", encoding="utf-8") as fh:
+            fh.write(body)
+    rc, out, er = run([os.path.join(copy, "hooks", "refusal.py"), "fail"],
+                      {"tool_name": "Bash", "tool_input": {"command": "curl x"}, "error": "curl: Operation not permitted"})
+    check(f"fail: {label} → подсказка handoff, код 0", rc == 0 and "Пантеон (metis-0832)" in out, (rc, out, er))
+
 # --- hooks.json ------------------------------------------------------------------------------------------------------
 with open(os.path.join(PLUGIN, "hooks", "hooks.json"), encoding="utf-8") as fh:
     HJ = json.load(fh)["hooks"]
@@ -223,7 +238,8 @@ os.makedirs(os.path.join(proj2, "s2", "subagents"))
 with open(os.path.join(proj2, "s2", "subagents", "agent-b.jsonl"), "w", encoding="utf-8") as fh:
     fh.write(json.dumps(tu("t8", "Bash", "curl q", IN)) + "\n" + json.dumps(tr("t8", "curl: Operation not permitted", IN)) + "\n"
              + json.dumps(tu("t9", "Bash", "ls", IN)) + "\n"
-             + json.dumps(tr("t9", "Permission for this action was denied by the auto mode classifier. Reason: only-this-"
+             + json.dumps(tr("t9", "reason: before-template\n"
+                             "Permission for this action was denied by the auto mode classifier. Reason: only-this-"
                              "part\nline 2 reason: tail-NOT-HERE", IN)) + "\n"
              + json.dumps(tu("t10", "Bash", "grep sandbox x", IN)) + "\n"
              + json.dumps(tr("t10", "x.md: sandbox password hunter2", IN)) + "\n")
@@ -266,6 +282,33 @@ for sample in ("curl -u admin:hunter2 http://h", "https://bob:s3cr3tpw@host/x", 
     out = DM.scrub(sample)
     check(f"scrub: «{sample}» → без значения", not any(c in out for c in CANARY), out)
 check("scrub: обычный текст не портится", DM.scrub("curl to host not allowed") == "curl to host not allowed")
+# metis-1163: значение после пробела, слитное -pX, sshpass, Cookie
+for sample, canary in (("psql --password Kanar1 -h db", "Kanar1"), ("gh x --token Kanar2", "Kanar2"),
+                       ('mysqldump --password "two Kanar3"', "Kanar3"), ("mysql -uroot -pKanar4 db", "Kanar4"),
+                       ("sshpass -p Kanar5 ssh h", "Kanar5"), ("sshpass -p 'a Kanar6' ssh h", "Kanar6"),
+                       ("curl -H 'Cookie: a=1; sid=Kanar7' http://h", "Kanar7"), ("Set-Cookie: sid=Kanar8", "Kanar8"),
+                       ("curl --cookie sid=Kanar9 http://h", "Kanar9"), ("git clone https://Kanar10@host/x", "Kanar10"),
+                       ("DB_PASS=Kanar11 run", "Kanar11")):
+    out = DM.scrub(sample)
+    check(f"scrub: «{sample}» → без значения", canary not in out and "‹скрыто›" in out, out)
+for sample in ("mkdir -p dir", "git log -p", "git log -p -- src", "find . -print0 -prune", "find . -perm 644 -path x",
+               "perl -pe s", "cc -pthread a.c", "docker login --password-stdin", "bypass=1 tests"):
+    check(f"scrub: «{sample}» не портится", DM.scrub(sample) == sample, DM.scrub(sample))
+check("scrub: кавычка после Cookie и адрес остаются",
+      DM.scrub("curl -H 'Cookie: a=1; b=2' http://h") == "curl -H '‹скрыто›' http://h",
+      DM.scrub("curl -H 'Cookie: a=1; b=2' http://h"))
+
+# metis-1163: сессия в самом HOME — окно не «users-<имя>»
+keep_home = os.environ.get("HOME")
+os.environ["HOME"] = "/Users/ivan"
+got = [DM.window_of(f"/x/projects/{p}/s.jsonl") for p in ("-Users-ivan", "-Users-petr", "-home-petr",
+                                                          "-Users-ivan-projects-demo")]
+got.append(DM.window_of("/x/projects/-Users-ivan/s/subagents/agent-a.jsonl"))
+os.environ["HOME"] = "/srv/john-doe"
+got.append(DM.window_of("/x/projects/-srv-john-doe/s.jsonl"))
+if keep_home is not None:
+    os.environ["HOME"] = keep_home
+check("window_of: HOME → «home», без имени пользователя", got == ["home", "home", "home", "demo", "home", "home"], got)
 
 # --- плановый проход -------------------------------------------------------------------------------------------------
 reset()

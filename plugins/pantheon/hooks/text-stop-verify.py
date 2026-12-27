@@ -5,9 +5,12 @@
 dev-stop-verify.py разработчиков, но проверка другая: у текста, юридического разбора и синтеза нет тестов и worktree.
 
 Что проверяет — по отчёту исполнителя (поле last_assistant_message события, иначе последний текст ассистента в
-agent_transcript_path) и файлу, который отчёт называет:
+agent_transcript_path; берётся только последний ход: ход без текста — работа возвращается) и файлу, который
+отчёт называет:
   1. в отчёте есть строка «Итог: <путь к файлу .md или .txt>» (путь абсолютный или от ~), файл лежит в
-     ~/ai/pantheon/directions/<имя>/drafts/ (после realpath), есть и не пустой;
+     ~/ai/pantheon/directions/<имя>/drafts/ (после realpath), есть и не пустой; <имя> — направление папки запуска окна
+     (domains.json), как у guard (metis-0488); в окне Пританея (PANTHEON_ROLE=hq) и там, где направление не
+     определить, — любое;
   2. в файле есть таблица Markdown «утверждение → источник»: в шапке столбцы со словами «утверждение» и «источник»,
      хотя бы одна строка, и у каждой строки обе ячейки заполнены — не пусто, не «—», не «?», не «нет»;
   3. в файле нет запрещённых слов: заглушек и следов черновика (TODO, TBD, FIXME, XXX, lorem ipsum, «[источник]»,
@@ -59,9 +62,10 @@ FORBIDDEN = [
 
 
 def report_text(ev):
-    """Последний текст исполнителя: поле события или agent_transcript_path. None — взять неоткуда."""
+    """Текст последнего хода исполнителя: поле события или agent_transcript_path. Ход без текста — пустая строка
+    (более ранний текст за него не сдаётся, metis-0485). None — взять неоткуда."""
     msg = ev.get("last_assistant_message")
-    if isinstance(msg, str) and msg.strip():
+    if isinstance(msg, str):
         return msg
     # transcript_path в SubagentStop — транскрипт главной сессии, а не исполнителя: его не читаем (metis-0473)
     path = ev.get("agent_transcript_path")
@@ -71,14 +75,18 @@ def report_text(ev):
         fh = open(path, encoding="utf-8", errors="replace")  # битый байт не отменяет проверку (metis-0481)
     except OSError:
         return None
-    last = None
+    last, turn = None, None  # тексты последнего сообщения ассистента и его id
     with fh:
         for line in fh:
             try:
                 d = json.loads(line)
             except ValueError:
                 continue
-            if not isinstance(d, dict) or d.get("type") != "assistant":  # JSON-строка не объект (metis-1575)
+            if not isinstance(d, dict):  # JSON-строка не объект (metis-1575)
+                continue
+            if d.get("type") == "user" and last is not None:  # результат инструмента: прежний текст — не последний ход
+                last, turn = [], None
+            if d.get("type") != "assistant":
                 continue
             m = d.get("message")
             content = m.get("content") if isinstance(m, dict) else None
@@ -89,9 +97,11 @@ def report_text(ev):
                          if isinstance(x, dict) and x.get("type") == "text" and isinstance(x.get("text"), str)]
             else:
                 texts = []
-            if any(t.strip() for t in texts):
-                last = "\n".join(texts)
-    return last
+            mid = m.get("id") if isinstance(m, dict) else None
+            if mid is None or mid != turn:  # блоки одного сообщения идут строками с общим id
+                last, turn = [], mid
+            last += texts
+    return None if last is None else "\n".join(last)
 
 
 def cells(line):
@@ -148,6 +158,27 @@ def draft_direction(real):
     return parts[0] if len(parts) > 2 and parts[0] != ".." and parts[1] == "drafts" else None
 
 
+def own_direction(ev):
+    """Направление папки запуска окна по domains.json — так же считает guard (drafts_allowed). None — окно Пританея
+    (ему открыты черновики любого направления) или направление не определить."""
+    pdir = os.environ.get("CLAUDE_PROJECT_DIR") or ev.get("cwd")
+    if os.environ.get("PANTHEON_ROLE") == "hq" or not isinstance(pdir, str) or not pdir:
+        return None
+    pdir = os.path.realpath(pdir).casefold()  # macOS пути без регистра
+    try:
+        with open(os.path.join(STATE, "domains.json"), encoding="utf-8") as fh:
+            for name, folders in json.load(fh)["domains"].items():
+                for folder in folders:
+                    root = os.path.realpath(os.path.expanduser(folder)).casefold()
+                    if pdir == root or pdir.startswith(root + os.sep):
+                        return name
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        log(f"domains.json: {type(e).__name__}: {e}")
+    return None
+
+
 def word_rules(direction):
     """→ ([(шаблон, слово)] из stop-words.txt направления, [что не так]). Файла нет — пусто."""
     try:
@@ -181,7 +212,7 @@ def forbidden_words(lines, rules):
     return ["запрещённые слова: " + ", ".join(found[:10]) + (" и ещё" if len(found) > 10 else "")]
 
 
-def problems(report):
+def problems(report, own=None):
     """→ (путь итога или None, [что не так])."""
     m = list(RESULT_LINE.finditer(report or ""))
     if not m:
@@ -197,6 +228,9 @@ def problems(report):
     if direction is None:
         return real, [f"итог «{raw}» не в папке черновиков направления — запиши его в "
                       f"{DIRECTIONS}/<направление>/drafts/ и назови этот путь в «Итог:»"]
+    if own and direction.casefold() != own.casefold():
+        return real, [f"итог «{raw}» в черновиках чужого направления «{direction}» — запиши его в "
+                      f"{DIRECTIONS}/{own}/drafts/ и назови этот путь в «Итог:»"]
     if not os.path.isfile(real):
         return real, [f"файла итога «{raw}» нет — сначала запиши черновик"]
     if os.path.getsize(real) > MAX_BYTES:
@@ -263,7 +297,7 @@ def main():
     if report is None:
         return 0  # ни поля, ни транскрипта — проверить нечем, не держим
     agent = ev.get("agent_id") or ev.get("session_id") or ""
-    _, why = problems(report)
+    _, why = problems(report, own_direction(ev))
     if not why:
         counter(agent, 0)
         return 0
