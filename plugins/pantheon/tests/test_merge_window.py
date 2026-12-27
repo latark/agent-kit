@@ -628,6 +628,7 @@ def test_is_core_matches_gate():
     а окно Touch ID называет среди ядра и файлы сборки окон BUILD_ROOTS шлюза."""
     paths = ["plugins/guard/x.py", "./plugins/guard/x.py", "plugins//guard/x.py", "plugins/x/../guard/x.py",
              "PLUGINS/Pantheon/lib/merge.py", "plugins/pantheon/lib/a/../merge.py", "/plugins/pantheon/hooks/ctx.py",
+             "plugins/pantheon/lib/merge_stuck.py",
              "plugins/pantheon/lib/pantheon.py", "plugins/pantheon/lib/sessions.py", "README.md", "", "/", ".",
              "plugins/guardian/x.py", ".github", "plugins/pantheon/packs/a/hooks.json",
              "a/../.claude-plugin/marketplace.json"]
@@ -644,6 +645,8 @@ def test_is_core_matches_gate():
     check("is_core: ответ на каждый путь", len(rows) == len(paths), r.stdout + r.stderr)
     bad = [x for x in rows if x[1] != x[2]]
     check("is_core merge.py == _is_core шлюза на всех путях", not bad, bad)
+    check("is_core: merge_stuck.py — ядро и в merge.py, и в шлюзе (metis-1533)",
+          [x[1:] for x in rows if x[0] == "plugins/pantheon/lib/merge_stuck.py"] == [[True] * 3], rows)
     check("окно: файлы сборки — среди ядра окна, но не is_core",
           all(x[3] and not x[2] for x in rows if x[0].endswith(("lib/pantheon.py", "lib/sessions.py"))), rows)
     check("окно: ядро is_core — и ядро окна", all(x[3] for x in rows if x[2]), rows)

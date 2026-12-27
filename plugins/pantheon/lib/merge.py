@@ -24,11 +24,12 @@ PR ядра защит (Д3) агенты не сливают: его слива
                                  --click — щелчок по уведомлению запасного пути: владелец у Mac
   pantheon merge status          заявки: репозиторий#N, SHA, возраст, отметки и причина ожидания; ниже — снятые и
                                  слитые за сутки с причиной из logs/merge.jsonl (metis-0819)
-  pantheon merge cancel <N> -R <owner/repo>    снять заявку (из пачки — вместе со всей пачкой)
+  pantheon merge cancel <N> -R <owner/repo>    снять заявку (из пачки — вместе со всей пачкой); заявки нет — записать отказ на
+                                 head открытого PR: обход ниже его больше не тронет, пока нет нового коммита
 
 Ревью ядра отложено владельцем (metis-1445): пока [merge_core_review] policy.toml в силе (core_review_off — тот же
-разбор, что в шлюзе guard), gate не требует MIN_ACCEPTS «принять» у PR ядра или сборки окон (window_core) repo из CORE_REVIEW_REPOS; окно Touch ID
-называет «без ревью ядра», finger пишет STATE/logs/merge-unreviewed.jsonl до строки согласия (сбой — не слито), после
+разбор, что в шлюзе guard), gate не требует MIN_ACCEPTS «принять» ни у одного PR repo из CORE_REVIEW_REPOS — в ядре и
+вне его (metis-1461); окно Touch ID называет «без ревью ядра», finger пишет STATE/logs/merge-unreviewed.jsonl до строки согласия (сбой — не слито), после
 слияния — тревога. Включает и выключает владелец: `pantheon gate core-review off|on` — заявка owner-edit.
 
 Вне ядра — без Touch ID (metis-1280, слово владельца 20.11): PR repo из LIGHT_REPOS (полное имя), у которого ни один
@@ -40,10 +41,8 @@ REQUEST_TTL — заявка остаётся, тревога повторяет
 окно Touch ID, как раньше. Отметка light только глушит тревогу о снятии: слить ядро она не даёт — окно решают свежие
 файлы PR, слияние проверяет шлюз guard.
 
-Принятые PR без заявки (stuck_pass): раз в STUCK_EVERY проход обходит открытые PR [merge_repos] с «принять» argus. Шлюз
-пройден — сам ставит обычную заявку (by «плановый проход»), дальше всё ниже как обычно; не пройден, а «принять» старше
-STUCK_AGE — одна тревога в сутки на head. Отказ владельца и cancel на этот head — ни заявки, ни тревоги; погасла
-(expired) — только тревога; сняли по другой причине — снова не раньше STUCK_RETRY. Обход ничего не сливает.
+Принятые PR без заявки: раз в час проход, уже отпустив замок merge-run, обходит открытые PR [merge_repos] с «принять»
+argus и сам ставит обычную заявку или тревогу; ничего не сливает. Правила — шапка lib/merge_stuck.py (metis-1533).
 
 Проход по каждой заявке (одна заявка — одно применение):
   1. Старше REQUEST_TTL (24 ч) — снята с тревогой. Кроме заявки вне ядра (отметка light, ниже): она не снимается,
@@ -162,6 +161,7 @@ pass_env (PANTHEON_PYTHON — найденный тиком интерпрета
 """
 import contextlib
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -204,6 +204,7 @@ TEST = None
 CORE_FILES = ("plugins/guard/hooks/merge_gate.py", "plugins/guard/hooks/protect_config.py",
               "plugins/guard/managed-settings.json", "plugins/pantheon/lib/window_rules.py",
               "plugins/pantheon/hooks/ctx.py", "plugins/pantheon/hooks/hooks.json", "plugins/pantheon/lib/merge.py",
+              "plugins/pantheon/lib/merge_stuck.py",
               "plugins/pantheon/lib/plugin_map.py", "plugins/pantheon/plugins-by-role.toml",
               "plugins/pantheon/lib/review_rules.py", "plugins/pantheon/lib/answers.py",
               "plugins/pantheon/lib/supabase_migrate.py", ".claude-plugin/marketplace.json")
@@ -440,7 +441,9 @@ def drop(req, event, why=None, warn=False, how="по Touch ID"):
             return gone(req)
         with contextlib.suppress(FileNotFoundError):
             os.remove(req_file(req["repo"], req["pr"]))
-    log(req, event, why=why)   # причина — для `pantheon merge status` (снятые за сутки, metis-0819)
+        # причина — для `pantheon merge status` (снятые за сутки, metis-0819); запись под тем же замком: обход принятых
+        # PR не увидит очередь без заявки, а журнал — без её снятия (metis-1533)
+        log(req, event, why=why)
     if warn:
         P.alert(f"слияние {req['repo']}#{req['pr']} ({req['sha'][:7]}) {how}: заявка снята — {why}", "pantheon-merge")
     return f"снята: {why or event}"
@@ -526,8 +529,8 @@ def allowed_repos():
 
 # --- ревью ядра отложено владельцем (metis-1445, решение владельца 29.11) ----------------------------------------
 # Переключатель [merge_core_review] в policy.toml: off_until = "ГГГГ-ММ-ДДTЧЧ:ММ" (местное время), decision = "[id]".
-# Пока он в силе, gate не требует MIN_ACCEPTS «принять» argus на Opus у PR repo из CORE_REVIEW_REPOS, который задевает
-# файл ядра (is_core: CORE_FILES и CORE_DIR; одна сборка окон BUILD_FILES — нет, правило в силе). Остальное как было:
+# Пока он в силе, gate не требует MIN_ACCEPTS «принять» argus на Opus у PR repo из CORE_REVIEW_REPOS — у всех: и ядра
+# (is_core, сборка окон BUILD_FILES), и вне его (metis-1461). Остальное как было:
 # «вернуть» в силе, запись тестов или CI, version, конфликт, окно Touch ID (фраза PR ядра не сливает, PHRASE_CORE).
 # Текст gate тогда начинается с UNREVIEWED — его видит окно Touch ID; finger перед строкой согласия пишет журнал
 # STATE/logs/merge-unreviewed.jsonl (сбой — заявка снята, не слито), после слияния — тревога в alerts.md.
@@ -1125,7 +1128,8 @@ DELTA_DEPTH = 4
 # переименование в дельте — отказ (Д1 argus #420): git (-M) и GitHub compare (status renamed) находят его по-разному
 DELTA_RENAME = "в дельте переименование — дельтой не засчитать (git и GitHub считают его по-разному): нужен полный круг"
 DELTA_GATE_FILES = ("plugins/guard/hooks/merge_gate.py", "plugins/guard/hooks/guard_rules.py",
-                    "plugins/pantheon/lib/merge.py", "plugins/pantheon/lib/review_rules.py")
+                    "plugins/pantheon/lib/merge.py", "plugins/pantheon/lib/merge_stuck.py",
+                    "plugins/pantheon/lib/review_rules.py")
 
 
 def delta_problem(rows, core=None):
@@ -1531,6 +1535,13 @@ def delta_carry(verdicts, sha, same, p):
     return ok
 
 
+def delta_rule(prev="прошлый head", head="этом head"):
+    """Условия delta_carry словами — одни для подсказок gate и `pantheon review delta` (metis-1094)."""
+    return (f"не меньше {MIN_ACCEPTS} argus, смотревших сам {prev}, последним вердиктом дали «принять», хотя бы одно "
+            f"последнее «принять» — на {head}, а каждый argus, вернувший {prev}, сам позже дал «принять» на {head}; "
+            f"вернувшего не продолжили — переноса нет, нужны {MIN_ACCEPTS} новых «принять» на {head}")
+
+
 def _view_problem(view, sha):
     """Первые проверки gate по ответу gh pr view: (wait|fail, текст) или None — PR открыт, не черновик, на sha."""
     if not isinstance(view, dict):
@@ -1621,7 +1632,7 @@ def gate(repo, pr, sha, view):
                                         "файлы могли быть другого коммита")
             need, light = (1, f" (лёгкий PR ядра: только добавленные тесты/документы, {what} — 1 argus Opus high)") \
                 if ok else (MIN_ACCEPTS, f"; PR ядра не лёгкий: {what}")
-    # metis-1445: ревью ядра отложено владельцем — «принять» не хватает, а PR ядра идёт без них; «вернуть» выше в силе
+    # metis-1445: ревью ядра отложено владельцем — «принять» не хватает, а PR (в ядре и вне) идёт без них; «вернуть» выше в силе
     skip = core_review_skip(repo, pr, view) if len(counted) < need else None
     if skip is not None and skip[0] != "ok":
         return skip
@@ -1637,9 +1648,7 @@ def gate(repo, pr, sha, view):
                         + (f"; «принять» на {moved} прошлых head не перенесено: {hint}" if hint else
                            f"; «принять» на {moved} прошлых head не перенесено: код не сверен с {sha[:12]} или другой "
                            "— сверяет шлюз guard при `pantheon merge request` из клона репозитория; после мелкой правки "
-                           "вне ядра переносится дельта-кругом (`pantheon review delta`): на том head полный круг — "
-                           f"{MIN_ACCEPTS} argus, на этом — «принять» argus, и каждый, кто вернул тот head, принял "
-                           "этот" if moved else "")
+                           f"вне ядра переносится дельта-кругом (`pantheon review delta`): {delta_rule()}" if moved else "")
                         + (CORE_REVIEW_HINT if repo in CORE_REVIEW_REPOS else ""))
     latest = counted
     required = required_checks(repo, view.get("baseRefName"))
@@ -1819,6 +1828,7 @@ def build_helper(quiet=True):
 # области. Сначала точные файлы, потом папки; путь не из списка — сам путь (окно не молчит о ядре без названия).
 AREA_FILES = {
     "plugins/guard/hooks/merge_gate.py": "шлюз слияния", "plugins/pantheon/lib/merge.py": "шлюз слияния",
+    "plugins/pantheon/lib/merge_stuck.py": "шлюз слияния",
     "plugins/guard/hooks/protect_config.py": "защита настроек", "plugins/guard/managed-settings.json":
     "управляемые настройки", "plugins/pantheon/lib/window_rules.py": "правила окон",
     "plugins/pantheon/hooks/ctx.py": "хуки Пантеона", "plugins/pantheon/hooks/hooks.json": "хуки Пантеона",
@@ -2097,9 +2107,9 @@ def _owner_entries(path):
     return [tuple(e) for e in out]
 
 
-def phrases(now):
-    """Фразы «слей #N <hex>» владельца за PHRASE_TTL: [{pr, hex, t, file, line, at, key}]; отзыв «[стоп, ]не сливай
-    #N» (metis-0970) — та же запись с hex None и revoke True.
+def phrases(now, ttl=PHRASE_TTL):
+    """Фразы «слей #N <hex>» владельца за ttl (None — за всё время, merge_stuck): [{pr, hex, t, file, line, at, key}];
+    отзыв «[стоп, ]не сливай #N» (metis-0970) — та же запись с hex None и revoke True.
     Источник — только файлы owner-log/*.md верхнего уровня: их пишет хук ctx.py owner-log из ввода, который Claude Code
     пометил вашим (origin.kind human), без обёрток NOT_OWNER — сообщений других сессий, отчётов субагентов, уведомлений
     задач, «[Пантеон: …]»; роли в owner-log не пишут. unconfirmed/ (ввод без пометки транскрипта) — не в счёт.
@@ -2117,7 +2127,7 @@ def phrases(now):
         if not name.endswith(".md") or name.startswith("."):
             continue
         for t, at, note, line, first in _owner_entries(os.path.join(d, name)):
-            if note or first is None or not -PHRASE_SKEW <= now - t <= PHRASE_TTL:
+            if note or first is None or ttl is not None and not -PHRASE_SKEW <= now - t <= ttl:
                 continue
             m = PHRASE_RE.fullmatch(first)
             if m:
@@ -2478,7 +2488,7 @@ def split_restart(args):
 
 def request_gate(repo, pr, sha, view):
     """Можно ли ставить заявку: (ok|wait|fail, текст) — gate, затем отметки пунктов и конфликт с base. Одно правило
-    у `pantheon merge request` и обхода stuck_pass."""
+    у `pantheon merge request` и обхода merge_stuck."""
     state, why = gate(repo, pr, sha, view)
     # конфликт с base — заявки нет, BLOCKED и «GitHub ещё считает» — заявка ждёт (metis-0987), как в check_all
     conflict = (P.review_criteria_gap(repo, pr, sha, view, criteria_api()) or merge_conflict(view)) \
@@ -3020,175 +3030,52 @@ def cmd_run(click=False):
             with contextlib.suppress(Exception):
                 P.alert(f"управляемые настройки guard: сбой прохода ({type(e).__name__}: {e})", "pantheon-managed")
             print(f"управляемые настройки guard: сбой ({type(e).__name__})")
-        try:   # принятые PR без заявки — раз в STUCK_EVERY, тем же проходом
-            said = stuck_pass()
-            if said:
-                print(f"принятые PR без заявки: {said}")
-        except Exception as e:  # сбой не роняет проход; следующий обход — через STUCK_EVERY
-            rc = 1
-            with contextlib.suppress(Exception):
-                P.alert(f"обход принятых PR без заявки: сбой прохода ({type(e).__name__}: {e})", "pantheon-merge")
-            print(f"принятые PR без заявки: сбой ({type(e).__name__})")
-        return rc
+    return stuck_run() or rc
 
 
-# --- принятые PR без заявки -----------------------------------------------------------------------------------------
-# «Принять» argus есть, CI зелёный, а заявку никто не подал или шлюз её однажды снял — PR стоял сутками молча. Раз в
-# STUCK_EVERY проход сам ставит обычную заявку, если шлюз пройден, иначе напоминает тревогой. Сам обход не сливает.
-STUCK_FILE = "merge-stuck.json"   # STATE: {at} — начало последнего обхода
-STUCK_EVERY = 3600
-STUCK_AGE = 24 * 3600             # последнее «принять» старше — тревога, раз в сутки на head
-STUCK_RETRY = 6 * 3600            # заявку на тот же head сняли — снова не раньше
-STUCK_LIST = 100                  # открытых PR в одном gh pr list
-STUCK_MAX = 20                    # PR со сверкой шлюза за обход
-STUCK_TIME = 120                  # с: после этого новых сверок в обходе нет
+# --- принятые PR без заявки (metis-1533) — lib/merge_stuck.py ---------------------------------------------------------
+_STUCK = None
+
+
+class _Merge:
+    """Имена этого модуля для merge_stuck: в sys.modules его может не быть (загрузка по пути, merge_mod)."""
+    def __getattr__(self, name):
+        try:
+            return globals()[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+
+def stuck_mod():
+    global _STUCK
+    if _STUCK is None:
+        spec = importlib.util.spec_from_file_location(
+            "pantheon_merge_stuck", os.path.join(os.path.dirname(os.path.abspath(__file__)), "merge_stuck.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.set_core(_Merge(), P)
+        _STUCK = mod
+    return _STUCK
 
 
 def stuck_due():
-    """Пора ли обходить (спрашивают и тик, и проход). Метки нет или она из будущего — отсчёт с этой минуты, первый
-    обход через STUCK_EVERY."""
-    if not allowed_repos():
-        return False
-    p, t = P.path(STUCK_FILE), P.now()
-    st = P.read_json(p, {})
-    at = st.get("at") if isinstance(st, dict) else None
-    if isinstance(at, (int, float)) and at <= t:
-        return t - at >= STUCK_EVERY
-    P.write_json(p, {"at": int(t)})
-    return False
+    return stuck_mod().stuck_due()
 
 
-def stuck_list(repo):
-    """Открытые PR repo без черновиков: [(updatedAt, repo, номер, head)] или None — gh не ответил."""
+def stuck_run():
+    """Обход принятых PR для cmd_run → код. После замка merge-run: сеть идёт минутами, а под ним ждут окна (metis-1533).
+    Свой замок merge-stuck — чтобы щелчок и тик не обходили вместе."""
     try:
-        r = gh_run(["pr", "list", "-R", repo, "--state", "open", "--limit", str(STUCK_LIST), "--json",
-                    "number,headRefOid,isDraft,baseRefName,updatedAt"])
-        rows = json.loads(r.stdout) if r.returncode == 0 else None
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
-    if not isinstance(rows, list):
-        return None
-    out = []
-    for x in rows:
-        sha = str(x.get("headRefOid") or "").lower() if isinstance(x, dict) else ""
-        if SHA_RE.fullmatch(sha) and type(x.get("number")) is int and not x.get("isDraft"):
-            out.append((str(x.get("updatedAt") or ""), repo, x["number"], sha))
-    return out
-
-
-def stuck_accepts(repo):
-    """{номер PR: время последнего «принять» argus на любом head} по журналу шлюза; время не разобрать — 0."""
-    out = {}
-    for r in P.review_records(repo):
-        by = r.get("by") if isinstance(r.get("by"), dict) else {}
-        if r.get("kind") == "accept" and by.get("agent_type") == "argus" and type(r.get("pr")) is int:
-            try:
-                at = datetime.fromisoformat(str(r.get("time"))).timestamp()
-            except ValueError:
-                at = 0
-            out[r["pr"]] = max(at, out.get(r["pr"], 0))
-    return out
-
-
-def stuck_past():
-    """{(repo, номер, head): {событие из DONE_EVENTS: время последнего}} по merge.jsonl и прошлой его половине. Файл
-    есть, но не читается — исключение: без журнала не видно отказа владельца, заявку ставить нельзя."""
-    out = {}
-    for name in ("merge.jsonl.1", "merge.jsonl"):
-        try:
-            with open(P.path("logs", name), encoding="utf-8", errors="replace") as fh:
-                lines = fh.read().splitlines()
-        except FileNotFoundError:
-            continue
-        for ln in lines:
-            try:
-                rec = json.loads(ln)
-            except ValueError:
-                continue
-            if not isinstance(rec, dict) or rec.get("event") not in DONE_EVENTS:
-                continue
-            try:
-                at = datetime.strptime(str(rec.get("time")), "%Y-%m-%d %H:%M").timestamp()
-            except ValueError:
-                at = 0
-            out.setdefault((rec.get("repo"), rec.get("pr"), rec.get("sha")), {})[rec["event"]] = at
-    return out
-
-
-def stuck_request(repo, pr, sha, view):
-    """Обычная одиночная заявка от планового прохода → поставлена ли. Заявку на этот head и пачку не трогает."""
-    req = {"repo": repo, "pr": pr, "sha": sha, "by": "плановый проход", "created": int(P.now()),
-           "summary": body_summary(view)}
-    p = req_file(repo, pr)
-    with P.lock("merge-queue"):
-        cur = read_req(p) if os.path.lexists(p) else None
-        if cur and (cur["sha"] == sha or cur.get("batch")):
-            return False
-        write_req(req)
-    log(req, "request", auto=True)
-    return True
-
-
-def stuck_one(repo, pr, sha, accepted, past):
-    """Один принятый PR без заявки: «заявка», «стоит» (тревога), «gh» (не ответил) или None — трогать нечего."""
-    view, t = pr_view(repo, pr), P.now()
-    if view is None:
-        return "gh"
-    if _view_problem(view, sha):   # закрыли, новый коммит, черновик — между списком и сверкой
-        return None
-    state, why = request_gate(repo, pr, sha, view)
-    tail = ""
-    if state == "ok" and "expired" in past:
-        why = "шлюз пройден, но прошлая заявка погасла без ответа"
-        tail = f"; поставить снова: pantheon merge request {pr} -R {repo}"
-    elif state == "ok":
-        if past and 0 <= t - max(past.values()) < STUCK_RETRY:
-            return None
-        return "заявка" if stuck_request(repo, pr, sha, view) else None
-    if not accepted or t - accepted <= STUCK_AGE:
-        return None
-    # подсказка годится, только если её назвал и сам шлюз: при красном CI повтор заявки ничего не даст
-    hint = decision_hint(repo, pr, sha, view) if state == "fail" else None
-    if hint and hint in why:
-        why, tail = why.replace(hint, "").rstrip(" ;:"), f"; {hint}"
-    P.alert_daily(f"merge-stuck-{repo}-{pr}",
-                  f"PR {repo}#{pr} ({sha[:7]}) не слит {int((t - accepted) // 3600)} ч после «принять» argus: "
-                  f"{short_why(why)}; очередь координатора {MERGE_DIRECTION}{tail}", "pantheon-merge")
-    return "стоит"
-
-
-def stuck_pass():
-    """Обход открытых PR из [merge_repos]: принятые и без заявки — заявка или тревога. → строка итога, пусто — рано.
-    Отказ владельца и cancel на этом head — молча пропустить; новый head — снова в счёт. Сначала давно не менявшиеся."""
-    if not stuck_due():
-        return ""
-    P.write_json(P.path(STUCK_FILE), {"at": int(P.now())})   # до gh: сбой не повторяется каждую минуту
-    end = time.monotonic() + STUCK_TIME
-    found, accepts, got = [], {}, {"заявка": 0, "стоит": 0, "gh": 0}
-    for repo in sorted(allowed_repos()):
-        accepts[repo] = stuck_accepts(repo)
-        if not accepts[repo]:
-            continue
-        rows = stuck_list(repo) if time.monotonic() < end else None
-        if rows is None:
-            got["gh"] += 1
-        found += [x for x in rows or [] if x[2] in accepts[repo]]
-    # очередь — раньше журнала: заявку, снятую между ними, журнал уже назовёт
-    waiting, past = {(q["repo"], q["pr"], q["sha"]) for q in queue()}, stuck_past()
-    done = left = 0
-    for _, repo, pr, sha in sorted(found):
-        was = past.get((repo, pr, sha), {})
-        if (repo, pr, sha) in waiting or "refused" in was or "cancelled" in was:
-            continue
-        if done >= STUCK_MAX or time.monotonic() >= end:
-            left += 1
-            continue
-        done += 1
-        res = stuck_one(repo, pr, sha, accepts[repo][pr], was)
-        if res:
-            got[res] += 1
-    return (f"сверено {done}, заявок поставлено {got['заявка']}, стоят дольше суток {got['стоит']}"
-            + (f", gh не ответил: {got['gh']}" if got["gh"] else "") + (f", не успел: {left}" if left else ""))
+        with P.lock("merge-stuck", block=False) as got:
+            said = stuck_mod().stuck_pass() if got else ""
+        if said:
+            print(f"принятые PR без заявки: {said}")
+        return 0
+    except Exception as e:  # сбой не роняет проход; следующий обход — через STUCK_EVERY
+        with contextlib.suppress(Exception):
+            P.alert(f"обход принятых PR без заявки: сбой прохода ({type(e).__name__}: {e})", "pantheon-merge")
+        print(f"принятые PR без заявки: сбой ({type(e).__name__})")
+        return 1
 
 
 def pending():
@@ -3356,21 +3243,28 @@ def cmd_cancel(args):
         err(USAGE)
         return 2
     repo, pr = target
-    p = req_file(repo, pr)
-    with P.lock("merge-queue"):
-        if not os.path.lexists(p):
-            print(f"заявки {repo}#{pr} нет")
-            return 0
-        req = read_req(p) or {"repo": repo, "pr": pr, "sha": None}
-        # пачка (metis-0668) без одной заявки не сливается: снимаются и остальные заявки той же постановки
-        rest = [m for m in batch_members(req) if m["pr"] != pr] if req.get("batch") else []
-        os.remove(p)
-        for m in rest:
-            os.remove(req_file(m["repo"], m["pr"]))
-    for m in [req] + rest:
-        log(m, "cancelled")
-    print(f"заявка {repo}#{pr} снята" + (f", с ней — вся пачка: {nums(rest)}" if rest else ""))
-    return 0
+    p, head = req_file(repo, pr), None
+    while True:
+        with P.lock("merge-queue"):   # журнал — под тем же замком, что и очередь (metis-1533, как в drop)
+            req = read_req(p) if os.path.lexists(p) else None
+            if req:
+                # пачка (metis-0668) без одной заявки не сливается: снимаются и остальные заявки той же постановки
+                rest = [m for m in batch_members(req) if m["pr"] != pr] if req.get("batch") else []
+                for m in [req] + rest:
+                    os.remove(req_file(m["repo"], m["pr"]))
+                    log(m, "cancelled")
+                print(f"заявка {repo}#{pr} снята" + (f", с ней — вся пачка: {nums(rest)}" if rest else ""))
+                return 0
+            with contextlib.suppress(FileNotFoundError):   # битая заявка: удалить, а head для отказа взять у GitHub
+                os.remove(p)
+            if head:
+                log({"repo": repo, "pr": pr, "sha": head}, "cancelled", why="заявки не было")
+                print(f"заявки {repo}#{pr} нет; отказ на {head[:7]} записан — до нового коммита плановый проход не поставит "
+                      f"заявку и не напомнит о PR")
+                return 0
+        head, rc = stuck_mod().open_head(repo, pr)   # сеть — вне замка; заявку могли поставить — очередь заново
+        if head is None:
+            return rc
 
 
 def main(rest):
