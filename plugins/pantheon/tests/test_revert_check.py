@@ -47,6 +47,7 @@ _m.STUBS = {{**_m.STUBS, **{stubs!r}}}
 STUBS, PLATFORM, make_stubs = _m.STUBS, _m.PLATFORM, _m.make_stubs
 SKIP_NOT_MAC = {skip!r}
 QUARANTINE = {quarantine!r}
+Q = _m.Q
 SLOW = {slow!r}
 TIMEOUT = {timeout!r}
 """
@@ -264,6 +265,14 @@ def t_runner_lists():
           "не мерило: падает и на HEAD — plugins/demo/tests/test_mac.py" in r.stdout
           and "пропуск файла: plugins/demo/tests/test_mac.py" not in r.stdout, r.stdout + r.stderr)
 
+    # metis-1370: просроченная запись карантина файл из revert-check не исключает
+    runner = fake_runner("expired", quarantine={"demo/test_q.py": ("metis-9999", "2020-01-01")})
+    repo = make("expired", {"plugins/demo/lib.py": LIB2, "plugins/demo/tests/test_q.py": DEMO_TEST.format(body=CATCH)})
+    r = run(repo, "--runner", runner)
+    check("просроченная запись карантина не исключает файл — он идёт и ловит откат",
+          r.returncode == 0 and "карантин раннера" not in r.stdout
+          and "упал на merge-base: plugins/demo/tests/test_q.py" in r.stdout, r.stdout + r.stderr)
+
 
 def t_limits():
     # предел файла — SLOW раннера, иначе его TIMEOUT, а не свой 300: оба файла идут 3 с
@@ -444,10 +453,40 @@ def t_error():
           r.returncode == 2 and last(r).startswith("итог: сбой — git merge-base"), r.stdout + r.stderr)
 
 
+def t_unexpected():
+    """metis-1198: любое исключение — «сбой» с итогом и аннотацией, а не трассировка с кодом 1."""
+    rc = load()
+
+    def boom(*a):
+        raise KeyError("поддельное")
+
+    rc.check = boom
+    buf = io.StringIO()
+    old = os.environ.pop("GITHUB_ACTIONS", None)
+    os.environ["GITHUB_ACTIONS"] = "true"
+    summary = os.environ.pop("GITHUB_STEP_SUMMARY", None)
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            code = rc.main(["--repo", ROOT])
+    except KeyError:
+        code = None
+    finally:
+        os.environ.pop("GITHUB_ACTIONS", None)
+        if old is not None:
+            os.environ["GITHUB_ACTIONS"] = old
+        if summary is not None:
+            os.environ["GITHUB_STEP_SUMMARY"] = summary
+    out = buf.getvalue()
+    check("поддельное исключение — «сбой», код 2, ::warning и строка «итог:»",
+          code == 2 and "::warning title=revert-check: сбой::KeyError" in out
+          and (out.strip().splitlines() or [""])[-1].startswith("итог: сбой — KeyError"), (code, out))
+
+
 def main():
     try:
         for t in (t_classify, t_skip, t_green, t_caught, t_tail, t_notmeter, t_runner_lists, t_limits, t_stubs,
-                  t_env, t_timeout, t_killpg, t_budget, t_jobs, t_interrupt, t_ci_report, t_error):
+                  t_env, t_timeout, t_killpg, t_budget, t_jobs, t_interrupt, t_ci_report, t_error,
+                  t_unexpected):
             t()
     finally:
         shutil.rmtree(ROOT, ignore_errors=True)

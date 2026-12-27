@@ -234,10 +234,9 @@ def t_gh_out(h):
     realpath внутри временных папок и своей копии репозитория. «Можно» прежнего разбора теперь — отказ одной подсказкой
     (без «Кроме того»). Вне окна направления (PANTHEON_WINDOW нет) правило не работает."""
     import re
-    import tempfile
     W = {"PANTHEON_ROLE": "domain-coordinator", "PANTHEON_WINDOW": "metis-pantheon"}
     me = "~/ai/knowledge/me/x.md"
-    tmp = tempfile.mkdtemp(prefix="ghout-", dir="/tmp")
+    tmp = mkroot("ghout-", first="/tmp")
     link = os.path.join(tmp, "link.md")
     os.symlink("/etc/hosts", link)
     ok_body = os.path.join(tmp, "body.md")
@@ -456,7 +455,6 @@ def t_gh_out_private(h):
     """gh-out и личное (metis-0596, argus B #199): своя копия — корень чтения для --body-file/-F, но личное
     ([private] paths) и файлы из .git любой копии на GitHub не уходят. Окно mnemo-brain: главная сессия (без
     agent_type) и координатор видят ~/ai/knowledge/me — check_private их не судит, поэтому отказ держит gh-out."""
-    import tempfile
     pol_f, dom_f = h.j(".claude/pantheon/policy.toml"), h.j(".local/state/pantheon/domains.json")
     pol0, dom0 = open(pol_f).read(), open(dom_f).read()
     kn = h.j("ai/knowledge")
@@ -468,7 +466,7 @@ def t_gh_out_private(h):
     os.makedirs(os.path.join(pt, ".git/git-crypt/keys"), exist_ok=True)
     os.makedirs(os.path.join(pt, "directions/metis-pantheon"), exist_ok=True)
     open(os.path.join(pt, ".git/git-crypt/keys/default"), "w").write("k")
-    tmp = tempfile.mkdtemp(prefix="ghout-p-", dir="/tmp")
+    tmp = mkroot("ghout-p-", first="/tmp")
     ok_body = os.path.join(tmp, "body.md")
     open(ok_body, "w").write("x")
     link = os.path.join(tmp, "cfg.md")

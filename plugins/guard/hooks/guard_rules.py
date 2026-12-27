@@ -80,7 +80,7 @@ PostToolUse (Bash:
                  (metis-1225); репозиторий и путь проверяет сама команда (lib/worktree.py пантеона);
   git-out      — `pantheon git push|fetch` (мимо песочницы) — только строкой целиком из простых слов; в окне
                  (кроме hestia) голый git push|fetch|pull — отказ с подсказкой обёртки (metis-0972);
-  supabase-migrate-cmd — `pantheon supabase migrate` (мимо песочницы окна направления) — только строкой
+  supabase-migrate-cmd — `pantheon supabase migrate` (заявка плановому проходу, metis-1133) — только строкой
                  `pantheon supabase migrate <файл> [--dry-run]`: путь относительный, из букв, цифр и . _ - /, без ..,
                  цепочек, кавычек, присваивания и обёрток (metis-1295); файл и SQL проверяет сама команда;
   batch-pr-cmd — `pantheon batch pr` (мимо песочницы окна направления: Связка закрыта, gh в ней без входа) —
@@ -441,11 +441,10 @@ PY_LOADER = re.compile(
     r"\brunpy\b|\bimportlib\b|\bspec_from_file_location\b|\bSourceFileLoader\b|\bload_source\b"
     r"|(?:(?<![\w.])|(?<=builtins\.)|(?<=__builtins__\.))(?:exec|compile)\s*\(|\b__import__\b"
 )
-# Текст tg_read.py, поданный в Python: $(cat tg_read.py), cat tg_read.py | python3 -, python3 - < tg_read.py
+# Текст tg_read.py, поданный в Python: $(cat tg_read.py), cat tg_read.py | python3 -, python3 - < tg_read.py;
+# test_tg_read.py — другой файл (граница слева, как у TG_FILE; metis-1606)
 TG_SOURCE = re.compile(
-    r"\$\([^)]*tg_read\.py|`[^`]*tg_read\.py|\b(?:cat|head|tail|sed|awk|perl|less|more|bat)\b[^|;&\n]*tg_read\.py"
-    r"|<\s*['\"]?\S*tg_read\.py"
-)
+    r"(?:\$\([^)]*|`[^`]*|\b(?:cat|head|tail|sed|awk|perl|less|more|bat)\b[^|;&\n]*|<\s*['\"]?\S*)(?<![\w-])tg_read\.py")
 WRITES_PY = re.compile(r"(?:>>?|\btee\b(?:\s+-a)?)\s*['\"]?[^\s;|&'\"]*\.py\b")
 # Тексты сообщений (git commit -m, gh pr --body) — не код: их из проверки импорта убираем
 MESSAGE_ARGS = re.compile(r"""(?<=\s)(?:-m|--message|--body|--title|-b|-t)(?:=|\s+)(?:"(?:\\.|[^"\\])*"|'[^']*')""")
@@ -889,12 +888,15 @@ DRAFT_ONLY_ROLES = {"palamedes"}
 DRAFT_TOOLS = {"Read", "Grep", "Glob", "Write", "Edit", "MultiEdit"}
 DRAFT_WRITE_TOOLS = {"Write", "Edit", "MultiEdit"}
 DRAFTS_DIR = "drafts"
+GIT_SERVICE = {".git", ".gitattributes", ".gitignore"}  # pantheon_allowed
 UNRESOLVED = "\0неразобранная-цель"
 # решение владельца 28.10 (п. 5): запуск и перезапуск окон (start, wake, resume, restart) ролям открыт; остальные
 # команды пульта, что выключают защиты или чужие службы, — только штаб и ваши сессии
 PANTHEON_PRIVILEGED = {"archive", "install", "uninstall", "commit", "roles", "stop", "pause"}
 PANTHEON_OWNER_ONLY = {"approve"}  # заранее разрешённое (DONE-11) — только вы, не штаб: согласие не от имени владельца
 PANTHEON_JOB_ACTIONS = {"pause", "resume", "disable", "enable", "renew"}
+# pantheon role (metis-0280): propose, apply и cancel — привилегированные; без действия, -h и --help — справка
+PANTHEON_ROLE_CMD_OPEN = {"status", "", "-h", "--help"}
 # слияние ядра по Touch ID (metis-0285): заявку ставит и снимает роль, исполняет (`pantheon merge run`) только тик и
 # владелец — никому из ролей, и штабу тоже
 PANTHEON_MERGE_ROLE = {"request", "status", "cancel"}
@@ -906,10 +908,22 @@ def _key(path):
     return unicodedata.normalize("NFC", path).casefold() if IS_MAC else path
 
 
-def _expand(word, cwd):
-    w = word.replace("${HOME}", HOME).replace("$HOME", HOME)
-    w = os.path.expanduser(w)
+def _expand(word, cwd, shell=True):
+    """shell=False — путь из поля инструмента (file_path): $HOME там буквальное имя папки, metis-0495."""
+    w = os.path.expanduser(word.replace("${HOME}", HOME).replace("$HOME", HOME) if shell else word)
     return os.path.realpath(w if os.path.isabs(w) else os.path.join(cwd, w))
+
+
+def _readings(value, empty=None):
+    """Поле-путь инструмента с пробелами по краям (metis-1534): как инструмент его поймёт, неизвестно, поэтому судятся
+    оба прочтения — как дано и strip(); отказ, если закрыто хоть одно. empty — что читать вместо пустого после strip."""
+    return list(dict.fromkeys(x for x in (value, value.strip() or empty) if x))
+
+
+def _glob_fulls(tool_input, pattern, cwd):
+    """Шаблон Glob от его path — во всех прочтениях обоих полей."""
+    bases = _readings(tool_input.get("path") or cwd, cwd)
+    return [_expand(p, _expand(b, cwd, shell=False), shell=False) for p in _readings(pattern) for b in bases]
 
 
 def _inside(path, roots):
@@ -2589,6 +2603,8 @@ def pantheon_cli(cmd, cwd):
     """Привилегированные подкоманды пульта pantheon в команде Bash (список строк для причины)."""
     found = []
     for name, texts in bash_analysis(cmd, cwd)[1]:
+        # `echo pantheon role apply`, `grep -rn pantheon role` — слова, а не запуск (metis-0280)
+        run = name == "?" or _pantheon_words(name, texts) is not None
         # файл пульта (~/.local/bin/pantheon, lib/pantheon.py), а не папка ~/ai/pantheon
         bases = ["pantheon" if x and os.path.basename(x.rstrip("/")).lower() in ("pantheon", "pantheon.py")
                  and _key(os.path.realpath(os.path.expanduser(x))) != _key(PANTHEON) else "" for x in texts]
@@ -2608,6 +2624,8 @@ def pantheon_cli(cmd, cwd):
             found.append("pantheon <подкоманда не разобрана>")
         elif sub in PANTHEON_PRIVILEGED | PANTHEON_OWNER_ONLY or (sub == "jobs" and (act is None or act in PANTHEON_JOB_ACTIONS)):
             found.append(f"pantheon {sub} {act or ''}".strip())
+        elif sub == "role" and run and act not in PANTHEON_ROLE_CMD_OPEN:
+            found.append(f"pantheon role {act or '<действие не разобрано>'}")
         elif sub == "merge" and act not in PANTHEON_MERGE_ROLE:
             found.append(f"pantheon merge {act or '<действие не разобрано>'}")
     return found
@@ -2619,7 +2637,7 @@ def write_targets(event, tool, tool_input):
         raw = bash_targets(tool_input.get("command") or "", cwd)
     else:
         p = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
-        raw = [_expand(p, cwd)] if p else []
+        raw = [_expand(x, cwd, shell=False) for x in _readings(p)]
     return cwd, sorted(set(raw))
 
 
@@ -2687,6 +2705,8 @@ def check_domain(event, tool, tool_input):
 HQ_ONLY = {x.casefold() for x in ("board.md", "decisions.md", "revisits.toml", "schedule.toml", "backlog.md",
                                   "directions.toml", "approvals.toml", "scout.toml", "README.md", "archive",
                                   "handoff", "inbox-view")}
+# schedule.toml вне directions и так правит только hq (последняя строка pantheon_allowed); запись в списке — чтобы
+# правило не зависело от этого хвоста (metis-0584)
 
 
 def drafts_allowed(pdir, parts, tool, domains):
@@ -2709,9 +2729,9 @@ def drafts_allowed(pdir, parts, tool, domains):
 def pantheon_allowed(role, sub, pdir, rel, tool, exists, domains, policy):
     top = rel.split("/", 1)[0]
     hq = role == "hq" and not sub
-    if rel in (".", "") or top in (".git", ".gitattributes", ".gitignore"):
+    parts = rel.split("/")  # в directions/ (и её drafts/) git и его служебные файлы — отказ на любой глубине (metis-0496)
+    if rel in (".", "") or GIT_SERVICE & {top, *(parts if top == "directions" else ())}:
         return False, "git и служебные файлы ~/ai/pantheon роли не трогают: коммитит задача планового прохода pantheon-commit"
-    parts = rel.split("/")
     if role in DRAFT_ONLY_ROLES:
         return drafts_allowed(pdir, parts, tool, domains)
     # файлы задач (metis-0044): directions/<имя>/tasks/ и входящие владельца inbox/tasks/ — только `pantheon task`,
@@ -2761,8 +2781,8 @@ def pantheon_allowed(role, sub, pdir, rel, tool, exists, domains, policy):
 UNRESOLVED_REASON = ("Правило domain/pantheon-acl: цель записи не разобрать — подстановка $(…) или переменная, "
                      "которую не вычислить, в пути; шаблон zsh; xargs, find -exec или цикл с командой записи; "
                      "команды оболочке из конвейера; незакрытая кавычка или скобка. Пиши явными путями — так "
-                     "защита видит, куда идёт запись. Временный файл — `mktemp -p \"$TMPDIR\"` (голый mktemp и -t "
-                     "на macOS пишут в /var/folders, песочница это режет).")
+                     "защита видит, куда идёт запись. Временная папка — `mktemp -d -p \"$TMPDIR\" tmp-<задача>-XXXXXX`, "
+                     "файлы внутри неё (голый mktemp и -t на macOS пишут в /var/folders, песочница это режет).")
 
 
 UNRESOLVED_SAFE = (" Проходит только цель, чья буквальная часть до $(…) или переменной лежит в $TMPDIR, кэше окна или "
@@ -2804,9 +2824,6 @@ def check_pantheon(event, tool, tool_input):
                     "Touch ID владельца. Роли — `pantheon merge request N -R <owner/repo>`, `pantheon merge status`, "
                     "`pantheon merge cancel N -R <owner/repo>`.")
     if tool == "Bash" and pantheon_role and not (role == "hq" and not sub):
-        if role == "hestia" and not sub and window_role() == "hestia":
-            # Гестия в своём окне: её команды пульта уже сверило правило hestia (белый список, restart без --force)
-            cli = [c for c in cli if c.split()[1:2] != ["restart"]]
         if cli:
             return (f"Правило pantheon-acl: «{cli[0]}» — команда пульта, её запускают только Пританей и ваши сессии. "
                     "Архив, коммит и пауза задач — через Зевса; дописать тревогу — `pantheon alert`.")
@@ -2930,9 +2947,11 @@ SEARCH_VALUE_OPTS = {"-A", "-B", "-C", "-m", "-d", "-D", "-g", "-t", "-T", "-j",
 # metis-0823: слова-текст — значения флагов сообщения, поля задачи, аргументы echo и printf. Правила private и
 # cdp-role не читают их как пути и адреса: заметка о порте или о папке me/ — не чтение и не подключение
 TEXT_CMDS = {"echo", "printf", "print"}
-TEXT_FLAGS = {"git": {"-m", "--message"}, "gh": {"-b", "--body", "-t", "--title"},
+TEXT_FLAGS = {"git": {"-m", "--message", "--grep"}, "gh": {"-b", "--body", "-t", "--title"},
               "pantheon": {"--title", "--text", "--body", "--note", "--question", "--why", "--option", "--recommend",
                            "--if-no-answer", "--done-when", "--mode-why", "--next", "--force", "--result"}}
+GIT_HISTORY_SUBS = ("log", "rev-list", "shortlog")
+GIT_MESSAGE_SUBS = ("commit", "tag", "merge", "notes", "stash", "revert", "cherry-pick")
 TEXT_FIELDS = {"result", "note", "title", "next", "question", "why", "recommend", "if_no_answer"}
 # флаг исключения → смотрит ли он папки (иначе только имя файла): grep, rg, ag, ack
 # metis-0823 (находка №2): только исключения папок — --exclude-dir и отрицательные глобы rg. --exclude у grep —
@@ -3077,13 +3096,13 @@ def read_paths(event, tool, tool_input):
     cwd = os.path.realpath(event.get("cwd") or os.getcwd())
     if tool in ("Read", "NotebookRead"):
         p = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
-        return [(_expand(p, cwd), False)] if p else []
+        return [(_expand(x, cwd, shell=False), False) for x in _readings(p)]
     if tool in ("Grep", "Glob"):
-        root = _expand(tool_input.get("path") or cwd, cwd)
-        out = [(root, True)]
+        # $HOME в поле инструмента — буквальное имя папки (metis-0495)
+        out = [(_expand(x, cwd, shell=False), True) for x in _readings(tool_input.get("path") or cwd, cwd)]
         pat = (tool_input.get("pattern") or "") if tool == "Glob" else ""
-        if pat[:1] in ("/", "~") or pat.startswith("$HOME"):
-            out.append((_expand(pat.split("*", 1)[0] or "/", cwd), True))
+        out += [(_expand(x.split("*", 1)[0] or "/", cwd, shell=False), True)
+                for x in _readings(pat) if x[:1] in ("/", "~")]
         return out
     return []
 
@@ -3094,10 +3113,18 @@ def _prose(name, texts):
         return set(range(len(texts)))
     flags = TEXT_FLAGS.get(name)
     out = set()
-    for i, a in enumerate(texts if flags else ()):
+    end, sub = len(texts), None
+    if name == "git":  # после `--` — пути, а не флаги
+        end = texts.index("--") if "--" in texts else end
+        sub = (_git_sub(texts) or (None, None))[1]
+    for i, a in enumerate(texts[:end] if flags else ()):
         if a is None:
             continue
         key = a.split("=", 1)[0]
+        # у git --grep — текст только у истории, -m — только у подкоманд с сообщением; у прочих и у неразобранной
+        # за ними может идти путь (`log -p -m <путь>`, `diff -m <путь>`)
+        if name == "git" and sub not in (GIT_HISTORY_SUBS if key == "--grep" else GIT_MESSAGE_SUBS):
+            continue
         if a in flags or (name == "git" and re.fullmatch(r"-[a-z]*m", a)):
             out.add(i + 1)
         elif "=" in a and (key in flags or (name == "pantheon" and key in TEXT_FIELDS)):
@@ -3133,28 +3160,51 @@ def _private_content(priv):
 
 def _walk_excludes(name, texts):
     """Исключения обхода в аргументах поиска → [(шаблон, смотрит ли папки)]. У rg — только -g с «!»."""
-    out, nxt = [], None
+    out, nxt = [], None  # nxt — флаг глоба, чьё значение в следующем слове
+
+    def take(flag, val):
+        nonlocal out
+        if name != "rg" or val.startswith("!"):
+            out.append((val, PRIVATE_EXCLUDE[flag]))
+        elif flag == "-g" or flag == "--glob":
+            # rg: положительный глоб после исключения может снова открыть личное. Порядок его глобов не повторяем:
+            # переживает исключения только простое расширение, и то не те, что сами ловят файлы (`!me/**`, `!a.md`)
+            ext = re.fullmatch(r"\*(\.[A-Za-z0-9]+)", val)
+            out = [(g, d) for g, d in out if not g.lower().endswith((ext[1].lower(), "*", "?", "]", "}"))] if ext else []
+
     for x in texts:
-        if x is None:
-            nxt = None
-            continue
         if nxt is not None:
-            out.append((x, nxt))
-            nxt = None
+            flag, nxt = nxt, None
+            if x is not None:
+                if flag == "--iglob" and not x.startswith("!"):
+                    return []
+                take(flag, x)
+            elif name == "rg":  # значение глоба не вычислить
+                if flag == "--iglob":
+                    return []
+                out = []
+            continue
+        if x is None:
             continue
         if x == "--":
             break
         flag, eq, val = x.partition("=")
-        if flag in PRIVATE_EXCLUDE:
-            if eq:
-                out.append((val, PRIVATE_EXCLUDE[flag]))
+        # rg: глоб слитно (`-g*.md`) и в связке коротких флагов без значения (`-ig`)
+        short = name == "rg" and re.fullmatch(r"-[.0abcFHiIlLnNoPpqsSUuvwxz]*g(.*)", x, re.S)
+        if short:
+            if short[1]:
+                take("-g", short[1].removeprefix("="))
             else:
-                nxt = PRIVATE_EXCLUDE[flag]
-        elif x.startswith("-g") and len(x) > 2 and name == "rg":
-            out.append((x[2:], True))
-    if name == "rg":
-        out = [(g[1:], d) for g, d in out if g.startswith("!")]
-    return out
+                nxt = "-g"
+        elif flag in PRIVATE_EXCLUDE:
+            if not eq:
+                nxt = flag
+            elif flag == "--iglob" and not val.startswith("!"):
+                return []
+            else:
+                take(flag, val)
+    # у rg исключение — только с «!», снимает вызывающий; здесь остаются они
+    return [(g[1:], d) if name == "rg" else (g, d) for g, d in out]
 
 
 def _walk_excluded(x, root, excl):
@@ -3203,7 +3253,22 @@ def _rg_files(name, texts):
     return False
 
 
-def _walk_reads(name, texts, root, priv, content, fed=False):
+# rg: глоб слитно с флагом и с подстановкой или раскрытием фигурных (`-g"$G"`, `"--glob=$G"`, `-g{'**',x}`): разбор видит
+# только невычислимое слово, не отличимое от шаблона поиска, поэтому смотрятся сырые слова строки без кавычек и `\`
+_RAW_WORD = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"';|&<>()\\])+""")
+_RG_GLOB_FLAG = re.compile(r"-[.0abcFHiIlLnNoPpqsSUuvwxz]*g|--i?glob=")
+
+
+def _rg_glob_dynamic(cmd):
+    for raw in _RAW_WORD.findall(cmd):
+        for word in re.sub(r"""["'\\]""", "", raw).split():  # split — строка `bash -c '…'` целым словом
+            m = _RG_GLOB_FLAG.match(word)
+            if m and set(word[m.end():]) & set("$`{"):
+                return True
+    return False
+
+
+def _walk_reads(name, texts, root, priv, content, fed=False, dyn_glob=False):
     """Обход root командой name читает личное (metis-0823). content None — как было: любой обход предка. fed —
     вывод команды уходит дальше (конвейер, $(…), `…`, <(…), while read): список имён тогда — как раньше, отказ."""
     inner = [x for x in priv if _inside(x, [root])]
@@ -3218,7 +3283,7 @@ def _walk_reads(name, texts, root, priv, content, fed=False):
     if name in SEARCHERS or name in ("find", "fd"):  # find -exec, fd -x — как поиск: что запустят, обычно grep
         if name in ("grep", "egrep", "fgrep") and not _grep_recursive(texts):
             return False
-        excl = _walk_excludes(name, texts)
+        excl = [] if dyn_glob and name == "rg" else _walk_excludes(name, texts)
         return any(x in content and not _walk_excluded(x, root, excl) for x in inner)
     return True
 
@@ -3249,7 +3314,8 @@ def _bash_private_hits(event, tool_input, cwd, priv, ancestor, reaches, values=F
                 continue
             for d in (cwds if not w.startswith(("/", "~", "$")) else [cwd]):
                 p = _expand(w, d)
-                if _inside(p, priv) or (ancestor and _walk_reads(name, texts, p, priv, content, ci in fed)) or \
+                if _inside(p, priv) or (ancestor and _walk_reads(
+                        name, texts, p, priv, content, ci in fed, _rg_glob_dynamic(cmd))) or \
                         reaches(p):
                     hits.append(p)
     hits += [p for p in write_targets(event, "Bash", tool_input)[1] if p != UNRESOLVED and _inside(p, priv)]
@@ -3303,16 +3369,15 @@ def check_private(event, tool, tool_input):
         pat = (tool_input.get("pattern") or "") if tool == "Glob" else ""
         if pat and not keys_only:
             # Glob от папки выше — список имён, но шаблон, чья буквальная часть идёт в личное (me/*.md), — отказ
-            words = _expand(pat, _expand(tool_input.get("path") or cwd, cwd)).split("/")
-            k = next((i for i, c in enumerate(words) if set(c) & set("*?[{")), len(words))
-            lit = "/".join(words[:k]) or "/"
-            if _inside(lit, priv):
-                hits.append(lit)
+            for full in _glob_fulls(tool_input, pat, cwd):
+                words = full.split("/")
+                k = next((i for i, c in enumerate(words) if set(c) & set("*?[{")), len(words))
+                lit = "/".join(words[:k]) or "/"
+                if _inside(lit, priv):
+                    hits.append(lit)
         if keys_only and pat:
             # шаблон Glob — от path («.git/git-crypt/**» из ~/ai/pantheon) или абсолютный: раскрывается ли в ключ
-            full = _expand(pat, _expand(tool_input.get("path") or cwd, cwd))
-            if reaches(full):
-                hits.append(full)
+            hits += [full for full in _glob_fulls(tool_input, pat, cwd) if reaches(full)]
     if not hits:
         return None
     if keys_only:
@@ -3320,9 +3385,26 @@ def check_private(event, tool, tool_input):
         return (f"Правило private: ключ git-crypt ({hits[0].replace(HOME, '~')}) роли «{role}» закрыт — коммитит не "
                 "она. Поиск по папке выше (grep -r, Grep) можно: назови путь мимо .git/git-crypt.")
     return (f"Правило private: роль «{role or 'субагент'}»{' (субагент)' if sub else ''} не читает и не пишет личное "
-            f"({hits[0].replace(HOME, '~')}). {_private_hint(priv)} Список имён (find, fd, "
+            f"({hits[0].replace(HOME, '~')}). {_private_hint(priv)}{_rg_order_hint(tool, tool_input, cwd)} Список имён (find, fd, "
             "rg --files, ls, Glob) по папке выше проходит, если его вывод никуда не уходит: find в конвейере "
             "(| xargs, | while read) или в $(…) — отказ.")
+
+
+def _rg_order_hint(tool, tool_input, cwd):
+    """Отказ из-за отменённых исключений rg — сказать, где их писать (metis-1534); иначе пусто."""
+    cmd = tool_input.get("command") or ""
+    for name, texts in bash_analysis(cmd, cwd)[1] if tool == "Bash" else ():
+        written = sum(1 for x in texts if x and re.match(r"(?:-[A-Za-z0-9.]*g=?|--i?glob=)?!", x))
+        if name == "rg" and written and (_rg_glob_dynamic(cmd) or len(_walk_excludes(name, texts)) < written):
+            return (" Исключения rg ставь последними: положительный глоб после них (кроме простого *.md), а --iglob — "
+                    "где угодно, их отменяет.")
+    return ""
+
+
+def _private_dirs(priv):
+    """Личные папки из [private] строкой для причины отказа (metis-1274): журнал и ключи git-crypt не называются."""
+    dirs = [p for p in _private_content(priv) if "/owner-log/" not in p + "/"]
+    return ", ".join(p.replace(HOME, "~") + "/" for p in dirs) or "личные папки из [private]"
 
 
 def _private_hint(priv):
@@ -3615,12 +3697,12 @@ def _opt_in(a, opts):
     return name in opts or (name.startswith("--") and len(name) > 2 and any(o.startswith(name) for o in opts))
 
 
-def _dst_refs(dst):
+def _dst_refs(dst, fold=True):
     """Полные ref, в которые git может понять назначение refspec (metis-0983) — по его правилам, а не по строке:
     refs/… — как есть; heads/, tags/, remotes/ — с refs/ спереди (fetch — get_local_ref, push — правило refs/%s:
     «git push origin X:heads/main» пишет в refs/heads/main); прочее короткое — refs/heads/ или refs/tags/.
     Сравнивать без регистра: на APFS refs/heads/MAIN — тот же файл, что refs/heads/main."""
-    low = dst.lower()
+    low = dst.lower() if fold else dst  # fetch (fold=False) — как git, регистр важен: «Heads/x» — имя ветки (metis-0986)
     if low.startswith("refs/"):
         return [dst]
     if low.startswith(("heads/", "tags/", "remotes/")):
@@ -3666,7 +3748,7 @@ def fetch_problem(texts):
         dst = spec.lstrip("+").partition(":")[2]
         # назначение — только refs/remotes/* и теги: refs/replace/* подменяет объекты, refs/notes/* и прочие ref
         # защищённого репозитория fetch ролям тоже не пишет (Д2 argus-2 #380); пустое назначение — только FETCH_HEAD
-        if dst and not all(r.lower().startswith(("refs/remotes/", "refs/tags/")) for r in _dst_refs(dst)):
+        if dst and not all(r.startswith(("refs/remotes/", "refs/tags/")) for r in _dst_refs(dst, fold=False)):
             return f"refspec «{spec}» пишет не в refs/remotes/* и не в теги, а в {dst}"
     return None
 
@@ -4199,8 +4281,9 @@ def check_push(event, tool, tool_input):
             continue
         if name == "?" or (parsed and parsed[1] == "push"):
             if not can_push and role == "domain-coordinator":
-                return ("Правило push: координатор с доступом к личному не отправляет сам (видит me/ и выписки из веба — "
-                        "третье свойство ему закрыто, SEC-13). Закоммить: хранилище отправит Obsidian Git.")
+                return ("Правило push: координатор с доступом к личному не отправляет сам (видит "
+                        f"{_private_dirs(_norm(private_conf(load_policy())['paths']))} и выписки из веба — третье "
+                        "свойство ему закрыто, SEC-13). Закоммить: хранилище отправит Obsidian Git.")
             if not can_push:
                 return (f"Правило push: роль «{role or 'субагент'}» не отправляет в удалённый репозиторий: отправляют "
                         "координатор и лиды. Закоммить в свою ветку и опиши результат в отчёте.")
@@ -4973,7 +5056,7 @@ def check_gh_out(event, tool, tool_input):
             if personal and t[q] == "pr" and i is not None and t[i] == "merge":
                 # merge тоже идёт мимо песочницы (GH_PR_WRITE) и несёт текст (--body, --subject): окну с личным — нет
                 return ("Правило gh-out: gh pr merge окну с личным закрыто (SEC-13, metis-0600): --body и --subject "
-                        "уходят на GitHub, а слиять с этого окна нечего. Слияние — лид или владелец.")
+                        "уходят на GitHub, а сливать с этого окна нечего. Сольёт владелец.")
             if t[q] == "pr" and i is not None and t[i] in GH_PR_VIA_PANTHEON:
                 hint = (f"Правило gh-out: голый gh pr {t[i]} в окне направления не идёт — в песочнице у gh нет входа "
                         f"(metis-1333); свой PR — `pantheon pr {t[i]} [<N|ветка>] [флаги]` одной строкой, репозиторий — "
@@ -4983,9 +5066,10 @@ def check_gh_out(event, tool, tool_input):
                     return (f"{hint} Кроме того, {why} (metis-0533): то же проверит и `pantheon pr`. Описание PR — в "
                             "файл во временной папке или в своей копии репозитория и --body-file.")
                 if personal:
-                    return (f"Правило gh-out: gh pr {t[i]} окну с личным закрыто (SEC-13, metis-0600): оно видит me/ и "
-                            "выписки из веба и может сама вынести их в текст — третье свойство (наружу) ему не даём. "
-                            "Закоммить в свою ветку, PR и комментарий откроет лид или владелец.")
+                    seen = _private_dirs(_norm(private_conf(load_policy())["paths"]))
+                    return (f"Правило gh-out: gh pr {t[i]} окну с личным закрыто (SEC-13, metis-0600): оно видит {seen} "
+                            "и выписки из веба и может само вынести их в текст — третье свойство (наружу) ему не даём. "
+                            "Закоммить в свою ветку, PR и комментарий откроет или сольёт владелец.")
                 return hint
     return None
 
@@ -5181,12 +5265,28 @@ def _wt_named(n, t):
     return w is not None and w[:1] == ["worktree"]
 
 
+# Тело heredoc — текст: разбор строку понял, разделитель в кавычках, на строке с `<<` одна команда cat, tee, git или gh
+# без `|`, `;`, `&`, скобок и подстановок. Всё остальное (bash <<EOF, cat <<EOF | sh) судится сырой проверкой
+WT_TEXT_HEREDOC = re.compile(r"""^(?P<line>[ \t]*(?:cat|tee|git|gh)\b(?:[^\n|;&()`$]|\$(?!\())*<<(?!<)-?[ \t]*(?P<q>['"])(?P<tag>\w+)(?P=q)"""
+                             r"""(?:[^\n|;&()`$]|\$(?!\())*)\n.*?^[ \t]*(?P=tag)$""", re.M | re.S)
+
+
+def _wt_drop_text(cmd, cwd):
+    targets, cmds = bash_analysis(cmd, cwd)
+    if not cmds and targets == [UNRESOLVED]:
+        return cmd
+    return WT_TEXT_HEREDOC.sub(lambda m: m.group("line"), cmd)
+
+
 def check_worktree_cmd(event, tool, tool_input):
     if tool != "Bash":
         return None
-    cmd = tool_input.get("command") or ""
+    cmd = (tool_input.get("command") or "").rstrip("\n")  # перевод строки в конце — не вторая команда (metis-1245)
     norm = _wt_norm(cmd)
     raw = any(WORKTREE_RAW.match(ln) for ln in norm.splitlines() or [""])
+    if raw:  # строка «pantheon worktree …» только в теле heredoc с текстом — не команда (metis-1245)
+        plain = _wt_norm(_wt_drop_text(cmd, os.path.realpath(event.get("cwd") or os.getcwd())))
+        raw = any(WORKTREE_RAW.match(ln) for ln in plain.splitlines() or [""])
     if not raw:
         targets, cmds = bash_analysis(cmd, os.path.realpath(event.get("cwd") or os.getcwd()))
         failed = not cmds and targets == [UNRESOLVED]
@@ -5223,6 +5323,40 @@ GIT_OUT_BARE = ("Правило git-out: окно отправляет и пол
                 "хуки и конфиг копии. pull — это fetch, затем `git merge origin/<ветка>` в своей копии.")
 
 
+# metis-0152: `for d in */; do git -C "$d" log; done` отклонялся только из-за невычисленной папки. Исключение — одна
+# строгая форма вместо разбора случаев (eval, IFS, `"-C" $d`, `--namespace -C`…): любое сомнение — прежний отказ
+GIT_READ_FORM = re.compile(
+    r"""git -C "\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})" (?:(?:log|status|show|diff|rev-parse|ls-files)"""
+    r"""(?:[ \t]+(?:'[^']*'|"[^"$`\\]*"|[^\s;&|()<>$`'"\\])+)*|branch --show-current)"""
+    r"""(?:[ \t]+(?:2>&1|2?>[ \t]*/dev/null))*(?=[ \t]*(?:\Z|[;|)\n]|&&))""")
+_GIT_AT_COMMAND = re.compile(r"(?:\A|[;|(\n]|&&|(?<![\w-])(?:do|then|else)[ \t])[ \t]*\Z")
+_GIT_READ_SUBS = ("log", "status", "show", "diff", "rev-parse", "ls-files", "branch")
+_GIT_READ_BANNED_NAMES = ("eval", "source", ".", "sh", "bash", "zsh", "dash", "ksh", "fish", "trap", "alias", "exec",
+                          "xargs")
+GIT_READ_BANNED = re.compile(r"(?<![\w.-])(?:eval|source|sh|bash|zsh|dash|ksh|fish|trap|alias|exec|xargs)(?![\w.-])"
+                             r"|IFS|`|\$\(|<<|\\|(?:\A|[;|(\n{]|&&|(?<![\w-])(?:do|then|else)[ \t])[ \t]*\.[ \t]"
+                             r"|(?<![&>])&(?!&)")
+
+
+def _git_read_only(cmd, cmds):
+    """Вся команда под строгую форму: каждое слово git — это GIT_READ_FORM на месте команды, и других git нет."""
+    if GIT_READ_BANNED.search(cmd) or GIT_NET_WORDS.search(cmd):
+        return False
+    words = [m.start() for m in GIT_WORD.finditer(cmd)]
+    if len(GIT_WORD.findall(re.sub(r"""["'\\]""", "", cmd))) != len(words):  # `g"i"t` — тоже git, но не форма
+        return False
+    if not all(_GIT_AT_COMMAND.search(cmd[:i]) and GIT_READ_FORM.match(cmd, i) for i in words):
+        return False
+    # разбор повторяет команды цикла, поэтому не счёт, а вид каждой найденной им git: `g"i"t` мимо слов текста
+    for n, t in cmds:
+        base = os.path.basename((n or "?").rstrip("/"))
+        if base == "?" or base in _GIT_READ_BANNED_NAMES:
+            return False
+        if base == "git" and (t[:1] != ["-C"] or len(t) < 3 or t[2] not in _GIT_READ_SUBS):
+            return False
+    return bool(words)
+
+
 def _git_out_named(n, t):
     w = _pantheon_words(n, t)
     return w is not None and w[:1] == ["git"]
@@ -5256,6 +5390,8 @@ def check_git_out(event, tool, tool_input):
             continue
         p = _git_sub(t)
         if p is None:
+            if _git_read_only(cmd, cmds):  # единственное исключение (metis-0152); слов push|fetch|pull в нём нет
+                continue
             if None in t or any(x in GIT_NET for x in t if x):
                 return GIT_OUT_BARE.format(sub="push|fetch|pull")
             continue
@@ -5264,14 +5400,14 @@ def check_git_out(event, tool, tool_input):
     return None
 
 
-# supabase-migrate-cmd (metis-1295, вариант А владельца 20.11, consent metis-1295-net). Окну направления `pantheon
-# supabase migrate` выпущен мимо песочницы (excludedCommands, SUPABASE_MIGRATE_OUT в pantheon.py): в ней ssh к origin
-# и psql к базе не ходят. Файл, ветку по умолчанию origin и SQL проверяет сама команда (lib/supabase_migrate.py); guard
+# supabase-migrate-cmd (metis-1295). `pantheon supabase migrate` в окне — заявка плановому проходу (metis-1133, «Вне
+# окна», владелец 13.11): команда идёт в песочнице, базу и ключ видит только проход (lib/outside_migrate.py). Файл,
+# ветку по умолчанию origin и SQL проверяет он же (lib/supabase_migrate.py); правило формы оставлено как было: guard
 # держит форму строки, как worktree-cmd: строка целиком `pantheon supabase migrate <файл> [--dry-run]` (--dry-run и до
 # файла), файл — относительный путь по шаблону _SBF (буквы, цифры, `. _ -`, `/` между частями, звено не с точки, без
 # `..`). Всё остальное — отказ: `&&`, `;`, `|`, `&`, перенаправления, подстановки, кавычки, присваивание, обёртки, путь
-# к пульту, лишние флаги. Иначе соседняя команда ушла бы мимо песочницы вместе с ней. Прочий `pantheon supabase` идёт
-# в песочнице, правило его не трогает. Сырая проверка и нормализация — те же, что у worktree-cmd (_wt_norm).
+# к пульту, лишние флаги. PANTHEON_WINDOW с такой строкой не снять, и у заявки всегда один вид. Прочий `pantheon
+# supabase` правило не трогает. Сырая проверка и нормализация — те же, что у worktree-cmd (_wt_norm).
 _SBF = r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*"
 SUPABASE_MIGRATE_LINE = re.compile(r"[ \t]*pantheon[ \t]+supabase[ \t]+migrate[ \t]+(?:--dry-run[ \t]+" + _SBF
                                    + r"|" + _SBF + r"(?:[ \t]+--dry-run)?)[ \t]*\Z")
@@ -5300,7 +5436,7 @@ def check_supabase_migrate_cmd(event, tool, tool_input):
             return None
     if SUPABASE_MIGRATE_LINE.match(cmd) and ".." not in cmd:
         return None
-    return ("Правило supabase-migrate-cmd: `pantheon supabase migrate` идёт мимо песочницы, поэтому только одной "
+    return ("Правило supabase-migrate-cmd: `pantheon supabase migrate` — заявка плановому проходу, только одной "
             "строкой `pantheon supabase migrate <файл> [--dry-run]` (metis-1295): путь к файлу относительный, из букв, "
             "цифр и . _ - (/ между частями, без ..), без кавычек, `&&`, `;`, `|`, перенаправлений, подстановок, "
             "префикса присваивания и обёрток. Папка — отдельным `cd`.")
@@ -5884,13 +6020,15 @@ def check_web_private(event, tool, tool_input):
                 hits.append(p)
         pat = (tool_input.get("pattern") or "") if tool == "Glob" else ""
         if pat:  # Glob от папки выше — список имён; шаблон, который идёт внутрь личного (life/**), — отказ
-            words = _expand(pat, _expand(tool_input.get("path") or cwd, cwd)).split("/")
-            k = next((i for i, c in enumerate(words) if set(c) & set("*?[{")), len(words))
-            lit = "/".join(words[:k]) or "/"
-            if _inside(lit, web):
-                hits.append(lit)
+            for full in _glob_fulls(tool_input, pat, cwd):
+                words = full.split("/")
+                k = next((i for i, c in enumerate(words) if set(c) & set("*?[{")), len(words))
+                lit = "/".join(words[:k]) or "/"
+                if _inside(lit, web):
+                    hits.append(lit)
         raw = [tool_input.get(k) for k in ("file_path", "notebook_path", "path")] + [pat]
-        special = [x for x in raw if isinstance(x, str) and x and (
+        raw = [y for x in raw if isinstance(x, str) for y in _readings(x)]
+        special = [x for x in raw if (
             SPECIAL_PATH.match(x) or SPECIAL_PATH.match(os.path.normpath(x)))]
     if not (hits or special or browser):
         return None
@@ -5931,6 +6069,94 @@ def check_web_private(event, tool, tool_input):
             "инструментом нельзя.")
 
 
+BROWSER_IRREVERSIBLE = {"click", "type", "submit", "delete"}  # lib/browser.py ACTS
+_BROWSER_VALUE_FLAGS = {"--browser", "--wait", "--task", "--why", "--to"}  # lib/browser.py parse
+
+
+def _browser_act(words):
+    """Действие `pantheon browser …` — первое слово без флага; None — не вычислить, "" — его нет."""
+    i = 0
+    while i < len(words):
+        x = words[i]
+        if x is None:
+            return None
+        if x in _BROWSER_VALUE_FLAGS:
+            i += 2
+        elif x.startswith("-"):
+            i += 1
+        else:
+            return x
+    return ""
+
+
+def check_pantheon_cmds(event, tool, tool_input):
+    """Команды пульта, которые ролям закрыты по второму слову: `browser click|type|submit|delete` — всем, кроме charon
+    (metis-0762), `owner-edit run` — всем ролям (metis-0913). Ваши сессии без роли и их субагенты — как были."""
+    cmd = tool_input.get("command") or ""
+    if tool != "Bash" or ("browser" not in cmd and "owner-edit" not in cmd):
+        return None
+    role, sub, _ = who(event)
+    if not (window_role() or is_pantheon_role(role) or sub) or owner_helper(role, sub):
+        return None
+    for name, texts in bash_analysis(cmd, os.path.realpath(event.get("cwd") or os.getcwd()))[1]:
+        words = _pantheon_words(name, texts)
+        if not words:
+            continue
+        if words[0] == "browser" and role != "charon":
+            act = _browser_act(words[1:])
+            if act is None or act in BROWSER_IRREVERSIBLE:
+                return (f"Правило pantheon-acl: `pantheon browser {act or '<действие не разобрано>'}` — действия на "
+                        "странице только у Харона (metis-0762). Чтение — `pantheon browser open|read|eval|net`; "
+                        "нажать, ввести, отправить или удалить — поручение Харону через Зевса.")
+        if words[:2] == ["owner-edit", "run"]:
+            return ("Правило pantheon-acl: `pantheon owner-edit run` исполняет только плановый проход (metis-0913). "
+                    "Правку защищённого ставь заявкой: `pantheon owner-edit propose`.")
+    return None
+
+
+CI_HINT = ("guard: тесты этого репозитория — в CI (`ci:` в .pantheon-verify): закоммить и смотри `gh pr checks`; проба "
+           "одного файла для argus — `heavy --probe`.")
+
+
+def _runs_tests(name, texts):
+    base = os.path.basename((name or "").rstrip("/"))
+    if base == "pytest":
+        return True
+    if not re.fullmatch(r"python[0-9.]*t?", base):
+        return False
+    words = [os.path.basename(x) for x in texts if x]
+    return any(w == "run-tests.py" or (w.startswith("test_") and w.endswith(".py")) for w in words) or any(
+        a == "-m" and b in ("pytest", "unittest") for a, b in zip(texts, texts[1:]))
+
+
+def _ci_only(d):
+    """Как ci_only_repo в plugins/pantheon/bin/heavy: ближайший git-корень с .pantheon-verify, где есть строка `ci:`."""
+    while True:
+        if os.path.exists(os.path.join(d, ".git")):
+            try:
+                with open(os.path.join(d, ".pantheon-verify"), encoding="utf-8") as fh:
+                    return any(ln.startswith("ci:") for ln in fh.read().splitlines())
+            except OSError:
+                return False
+        up = os.path.dirname(d)
+        if up == d:
+            return False
+        d = up
+
+
+def check_ci_hint(event, tool_input):
+    """Подсказка роли (не отказ, metis-1177): прогон тестов без heavy в репозитории «только CI»."""
+    cmd = tool_input.get("command") or ""
+    role, sub, _ = who(event)
+    if not (window_role() or is_pantheon_role(role) or sub) or "test" not in cmd \
+            or re.search(r"(?<![\w-])heavy(?![\w.-])", cmd):
+        return None
+    cwd = os.path.realpath(event.get("cwd") or os.getcwd())
+    if not any(_runs_tests(n, t) for n, t in bash_analysis(cmd, cwd)[1]):
+        return None
+    return CI_HINT if any(d and _ci_only(d) for d in bash_cwds(cmd, cwd)) else None
+
+
 def check_roles(event, tool, tool_input, skip=()):
     """Правила ролей по очереди: первый отказ — его текст. Иначе None или Allow — пропуск с
     предупреждениями шлюза слияния этого события (metis-0650); отказ следующего правила их отбрасывает.
@@ -5939,6 +6165,7 @@ def check_roles(event, tool, tool_input, skip=()):
     for rule, check in (("private", check_private), ("web-private", check_web_private), ("hq-projects", check_hq_projects), ("cdp-role", check_cdp_role),
                         ("daemon-roster", check_daemon_roster), ("push", check_push),
                         ("terminal", check_terminal), ("corpus-role", check_corpus_role),
+                        ("pantheon-acl", check_pantheon_cmds),
                         ("tg-secret", check_tg_readd), ("launchd-env", check_launchd_env), ("hestia", check_hestia)):
         if rule not in OFF and rule not in skip:
             reason = check(event, tool, tool_input)
@@ -5961,8 +6188,8 @@ def check_spend(event, tool, tool_input):
     if "vast" not in cmd.lower():
         return None
     import spend_gate
-    cmds = bash_analysis(cmd, os.path.realpath(event.get("cwd") or os.getcwd()))[1]
-    return spend_gate.decide(cmd, cmds, event.get("permission_mode"))
+    cwd = os.path.realpath(event.get("cwd") or os.getcwd())
+    return spend_gate.decide(cmd, lambda line: bash_analysis(line, cwd), event.get("permission_mode"))
 
 
 def strict(check, event, tool, tool_input):
@@ -6000,24 +6227,39 @@ def hard(check, *args):
 def _post_bash(event):
     """PostToolUse Bash хука плагина: журнал шлюза слияния, затем роли проекта после хода (metis-0883) — файл
     .claude/agents своей папки, изменённый командой мимо Write/Edit, судит тот же _text_risk; находка — decision
-    block с причиной агенту. Сбой этой проверки — в журнал сбоев: команда уже выполнена, ход не ломаем."""
+    block с причиной агенту. На stdout — не больше одного JSON: в него же идёт «записи нет» от record (metis-0682).
+    Сбой или срок record блок не отменяет: есть находка — он в блоке строкой, нет — код 2, как прежде. Сбой
+    agents_after — в журнал сбоев: команда уже выполнена, ход не ломаем."""
+    notes, failure, found = [], None, None
     if "push" not in OFF:
         try:
-            _mg().record(event)
+            _mg().record(event, notes)
+        except HookTimeout as e:
+            failure = e
+            set_deadline(1)  # срок вышел — на роли секунда из запаса до таймаута хука
         except Exception as e:
             log_failure("record", e)
-            raise HookFailure(f"guard: запись журнала шлюза слияния не сделана ({type(e).__name__}) — команда "
-                              "выполнена, но её запись (тесты или вердикт) шлюз слияния не увидит. Повтори команду или "
-                              "сообщи координатору.", logged=True) from e
+            failure = HookFailure(f"guard: запись журнала шлюза слияния не сделана ({type(e).__name__}) — команда "
+                                  "выполнена, но её запись (тесты или вердикт) шлюз слияния не увидит. Повтори команду "
+                                  "или сообщи координатору.", logged=True)
     if "protect-config" not in OFF:
         try:
             found = protect_config.agents_after(event)
         except Exception as e:
             log_failure("agents_after", e)
-            found = None
-        if found:
-            print(json.dumps({"decision": "block", "reason": protect_config.agents_after_reason(found)},
-                             ensure_ascii=False))
+    if failure and not found:
+        raise failure
+    out = {}
+    if found:
+        out = {"decision": "block", "reason": protect_config.agents_after_reason(found)}
+        if failure:
+            notes.append(str(failure))
+    if notes:
+        text = " ".join(notes)
+        out["systemMessage"] = text
+        out["hookSpecificOutput"] = {"hookEventName": "PostToolUse", "additionalContext": text}
+    if out:
+        print(json.dumps(out, ensure_ascii=False))
 
 
 def main(raw=None):
@@ -6099,6 +6341,11 @@ def main(raw=None):
         elif tool == "Bash" and "spend" not in OFF and (said := strict(check_spend, event, tool, tool_input)):
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": said[0],
                                                      "permissionDecisionReason": said[1]}}, ensure_ascii=False))
+        elif tool == "Bash" and (hint := soft(check_ci_hint, event, tool_input)):
+            out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": hint}}
+            if notes:
+                out["systemMessage"] = "guard, шлюз слияния: " + "; ".join(notes)
+            print(json.dumps(out, ensure_ascii=False))
         elif notes:
             # шлюз слияния пропустил, но есть красная необязательная проверка CI (metis-0633) — строка пользователю;
             # предупреждения — из возврата проверки этого события, а не из модуля (metis-0650)

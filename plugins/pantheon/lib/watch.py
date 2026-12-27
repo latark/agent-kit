@@ -91,11 +91,24 @@ def _load_beside(name):
 
 LIVE = _load_beside("live_subagent")  # правило «живой субагент», общее с хуком ctx (metis-0904)
 ZT = _load_beside("zeus_tail")        # несохранённый разговор Зевса цитатами (metis-0136, metis-1532)
+GA = _load_beside("ghost_ask")        # вопрос владельцу из умершего окна (metis-1564)
+RO = _load_beside("restart_owner")    # перезапуск окон по «да» владельца (metis-1143)
+SW = _load_beside("sandbox_walk")     # возраст записей кэша песочниц, память обходов (metis-1243)
+WS = _load_beside("wt_safe")          # уборка копий: что нельзя сохранить (metis-1629)
+OL = _load_beside("owner_log_keep")   # срок журналов ваших слов, общий с копиями (COMM-10, metis-1028)
+ST = _load_beside("wt_storm")         # разрастание копий: число и объём по репозиториям (metis-0619)
+_open_paths, _open_dir, _unlock_tree = SW.open_paths, SW.open_dir, SW.unlock_tree
+_du_mb, _top_sig = SW.du_mb, SW.top_sig
+base_session, _opt, RESTART_USAGE = RO.base_session, RO._opt, RO.RESTART_USAGE
+owner_named, owner_used, owner_use, restart_only = RO.owner_named, RO.owner_used, RO.owner_use, RO.restart_only
+restart_target_problem, restart_merged = RO.restart_target_problem, RO.restart_merged  # их зовёт merge.py
 
 
 def set_core(mod):
     global P
     P = mod
+    GA.set_core(mod, word_hold, word_lift)
+    RO.set_core(mod, is_pantheon, domains, saved_agent, saved_sid)
 
 
 # Пороги (выбрано при сборке 15.10; поменять — здесь или в [defaults] schedule.toml)
@@ -115,8 +128,6 @@ AUTOSTART_FAILS_MAX = 3      # три сбоя подряд — самозапу
 AUTOSTART_HEALTHY = 1800     # сессия проработала столько — сбои забыты
 OWNER_SANCTION_DAYS = 30     # решение владельца по задаче старше — не основание будить
 MAINT_HOURS = 2              # метка технического перезапуска живёт столько, потом снимается с тревогой
-REVISIT_REPEAT_DAYS = 3      # открытый пересмотр напоминает снова через столько дней, пока его не закрыли или не перенесли
-OWNER_LOG_DAYS = 30          # журналы ваших слов (COMM-10)
 HOOK_LOG_MAX = 400_000       # журнал сбоев хуков ctx-hooks.log, байт
 WAKE_PUSH = ("[Пантеон: передача задания] Посмотри входящие: inbox/ и задачи направления, STATUS.md. Продолжай со своего "
              "следующего шага; что ждёт владельца — Зевсу строкой.")
@@ -423,7 +434,10 @@ def _watch(dry=False):
               ("цели направлений", lambda: goal_dates(t)),
               ("swap", lambda: swap(agents, t)),
               ("виновники памяти", lambda: P.culprits_mod().watch_check(agents, t)),
+              ("askpass висит", lambda: P.culprits_mod().askpass_check()),  # metis-0341
               ("worktree", lambda: worktrees(agents, reg, doms, t)),
+              ("число копий", lambda: ST.check(
+                  P, P.wt_roots([f for fs in doms.values() if isinstance(fs, list) for f in fs]), _du_mb, t)),
               ("основная копия agent-kit", lambda: main_copy(t)),
               ("кэши песочниц", lambda: sandbox_sweep(t)),
               ("версия Claude Code", lambda: cc_version(t)),
@@ -438,6 +452,7 @@ def _watch(dry=False):
               ("разовые запуски", lambda: oneshots(agents, reg, doms, t)),
               # после разовых (они чистят ONESHOT_STARTED), до самозапуска: поднятое здесь самозапуск не тронет
               ("окна по вашему ответу", lambda: word_launch(agents, reg, doms, t)),
+              ("ответы на вопросы умерших окон", lambda: GA.answers(agents, reg, doms, t)),  # metis-1564
               ("самозапуск", lambda: autostart(agents, reg, doms, t)),
               ("возобновление после недельного лимита", lambda: awake().limit_resume(agents, reg, doms, t)),
               ("возобновление ждущих сессий", lambda: awake().wake_waiting(agents, reg, doms, t)),
@@ -508,7 +523,7 @@ def gave_up_note(d, s):
 
 
 # metis-1248: вопрос окна с умершим процессом — через окно Зевса, а не claude attach (там пусто: вопрос жил в процессе)
-GHOST_ASK = "ждёт вашего ответа — вопрос передан в окно Зевса"
+GHOST_ASK = GA.GHOST_ASK
 RELAY_EVERY = 900  # metis-0277: «ждёт вас» уходит живому Зевсу не чаще раза в 15 мин на сессию и раз на пункт
 WHY_LIMIT = 120
 GENERIC_WHY = re.compile(r"(?:permission(?: prompt)?|input needed|waiting(?: for (?:input|permission))?|blocked)\W*",
@@ -645,15 +660,16 @@ def relay_zeus(agents, items, t):
         ghosts = {str(a.get("id") or a.get("sessionId")) for a in agents if a.get("ghost")}
 
         def how(name, sid):
-            # metis-1248: у призрака вопрос жил в умершем процессе — claude attach покажет пустое окно
-            return (f"процесс умер: спроси владельца окном вопросов, ответ передай сообщением SendMessage {name}"
-                    if sid in ghosts else f"claude attach {sid}")
+            return GA.how(name, sid) if sid in ghosts else f"claude attach {sid}"
+
+        def cite(why):  # чужой текст — цитатой (SEC-13, metis-0304): свои «» внутри её не закроют
+            return "«" + " ".join(str(why).split()).replace("«", '"').replace("»", '"') + "»"
         if len(due) == 1:
             name, sid, why = due[0]
-            text = f"{P.START_MARK} {name} ({sid}) ждёт вас: {why} — {how(name, sid)}"
+            text = f"{P.START_MARK} {name} ({sid}) ждёт вас: {cite(why)} — {how(name, sid)}"
         else:
             text = f"{P.START_MARK} ждут вас {len(due)} сессии: " + "; ".join(
-                f"{name} ({sid}): {why} — {how(name, sid)}" for name, sid, why in due)
+                f"{name} ({sid}): {cite(why)} — {how(name, sid)}" for name, sid, why in due)
         pushed = P.push_text(z["sessionId"], text)
         if not pushed:
             return False
@@ -784,7 +800,7 @@ def sessions(agents, doms, t=None):
     целью запроса; дольше 5 мин — карточка владельцу, дольше 30 — повтор (wait_cards, metis-1122)."""
     t = P.now() if t is None else t
     word = {"blocked": "ждёт вас", "failed": "упала"}
-    waiting = []  # blocked этого прохода: [(имя, sid, что ждёт)] — Зевсу одним сообщением
+    waiting, dead = [], []  # blocked этого прохода: [(имя, sid, что ждёт)] — Зевсу одним сообщением; dead — призраки
     covered = set()  # имена окон, чей запрос уже у Зевса живой заявкой perm (metis-1254)
     for a in agents:
         name, sid, state = a.get("name") or "", a.get("id") or a.get("sessionId") or "", a.get("state")
@@ -822,28 +838,24 @@ def sessions(agents, doms, t=None):
             covered.add(name)
             waiting.append((name, sid, why))
             continue
-        if a.get("ghost"):  # metis-0651: процесс умер, запись осталась — одна тревога на сессию, пока призрак виден
-            P.alert_once(key, "ghost", f"{name} ({sid}): процесс умер, в claude agents осталась запись "
-                         f"«{a.get('listedState')}»" + (f", ждала: {why}" if why else "")
-                         # metis-0662 С1: с вопросом wake и start не поднимают — совет тот же, что у отказа start
-                         + (f" — {GHOST_ASK}" if ghost_asks
-                            else f" — имя свободно, поднять: pantheon wake {name}"), "watch")
-            if not ghost_asks:
-                continue
-        else:
-            P.alert_once(key, state, f"{name} ({sid}) {word[state]}" + (f": {why}" if why else "")
-                         + f" — claude attach {sid}", "watch")
+        if a.get("ghost"):  # metis-0651, 1564: процесс умер, запись осталась; вопрос — Зевсу, в карточку, тревога раз в сутки
+            dead += GA.ghost(a, (name, sid, why), key if ghost_asks else None, agents, t)
+            continue
+        P.alert_once(key, state, f"{name} ({sid}) {word[state]}" + (f": {why}" if why else "")
+                     + f" — claude attach {sid}", "watch")
         # ключ события — сессия и состояние: «упала» после «ждёт вас» — своё уведомление, вид — один на сессию
         P.notify_soon(f"watch-{state}-{sid}", f"{name} {word[state]}" + (f": {why[:80]}" if why else ""),
                       group=f"session-{name}", once=True)
         if state == "blocked":
             waiting.append((name, sid, why))
-    relay_zeus(agents, [w for w in waiting if w[0] not in covered], t)
+    relay_zeus(agents, [w for w in waiting if w[0] not in covered] + dead, t)
+    GA.relayed([w[1] for w in dead], t)
     wait_cards(agents, waiting, t, covered)  # metis-1122: дольше 5 мин — карточка владельцу, дольше 30 — повтор
-    # вышла из blocked — запись снимаем: вернётся в blocked, будет новый пункт (передача раз на пункт)
+    # вышла из blocked — запись снимаем: вернётся в blocked, будет новый пункт (передача раз на пункт). Пустой список
+    # claude agents — не «все вышли», а сбой или перезапуск Claude Code: записи целы (metis-0304)
     st = P.read_json(P.path("relay.json"), {})
-    if isinstance(st, dict) and st:
-        keep = {k: v for k, v in st.items() if k in {w[1] for w in waiting}}
+    if agents and isinstance(st, dict) and st:
+        keep = {k: v for k, v in st.items() if k in {w[1] for w in waiting + dead}}
         if keep != st:
             P.write_json(P.path("relay.json"), keep)
 
@@ -908,12 +920,29 @@ def auto_rm(agents, doms, t):
                 "claude --resume", "watch")
 
 
+def _task_open(tid):
+    """Открыта ли задача окна. Битая карточка (waiting без waiting_on, шапка не читается) load_tasks пропускает, но файл
+    есть — задача не закрыта, пока в нём не стоит done|dropped (metis-0689). Файла нет — False."""
+    T = P.tasks_mod()
+    if not tid or not T.ID_RE.fullmatch(str(tid)):
+        return False
+    known = T.load_tasks(P.PANTHEON).get(tid)
+    heads = [known[1]] if known else []
+    for path in [] if known else T.task_files(P.PANTHEON):
+        if os.path.basename(path) == f"{tid}.md":
+            try:
+                heads.append(T.read(path)[0] or {})
+            except (T.HeaderError, OSError, UnicodeDecodeError):
+                heads.append({})
+    return any(h.get("status") not in ("done", "dropped") for h in heads)
+
+
 def hestia_reap(agents, t):
     """Уборка Гестии (metis-0671): служебная сессия hestia после задачи висит в claude agents (призрак без процесса,
     закончившая ход). Убираем claude stop + rm (P.stop_and_rm, как pantheon stop) БЕЗ метки stopped/hestia: с ней
     следующий wake hestia отказал бы «остановлена вами». Убираем, если (а) процесса нет вовсе (ghost, либо
     done/stopped/failed без pid) или (б) задача окна (PANTHEON_TASK из settings/run/hestia.json, куда её кладёт wake
-    hestia) закрыта (done|dropped) либо неизвестна, а сессия не working. Working с открытой задачей, blocked с живым процессом и
+    hestia) закрыта (done|dropped) либо файла её нет, а сессия не working. Working с открытой задачей, blocked с живым процессом и
     открытой задачей, запись моложе минуты и подъём под start-hestia — не трогаем. Переписка остаётся. Пауза
     планировщика и техперезапуск — как у auto_rm."""
     if dry() or P.maintenance_active() or os.path.exists(P.path("paused")):
@@ -923,10 +952,7 @@ def hestia_reap(agents, t):
     if not cands:
         return
     tid = ((P.read_json(P.path("settings", "run", "hestia.json"), {}).get("env") or {}).get("PANTHEON_TASK") or "")
-    head = None
-    if tid and P.tasks_mod().ID_RE.fullmatch(str(tid)):
-        head = (P.tasks_mod().load_tasks(P.PANTHEON).get(tid) or (None, None, None))[1]
-    is_open = bool(head) and head.get("status") not in ("done", "dropped")  # waiting/inbox — открыта (metis-0677)
+    is_open = _task_open(tid)  # waiting/inbox (metis-0677) и битая карточка (metis-0689) — открыта
     with P.lock("start-hestia", block=False) as got:
         if not got:
             return  # wake hestia поднимает сессию прямо сейчас
@@ -1290,7 +1316,7 @@ def _base_ref(root):
 
 WALK_LIMIT = 5000
 LINK_SKIP = ("node_modules", ".next", ".venv", "venv", ".turbo", ".cache")   # зависимости и сборка: большие, считаются отдельно (metis-0616)
-DEPS_LIMIT = 300000                     # записей внутри LINK_SKIP; больше — «не знаю» (None), копия не удаляется
+DEPS_LIMIT = 300000                     # записей внутри IGNORED_SKIP; больше — «не знаю» (None), копия не удаляется
 
 
 class _OutOfTime(Exception):
@@ -1323,7 +1349,7 @@ def _own_target(target, repo):
 
 def outward_links(wt, deadline=None, repo=None, limit=None):
     """Символические ссылки копии, чья цель (realpath) лежит вне неё. Обход без перехода по ссылкам, папку .git
-    копии пропускаем; цель в основной копии repo или у интерпретатора uv (_own_target, metis-1468) — не наружу. Записи внутри LINK_SKIP (node_modules, .next, .venv и т. п.; у слитой копии BA ~45 тыс. файлов) считаются отдельно, под
+    копии пропускаем; цель в основной копии repo или у интерпретатора uv (_own_target, metis-1468) — не наружу. Записи внутри IGNORED_SKIP (зависимости и сборка: node_modules, dist, target; у слитой копии BA ~45 тыс. файлов) считаются отдельно, под
     DEPS_LIMIT, остальные — под limit (по умолчанию WALK_LIMIT). Превышение любого лимита — копия считается небезопасной (None, «не знаю»)
     и не удаляется. Возвращает (число, первая как (путь относительно копии, цель)) или None. deadline вышел посреди
     обхода — _OutOfTime (metis-1236: обход node_modules под нагрузкой диска не держит проход до таймаута)."""
@@ -1333,7 +1359,7 @@ def outward_links(wt, deadline=None, repo=None, limit=None):
         _over(deadline)
         if d == root and ".git" in dirs:
             dirs.remove(".git")
-        inside = any(part in LINK_SKIP for part in os.path.relpath(d, root).split(os.sep))
+        inside = any(part in IGNORED_SKIP for part in os.path.relpath(d, root).split(os.sep))
         for name in dirs + files:
             if inside:
                 deps += 1
@@ -1419,10 +1445,12 @@ SAVE_MAX_FILES = 2000       # файлов в архив копии больше
 CMD_MAX_MB = 5120           # пределы для `pantheon wt done` (metis-1562): тревога называет эту команду, поэтому она
 CMD_MAX_FILES = 50000       # убирает и то, что проход сам не берёт; сверх — отказ с причиной, копия цела
 # игнорируемое (.gitignore), которое при уборке не сохраняем: зависимости, сборка, кэши; остальное (.env.local и т. п.)
-# идёт в архив копии вместе с неотслеживаемым (metis-0835, D2)
+# идёт в архив копии вместе с неотслеживаемым (metis-0835, D2). Сюда — только то, что инструмент соберёт заново: .idea
+# нельзя, в .idea/shelf лежат отложенные правки JetBrains, единственная копия (metis-0912). Имя — не доказательство: .env*
+# из этих папок архивируются, а out, build, dist и target пропускаются только рядом с файлом сборки (WS.BUILT, metis-1654)
 IGNORED_SKIP = LINK_SKIP + ("dist", "build", "out", ".output", "coverage", "target", "__pycache__", ".pytest_cache",
                             ".mypy_cache", ".ruff_cache", ".parcel-cache", ".svelte-kit", ".nuxt", ".vercel", ".tox",
-                            ".gradle", ".DS_Store")
+                            ".gradle", ".DS_Store", "playwright-report", "test-results")
 WT_BUDGET = 120.0           # с на уборку копий за проход (metis-1236): срок прохода 600 с, после копий ещё ~20 проверок
 WT_DEFERRED = "wt-deferred.json"   # STATE: копии, до которых проход не дошёл по сроку, — следующий начинает с них
 
@@ -1580,40 +1608,18 @@ def merged_why(root, head, branch, base, ctx):
 
 
 def _git_bytes(*args, env=None, timeout=120):
+    """git с байтовым выводом; не запустился или не уложился в срок — код 124: вызывающий копию не трогает (metis-1629)."""
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", **(env or {}))
-    return subprocess.run(["git", *GIT_SAFE, *args], capture_output=True, timeout=timeout, env=env)
+    try:
+        return subprocess.run(["git", *GIT_SAFE, *args], capture_output=True, timeout=timeout, env=env)
+    except (OSError, subprocess.SubprocessError) as e:
+        return subprocess.CompletedProcess(args, 124, b"", str(e).encode())
 
 
 def _untracked(wt, env, max_files=SAVE_MAX_FILES):
-    """Неотслеживаемые файлы копии без зависимостей и кэшей (LINK_SKIP) и игнорируемые (.gitignore: .env.local и т. п.)
-    без зависимостей, сборки и кэшей (IGNORED_SKIP, metis-0835 D2) → [(путь, имя в архиве)] или None (git не ответил).
-    Вложенный репозиторий и целиком игнорируемую папку git выдаёт папкой «x/» — её файлы берём обходом без перехода по
-    ссылкам. Список длиннее max_files обрывается (вызывающий видит превышение и копию не трогает). Ссылки,
-    устройства и каналы отсеивает _tar_regular при записи архива (O_NOFOLLOW и fstat — без гонки проверки и чтения)."""
-    out = []
-    for extra, skip in (((), LINK_SKIP), (("--ignored", "--directory"), IGNORED_SKIP)):
-        r = _git_bytes("-C", wt, "ls-files", "-o", *extra, "--exclude-standard", "-z", env=env)
-        if r.returncode != 0:
-            return None
-        for raw in r.stdout.split(b"\0"):
-            rel = os.fsdecode(raw)
-            if not rel or any(part in skip for part in rel.split("/")):
-                continue
-            p = os.path.join(wt, rel)
-            if rel.endswith("/") and os.path.isdir(p) and not os.path.islink(p.rstrip("/")):
-                for d, dirs, files in os.walk(p, followlinks=False):
-                    dirs[:] = [x for x in dirs if x not in skip]
-                    for f in files:
-                        if f not in skip:
-                            q = os.path.join(d, f)
-                            out.append((q, os.path.relpath(q, wt)))
-                    if len(out) > max_files:
-                        return out
-            else:
-                out.append((p.rstrip("/"), rel.rstrip("/")))
-            if len(out) > max_files:
-                return out
-    return out
+    """Что из копии идёт в архив (WS.untracked, metis-1654): неотслеживаемое без LINK_SKIP и игнорируемое без IGNORED_SKIP,
+    но .env* — и из них; [(путь, имя в архиве)] или None. Ссылки и каналы отсеет _tar_regular (O_NOFOLLOW и fstat)."""
+    return WS.untracked(_git_bytes, wt, env, LINK_SKIP, IGNORED_SKIP, max_files)
 
 
 def _free_stem(name):
@@ -1658,17 +1664,29 @@ def _tar_regular(tf, src, arc, budget):
     return n
 
 
+def _same_as_head(wt, env, porcelain):
+    """Копия без правок (metis-1244): status пуст или в нём только отслеживаемое, а файлы совпали с HEAD (статус MM:
+    правку проиндексировали и вернули файл как был) — её убирают как чистую, индекс сохраняет wt_save. Неотслеживаемое
+    в списке или git diff не прошёл — не чистая."""
+    rows = porcelain.splitlines()
+    if not rows or any(x.startswith("??") for x in rows):
+        return not rows
+    d = _git_bytes("-C", wt, "diff", *WS.DIFF_HEAD, env=env)
+    return d.returncode == 0 and not d.stdout
+
+
 def wt_save(wt, env, clean=False, full=False):
-    """Копия до удаления (metis-0835): `git diff HEAD --binary` → wt-archive/patches/<имя>.patch, неотслеживаемое
+    """Копия до удаления (metis-0835): `git diff HEAD --binary`, а пуст он — проиндексированное (`--cached`: статус MM,
+    metis-1244) → wt-archive/patches/<имя>.patch, неотслеживаемое
     (без LINK_SKIP) и игнорируемое (.env.local и т. п., без IGNORED_SKIP; у чистой копии — только оно) →
     wt-archive/untracked/<имя>.tar.gz. → (True, [пути]; у чистой без игнорируемого — пусто) или (False, причина):
     архив не собрался, файлов больше SAVE_MAX_FILES или больше UNTRACKED_MAX_MB, у грязной сохранить нечего (status
     грязный, а патч и список пусты) — тогда копию не убираем, недописанные файлы архива снимаются. full (`wt done`,
     metis-1562) — пределы CMD_MAX_FILES и CMD_MAX_MB вместо SAVE_MAX_FILES и UNTRACKED_MAX_MB, сжатие быстрое."""
     max_files, max_mb = (CMD_MAX_FILES, CMD_MAX_MB) if full else (SAVE_MAX_FILES, UNTRACKED_MAX_MB)
-    d = _git_bytes("-C", wt, "diff", "HEAD", "--binary", "--no-ext-diff", "--no-textconv", env=env)
-    if d.returncode != 0:
-        return False, "git diff HEAD не прошёл"
+    diff, why = WS.patch(_git_bytes, wt, env)
+    if diff is None:
+        return False, why
     files = _untracked(wt, env, max_files)
     if files is None:
         return False, "список неотслеживаемого не прочитан"
@@ -1684,13 +1702,13 @@ def wt_save(wt, env, clean=False, full=False):
     stem = _free_stem(os.path.basename(wt))
     made = []
     try:
-        if d.stdout:
+        if diff:
             p = wt_archive("patches", stem + ".patch")
             os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
             fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             made.append(p)
             with os.fdopen(fd, "wb") as fh:
-                fh.write(d.stdout)
+                fh.write(diff)
         if files:
             p = wt_archive("untracked", stem + ".tar.gz")
             os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
@@ -1740,8 +1758,8 @@ def wt_journal(t, root, wt, branch, head, kind, saved):
     """Строка убранной копии в STATE/wt-archive/removed-<день>.txt: время, репозиторий, копия, ветка, HEAD, почему,
     архивы. → путь журнала или None (не записался — копия уже убрана, это скажет итог)."""
     p = wt_archive(f"removed-{today(t)}.txt")
-    line = "\t".join([datetime.fromtimestamp(t).strftime("%H:%M"), root.replace(P.HOME, "~"), os.path.basename(wt),
-                      branch or "detached", head, kind, " ".join(x.replace(P.HOME, "~") for x in saved)])
+    line = "\t".join([datetime.fromtimestamp(t).strftime("%H:%M"), P.tilde(root), os.path.basename(wt),
+                      branch or "detached", head, kind, " ".join(map(P.tilde, saved))])
     try:
         os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "a", encoding="utf-8") as fh:
@@ -1751,12 +1769,13 @@ def wt_journal(t, root, wt, branch, head, kind, saved):
     return p
 
 
+@WS.keep_on_timeout
 def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     """Одна копия <root>/.claude/worktrees/<имя> (metis-0835). block — её запись `git worktree list --porcelain`.
     → (итог, текст):
       live    — в копии живая сессия (cwd), процесс (lsof) или работающий субагент: не трогаем ни при каком условии;
       wait    — рано по возрасту (или lsof не ответил);
-      keep    — пора, но убрать нельзя: текст — причина для тревоги;
+      keep    — пора, но убрать нельзя: текст — причина для тревоги; сюда же — git не ответил в срок (metis-1649);
       plan    — убрал бы (dry: ничего не меняет);
       removed — убрана, текст — для сводки.
     Сроки по mtime папки копии: пустая чистая (HEAD в основной ветке) — LIVE_SUBAGENT_MAX (копия, в которой Claude
@@ -1767,7 +1786,7 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     (сессия сделала cd в копию, субагент без worktreePath), выдают свежие правки (metis-0835, D1). Lock «claude agent …»
     без живого субагента не держит; lock с другой причиной — держит. Ветку не удаляем (кроме `branch -d` пустой: git
     сам откажет, если она не слита); detached со своими коммитами — сначала ветка archive/wt-<имя>; правки и
-    неотслеживаемое, а у любой копии игнорируемое вне IGNORED_SKIP (.env.local) — сначала в патч и архив (wt_save).
+    неотслеживаемое, а у любой копии игнорируемое (.env.local; состав — WS.untracked) — сначала в патч и архив (wt_save).
     Прямо перед `git worktree remove` — перепроверка (_busy_now: процесс, субагент, правки); копия ожила — цела.
     requested ещё и поднимает пределы (metis-1562): обход — QUIET_LIMIT записей, архив — CMD_MAX_FILES и CMD_MAX_MB.
     deadline (time.monotonic, metis-1236) — срок обходов до первой правки (свежие правки, ссылки наружу): вышел —
@@ -1804,10 +1823,10 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     bad = unsafe_config(wt, env, root)
     if bad:
         return late, f"конфигурация git: {bad}"
-    st = _git("-C", wt, "status", "--porcelain", "--ignore-submodules=all", env=env)
+    st = _git("-C", wt, "status", "--porcelain", "--ignore-submodules=dirty", env=env)
     if st.returncode != 0:
         return late, "git status не прошёл"
-    clean = st.stdout.strip() == ""
+    clean = _same_as_head(wt, env, st.stdout)
     base = ctx.base(root)
     empty = bool(base) and _git("-C", root, "merge-base", "--is-ancestor", head, base).returncode == 0
     on_origin = False  # HEAD есть на ветке origin: коммиты не потеряются и без archive/wt-<имя>
@@ -1835,14 +1854,12 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     walk = QUIET_LIMIT if requested else WALK_LIMIT
     out = outward_links(wt, deadline, repo=root, limit=walk)
     if out is None or out[0]:
-        what = ("обход длиннее лимита (%d / %d записей)" % (walk, DEPS_LIMIT) if out is None else
-                "ссылки наружу (%d, первая: %s → %s)" % (out[0], out[1][0], out[1][1].replace(P.HOME, "~")))
-        return "keep", f"в ней {what}"
+        return "keep", f"в ней {_outward_text(wt, out, walk, deadline)}"
     archive = branch is None and not empty and not on_origin
     if dry:
         return "plan", (f"убрал бы: {kind}, {age / 24:.1f} дн." + (", lock субагента снять" if am else "")
                         + (f", сначала ветка archive/wt-{name}" if archive else "")
-                        + (", сначала патч и архив неотслеживаемого" if not clean else ""))
+                        + (", сначала патч и архив неотслеживаемого" if st.stdout.strip() else ""))
     if archive:
         made = _archive_branch(root, name, head)
         if not made:
@@ -1863,11 +1880,20 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     if rm.returncode != 0:
         return "keep", f"git worktree remove: {(rm.stderr or rm.stdout).strip()[:160]}"
     if empty and branch:
-        _git("-C", root, "branch", "-d", branch)
+        with contextlib.suppress(subprocess.TimeoutExpired):  # копии уже нет: строка в журнале нужнее
+            _git("-C", root, "branch", "-d", branch)
     j = wt_journal(t, root, wt, branch, head, kind, saved)
     return "removed", f"{name} ({kind}" + (f", ветка {branch}" if branch else "") + \
         (", архив: " + ", ".join(os.path.basename(x) for x in saved) if saved else "") + \
         ("" if j else ", журнал не записан") + ")"
+
+
+def _outward_text(wt, out, walk, deadline):
+    """Почему outward_links не пускает: ссылки наружу или длинный обход — с местом (metis-0912), иначе не видно, что убрать."""
+    if out is not None:
+        return "ссылки наружу (%d, первая: %s → %s)" % (out[0], out[1][0], P.tilde(out[1][1]))
+    where = WS.why_long(wt, walk, DEPS_LIMIT, IGNORED_SKIP, lambda: _over(deadline))
+    return "обход длиннее лимита (%d / %d записей)" % (walk, DEPS_LIMIT) + (f": {where}" if where else "")
 
 
 def _dur(sec):
@@ -1918,9 +1944,21 @@ def _req_open(d):
     return fd
 
 
+def _req_read(dfd, n):
+    """(path, time) заявки n папки dfd; не файл заявки, ссылка или не JSON-объект — (None, None)."""
+    data = None
+    if REQ_FILE.fullmatch(n):
+        with contextlib.suppress(OSError, ValueError):
+            fd = os.open(n, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+            with os.fdopen(fd, "rb") as fh:
+                if stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                    data = json.loads(fh.read(REQ_MAX + 1)[:REQ_MAX] or b"null")
+    return (data.get("path"), data.get("time")) if isinstance(data, dict) else (None, None)
+
+
 def wt_requests(doms, t):
     """Заявки `pantheon wt done` → {путь копии: [(папка заявок, имя файла)]}. Битые, подложенные (ссылка, не обычный
-    файл), старше WT_REQ_DAYS и на копию вне папок, которые этой папке заявок можно, снимаются сразу. Папка и файлы —
+    файл), старше WT_REQ_DAYS и на копию вне папок, которые этой папке заявок можно, снимаются сразу; последняя, если копия есть, — с тревогой (metis-0912). Папка и файлы —
     через fd папки (O_NOFOLLOW): подменённая ссылкой папка пропускается. Имена с точки — недописанные заявки окна, их
     не трогаем."""
     out = {}
@@ -1928,31 +1966,30 @@ def wt_requests(doms, t):
         dfd = _req_open(d)
         if dfd is None:
             continue
+        foreign = []
         try:
             for n in os.listdir(dfd):
                 if n.startswith("."):
                     continue
-                data = None
-                if REQ_FILE.fullmatch(n):
-                    with contextlib.suppress(OSError, ValueError):
-                        fd = os.open(n, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
-                        with os.fdopen(fd, "rb") as fh:
-                            if stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
-                                data = json.loads(fh.read(REQ_MAX + 1)[:REQ_MAX] or b"null")
-                wt = data.get("path") if isinstance(data, dict) else None
-                when = data.get("time") if isinstance(data, dict) else None
+                wt, when = _req_read(dfd, n)
                 ok = (isinstance(wt, str) and isinstance(when, (int, float)) and t - when <= WT_REQ_DAYS * 86400
                       and any(os.path.dirname(os.path.realpath(wt)) == os.path.join(r, ".claude", "worktrees")
                               for r in roots))
                 if ok:
                     out.setdefault(os.path.realpath(wt), []).append((d, n))
                 else:
+                    if WS.foreign(wt, when, t, WT_REQ_DAYS):
+                        foreign.append((wt, when))
                     with contextlib.suppress(OSError):
                         os.unlink(n, dir_fd=dfd)
         except OSError:
             pass
         finally:
             os.close(dfd)
+        if foreign:
+            window = os.path.basename(os.path.dirname(d))
+            P.alert_once(f"watch-wt-foreign-{window}", repr(sorted(foreign)),
+                         WS.foreign_text(window, [p for p, _ in foreign]), "watch")
     return out
 
 
@@ -1993,6 +2030,28 @@ def _in_worktrees(wt):
     return os.sep + os.path.join(".claude", "worktrees") + os.sep in wt + os.sep
 
 
+def _root_in_time(root, fn, *args):
+    """fn(*args) с git репозитория root; git не ответил в срок — тревога и None: репозиторий ждёт следующего прохода,
+    остальные идут дальше (metis-1649)."""
+    try:
+        return fn(*args)
+    except subprocess.TimeoutExpired:
+        P.alert_once(f"watch-wt-git-{root}", "timeout", f"уборка копий: git в {P.tilde(root)} не ответил в срок — "
+                     "следующий проход повторит", "watch")
+
+
+def _prune(root, live):
+    """`git worktree prune` репозитория, если пропавшие записи есть и ничего не мешает (_prune_state). → True."""
+    need_prune, blockers = _prune_state(root, live)
+    for path, ex in blockers:
+        P.alert_once(f"watch-prune-{path}", "unreadable", f"запись копии {P.tilde(path)} недоступна ({ex}) — prune отложен", "watch")
+    if need_prune and not blockers:
+        # без --expire: git worktree prune по умолчанию убирает записи без папки сразу (срок
+        # gc.worktreePruneExpire — только у gc); locked-записи git не трогает
+        _git("-C", root, "worktree", "prune")
+    return True
+
+
 def worktrees(agents, registry, doms, t):
     """Копии .claude/worktrees/* (QA-05, metis-0616, metis-0835) — решает wt_one: дежурный убирает сам пустые (почти
     сразу), слитые (через сутки), неслитые (ветка остаётся) и грязные (сначала патч и архив) — без живой сессии,
@@ -2010,19 +2069,20 @@ def worktrees(agents, registry, doms, t):
     ctx = WtCtx(agents, registry, t)
     reqs = wt_requests(doms, t)
     removed = []
-    seen = []
+    seen, mute = [], []  # mute — git репозитория не ответил: его копии ждут следующего прохода
     deferred = []
-    with P.lock("worktrees") as got:
-        if not got:  # lock не взят (подложенный файл и т. п.; причину печатает P.lock) — копий не трогаем (D5)
+    with P.lock("worktrees") as locked:
+        if not locked:  # lock не взят (подложенный файл и т. п.; причину печатает P.lock) — копий не трогаем (D5)
             return
         items = []
         for name, folders in doms.items():
             # основные копии папок направления: и worktree другого репозитория, и подпапки-репозитории (metis-1468)
             for root in P.wt_roots(folders if isinstance(folders, list) else []):
-                if root in seen:
+                if root in seen or root in mute:
                     continue
-                seen.append(root)
-                items += [(name, root, wt, block) for wt, block in _copies(root, _reg_dirs(doms))]
+                got = _root_in_time(root, _copies, root, _reg_dirs(doms))
+                (seen if got is not None else mute).append(root)
+                items += [(name, root, wt, block) for wt, block in got or ()]
         before = P.read_json(P.path(WT_DEFERRED), [])
         order = {x: n for n, x in enumerate(before if isinstance(before, list) else []) if isinstance(x, str)}
         # отложенные прошлым проходом — первыми и в своём порядке, прочие — после них в прежнем порядке (sort стабилен)
@@ -2039,7 +2099,7 @@ def worktrees(agents, registry, doms, t):
                 os.lstat(wt)
             except OSError:
                 continue  # пропавшую или недоступную копию дальше не трогаем; prune решает _prune_state
-            short = wt.replace(P.HOME, "~")
+            short = P.tilde(wt)  # только начало пути: HOME бывает ссылкой (/var → /private/var), а short идёт в команду тревоги
             if not _in_worktrees(wt):
                 # копия вне штатной папки: только тревога, никогда не удаляем
                 if _has_inside(wt, ctx.live):
@@ -2073,14 +2133,9 @@ def worktrees(agents, registry, doms, t):
                              f"{text} — координатору: pantheon wt done {arg}", "watch")
                 _drop(req)
         for root in seen:
-            need_prune, blockers = _prune_state(root, ctx.live)
-            for path, ex in blockers:
-                P.alert_once(f"watch-prune-{path}", "unreadable", f"запись копии {path.replace(P.HOME, '~')} "
-                             f"недоступна ({ex}) — prune отложен", "watch")
-            if need_prune and not blockers:
-                # без --expire: git worktree prune по умолчанию убирает записи без папки сразу (срок
-                # gc.worktreePruneExpire — только у gc); locked-записи git не трогает
-                _git("-C", root, "worktree", "prune")
+            if _root_in_time(root, _prune, root, ctx.live):
+                P.clear_once(f"watch-wt-git-{root}")
+        WS.expire_told(wt_archive(), t, P)  # срок хранения архива (metis-1649)
         if deferred:
             P.write_json(P.path(WT_DEFERRED), deferred)
             print(f"уборка копий: срок {budget:g} с вышел за {time.monotonic() - start:.0f} с — отложено "
@@ -2090,12 +2145,12 @@ def worktrees(agents, registry, doms, t):
                 os.remove(P.path(WT_DEFERRED))
     wait = set(deferred)
     for wt, left in reqs.items():  # копии больше нет в списке git — заявка исполнена или не нужна; отложенная ждёт
-        if wt not in wait:
+        if wt not in wait and not any(_has_inside(root, [wt]) for root in mute):
             _drop(left)
     if removed:
         P.alert_once("watch-wt-removed", today(t), f"уборка копий: убрано {len(removed)} — " + "; ".join(removed[:3])
                      + (f" и ещё {len(removed) - 3}" if len(removed) > 3 else "")
-                     + f"; журнал дня — {wt_archive('removed-' + today(t) + '.txt').replace(P.HOME, '~')}", "watch")
+                     + f"; журнал дня — {P.tilde(wt_archive('removed-' + today(t) + '.txt'))}", "watch")
 
 
 MAIN_COPY_LAG = 86400        # основная копия agent-kit отстала от origin/main дольше — тревога (metis-1027)
@@ -2113,7 +2168,7 @@ def main_copy(t):
     gd = os.path.join(root, ".git")
     if not os.path.lexists(gd):
         return
-    short = root.replace(P.HOME, "~")
+    short = P.tilde(root)
     key = "watch-main-copy"
     if os.path.islink(gd) or not os.path.isdir(gd) or os.path.lexists(os.path.join(gd, "commondir")):
         P.alert_once(key, "gitdir", f"основная копия {short}: .git не каталог репозитория (файл, ссылка или "
@@ -2165,13 +2220,14 @@ def _find_copy(path, roots):
     if os.path.basename(parent) != "worktrees" or os.path.basename(os.path.dirname(parent)) != ".claude":
         return None, f"{path}: не копия .claude/worktrees/<имя> — такие эта команда не трогает"
     if root not in roots:
-        return None, f"{path}: репозиторий {root.replace(P.HOME, '~')} не из папок реестра (directions.toml)"
+        return None, f"{path}: репозиторий {P.tilde(root)} не из папок реестра (directions.toml)"
     for w, block in _copies(root):
         if w == wt:
             return (root, wt, block), None
-    return None, f"{path}: такой копии нет в `git worktree list` репозитория {root.replace(P.HOME, '~')}"
+    return None, f"{path}: такой копии нет в `git worktree list` репозитория {P.tilde(root)}"
 
 
+@WS.fail_on_timeout
 def wt_cmd(rest):
     """pantheon wt done <путь> [--dry-run] | pantheon wt plan [<папка> …] (metis-0835).
     done — убрать копию .claude/worktrees/<имя> сразу после отчёта субагента или слияния PR, без вопроса и без сырого
@@ -2210,7 +2266,7 @@ def wt_cmd(rest):
         except OSError as e:
             print(f"заявка не записана: {e.strerror or e}", file=sys.stderr)
             return 1
-        print(f"заявка принята: плановый проход (раз в 5 мин) уберёт {wt.replace(P.HOME, '~')}, когда в ней нет живой "
+        print(f"заявка принята: плановый проход (раз в 5 мин) уберёт {P.tilde(wt)}, когда в ней нет живой "
               "сессии, субагента и правок моложе 10 мин; грязную — сначала в патч и архив. Итог — "
               "STATE/wt-archive/removed-<день>.txt, отказ — строкой в alerts.md")
         return 0
@@ -2229,7 +2285,7 @@ def wt_cmd(rest):
             print("lock уборки копий (STATE/locks/worktrees.lock) не взят — копию не трогаю", file=sys.stderr)
             return 1
         verdict, text = wt_one(root, wt, block, WtCtx(agents, P.sessions_registry(), t), requested=True, dry=dry_run)
-    short = wt.replace(P.HOME, "~")
+    short = P.tilde(wt)
     if verdict == "removed":
         print(f"убрана: {text}")
         P.clear_once(f"watch-wt-{wt}")
@@ -2273,7 +2329,7 @@ def wt_plan(folders):
             if not _in_worktrees(wt) or not os.path.lexists(wt):
                 continue
             verdict, text = wt_one(root, wt, block, ctx, dry=True)
-            print(f"{verdict}\t{wt.replace(P.HOME, '~')}\t{text}")
+            print(f"{verdict}\t{P.tilde(wt)}\t{text}")
     return 0
 
 
@@ -2282,87 +2338,30 @@ def wt_plan(folders):
 SANDBOX_DAYS = 7                  # запись кэша окна, которую не меняли и не держит процесс дольше, — убираем
 SANDBOX_CAP_MB = 5120             # потолок всего кэша песочниц: больше после уборки — тревога
 SANDBOX_PARTS = ("tmp", "npm", "corepack", "logs", "log")   # что чистим в <кэш>/<окно>/; остальное не трогаем
-SANDBOX_WALK = 200000             # обход возраста записи длиннее — считаем свежей
 
 
 def sandbox_root():
     return os.path.join(P.HOME, "Library", "Caches", "pantheon-sandbox")
 
 
-def _open_paths():
-    """Пути, которые сейчас держат процессы (lsof -Fn: файлы, cwd, сокеты), или None, если lsof не ответил —
-    тогда ничего не удаляем."""
-    try:
-        r = subprocess.run(["lsof", "-nP", "-Fn"], capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if not r.stdout:
-        return None
-    return {ln[1:] for ln in r.stdout.splitlines() if ln.startswith("n/")}
-
-
 def _tree_newer(path, lim):
-    """Менялось ли что-то в записи (сама, любая вложенная) позже lim. Без перехода по ссылкам; не уложились в
-    SANDBOX_WALK — считаем, что менялось."""
-    n, stack = 0, [path]
-    while stack:
-        cur = stack.pop()
-        try:
-            if os.lstat(cur).st_mtime > lim:
-                return True
-            if not os.path.isdir(cur) or os.path.islink(cur):
-                continue
-            with os.scandir(cur) as it:
-                for e in it:
-                    n += 1
-                    if n > SANDBOX_WALK:
-                        return True
-                    stack.append(e.path)
-        except OSError:
-            continue
-    return False
+    """Менялось ли что-то в записи (сама, любая вложенная) позже lim (lib/sandbox_walk.py)."""
+    return SW.walk(path, lim)[0] is not None
 
 
-def _open_dir(name, dir_fd=None):
-    """Открыть папку без перехода по ссылке (O_NOFOLLOW): ссылка вместо папки — OSError."""
-    return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
-
-
-def _unlock_tree(name, dir_fd, depth=0):
-    """metis-1379, metis-1423: тесты оставляют в кэше папки без права записи и чтения (0o555, 0o500, 0o000): rmtree в
-    них падает EACCES. Возвращает владельцу rwx на папке и на всех вложенных за один проход: права снимаются ДО
-    открытия папки (os.fwalk открывал потомка раньше, чем доходил до chmod, и 0o000 снималась по уровню за проход).
-    Идём по дескрипторам, ссылки не трогаем: цель ссылки чужая. Ошибки глотаем: что не открылось, удалит повторный
-    rmtree или останется в счёте."""
-    if depth > 200:
-        return
-    try:
-        if not stat.S_ISDIR(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode):
-            return
-        os.chmod(name, 0o700, dir_fd=dir_fd, follow_symlinks=False)
-        fd = _open_dir(name, dir_fd)
-    except OSError:
-        return
-    try:
-        for entry in os.listdir(fd):
-            _unlock_tree(entry, fd, depth + 1)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
-
-
-def sandbox_clean(root, t, opened, days=None):
+def sandbox_clean(root, t, opened, days=None, memo=None):
     """Убирает в <root>/<окно>/{tmp,npm,corepack,logs} прямые записи старше days дней, которых не держит процесс
     (opened — множество путей из lsof). Окно может подменить папку ссылкой между проверкой и удалением (проход идёт
-    вне песочницы), поэтому корень, окно и часть открываются по дескрипторам с O_NOFOLLOW, а запись удаляется
+    вне песочницы), поэтому корень (сам — ссылка: ничего не удаляем, metis-0637; ссылки выше него — ваши, HOME бывает
+    за ссылкой), окно и часть открываются по дескрипторам с O_NOFOLLOW, а запись удаляется
     относительно дескриптора части (rmtree/unlink с dir_fd): подмена уже ничего не перенаправит. Запись-ссылку
-    снимаем саму, цель не трогаем. Возраст и список читаем по пути — это только чтение. Возвращает (убрано записей,
-    не удалось убрать)."""
+    снимаем саму, цель не трогаем. Возраст и список читаем по пути — это только чтение. memo — память обходов
+    (metis-1243). Возвращает (убрано записей, не удалось убрать)."""
     days = SANDBOX_DAYS if days is None else days
     lim = t - days * 86400
     removed, failed = 0, 0
-    root = os.path.realpath(root)
+    root = os.path.join(os.path.realpath(os.path.dirname(root)), os.path.basename(root))
+    held, newer = SW.held(root, opened), memo.newer if memo else _tree_newer
     try:
         root_fd = _open_dir(root)
     except OSError:
@@ -2382,9 +2381,7 @@ def sandbox_clean(root, t, opened, days=None):
                     try:
                         for name in sorted(os.listdir(part_fd)):
                             p = os.path.join(root, role, part, name)
-                            if _tree_newer(p, lim):
-                                continue
-                            if any(o == p or o.startswith(p + os.sep) for o in opened):
+                            if p in held or newer(p, lim):
                                 continue
                             try:
                                 st = os.stat(name, dir_fd=part_fd, follow_symlinks=False)
@@ -2414,22 +2411,6 @@ def sandbox_clean(root, t, opened, days=None):
 SANDBOX_DU_TTL = 6 * 3600         # размер кэша пересчитываем не чаще (metis-1007): du по 6,6 ГБ — 30+ с диска на каждом проходе
 
 
-def _du_mb(root):
-    try:
-        r = subprocess.run(["du", "-sk", root], capture_output=True, text=True, timeout=120)
-        return int(r.stdout.split()[0]) // 1024
-    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
-        return None
-
-
-def _top_sig(root):
-    """Отпечаток верхнего уровня кэша: имена папок окон и их mtime (не глубже)."""
-    try:
-        return sorted([e.name, int(e.stat(follow_symlinks=False).st_mtime)] for e in os.scandir(root))
-    except OSError:
-        return None
-
-
 def sandbox_mb(root, force=False):
     """Размер кэша песочниц, МБ, или None. Полный du — не на каждом проходе: прошлый размер берётся из кэша
     (STATE/sandbox-size.json), пока он моложе SANDBOX_DU_TTL, верхний уровень кэша (имена и mtime папок окон) не
@@ -2454,14 +2435,22 @@ def sandbox_mb(root, force=False):
 
 def sandbox_sweep(t):
     """Плановая уборка кэшей окон ролей (в песочнице окна удалить чужое нельзя, дежурный — вне неё). Потолок —
-    SANDBOX_CAP_MB (env PANTHEON_SANDBOX_CAP_MB): после уборки больше — тревога раз в день."""
+    SANDBOX_CAP_MB (env PANTHEON_SANDBOX_CAP_MB): после уборки больше — тревога раз в день. Корень кэша — ссылка:
+    чужая папка, ничего не удаляем и не считаем, тревога с причиной (metis-0637)."""
     root = sandbox_root()
+    if os.path.islink(root):
+        P.alert_once("watch-sandbox-link", "link", f"кэши песочниц: {P.tilde(root)} — ссылка, а не папка: уборку не "
+                     "делаю, ничего не удалено — координатору: выяснить, кто подменил, и вернуть папку", "watch")
+        return
+    P.clear_once("watch-sandbox-link")
     if not os.path.isdir(root):
         return
     opened = _open_paths()
     removed = 0
     if opened is not None:
-        removed, failed = sandbox_clean(root, t, opened)
+        memo = SW.Memo(P.path("sandbox-walk.json"), t)
+        removed, failed = sandbox_clean(root, t, opened, memo=memo)
+        memo.save()
         msg = (f"кэши песочниц: убрано записей {removed}" + (f", не удалось {failed}" if failed else "")
                + f" (старше {SANDBOX_DAYS} дн., без процессов)")
         if removed:
@@ -2475,7 +2464,7 @@ def sandbox_sweep(t):
     mb = sandbox_mb(root, force=bool(removed))
     if mb is not None and mb > cap:
         P.alert_once("watch-sandbox-cap", today(t), f"кэши песочниц {mb} МБ при потолке {cap} МБ даже после уборки "
-                     f"({root.replace(P.HOME, '~')}) — координатору: посмотреть, что держит место", "watch")
+                     f"({P.tilde(root)}) — координатору: посмотреть, что держит место", "watch")
     else:
         P.clear_once("watch-sandbox-cap")
 
@@ -2504,7 +2493,7 @@ def cc_version(t, blind=False):
     if old == v:
         return
     if old:
-        ok, lines = infra_check()
+        ok, lines = infra_check(agents_silent=True) if blind else infra_check()
         P.alert(f"Claude Code обновился: {old} → {v}; проверка опор: "
                 + ("в порядке" if ok else "НЕ в порядке — " + "; ".join(x for x in lines if x.startswith("НЕТ"))[:300]
                    + " — Метиде: разобрать (pantheon infra-check)")
@@ -2752,9 +2741,10 @@ def zeus_hold():
         if not os.path.exists(p):
             continue
         task, solo = quarantine_mark(p)
-        if held == ".sync-held" and solo and not task:
-            continue  # sync.sh держит правку без вопроса (синхронизировать пока не с кем): ответа не будет — не ждём
-        return "карантин правок ~/.claude ждёт ответа" + (f" на {task}" if task else "")
+        # вопрос уже открыт задачей на доске (metis-0235): метка и задача очистку переживают; solo — вопроса не будет
+        if task or (held == ".sync-held" and solo):
+            continue
+        return "карантин правок ~/.claude ждёт ответа"
     return None
 
 
@@ -3245,10 +3235,13 @@ def owner_elsewhere(h, d):
 
 def push_key(h, pos):
     """Порядок задач в толчке самозапуска (metis-0292): основные раньше запаса, затем priority (меньше — важнее),
-    порядок пачки (поле order), затем отметка владельца. Запас — order от 10**6 (migrate_batches) или место «запас»."""
+    порядок пачки (поле order), затем отметка владельца. Запас — order от 10**6 (migrate_batches) или «запас» последним
+    словом места («Имя · место», BATCH_RE)."""
     T = P.tasks_mod()
     o = T._ord(h)
-    spare = (10 ** 6 <= o < 10 ** 9) or "запас" in str(h.get("batch") or "").lower()
+    place = str(h.get("batch") or "")
+    m = T.BATCH_RE.match(place)
+    spare = (10 ** 6 <= o < 10 ** 9) or (m.group(2) if m else place).lower().split()[-1:] == ["запас"]
     return (spare, T._prio(h), o, pos)
 
 
@@ -3511,7 +3504,7 @@ def autostart(agents, registry, doms, t, dry=False):
             if isinstance(got, str):
                 why = got
             elif not trusted(got[2]):
-                why = f"нет доверия к {got[2].replace(P.HOME, '~')} — одна интерактивная сессия claude там и «Да»"
+                why = f"нет доверия к {P.tilde(got[2])} — одна интерактивная сессия claude там и «Да»"
         if not why:
             chosen.update({i: d for i in tids})
         if dry and swap:
@@ -3790,21 +3783,25 @@ def _asks_done(asked, count_asks):
     count_asks()
 
 
-def _word_do(verb, name, qid, ts, ans, agents, registry):
-    text = word_text(qid, ts, ans)
-    if verb == "вернуть":  # как pantheon resume: метка, имя в «остановить всё», сброс самозапуска — затем подъём
-        _word_unstop(name)
+def word_hold(name):
+    """Почему по ответу владельца окно name сейчас не поднимать («остановлено вами», недельный потолок), или None."""
     # metis-1329 Д1, решение «нет»: ответ, отклонённый меткой «остановлено вами» или недельным потолком, метку
     # asks-answered не ставит — обе проверки стоят до word_answer_ghosts. Метка сняла бы «ждёт вас», и позднейший подъём
     # (самозапуск после resume или сброса недели) поднял бы окно без строки «ответа на твой вопрос нет»: окно
     # продолжило бы по догадке. Призрак остаётся «ждёт вас» на доске; ответ после снятия причины его поднимает.
     if os.path.exists(P.path("stopped", name)):
-        return ("не исполняю: «остановлено вами» — снимает ответ «Да — вернуть " + name + "» или ваша команда "
-                "pantheon resume")
+        return "«остановлено вами» — снимает ответ «Да — вернуть " + name + "» или ваша команда pantheon resume"
     # metis-0444: недельный потолок держит и запуск по ответу — сверх потолка только ваш терминал (--over-cap)
-    cap = None if name in P.CAP_FREE else P.night_mod().launch_cap("tick", target=name)  # Гестию потолок не держит (29.10)
-    if cap:
-        return f"не исполняю: {cap}"
+    return None if name in P.CAP_FREE else P.night_mod().launch_cap("tick", target=name)  # Гестию потолок не держит (29.10)
+
+
+def _word_do(verb, name, qid, ts, ans, agents, registry):
+    text = word_text(qid, ts, ans)
+    if verb == "вернуть":  # как pantheon resume: метка, имя в «остановить всё», сброс самозапуска — затем подъём
+        _word_unstop(name)
+    hold = word_hold(name)
+    if hold:
+        return f"не исполняю: {hold}"
     asked, count_asks = word_answer_ghosts(name, agents, qid, ts), lambda: None
     if asked:  # замечание к #535: «Да — запустить» поднимает окно, но на его вопрос не отвечает — окно должно это знать
         ids = {aid for aid, _ in asked}  # startedAt у отмеченных уже проверен в word_answer_ghosts
@@ -3820,6 +3817,11 @@ def _word_do(verb, name, qid, ts, ans, agents, registry):
             ONESHOT_STARTED.append(name)
             _asks_done(asked, count_asks)
         return "перезапущено" if rc == 0 else f"не вышло, код {rc}" + (f": {last}" if last else "")
+    return word_lift(name, agents, registry, text, lambda: _asks_done(asked, count_asks))
+
+
+def word_lift(name, agents, registry, text, done):
+    """Поднять окно name с текстом по ответу владельца → исход словами; done() — только после удачного подъёма."""
     if name in ONESHOT_STARTED or name in awake().RESUMED:
         return "уже поднято этим проходом"
     if P.live_copies(name, agents, registry=registry):
@@ -3830,7 +3832,7 @@ def _word_do(verb, name, qid, ts, ans, agents, registry):
     if rc == 0:
         awake().RESUMED.append(name)
         ONESHOT_STARTED.append(name)  # самозапуск этого прохода направление не тронет
-        _asks_done(asked, count_asks)
+        done()
         return "поднято"
     return f"не вышло, код {rc}"
 
@@ -3969,8 +3971,6 @@ def start_timeout():
 # журналов: если старая часть журнала изменилась не уборкой — тревога. Сбои хуков ctx-hooks.log за сутки — тревога,
 # журнал длиннее HOOK_LOG_MAX — обрезается.
 
-ENTRY_HEAD = re.compile(r"^## (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(.*)$")
-
 
 def daily(t):
     mark = P.path("watch-daily")
@@ -3980,18 +3980,6 @@ def daily(t):
     owner_logs(t)
     hook_log(t)
     P.write_atomic(mark, today(t) + "\n")
-
-
-def _log_entries(text):
-    out, cur = [], None
-    for ln in text.split("\n"):
-        m = ENTRY_HEAD.match(ln)
-        if m:
-            cur = [m.group(1), m.group(2), []]
-            out.append(cur)
-        elif cur is not None:
-            cur[2].append(ln)
-    return out
 
 
 def _sha(b):
@@ -4004,9 +3992,8 @@ def owner_logs(t):
         return
     hashes_p = P.path("owner-log-hashes.json")
     hashes = P.read_json(hashes_p, {})
-    edge = datetime.fromtimestamp(t - OWNER_LOG_DAYS * 86400).strftime("%Y-%m-%d %H:%M:%S")
+    edge = OL.edge(t)
     future = datetime.fromtimestamp(t + 300).strftime("%Y-%m-%d %H:%M:%S")
-    edge_iso = edge.replace(" ", "T")
     files = []
     for sub in ("", "unconfirmed"):
         d = os.path.join(base, sub)
@@ -4035,13 +4022,8 @@ def owner_logs(t):
                 os.chmod(f, 0o600)
                 P.alert_once(f"owner-log-perm-{key}", "1", f"журнал ваших слов {key} был открыт другим — права сужены "
                              "до 0600", "watch")
-            text = raw.decode("utf-8", "replace")
-            if f.endswith(".jsonl"):
-                # только по \n: splitlines() режет и по U+2028, U+0085, которые json.dumps не экранирует (ревью argus)
-                lines = [ln for ln in text.split("\n") if ln]
-                keep = [ln for ln in lines if not _old_json(ln, edge_iso)]
-            else:
-                items = _log_entries(text)
+            if f.endswith(".md"):
+                items = OL.entries(raw.decode("utf-8", "replace"))
                 if any(ts > future for ts, _, _ in items):
                     P.alert_once(f"owner-log-future-{key}", "1", f"журнал ваших слов {key}: запись с временем из "
                                  "будущего — подделка или сбой часов", "watch")
@@ -4049,22 +4031,18 @@ def owner_logs(t):
                 if empty:
                     P.alert_once(f"owner-log-empty-{key}", empty[-1], f"журнал ваших слов {key}: заголовок без текста "
                                  f"({empty[-1]}) — запись оборвана", "watch")
-                keep_items = [x for x in items if x[0] >= edge]
-                lines = items
-                keep = keep_items
-            if len(keep) != len(lines):
-                if not keep:
+            new = OL.trim(raw, key, edge)
+            if new != raw:
+                if not new:
                     os.remove(f)
                     hashes.pop(key, None)
                     continue
-                new = ("\n".join(keep) + "\n") if f.endswith(".jsonl") else "".join(
-                    f"## {ts}{note}\n" + "\n".join(body).strip("\n") + "\n\n" for ts, note, body in keep)
                 tmp = f + ".tmp"
                 fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                with os.fdopen(fd, "wb") as fh:
                     fh.write(new)
                 os.replace(tmp, f)
-                raw = new.encode("utf-8")
+                raw = new
             hashes[key] = {"size": len(raw), "sha": _sha(raw), "time": t}
     for key in list(hashes):
         if key not in seen:
@@ -4086,13 +4064,6 @@ def _file_lock(p):
         yield
     finally:
         os.close(fd)
-
-
-def _old_json(line, edge_iso):
-    try:
-        return str(json.loads(line).get("time", ""))[:19] < edge_iso
-    except (ValueError, AttributeError):
-        return False
 
 
 HOOK_FAIL = re.compile(r"\b[A-Z]\w*(?:Error|Exception|Exit)\b: |без доставки")
@@ -4509,7 +4480,7 @@ def plugins_respawn(agents, doms, t):
     if not agents:
         return  # пустой claude agents (сбой или перезапуск Claude Code) — не «все перезапущены»: отметку не снимаем
     since = float(m.get("since") or 0)
-    done, wait = [], []
+    done, wait, skipped = [], [], False
     for a in respawn_candidates(agents, doms, m):
         name, sid = a["name"], a["sessionId"]
         why = respawn_busy(a, doms, since, t)
@@ -4517,6 +4488,9 @@ def plugins_respawn(agents, doms, t):
             wait.append(f"{name} ({why})")
             continue
         rc = P.resume_session(name, a, RESPAWN_TEXT, "plugins-respawn", recheck=respawn_recheck(name, sid, doms, since))[0]
+        if rc == P.SKIPPED:  # metis-0301: под блокировкой имени «не надо» (окно взяло ход, поднимает другой) — не сбой:
+            skipped = True   # без тревоги, отметка стоит, причина — resume-skip в start.log; занято дольше — «ждёт»
+            continue
         if rc != 0:
             wait.append(f"{name} (код {rc})")
             continue
@@ -4539,6 +4513,7 @@ def plugins_respawn(agents, doms, t):
         P.alert_once("plugins-respawn-wait", names, f"перезапуск после обновления плагинов "
                      f"({', '.join(m.get('plugins') or [])}) ждёт: {', '.join(wait)}. Окно, готовое раньше: pantheon "
                      "saved --by <имя> --state <путь>", "watch")
+    if wait or skipped:
         return
     P.clear_once("plugins-respawn-wait")
     with P.lock("plugins-respawn"):
@@ -4554,14 +4529,15 @@ def plugins_respawn(agents, doms, t):
 
 
 def saved_agent(name, mine, sid, warn=True):
-    """metis-0421: сессия для restart --go — та, что записала `pantheon saved` (по id), а не самая свежая по startedAt: ожившая
+    """metis-0421: сессия для restart --go — та, что записала `pantheon saved` (по id; записей с этим id несколько — свежая
+    из них), а не самая свежая по startedAt: ожившая
     остановленная копия с тем же именем иначе перехватила бы перезапуск. Записи или id нет в списке — прежний выбор
     (самая свежая) и предупреждение в stderr (warn; продолжение остановленной сессии, metis-0499, молчит: метки saved
     у неё обычно нет)."""
     if sid:
-        for a in mine:
-            if a.get("sessionId") == sid:
-                return a
+        same = [a for a in mine if a.get("sessionId") == sid]
+        if same:  # metis-0491: у одного sessionId бывает две записи (старая остановленная и поднятая заново)
+            return max(same, key=lambda a: a.get("startedAt") or 0)
         why = f"сохранённой сессии {sid[:8]} нет среди сессий с этим именем"
     else:
         why = "в записи saved нет id сессии"
@@ -4721,204 +4697,6 @@ def restart(rest, who):
     return 2
 
 
-RESTART_USAGE = ("pantheon restart --prepare [причина] | --status | --go [--force | --owner <id>] | --done | --cancel | "
-                 "--only <сессия> --owner <id>")
-ONLY_TEXT = ("[Пантеон: окно перезапущено по слову владельца] Сессия перезапущена одна, по «да» владельца. Прочитай свой "
-             "файл состояния (STATUS.md направления или файл задачи мастерской) и продолжай со следующего шага. Запрос "
-             "разрешения, на котором окно стояло, снят — правку зоны владельца ставь заявкой, а не Edit. Это не ответ "
-             "владельца и не согласие.")
-COPY_NAME = re.compile(r"(.+?) \(\d{1,3}\)")
-
-
-def base_session(name):
-    """metis-1122: имя без номера копии — «zeus (2)» → «zeus». Claude Code нумерует копию с тем же именем; список
-    перезапуска и метки `pantheon saved` ведутся по имени без номера, поэтому годятся оба написания."""
-    s = " ".join(str(name or "").split())
-    m = COPY_NAME.fullmatch(s)
-    return m.group(1) if m else s
-
-
-def _opt(rest, k):
-    return rest[rest.index(k) + 1] if k in rest and rest.index(k) + 1 < len(rest) else None
-
-
-def owner_named(qid, names):
-    """metis-1122: окна из names, перечисленные в вопросе строгой формы «[qid] Перезапустить окна: a, b?»
-    (P.CONSENT_RESTART_Q), последний ответ владельца на который — «да» (окно вопросов, ответ в чате или галочка на
-    карточке, не старше суток). Имя окна в вопросе другой формы (push, правка, «всех, кроме X») — не согласие.
-    Журнал не читается — P.ConsentLogError."""
-    if not P.CONSENT_ID.fullmatch(str(qid or "")):
-        return set()
-    # Несимметрия с гашением процессов — намеренная (metis-1137): галочка на карточке доски засчитывается перезапуску
-    # окна (consent_found берёт board.jsonl), а «да» на «Погасить процессы Пантеона» галочкой не засчитывается
-    # (lib/consent.py, hestia_reap_off_board). Перезапуск обратим и окно сохраняется, гашение pid — нет. Ослабить reap
-    # до перезапуска или ужесточить перезапуск — правка защиты, только по «да» владельца; тест держит оба поведения
-    # (test_consent_note.py, «несимметрия доски»).
-    found = P.consent_found(qid, P.HESTIA_CONSENT_DAYS)[0]
-    final = {}
-    for _, _, body in found:  # позднее «нет» на тот же вопрос отменяет прежнее «да» (как pantheon consent)
-        final[body.split("\nответ:")[0].strip()] = body
-    out = set()
-    for q, body in final.items():
-        if P.consent_is_yes(body):
-            out |= set(names) & set(P.restart_q_names(q, qid))
-    return out
-
-
-def owner_used_path(qid):
-    return P.path("restart-owner", qid)
-
-
-def owner_used(qid):
-    """metis-1122 (Б3 argus): окна, которые «да» на [qid] уже перезапустило без метки saved. Одно «да» — один раз.
-    Источники: метки restart-owner/<qid>@<окно> (metis-1139) и журнал restart-owner/<qid> (прежние записи)."""
-    used = set()
-    try:
-        with open(owner_used_path(qid), encoding="utf-8") as fh:
-            used = {ln.split()[-1] for ln in fh.read().splitlines() if ln.strip()}
-    except FileNotFoundError:
-        pass
-    try:
-        names = os.listdir(os.path.dirname(owner_used_path(qid)))
-    except FileNotFoundError:
-        names = []
-    return used | {f[len(qid) + 1:] for f in names if f.startswith(qid + "@")}
-
-
-def owner_use(qid, name):
-    """Метка «[qid] использован для окна name» — до перезапуска (сбой записи — OSError, окно не трогаем).
-    metis-1139: метка restart-owner/<qid>@<окно> создаётся с O_EXCL — из двух одновременных `--only` с тем же id
-    проходит один, второй получает FileExistsError («уже использовано»); строка в журнал — после метки."""
-    os.makedirs(os.path.dirname(owner_used_path(qid)), exist_ok=True)
-    fd = os.open(owner_used_path(qid) + "@" + name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    try:
-        os.write(fd, f"{P.stamp()} {name}\n".encode("utf-8"))
-    finally:
-        os.close(fd)
-    with open(owner_used_path(qid), "a", encoding="utf-8") as fh:
-        fh.write(f"{P.stamp()} {name}\n")
-
-
-def restart_only(rest, who, m):
-    """metis-1122: pantheon restart --only <сессия> --owner <id> — перезапуск одного окна без общего техперезапуска.
-    Нужно «да» владельца на вопрос [id], где окно названо по имени: окно может стоять на запросе разрешения, и его
-    сохранения (pantheon saved) не ждём. Зевс — сессия владельца, её поднимает он сам."""
-    name, qid = base_session(_opt(rest, "--only")), _opt(rest, "--owner") or ""
-    if not P.SESSION_NAME.fullmatch(name) or not P.CONSENT_ID.fullmatch(qid):
-        print(RESTART_USAGE, file=P.sys.stderr)
-        return 2
-    if name.startswith("zeus"):
-        print("pantheon restart --only: Зевс — ваша сессия, её поднимает владелец: pantheon start zeus --restart во "
-              "вкладке iTerm", file=P.sys.stderr)
-        return 2
-    if not is_pantheon(name, domains()):
-        print(f"pantheon restart --only: {name} — не окно Пантеона (нет в domains.json)", file=P.sys.stderr)
-        return 2
-    try:
-        ok = name in owner_named(qid, [name])
-    except P.ConsentLogError as e:
-        print(e, file=P.sys.stderr)
-        return 3
-    if not ok:
-        print(f"pantheon restart --only {name}: нет «да» владельца на вопрос «[{qid}] Перезапустить окна: …?» со списком, "
-              f"где есть {name}, за сутки — попроси Зевса спросить «[{qid}] Перезапустить окно: {name}?»; ничего не "
-              "перезапущено", file=P.sys.stderr)
-        return 1
-    used = (f"«да» на [{qid}] уже использовано для окна {name} — одно «да» на один перезапуск; новый вопрос с другим "
-            "id. Ничего не перезапущено")
-    return restart_one(name, qid, ONLY_TEXT, f"pantheon restart --only {name}", used,
-                       f"«да» на [{qid}] для {name} израсходовано — повтор только по новому вопросу",
-                       f"«да» владельца [{qid}]", who, m)
-
-
-def restart_one(name, mark, text, cmd, used, spent, because, who, m=None):
-    """Перезапуск одного окна по одному согласию (общая часть restart_only и restart_merged, metis-1122, 1153): метка
-    restart-owner/<mark>@<окно> — одно согласие, один перезапуск (owner_use, O_EXCL); окно, остановленное вами, не
-    трогается; сессия — из claude agents, как у restart_only. cmd — начало строк отказа, used — причина «уже
-    перезапущено», spent — что сказать, если перезапуск после метки упал, because — чьё согласие (в тревоге). → код."""
-    if name in owner_used(mark):
-        print(f"{cmd}: {used}", file=P.sys.stderr)
-        return 2
-    if os.path.exists(P.path("stopped", name)):
-        print(f"{cmd}: окно остановлено вами (pantheon stop) — вернуть: pantheon resume {name}", file=P.sys.stderr)
-        return 1
-    agents = P.agents_all()
-    if agents is None:
-        print("pantheon restart: claude agents --json не ответил", file=P.sys.stderr)
-        return 1
-    mine = [a for a in agents if base_session(a.get("name")) == name and a.get("id") and a.get("sessionId")]
-    if not mine:
-        print(f"{cmd}: нет фоновой сессии с этим именем — вкладка? перезапустить вручную", file=P.sys.stderr)
-        return 1
-    a = saved_agent(name, mine, saved_sid(name), warn=False)
-    how = "ждала разрешения — сохранения не ждал" if a.get("state") == "blocked" else f"состояние {a.get('state') or '?'}"
-    try:
-        owner_use(mark, name)
-    except FileExistsError:  # metis-1139: одновременный перезапуск по тому же согласию успел раньше
-        print(f"{cmd}: {used}", file=P.sys.stderr)
-        return 2
-    except OSError as e:
-        print(f"{cmd}: метку использования [{mark}] записать не удалось ({e}) — ничего не перезапущено",
-              file=P.sys.stderr)
-        return 3
-    rc = P.resume_session(name, a, text, "restart",
-                          recheck=lambda: "остановлено вами" if os.path.exists(P.path("stopped", name)) else None)[0]
-    if rc != 0:
-        print(f"{cmd}: перезапуск не удался, код {rc}; {spent}", file=P.sys.stderr)
-        return 1
-    if m and name in (m.get("sessions") or []):  # идёт общий перезапуск — отметить, как у --go
-        os.makedirs(P.path("maintenance"), exist_ok=True)
-        P.write_atomic(P.path("maintenance", name + ".done"), P.stamp() + "\n")
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(P.path("maintenance", name + ".json"))
-    P.alert(f"окно {name} перезапущено одно ({who}, {because}; {how})", "pantheon-restart")
-    print(f"{name}: перезапущено ({how})")
-    return 0
-
-
-# metis-1153 (вариант А владельца 14.11 11:49): `pantheon merge request N -R repo --restart <окно>` — окно названо в
-# заявке и в окне Touch ID; после слияния по этому Touch ID проход слияния (lib/merge.py, finger) один раз перезапускает
-# именно это окно. Метка — restart-owner/merge-<owner>__<repo>__<N>-<sha12>@<окно>: повтор той же заявки второй
-# перезапуск не даёт. Фраза «слей #N» окно не называла — по ней окно не перезапускается.
-MERGE_TEXT = ("[Пантеон: окно перезапущено после слияния] PR {pr} слит по Touch ID владельца; это окно названо в заявке на "
-              "слияние для перезапуска. Прочитай свой файл состояния и продолжай со следующего шага. Серверы MCP и "
-              "настройки папки из PR окно видит, только если его папка уже на слитом коммите (`git log -1`); не на нём — "
-              "скажи об этом в отчёте. Это не ответ владельца и не согласие на другое.")
-
-
-def restart_target_problem(name):
-    """metis-1153: можно ли назвать окно в заявке на слияние — имя сессии, не Зевс (его поднимает владелец), есть в
-    реестре окон domains.json. → None или причина отказа."""
-    if not P.SESSION_NAME.fullmatch(str(name or "")):
-        return f"«{str(name)[:40]}» — не имя окна (строчные латинские буквы, цифры и дефис)"
-    if name.startswith("zeus"):
-        return "Зевс — ваша сессия, её поднимает владелец: pantheon start zeus --restart во вкладке iTerm"
-    doms = domains()
-    if not doms:
-        return "реестр окон domains.json не прочитан (pantheon domains build)"
-    if name not in doms:
-        return f"{name} — нет в реестре окон domains.json"
-    return None
-
-
-def merge_mark(repo, pr, sha):
-    return f"merge-{repo.replace('/', '__')}__{int(pr)}-{sha[:12]}"
-
-
-def restart_merged(name, repo, pr, sha, who):
-    """metis-1153: перезапуск окна name после слияния repo#pr (sha) по Touch ID, если окно названо в заявке. Один раз
-    на слияние (метка merge_mark). → код (0 — перезапущено)."""
-    why = restart_target_problem(name)
-    cmd = f"перезапуск {name} после слияния {repo}#{pr}"
-    if why:
-        print(f"{cmd}: {why}", file=P.sys.stderr)
-        return 2
-    return restart_one(name, merge_mark(repo, pr, sha), MERGE_TEXT.format(pr=f"{repo}#{pr} ({sha[:7]})"), cmd,
-                       "окно уже перезапущено по этому слиянию — один Touch ID, один перезапуск",
-                       "перезапуск по этому слиянию израсходован — вручную: вопрос «[id] Перезапустить окно: "
-                       f"{name}?» и pantheon restart --only", f"Touch ID слияния {repo}#{pr}", who)
-
-
 def _same_process(a, rec):
     """Запись a (агент или реестр имён) — тот же процесс, что записала метка rec: pid совпал и, если procStart есть с обеих
     сторон, он тоже (pid мог достаться другому процессу)."""
@@ -4932,12 +4710,19 @@ def zeus_renewed(names, saved):
     """metis-0338: Зевс (zeus*) поднят заново после `pantheon saved`. Признак — у каждого есть живая сессия с этим именем
     (claude agents или реестр имён вкладок), и среди живых нет процесса, что записал saved (pid, а при наличии и procStart
     метки): после `pantheon start zeus --restart` процесс другой. /clear даёт новый sessionId в том же процессе — это не
-    перезапуск (metis-0837, Д4), поэтому по sessionId не судим. Метки с pid нет — не знаем, False (метку снимет --done)."""
+    перезапуск (metis-0837, Д4), поэтому при pid в метке по sessionId не судим. Метка без pid (записана прежней версией
+    или claude agents не ответил) — запасная проверка по sessionId, как до metis-0837 (metis-1376); нет и его — не
+    знаем, False (метку снимет --done)."""
     agents, reg = P.agents_all() or [], P.sessions_registry()
     for n in names:
         rec = saved.get(n) or {}
         live = holders(n, agents, reg)
-        if not rec.get("pid") or not live or any(_same_process(a, rec) for a in live):
+        if rec.get("pid"):
+            same = any(_same_process(a, rec) for a in live)
+        else:
+            sid = rec.get("sessionId")
+            same = not sid or any(a.get("sessionId") == sid for a in live)
+        if not live or same:
             return False
     return True
 
@@ -5137,7 +4922,18 @@ def event_fired(ev, t):
     return None, f"событие «{ev}» дежурный пока не видит — сверяет Пританей"
 
 
+def _revisit_told(last, cur):
+    """Уже напоминали: сроки и события строки те же, а среди сработавшего (cur[3]) нет нового (metis-0231)."""
+    try:
+        old = json.loads(last["cfg"])
+        return old[:3] == cur[:3] and set(cur[3]) <= set(old[3])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return False
+
+
 def revisits():
+    """Пересмотры из revisits.toml. На каждый срок и каждое срабатывание события — одно напоминание (metis-0231):
+    отметка в revisits-sent.json живёт, пока строка открыта; снова — только по новому сроку, месяцу или событию."""
     t = P.now()
     p = os.path.join(P.PANTHEON, "revisits.toml")
     try:
@@ -5163,8 +4959,8 @@ def revisits():
             keys.append(d0[:7])
         past = sorted(x for x in dates if x <= d0)
         if past:
-            why.append(f"срок {past[0]}")
-            keys.append(past[0])
+            why.append(f"срок {past[-1]}")
+            keys.append(past[-1])
         for ev in _dates(r.get("event")):
             ok, key = event_fired(str(ev), t)
             if ok is None:
@@ -5172,17 +4968,12 @@ def revisits():
             elif ok:
                 why.append(f"событие {ev}")
                 keys.append(key)
-        if not why:
-            sent.pop(rid, None)
-            continue
         cfg = json.dumps([r.get("due"), r.get("due_after"), r.get("event"), keys], ensure_ascii=False, default=str)
-        last = sent.get(rid) or {}
-        if last.get("cfg") == cfg and t - float(last.get("t") or 0) < REVISIT_REPEAT_DAYS * 86400:
+        if not why or _revisit_told(sent.get(rid), json.loads(cfg)):
             continue
-        again = last.get("cfg") == cfg
-        P.alert(f"{'снова: ' if again else ''}пора пересмотреть {rid} ({', '.join(why)}): {r.get('what', '')} — "
-                f"мерить: {r.get('measure', '—')}; итог готовит: {r.get('owner', 'Пританей')}"
-                + ("; закрыть строку или перенести срок в revisits.toml" if again else ""), "watch")
+        P.alert(f"пора пересмотреть {rid} ({', '.join(why)}): {r.get('what', '')} — "
+                f"мерить: {r.get('measure', '—')}; итог готовит: {r.get('owner', 'Пританей')}; "
+                "закрыть строку или перенести срок в revisits.toml", "watch")
         sent[rid] = {"cfg": cfg, "t": t}
         fired += 1
     P.write_json(P.path("revisits-sent.json"), sent)
@@ -5267,7 +5058,7 @@ def wake_one(rest, who="владелец", over=False):
     got = P.start_target(("workshop" if name.startswith("daedalus-") else name),
                          [name[len("daedalus-"):]] if name.startswith("daedalus-") else [])
     if not isinstance(got, str) and not trusted(got[2]):
-        print(f"{name}: нет доверия к {got[2].replace(P.HOME, '~')} — одна интерактивная сессия claude там и «Да»",
+        print(f"{name}: нет доверия к {P.tilde(got[2])} — одна интерактивная сессия claude там и «Да»",
               file=P.sys.stderr)
         return 1
     # metis-0261 А, круг 4 (ревью argus-b3 п. 1): задание из окна роли — запуск от её имени, как start --from zeus: только
@@ -5378,10 +5169,11 @@ def agents_answer():
         return False, f"claude agents --json отвечает ({type(e).__name__})"
 
 
-def infra_check():
+def infra_check(agents_silent=False):
     """Лёгкие проверки без модели: guard отказывает на запретном, хуки плагина на месте, claude agents отвечает,
     управляемые настройки совпадают с guard. Живые проверки (пробуждение после /clear, сообщение между сессиями,
-    поднятие уснувшей) — в наборе проверок качества шага 1.6."""
+    поднятие уснувшей) — в наборе проверок качества шага 1.6. agents_silent — проход уже знает, что claude agents не
+    ответил: второй раз не зовём, иначе проход ждёт ещё один срок (metis-1195)."""
     res = []
 
     def add(ok, text):
@@ -5403,7 +5195,7 @@ def infra_check():
             "хуки pantheon: UserPromptSubmit, Stop, SessionStart, PostToolUse")
     except (OSError, ValueError):
         add(False, "hooks.json pantheon читается")
-    add(*agents_answer())
+    add(*((False, "claude agents --json отвечает (в этом проходе уже не ответил)") if agents_silent else agents_answer()))
     # с проверенным деревом guard (merge.managed_source), как у прохода, а не с клоном маркетплейса (metis-0718); дерева
     # или поставленного файла нет — строки нет, как раньше
     with contextlib.suppress(OSError):
@@ -5462,7 +5254,7 @@ def infra_check():
         P.clear_once("hooks-python-no-tomllib")
     else:
         P.alert_once("hooks-python-no-tomllib", "1", HOOKS_NO_TOMLLIB, "watch")
-    add(*_setup_python_line())
+    res.extend([_setup_python_line(), *P.culprits_mod().daemon_role_lines()])  # daemon_role_lines — metis-0336
     lines = [("готово  " if ok else "НЕТ     ") + text for ok, text in res]
     return all(ok for ok, _ in res), lines
 

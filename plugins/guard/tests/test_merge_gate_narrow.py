@@ -39,6 +39,9 @@ def t_narrow_record(h):
     mg = _load_merge_gate("merge_gate_narrow")
     check("NARROW_TESTS agent-kit — команда узкой записи", "pantheon review test -- " + mg.NARROW_TESTS["agent-kit"]
           == NARROW_CMD)
+    hint = mg.narrow_hint("latark/agent-kit")
+    check("0694: подсказка узкой записи — только с зелёным CI; при CI без минут — полный набор",
+          "только вместе с зелёным CI" in hint and "pantheon outside test --wait 590" in hint, hint)
     check("narrow_hint: репозиторий без строки — пусто", mg.narrow_hint("latark/tg-read") == "" and mg.narrow_hint(None) == "")
     check("запасной путь: узкая запись не полный набор (full_tests_record)", mg.full_tests_record("latark/agent-kit",
                                                                                                    tests[0]) is False)

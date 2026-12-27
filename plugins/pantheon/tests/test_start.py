@@ -32,7 +32,7 @@ HEAVY = os.path.join(ROOT, "bin", "heavy")
 DEV_STOP = os.path.join(ROOT, "hooks", "dev-stop-verify.py")
 
 FAKE = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 af, seq = os.environ["FAKE_AGENTS"], os.environ.get("FAKE_SEQ") or ""
 def pending():
     try:
@@ -83,7 +83,8 @@ if not pending():  # без сценария: stop делает сессию sto
         save(af, agents)
     elif isinstance(agents, list) and "--bg" in args and "--name" in args and not os.environ.get("FAKE_BG_SKIP"):
         name = os.environ.get("FAKE_BG_NAME") or args[args.index("--name") + 1]
-        agents.append({"id": "n" + os.urandom(3).hex(), "name": name, "state": "working", "kind": "background"})
+        agents.append({"id": "n" + os.urandom(3).hex(), "name": name, "state": "working", "kind": "background",
+                       "pid": 1, "startedAt": int(time.time() * 1000)})  # как у Claude Code; pid 1 жив всегда (metis-0661)
         save(af, agents)
 '''
 
@@ -570,6 +571,31 @@ def main():
     n0 = len(caprows())
     run("start", "athena-shop", "x", "--from", "zeus", "--dry-run")
     check("start --dry-run — замера в capacity.jsonl нет", len(caprows()) == n0)
+    # metis-0378: журнал замеров не растёт без предела; обрезка оставляет целые строки и свежий замер
+    open(agents_file, "w").write("[]")
+    with open(cap, "rb") as fh:
+        saved = fh.read()
+    with open(cap, "wb") as fh:
+        fh.write(b"".join(b'{"old": %d, "pad": "%s"}\n' % (i, b"x" * 100) for i in range(4000)))
+        fh.write(b'{"old": "\xff"}\n')
+    r = run("start", "athena-shop", "обрезка", "--from", "tick")
+    with open(cap, "rb") as fh:
+        kept = fh.read()
+    try:
+        rows = caprows()
+    except ValueError:
+        rows = []
+    check("capacity.jsonl больше 400 000 байт — после замера меньше, строки целые, свежий замер последний",
+          r.returncode == 0 and len(kept) < 400_000 and rows and rows[0].get("old", 0) > 0
+          and rows[-1].get("target") == "athena-shop")
+    os.remove(cap)
+    os.mkdir(cap)
+    open(agents_file, "w").write("[]")
+    r = run("start", "athena-shop", "журнал-папка", "--from", "tick")
+    check("capacity.jsonl не записать (это папка) — запуск всё равно идёт, код 0", r.returncode == 0)
+    os.rmdir(cap)
+    with open(cap, "wb") as fh:
+        fh.write(saved)
     # origin по окну вызова (ревью argus-b #110): PANTHEON_ROLE=hq — zeus, другая роль — tick, без роли — owner
     open(agents_file, "w").write("[]")
     red = {"FAKE_SWAP_MB": "5000.00"}
@@ -779,9 +805,7 @@ def main():
     check("start --restart: пока ждали, появилась чужая живая копия — отказ, её не трогает",
           r.returncode == 1 and argvs() == [["stop", "a8"]] and "athena-shop (2) t1" in r.stderr)
 
-    open(log, "w").close()
-    scenario()
-    open(agents_file, "w").write("[]")
+    open(log, "w").close(), scenario(), open(agents_file, "w").write("[]")
     al0 = open(alerts_md).read() if os.path.exists(alerts_md) else ""
     r = run("start", "athena-shop", "дальше", extra={"FAKE_BG_NAME": "athena-shop-sparkling-cat"})
     al1 = open(alerts_md).read()[len(al0):] if os.path.exists(alerts_md) else ""
@@ -789,15 +813,16 @@ def main():
     check("start: новая сессия получила чужое имя («имя-два-слова») — тревога с id и что делать, код не 0, её не трогает",
           r.returncode != 0 and "чужое имя" in al1 and new_id in al1 and "athena-shop-sparkling-cat" in al1
           and "--restart" in al1 and ["stop", new_id] not in argvs() and "name-mismatch\tathena-shop" in slog())
-    open(log, "w").close()
-    open(agents_file, "w").write("[]")
+    open(log, "w").close(), open(agents_file, "w").write("[]")
     r = run("start", "athena-shop", "дальше", extra={"FAKE_BG_NAME": "athena-shop (2)"})
     check("start: новая сессия «имя (2)» — тоже тревога, код не 0", r.returncode != 0 and "«athena-shop (2)»" in r.stderr)
     open(agents_file, "w").write("[]")
     r = run("start", "athena-shop", "дальше")
-    check("start: новая сессия со своим именем — код 0, без тревоги", r.returncode == 0 and "чужое имя" not in r.stderr)
-    open(log, "w").close()
-    open(agents_file, "w").write("[]")
+    new = json.load(open(agents_file))[-1]  # без pid и startedAt тесты держались бы на защите «без даты — свежая»
+    check("start: новая сессия со своим именем — код 0, без тревоги; запись working с pid и startedAt (metis-0661)",
+          r.returncode == 0 and "чужое имя" not in r.stderr and new["state"] == "working" and new.get("pid") == 1
+          and 0 <= time.time() - (new.get("startedAt") or 0) / 1000 < 60)
+    open(log, "w").close(), open(agents_file, "w").write("[]")
     al0 = open(alerts_md).read() if os.path.exists(alerts_md) else ""
     r = run("start", "athena-shop", "дальше", extra={"FAKE_BG_SKIP": "1", "PANTHEON_NAME_WAIT": "0.3"})
     al1 = open(alerts_md).read()[len(al0):] if os.path.exists(alerts_md) else ""
@@ -1395,6 +1420,14 @@ def main():
     check("wake, путь cwd: stdout «не поднимаю: athena-shop», без «нет окна» (окно цело) и без «поднимаю:» (metis-0189)",
           "не поднимаю: athena-shop" in r.stdout and "нет окна" not in r.stdout
           and "поднимаю: athena-shop" not in r.stdout.replace("не поднимаю: athena-shop", ""))
+    # metis-0193: причина та же — второе пробуждение снова отказывает (строка resume-skip), а тревога остаётся одна
+    skip = "resume-skip\tathena-shop\twake\tпапка сессии"
+    n0 = slog().count(skip)
+    r = run("wake", extra={"FAKE_RESPAWN_RC": "1"})
+    al2 = open(alerts_md).read()[len(al0):] if os.path.exists(alerts_md) else ""
+    check("wake второй раз подряд, тот же cwd: отказ повторён, тревога cwd одна (metis-0193)",
+          r.returncode == 1 and not calls() and slog().count(skip) == n0 + 1
+          and al1.count("сессия работала в") == 1 and al2.count("сессия работала в") == 1)
     _shutil.rmtree(sub)
     r, c = wake_case(90_000, 10)
     check("allow убран отовсюду — wake снова поднимает respawn", [x["argv"] for x in c] == [["respawn", "a1"]])

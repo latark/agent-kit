@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -16,6 +17,18 @@ _ROOT = mkroot("moved-root-")  # окно роли: metis-0941
 tempfile.tempdir = _ROOT
 os.environ["TMPDIR"] = _ROOT
 _atexit.register(_shutil.rmtree, _ROOT, True)
+# pgrep подставной для всех запусков CLI: настоящий видит `sessync _run` этого Mac, migrate-paths отказывает — и тест
+# падал при сборке карты плановым проходом (metis-1542). Есть файл BUSY — «sessync идёт».
+_BIN = os.path.join(_ROOT, "bin")
+BUSY = os.path.join(_BIN, "busy")
+os.mkdir(_BIN)
+with open(os.path.join(_BIN, "pgrep"), "w", encoding="utf-8") as _fh:
+    _fh.write(f"#!/bin/sh\n[ -e {shlex.quote(BUSY)} ] && echo 1\n")
+os.chmod(os.path.join(_BIN, "pgrep"), 0o755)
+os.environ["PATH"] = _BIN + os.pathsep + os.environ["PATH"]
+# и замок sessync — свой: вызовы migrate внутри теста читают XDG_STATE_HOME и HOME этого процесса (metis-1542)
+STATE = os.path.join(_ROOT, "state")
+os.environ["XDG_STATE_HOME"] = STATE
 
 RUN_PY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib", "run.py")
 MOVED_PY = os.path.join(os.path.dirname(RUN_PY), "moved.py")
@@ -170,6 +183,12 @@ def main():
     write(os.path.join(new_av, "keep.jsonl"), "{}\n")
     write(os.path.join(new_av, "s3.jsonl"), "другой\n")   # одноимённый файл: конфликт, прежний остаётся
     tr_before = read(transcript)
+    write(BUSY, "")
+    before = snapshot(tmp)
+    r = run("migrate-paths", "agent-kit", "workshop", "finances")
+    check("идёт sessync (CLI берёт pgrep теста, а не этого Mac): отказ, код 1, ничего не изменено",
+          r.returncode == 1 and "отказ   идёт sessync" in r.stdout and snapshot(tmp) == before)
+    os.remove(BUSY)
     r = run("migrate-paths", "agent-kit", "workshop", "finances")
     out = r.stdout
     check("слияние истории: одноимённый файл — конфликт, код 1, файл и старая папка на месте, остальное сделано",
@@ -258,14 +277,151 @@ def main():
     check("check --quiet: конфликт — обе записи целы, строка один раз, а не каждый проход",
           "moved: конфликт ~/.claude.json" in r1.stdout and "moved:" not in r2.stdout
           and len(json.load(open(cj, encoding="utf-8"))["projects"]) == 2)
+    conflict = read(cj)
+    write(cj, "{}")
+    run("check", "--quiet")   # чистый проход забывает прошлую строку
+    write(cj, conflict)
+    check("check --quiet: конфликт, чистый проход, тот же конфликт — строка печатается снова (metis-1320)",
+          "moved: конфликт ~/.claude.json" in run("check", "--quiet").stdout)
+    # исключение из claude_json не срывает проверку и не повторяется каждый проход
+    stamp = os.path.join(tmp, "state", "moved-check.stamp")
+    with __import__("contextlib").suppress(OSError):
+        os.remove(stamp)
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import pantheon as P\n"
+            "def boom(*a, **k): raise RuntimeError('проба')\n"
+            "P.moved_mod().claude_json = boom\n"
+            "P.check_moved(True, False)\n")
+    crash = lambda: subprocess.run([PY311, "-I", "-c", code, os.path.dirname(RUN_PY)], env=env, capture_output=True,
+                                   text=True)
+    r1 = crash()
+    went_on = os.path.isfile(stamp)
+    r2 = crash()
+    check("check --quiet: исключение claude_json — строка «moved: сбой починки» один раз, проверка идёт дальше",
+          r1.returncode == 0 and "moved: сбой починки ~/.claude.json: RuntimeError: проба" in r1.stdout and went_on
+          and r2.returncode == 0 and "moved: сбой починки" not in r2.stdout)
     write(cj, "{не json")
     r = run("check", "--quiet")
     check("check --quiet: битый ~/.claude.json — не тронут, строка о сбое", read(cj) == "{не json" and "moved: сбой" in r.stdout)
 
     edge_cases()
     history_cases()
+    link_cases()
+    surrogate_cases()
     print(f"\n{sum(results)} из {len(results)} прошли")
     sys.exit(0 if all(results) else 1)
+
+
+def made_home(prefix):
+    """Временный HOME с уже перенесёнными папками. → (moved, home, ключ пути от HOME, путь в папке истории)."""
+    M = load_moved()
+    M.sessync_running = lambda: False
+    home = os.path.join(os.path.realpath(tempfile.mkdtemp(prefix=prefix)), "h")
+    for rel in ("ai/agent-kit", "ai/workshop", "ai/life/finances"):
+        os.makedirs(os.path.join(home, rel))
+    key = lambda rel: re.sub(r"[^A-Za-z0-9]", "-", home + "/" + rel)
+    hp = lambda rel, *more: os.path.join(home, ".claude", "projects", key(rel), *more)
+    return M, home, key, hp
+
+
+def link_cases():
+    """Ссылки в папках истории и права перенесённых файлов (metis-0942), сбои переименования (metis-1319)."""
+    M, home, key, hp = made_home("moved-link-")
+    ext = os.path.join(os.path.dirname(home), "ext")
+    old_path = f"~/{WS}\n"
+    write(os.path.join(ext, "key", "memory", "MEMORY.md"), old_path)
+    write(os.path.join(ext, "sub", "s.md"), old_path)
+    os.makedirs(os.path.dirname(hp("x")))
+    os.symlink(os.path.join(ext, "key"), hp(f"{WS}--claude-worktrees-ln"))   # папка ключа сама ссылка
+    log = []
+    rc = M.migrate(["workshop"], False, home, out=log.append)
+    check("папка ключа — ссылка: не переносится, названа, код 1, memory по ней не переписана",
+          rc == 1 and os.path.islink(hp(f"{WS}--claude-worktrees-ln"))
+          and not os.path.lexists(hp("ai/workshop--claude-worktrees-ln"))
+          and any("папка ключа — ссылка" in x and key(WS) in x for x in log)
+          and read(os.path.join(ext, "key", "memory", "MEMORY.md")) == old_path)
+    os.remove(hp(f"{WS}--claude-worktrees-ln"))
+
+    # в новой папке ключа подпапка — ссылка наружу: слияние в неё ничего не пишет
+    write(hp(f"{WS}", "sub", "a.jsonl"), "a")
+    os.makedirs(hp("ai/workshop"))
+    os.symlink(os.path.join(ext, "sub"), hp("ai/workshop", "sub"))
+    log = []
+    rc = M.migrate(["workshop"], False, home, out=log.append)
+    check("подпапка-ссылка внутри новой папки ключа: наружу ничего не записано, старое на месте, код 1",
+          rc == 1 and os.listdir(os.path.join(ext, "sub")) == ["s.md"] and os.path.isfile(hp(f"{WS}", "sub", "a.jsonl")))
+    _shutil.rmtree(hp(f"{WS}"))
+    _shutil.rmtree(hp("ai/workshop"))
+
+    # ссылка в самой перенесённой папке — не подпапка: её ключ не уходит как «подпапка»
+    os.symlink(ext, os.path.join(home, "ai", "agent-kit", "ln"))
+    write(hp(f"{AK}-ln", "s.jsonl"), "a")
+    check("ссылка под перенесённой папкой — не подпапка", M.sub_keys("agent-kit", home) == set())
+
+    # права перенесённого файла прежние, а не 0600 временного
+    task = os.path.join(home, "ai", "mode.md")
+    write(task, old_path)
+    os.chmod(task, 0o644)
+    M.migrate(["workshop"], False, home, out=lambda x: None)
+    check("права перенесённого файла прежние (0644)", read(task) == "~/ai/workshop\n" and os.stat(task).st_mode & 0o777 == 0o644)
+
+    # новая не папка — конфликт, сбой os.rename — сбой; обе ветки кодом 1
+    write(hp(f"{WS}-f", "s.jsonl"), "a")
+    write(hp("ai/workshop-f"), "файл")
+    log = []
+    rc = M.migrate(["workshop"], False, home, out=log.append)
+    check("история: новая не папка — конфликт, код 1, обе на месте",
+          rc == 1 and any("новая не папка" in x for x in log) and read(hp("ai/workshop-f")) == "файл"
+          and os.path.isfile(hp(f"{WS}-f", "s.jsonl")))
+    os.remove(hp("ai/workshop-f"))
+    real_rename = M.os.rename
+
+    def boom(*a, **k):
+        raise OSError(5, "сбой переименования (проба)")
+    M.os.rename = boom
+    try:
+        log = []
+        rc = M.migrate(["workshop"], False, home, out=log.append)
+    finally:
+        M.os.rename = real_rename
+    check("история: сбой os.rename — строка «сбой история», код 1, папка на месте",
+          rc == 1 and any(x.startswith("сбой    история") and "проба" in x for x in log)
+          and os.path.isfile(hp(f"{WS}-f", "s.jsonl")))
+    _shutil.rmtree(os.path.dirname(home), True)
+
+
+def surrogate_cases():
+    """Соседи по началу пути, удалённые задачи в текстах (metis-1319), суррогат в ~/.claude.json (metis-1320)."""
+    M, home, key, hp = made_home("moved-tail-")
+    os.makedirs(os.path.join(home, P, "workshop-keep"))
+    gone = (f"{WS}-keep-gone", f"{WS}-keep--claude-worktrees-x")
+    for rel in (*gone, f"{WS}-push-probe"):
+        write(hp(rel, "s.jsonl"), "a")
+    note = os.path.join(home, "ai", "n.md")
+    keys = " ".join(key(r) for r in (f"{WS}-push-probe", *gone))
+    write(note, keys + "\n")
+    rc = M.migrate(["workshop"], False, home, out=lambda x: None)
+    check("удалённые подпапка и worktree живого соседа workshop-keep — на месте",
+          rc == 0 and all(os.path.isdir(hp(r)) for r in gone))
+    check("ключ удалённой задачи в тексте заменён, ключи соседа — нет",
+          read(note) == " ".join([key("ai/workshop-push-probe"), *(key(r) for r in gone)]) + "\n")
+    write(note, key(f"{WS}-push-probe") + "\n")   # после переноса: папка истории уже под новым ключом
+    check("check: старый ключ удалённой задачи виден после переноса", M.check(home, ["workshop"])[0] == [(note, 1)])
+    os.remove(note)
+
+    cj = os.path.join(home, ".claude.json")
+    half = chr(0xd800)
+    write(cj, json.dumps({"projects": {f"{home}/{WS}/a": {"t": half}}}))
+    log = []
+    n, rc = M.claude_json(["workshop"], False, home, out=log.append)
+    data = json.loads(read(cj))["projects"]
+    check("суррогат в ~/.claude.json: записан без исключения, значение то же",
+          (n, rc) == (1, 0) and data == {f"{home}/ai/workshop/a": {"t": half}})
+    write(cj, json.dumps({"projects": {f"{home}/{WS}/{half}": {}, f"{home}/ai/workshop/{half}": {}}}))
+    log = []
+    M.claude_json(["workshop"], False, home, out=log.append)
+    check("суррогат в ключе конфликта: строка печатается (кодируется в UTF-8)",
+          len(log) == 1 and "\\ud800" in log[0] and log[0].encode("utf-8"))
+    _shutil.rmtree(os.path.dirname(home), True)
 
 
 def load_moved():
@@ -279,6 +435,11 @@ def load_moved():
 def edge_cases():
     """Ссылки, done() без новой папки (мутанты argus-2 Д2) и запись целиком (Д2 argus-1)."""
     M = load_moved()
+    lock = os.path.join(STATE, "sessync", "lock")
+    os.makedirs(lock)
+    held = M.sessync_running()
+    os.rmdir(lock)
+    check("замок sessync берётся из папки состояния теста, а не этого Mac", held and not M.sessync_running())
     tmp = os.path.realpath(tempfile.mkdtemp(prefix="moved-edge-"))
     ext = os.path.join(tmp, "ext")
     write(os.path.join(ext, "agents", "x.md"), f"~/{WS}\n")
@@ -289,6 +450,14 @@ def edge_cases():
     rc = M.migrate(["workshop"], False, home, out=log.append)
     check("done(): ни старой, ни новой папки — отказ, код 1", rc == 1 and any("новой папки нет" in x for x in log))
     os.makedirs(os.path.join(home, "ai", "workshop"))
+    write(os.path.join(home, ".claude.json"), "{не json")
+    log = []
+    rc = M.migrate(["workshop"], False, home, out=log.append)
+    check("migrate: битый ~/.claude.json — код 1, строка «не JSON», файл цел (metis-1320)",
+          rc == 1 and any("не JSON" in x for x in log) and read(os.path.join(home, ".claude.json")) == "{не json")
+    n, rc = M.claude_json(["workshop"], False, home, out=lambda x: None)
+    check("claude_json: битый ~/.claude.json — (0 замен, код 1)", (n, rc) == (0, 1))
+    os.remove(os.path.join(home, ".claude.json"))
     log = []
     rc = M.migrate(["workshop"], False, home, out=log.append)
     check("~/.claude — ссылка: внешние файлы не тронуты", rc == 0 and read(os.path.join(ext, "agents", "x.md")) == f"~/{WS}\n")

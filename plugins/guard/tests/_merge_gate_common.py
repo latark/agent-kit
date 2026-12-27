@@ -133,6 +133,7 @@ class Home:
         # поддельный gh: вызовы — в $HOME/gh.log, с $HOME/gh.fail — сбой любого вызова.
         # pr view N -R owner/repo … — $HOME/gh.view.<repo> ($5), с gh.ci.fail — сбой; один вызов на шлюз (metis-0297).
         # api …/contents/.github/workflows?ref=<sha> — с gh.wf.fail.<sha> 502, с gh.wf.<sha> его текст (код 0), иначе 404;
+        # api …/compare/base...head без --jq — {"files": …} из gh.files (metis-1073)
         # api …/pulls/N/files — $HOME/gh.files, с gh.api.fail — сбой, с gh.api.fail1 — сбой один раз (файл убирается)
         # api repos/o/<repo>/git/ref/heads/<ветка> — $HOME/gh.ref.<repo> (вершина base, metis-0404 Б1), нет файла — сбой
         # api repos/o/<repo>/actions/runs?head_sha=… и …/commits/<sha>/check-runs — $HOME/gh.runs.<repo> и
@@ -155,6 +156,8 @@ class Home:
                      '[ -f "$r" ] || exit 1; cat "$r"; exit 0;;\n'
                      '*/check-runs*) r="$HOME/gh.checkruns.$(basename "${2%%/commits/*}")"; '
                      '[ -f "$r" ] || exit 1; cat "$r"; exit 0;;\n'
+                     '*/compare/*...*) case "$*" in *--jq*) ;; *) [ -f "$HOME/gh.api.fail" ] && exit 1; '
+                     'printf \'{"files":[\'; paste -sd, "$HOME/gh.files"; printf \']}\'; exit 0;; esac;;\n'
                      'esac\n'
                      'if [ "$1" = api ]; then [ -f "$HOME/gh.api.fail1" ] && { rm -f "$HOME/gh.api.fail1"; exit 1; }; '
                      '[ -f "$HOME/gh.api.fail" ] && exit 1; cat "$HOME/gh.files"; exit 0; fi\n'

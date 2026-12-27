@@ -16,14 +16,21 @@ launchctl тест не трогает.
 5. Нет проверенного guard — тревога, служба не трогается; выключена, на паузе, убрана из расписания — снята.
 6. hookd-stats раз в сутки, только когда служба стоит: код 0 — тихо, 3 — тревога canary-diff и сбой в политике
    уведомлений (утренний итог), ошибка, не JSON — тревога «сводка не прошла», тик не падает; шаг стоит в тике.
+7. Долги argus PR #326: сухой прогон установщик не зовёт; держащийся сбой — повтор через час, тревога одна; метка
+   .sum, о которой владелец знает, — в svc-hookd.json, и сбой после пересборки тревогу о доступе не теряет; таймаут
+   гасит всю группу процессов установщика.
+8. metis-1629 (13): установка руками после сбоя — без тревоги о доступе; убитый проход не оставляет установщика;
+   тот же сбой того же дерева после удачи — снова тревога (clear_once и в _hookd_sync, и в _hookd_settled).
 """
 import atexit
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _py311 import PY311, mkroot  # CLI pantheon — только на Python 3.11+
@@ -62,7 +69,8 @@ def read(p):
 
 # Поддельный установщик: --print — plist от HOME и метки $HOME/tmpl (так меняется «шаблон»); --no-probe — журнал
 # «папка-hooks ключ окружение», затем pin, метка .sum (из $HOME/svc-sum) и plist, как настоящий. $HOME/install-fail —
-# сбой с причиной последней строкой. Свои файлы — вне дерева guard: иначе дерево разошлось бы с verified.json.
+# сбой с причиной последней строкой; install-late — сбой после пересборки (.sum новая, pin прежний); install-last —
+# сбой, когда всё уже стоит; install-hang — ребёнок (pid в $HOME/child) и зависание. Свои файлы — вне дерева guard: иначе дерево разошлось бы с verified.json.
 INSTALL = r'''#!/bin/sh
 h=$(cd "${0%/*}/../hooks" && pwd -P)
 case "${1:-}" in
@@ -76,10 +84,17 @@ case "${1:-}" in
             echo "hookd-install: клиент не собран (hookd-build.sh)" >&2
             exit 1
         fi
+        if [ -f "$HOME/install-hang" ]; then
+            sleep 300 &
+            echo $! >"$HOME/child"
+            wait
+        fi
         mkdir -p "$HOME/.cache/pantheon/hookd/bin" "$HOME/Library/LaunchAgents"
-        printf '%s\n' "$h" >"$HOME/.cache/pantheon/hookd/bin/pantheon-hookd.hooks"
         cat "$HOME/svc-sum" >"$HOME/.cache/pantheon/hookd/bin/pantheon-hookd.sum"
+        [ ! -f "$HOME/install-late" ] || { echo "hookd-install: метка не записана" >&2; exit 1; }
+        printf '%s\n' "$h" >"$HOME/.cache/pantheon/hookd/bin/pantheon-hookd.hooks"
         /bin/sh "$0" --print >"$HOME/Library/LaunchAgents/pantheon.svc.hookd.plist"
+        [ ! -f "$HOME/install-last" ] || { echo "hookd-install: launchctl не ответил" >&2; exit 1; }
         echo "служба pantheon.svc.hookd поставлена"
         exit 0 ;;
 esac
@@ -118,6 +133,7 @@ def env_for(h, t=T0, **kw):
     env = {"PATH": os.environ["PATH"], "HOME": h, "PANTHEON_HOME": os.path.join(h, "pantheon"),
            "PANTHEON_STATE": os.path.join(h, "state"), "PANTHEON_NOW": str(t), "PANTHEON_HOST": "mac-a",
            "PANTHEON_DRYRUN": "1", "PANTHEON_ALERTS_IN_DRYRUN": "1", "PANTHEON_NO_NOTIFY": "1",
+           "PANTHEON_HOOKD_INSTALL_IN_DRYRUN": "1",  # установщик в этих тестах поддельный
            "PANTHEON_HOOKD_LAUNCHCTL": "/nonexistent/launchctl"}
     env.update(kw)
     return env
@@ -338,6 +354,173 @@ def test_remove_and_guards():
           (r.returncode, r.stdout[-600:], r.stderr[-300:]))
 
 
+def ready(ver="1.0.0"):
+    h = home(SCHED)
+    install_guard(h, guard_tree(h, ver), ver)
+    return h
+
+
+def state(h):
+    return json.loads(read(os.path.join(h, "state", "svc-hookd.json")) or "{}")
+
+
+def flag(h, name, on=True):
+    p = os.path.join(h, name)
+    write(p, "") if on else os.remove(p)
+
+
+def test_dryrun_installs_nothing():
+    h = ready()
+    r = sync(h, PANTHEON_HOOKD_INSTALL_IN_DRYRUN="")
+    check("сухой прогон: установщик --no-probe не зовётся, ни plist, ни pin, ни svc-hookd.json; в dryrun.log — «dry»",
+          r.returncode == 0 and not ilog(h) and not os.path.exists(plist(h)) and not pin(h) and not state(h)
+          and any(x.split()[1:] == ["svc-hookd-install", "1.0.0", "dry"] for x in dry(h)), (ilog(h), dry(h), state(h)))
+
+
+def test_repeated_failure_one_alert():
+    h = ready()
+    flag(h, "install-fail")
+    sync(h)
+    sync(h, T0 + 3601)
+    sync(h, T0 + 2 * 3601)
+    check("держащийся сбой: повтор каждый час, а тревога об установке одна",
+          len(ilog(h)) == 3 and alerts(h).count("не прошла (код 1)") == 1, (ilog(h), alerts(h)[-600:]))
+    flag(h, "install-fail", False)
+    sync(h, T0 + 3 * 3601)
+    install_guard(h, guard_tree(h, "1.0.1"), "1.0.1")
+    flag(h, "install-fail")
+    sync(h, T0 + 4 * 3601)
+    check("после удачной установки новый сбой — новая тревога", alerts(h).count("не прошла (код 1)") == 2,
+          alerts(h)[-600:])
+
+
+def test_known_sum():
+    h = ready()
+    sync(h)
+    check("svc-hookd.json: метка .sum поставленного pantheon-hookd", state(h).get("sum") == "aaaa\n", state(h))
+    # установка упала уже после пересборки: метка на диске новая, но владелец о ней не знает
+    write(os.path.join(h, "svc-sum"), "bbbb\n")
+    install_guard(h, guard_tree(h, "1.0.1"), "1.0.1")
+    flag(h, "install-late")
+    sync(h, T0 + 60)
+    check("сбой после пересборки: в svc-hookd.json прежняя метка, тревоги «пересобран» ещё нет",
+          state(h).get("sum") == "aaaa\n" and "failed_tree" in state(h) and "пересобран" not in alerts(h),
+          (state(h), alerts(h)[-400:]))
+    flag(h, "install-late", False)
+    sync(h, T0 + 60 + 3601)
+    check("удачный повтор — тревога «пересобран» есть, метка новая, следов сбоя нет",
+          alerts(h).count("pantheon-hookd пересобран") == 1 and state(h).get("sum") == "bbbb\n"
+          and "failed_tree" not in state(h), (state(h), alerts(h)[-400:]))
+
+    # всё встало, но установщик вышел с ошибкой: следующий проход видит «совпало» и ставить не зовёт
+    write(os.path.join(h, "svc-sum"), "cccc\n")
+    install_guard(h, guard_tree(h, "1.0.2"), "1.0.2")
+    flag(h, "install-last")
+    sync(h, T0 + 8000)
+    n = len(ilog(h))
+    sync(h, T0 + 8060)
+    check("сбой, когда всё уже стоит, — тревога «пересобран» на следующем проходе без установки",
+          len(ilog(h)) == n and alerts(h).count("pantheon-hookd пересобран") == 2 and state(h).get("sum") == "cccc\n"
+          and "failed_tree" not in state(h), (ilog(h), state(h), alerts(h)[-400:]))
+
+    # владелец поставил сам (с пробой доступа): метка другая, сбоя не было — запомнить молча
+    write(os.path.join(h, ".cache", "pantheon", "hookd", "bin", "pantheon-hookd.sum"), "dddd\n")
+    sync(h, T0 + 8120)
+    check("метку сменила установка руками — запомнена без тревоги",
+          state(h).get("sum") == "dddd\n" and alerts(h).count("pantheon-hookd пересобран") == 2, state(h))
+
+
+def gone(pid):
+    """Процесс умер (или зомби: в контейнере CI сироту может никто не дождаться)."""
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return True
+    r = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=30)
+    return r.stdout.strip().startswith("Z")
+
+
+def test_timeout_kills_group():
+    h = ready()
+    flag(h, "install-hang")
+    r = py(h, "P.HOOKD_INSTALL_TIMEOUT = 3\nP.services_sync(P.load_schedule())")
+    child = read(os.path.join(h, "child")).strip()
+    end = time.monotonic() + 10
+    while child and not gone(child) and time.monotonic() < end:
+        time.sleep(0.1)
+    dead = bool(child) and gone(child)
+    check("таймаут установщика: погашен и его ребёнок, тревога «код timeout»",
+          r.returncode == 0 and dead and "не прошла (код timeout): не уложился в 3 с" in alerts(h),
+          (r.returncode, child, alerts(h)[-400:]))
+    if child and not dead:
+        os.kill(int(child), signal.SIGKILL)
+
+
+def test_manual_after_failure():
+    """Установка упала (после пересборки или последней строкой), владелец поставил сам с пробой доступа — молча."""
+    for mode in ("install-late", "install-last"):
+        h = ready()
+        sync(h)
+        write(os.path.join(h, "svc-sum"), "bbbb\n")
+        tree = guard_tree(h, "1.0.1")
+        install_guard(h, tree, "1.0.1")
+        flag(h, mode)
+        sync(h, T0 + 60)
+        failed = state(h)
+        flag(h, mode, False)
+        subprocess.run(["/bin/sh", os.path.join(tree, "scripts", "hookd-install.sh"), "--no-probe"],
+                       env={"HOME": h, "PATH": os.environ["PATH"]}, check=True, capture_output=True, timeout=60)
+        pin = os.path.join(h, ".cache", "pantheon", "hookd", "bin", "pantheon-hookd.hooks")
+        ns = os.stat(pin).st_mtime_ns + 10**9  # запись руками заведомо позже сбоя: часы ФС Linux шагают по ~4 мс
+        os.utime(pin, ns=(ns, ns))
+        n = len(ilog(h))
+        sync(h, T0 + 120)
+        check(f"{mode}, затем установка руками: метка запомнена, тревоги «пересобран» нет, установщик не зовётся",
+              "failed_tree" in failed and state(h).get("sum") == "bbbb\n" and "failed_tree" not in state(h)
+              and "пересобран" not in alerts(h) and len(ilog(h)) == n, (failed, state(h), alerts(h)[-400:]))
+
+
+def test_same_failure_again():
+    """Ключ тревоги — дерево и код: без clear_once после удачи тот же сбой того же дерева промолчал бы."""
+    for mode, name, t1 in (("install-fail", "после удачной установки", 3601), ("install-last", "когда всё совпало", 60)):
+        h = ready()
+        flag(h, mode)
+        sync(h)
+        first = alerts(h).count("не прошла (код 1)")
+        if mode == "install-last":  # служба загружена, хотя установщик вышел с 1: сухой прогон сам этого не помечает
+            write(os.path.join(h, "state", "svc-dry.json"), '{"hookd": 0}')
+        flag(h, mode, False)
+        sync(h, T0 + t1)  # install-fail — удачный повтор (_hookd_sync); install-last — ставить нечего (_hookd_settled)
+        fixed = "failed_tree" not in state(h) and len(ilog(h)) == (2 if mode == "install-fail" else 1)
+        flag(h, mode)
+        write(os.path.join(h, ".cache", "pantheon", "hookd", "bin", "pantheon-hookd.hooks"), "/elsewhere/hooks\n")
+        sync(h, T0 + 2 * t1)
+        check(f"тот же сбой того же дерева {name} — вторая тревога",
+              first == 1 and fixed and alerts(h).count("не прошла (код 1)") == 2, (first, state(h), alerts(h)[-600:]))
+
+
+def test_killed_tick_leaves_no_orphan():
+    h = ready()
+    flag(h, "install-hang")
+    p = subprocess.Popen([PY311, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import pantheon as P\n"
+                          "P.services_sync(P.load_schedule())", LIBDIR], env=env_for(h), stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+    end = time.monotonic() + 60
+    while not read(os.path.join(h, "child")).strip() and p.poll() is None and time.monotonic() < end:
+        time.sleep(0.1)
+    child = read(os.path.join(h, "child")).strip()
+    alive = bool(child) and not gone(child)
+    p.kill()
+    p.wait(timeout=30)
+    end = time.monotonic() + 10
+    while child and not gone(child) and time.monotonic() < end:
+        time.sleep(0.1)
+    dead = bool(child) and gone(child)
+    check("проход убит SIGKILL — установщик и его ребёнок погашены следящим процессом", alive and dead, (child, alive, dead))
+    if child and not dead:
+        os.kill(int(child), signal.SIGKILL)
+
+
 def stats(h, t):
     return py(h, f"P.hookd_stats_tick({t})")
 
@@ -403,6 +586,13 @@ def test_stats():
 def main():
     test_install_and_upgrade()
     test_remove_and_guards()
+    test_dryrun_installs_nothing()
+    test_repeated_failure_one_alert()
+    test_known_sum()
+    test_timeout_kills_group()
+    test_manual_after_failure()
+    test_same_failure_again()
+    test_killed_tick_leaves_no_orphan()
     test_stats()
     print(f"\n{sum(results)}/{len(results)} прошли")
     return 0 if results and all(results) else 1

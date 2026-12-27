@@ -34,9 +34,10 @@ outside, не показывая пароль роли (metis-1134).
      (navigate_page) — без evaluate_script с токенами: его режет классификатор auto (Афина, 14.11).
 В итоге роли (`<rid>.result.json`), журнале прохода (logs/outside.jsonl) и runs/<rid>.json — только «вошла / не
 вошла», причина без значений и адрес входа. Код адреса — только в `<rid>.result.json` папки заявок окна, подавшего
-заявку; в журнале и runs/<rid>.json (их читают окна) — только порт приёмника. Пароля, почты и токенов нет нигде,
-кроме тела запроса к Supabase и памяти приёмника; любая причина отказа проходит через _scrub (значения ключей
-вырезаются). Файлы `<rid>.session.json` прежней версии (0.11.310) с токенами проход удаляет из папок заявок.
+заявку; в журнале и runs/<rid>.json (их читают окна) — только порт приёмника. Пароль есть только в теле запроса к
+Supabase и в памяти прохода, в cookie его нет. Почта тестовой учётной записи и токены есть ещё в cookie браузера роли
+после удачного входа: значение — сессия Supabase (с user.email) в base64, не зашифрованная; браузер шлёт её и
+dev-серверу на 127.0.0.1. Любая причина отказа проходит через _scrub (значения ключей вырезаются). Файлы `<rid>.session.json` прежней версии (0.11.310) с токенами проход удаляет из папок заявок.
 
 Почему не форма /auth: для неё проходу нужен свой браузер, а Supabase Auth — один запрос с публичным ключом.
 Почему не прокси перед dev-сервером: cookie хоста 127.0.0.1 общие для всех портов, хватает приёмника рядом.
@@ -98,10 +99,17 @@ def ssl_context():
     ctx = ssl.create_default_context()
     if not ctx.get_ca_certs():
         vp = ssl.get_default_verify_paths()
-        if not (vp.cafile and os.path.exists(vp.cafile)) and not (vp.capath and os.path.isdir(vp.capath)) \
-                and os.path.isfile(SYSTEM_CA):
+        if not (vp.cafile and os.path.exists(vp.cafile)) and not _has_files(vp.capath) and os.path.isfile(SYSTEM_CA):
             ctx.load_verify_locations(cafile=SYSTEM_CA)
     return ctx
+
+
+def _has_files(folder):
+    """Папка capath с чем-нибудь внутри: пустая (так у python.org Python) доверия не даёт (metis-1160)."""
+    try:
+        return bool(folder) and bool(os.listdir(folder))
+    except OSError:
+        return False
 
 
 def post_json(url, body, headers, timeout=HTTP_TIMEOUT):

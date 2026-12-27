@@ -150,21 +150,33 @@ def wrap(args, ev, env, cwd, raw=None, hooks=HOOKS, canary="0"):
 # из журнала в LOAD_RETRIES и печатается в конце. Любая другая причина (spawn, proto, client-sum…) — не повторяется.
 LOAD_REASONS = {"no-ack", "no-reply", "send", "connect"}
 LOAD_RETRIES = []
+LOAD_CALLS = []
+LOAD_WAIT = 20    # с: повтор ждёт, пока демон ответит в срок (metis-1625), а не три раза подряд
+LOAD_CAP = 30     # повторов за прогон; дальше не повторяется — поломку не пережидают
+
+
+def load_overuse(calls, retries):
+    """Повторов больше четверти вызовов (и больше 10) — это не нагрузка, а поломка демона (metis-1012)."""
+    return retries > max(10, calls // 4)
 
 
 def wrap_daemon(args, ev, env, cwd, raw=None, hooks=HOOKS, canary="0"):
     home = env.get("HOME", "")
-    for left in (2, 1, 0):
+    LOAD_CALLS.append(1)
+    end = time.monotonic() + LOAD_WAIT
+    while True:
         n = len(fb_lines(home))
         res = wrap(args, ev, env, cwd, raw, hooks, canary)
         new = fb_lines(home)[n:]
         why = [ln.split("\t")[1] for ln in new if "\t" in ln]
-        if not left or not new or len(why) != len(new) or not set(why) <= LOAD_REASONS:
+        if not new or len(why) != len(new) or not set(why) <= LOAD_REASONS \
+                or len(LOAD_RETRIES) >= LOAD_CAP or time.monotonic() > end:
             return res
         keep = fb_lines(home)[:n]
         with open(fb_log(home), "w", encoding="utf-8") as fh:
             fh.write("".join(x + "\n" for x in keep))
         LOAD_RETRIES.extend(why)
+        time.sleep(0.3)
 
 
 def wrap_argv(args, hooks=HOOKS):
@@ -374,8 +386,8 @@ def test_static(root):
         pl = {"error": repr(e)}
     lst = ((pl.get("Sockets") or {}).get("Listeners") or {})
     check("hookd-install.sh --print: plist без меток @…@, сокет 0600 в ~/.cache/pantheon/hookd, без KeepAlive, "
-          "ThrottleInterval 1–2 с, первый процесс pantheon-hookd (папка hooks этого дерева)",
-          r.returncode == 0 and b"@" not in r.stdout.replace(b"<?xml", b"")
+          "ThrottleInterval 1–2 с, единственный аргумент — pantheon-hookd, папки hooks в plist нет (она в метке .hooks)",
+          r.returncode == 0 and HOOKS.encode() not in r.stdout and b"@" not in r.stdout.replace(b"<?xml", b"")
           and pl.get("Label") == "pantheon.svc.hookd"
           and lst.get("SockPathName") == os.path.join(home, SOCK_REL) and lst.get("SockPathMode") == 0o600
           and lst.get("SockFamily") == "Unix" and lst.get("SockType") == "stream"
@@ -682,6 +694,75 @@ def test_background_build(root):
         check(f"клиента нет, {name}; вызов — медленным путём (no-client)",
               got == ref and reasons(home) == ["no-client"] and ok,
               (got == ref, fb_lines(home), os.path.exists(c), os.path.exists(c + ".lock")))
+
+
+def test_wrap_daemon(root):
+    """metis-1012, 1625: повтор ждёт демона дольше трёх попыток; много повторов — красное."""
+    home = os.path.join(root, "wd")
+    os.makedirs(os.path.dirname(fb_log(home)))
+    seen, real, before = [], wrap, (len(LOAD_RETRIES), len(LOAD_CALLS))
+
+    def fake(args, ev, env, cwd, raw=None, hooks=HOOKS, canary="0"):
+        seen.append(1)
+        if len(seen) <= 4:
+            with open(fb_log(home), "a", encoding="utf-8") as fh:
+                fh.write("t\tno-ack\n")
+        return len(seen)
+
+    globals()["wrap"] = fake
+    try:
+        got = wrap_daemon([], None, {"HOME": home}, root)
+    finally:
+        globals()["wrap"] = real
+        del LOAD_RETRIES[before[0]:], LOAD_CALLS[before[1]:]
+    check("wrap_daemon: четыре отката по сроку подряд переждал, журнал пуст", got == 5 and not fb_lines(home),
+          (got, fb_lines(home)))
+    check("повторов по одному на вызов — красное; 2 на 112 и мелкий прогон — нет",
+          load_overuse(112, 112) and not load_overuse(112, 2) and not load_overuse(8, 8))
+
+
+def test_stale_lock(root):
+    """metis-1608 (долги #729): брошенная блокировка уносится mv — взятая тем временем другой сборкой остаётся; EXIT
+    снимает блокировку --svc только со своим pid."""
+    def script(name, *patches):
+        d = os.path.join(root, name)
+        shutil.copytree(HOOKS, d, ignore=shutil.ignore_patterns("__pycache__"))
+        path = os.path.join(d, "hookd-build.sh")
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        for old, new in patches:
+            if old not in text:
+                return None
+            text = text.replace(old, new)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return path
+
+    def build(path, name, lockname, age, *args):
+        home = os.path.join(root, name + "h")
+        lock = os.path.join(hookd_dir(home), "bin", lockname)
+        if age is not None:
+            os.makedirs(lock)
+            os.utime(lock, (time.time() - age,) * 2)
+        r = subprocess.run(["/bin/sh", path, *args], capture_output=True, text=True, env=base_env(home), timeout=60)
+        return r.returncode, r.stderr.strip(), lock
+
+    mac = (("/usr/bin/xcode-select -p", "true"), ('[ "$(/usr/bin/uname -s)" = Darwin ]', "true"),
+           ("[ -x /usr/bin/cc ]", "true"))
+    client = "client-" + src_hash() + ".lock"
+    for name, lockname, age, args, patch in (
+            ("sc", client, 300, (), [("moved=$lock.stale.$$", '/usr/bin/touch "$lock"; moved=$lock.stale.$$')]),
+            ("ss", "pantheon-hookd.lock", 900, ("--svc",),
+             [*mac, ("moved=$lock.stale.$$", 'echo 4242 >"$lock/pid"; moved=$lock.stale.$$')])):
+        path = script(name, *patch)
+        code, err, lock = build(path, name, lockname, age, *args) if path else (None, "нет mv в скрипте", "")
+        check(f"брошенную блокировку взяла другая сборка до снятия ({name}) — остаётся, код 1",
+              code == 1 and "уже идёт" in err and os.path.isdir(lock), (code, err[-300:]))
+    for name, cc, kept in (("own", "false", False), ("alien", 'echo 4242 >"$TMPDIR/pid"; false', True)):
+        path = script("trap" + name, *mac, ('/usr/bin/cc -O2 \\\n', "/bin/sh -c '" + cc + "' x \\\n"))
+        code, err, lock = build(path, "trap" + name, "pantheon-hookd.lock", None, "--svc") if path else (None, "", "")
+        check(f"EXIT --svc: {'чужой pid в блокировке — она остаётся' if kept else 'своя блокировка снята'}",
+              code == 1 and os.path.isdir(lock) == kept, (code, err[-300:], os.path.isdir(lock)))
 
 
 # --- сверка решений -----------------------------------------------------------------------------------------------
@@ -1214,6 +1295,7 @@ def patched_copy(root, name):
         fh.write("\n_run0 = run\n\n\ndef run(argv, raw=None):\n"
                  "    if raw and b'KILLME' in raw:\n        os.kill(os.getpid(), signal.SIGKILL)\n"
                  "    if raw and b'EXIT99' in raw:\n        os._exit(99)\n"
+                 "    if raw and b'PROBE-TERM' in raw:\n        os.kill(os.getpid(), signal.SIGTERM)\n"
                  "    if raw and b'PROBE-TZ' in raw:\n"
                  "        print(json.dumps([list(time.tzname), time.timezone, time.strftime('%z')]), flush=True)\n"
                  "        os._exit(0)\n"
@@ -1302,6 +1384,10 @@ def test_copy_daemon(root, client):
     check("демон: внук убит SIGKILL → «F killed»", got == "F killed", got)
     got = raw_call(sock, hdr, json.dumps(dict(ev, tool_input={"command": "echo EXIT99"})).encode())
     check("демон: внук вышел, не дав решения (код 99) → «F error»", got == "F error", got)
+    # обработчик SIGTERM демона внуку не достаётся (Д1 argus #320, metis-1519): иначе сигнал не остановил бы решение
+    got = raw_call(sock, hdr, json.dumps(dict(ev, tool_input={"command": "echo PROBE-TERM"})).encode())
+    check("демон: SIGTERM внуку во время решения — внук выходит («F killed»), демон жив",
+          got == "F killed" and p.poll() is None, (got, p.poll()))
     # клиент: убитый внук → медленный путь копии (у неё KILLME — обычная команда) с тем же ответом
     home = os.path.join(root, "cph")
     os.makedirs(home)
@@ -1483,6 +1569,8 @@ def main():
         test_daemon_cli(root)
         test_wrapper_no_client(root)
         test_build(root)
+        test_wrap_daemon(root)
+        test_stale_lock(root)
         client = build_client(root)
         dhome = os.path.join(root, "dh")
         os.makedirs(dhome)
@@ -1523,6 +1611,8 @@ def main():
             except Exception:  # noqa: BLE001
                 pass
         shutil.rmtree(root, ignore_errors=True)
+    check(f"повторов под нагрузкой {len(LOAD_RETRIES)} на {len(LOAD_CALLS)} вызовов демона — не больше четверти",
+          not load_overuse(len(LOAD_CALLS), len(LOAD_RETRIES)), sorted(set(LOAD_RETRIES)))
     if LOAD_RETRIES:
         print(f"     под нагрузкой демон не успел в срок клиента: повторов {len(LOAD_RETRIES)} ({sorted(set(LOAD_RETRIES))})")
     print(f"\n{sum(results)} из {len(results)} прошли")

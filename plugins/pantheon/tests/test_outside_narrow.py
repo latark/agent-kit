@@ -9,6 +9,7 @@ affected-map.json; sandbox-exec подменён заглушкой, котор�
 этой командой, files (прогнанные метки) и map (sha256 карты), и шлюз guard её засчитывает (narrow_tests_record,
 _narrow_problem); красный, «гонять нечего» (код 3), нет карты, не одна merge-base, команда не run-tests.py — записи нет.
 """
+import datetime
 import atexit
 import contextlib
 import hashlib
@@ -417,7 +418,8 @@ for name, extra in (("короткий", {"base": M1[:12]}), ("заглавны�
 # --- 8. карантин раннера (metis-1050): упал файл из QUARANTINE — код 0, итог разобран, запись tests есть ------------
 git("checkout", "-q", "-b", "quar", B0)
 assert RUNNER_SRC.count("QUARANTINE = {") == 1
-Q1 = commit({"tools/run-tests.py": RUNNER_SRC.replace("QUARANTINE = {", 'QUARANTINE = {"kit/test_c.py": ("metis-0000", "2099-01-01"),'),
+QUNTIL = (datetime.date.today() + datetime.timedelta(days=7)).isoformat()  # дальше — отказ раннера (metis-1371)
+Q1 = commit({"tools/run-tests.py": RUNNER_SRC.replace("QUARANTINE = {", 'QUARANTINE = {"kit/test_c.py": ("metis-0000", "%s"),' % QUNTIL),
              "plugins/kit/lib/c.txt": "bad\n"}, "q1: c красный, но в карантине раннера")
 rq = run()
 recq = tests_for(Q1)
@@ -435,6 +437,16 @@ eq = next((e for e in O.read_full() if e.get("sha") == Q2), {})
 check("полный: упал только файл карантина — код 0, запись tests; full.jsonl failed [] (не null), quarantine — c",
       rqf.get("code") == 0 and rqf.get("record") and eq.get("failed") == [] and eq.get("quarantine") == ["kit/test_c.py"]
       and "cause" not in eq, (rqf, eq))
+
+# metis-1276: ~/.claude/daemon ссылкой в HOME с дефисом — профиль сверяет настоящий путь, нужны оба
+H2 = os.path.join(_ROOT, "home-with-dash")
+ELSE = os.path.join(_ROOT, "dot-files", "daemon")
+os.makedirs(os.path.join(H2, ".claude"))
+os.makedirs(ELSE)
+os.symlink(ELSE, os.path.join(H2, ".claude", "daemon"))
+rules = O.owner_channels(H2)
+check("owner_channels: у ссылки закрыты и сам путь, и цель",
+      f'(subpath "{ELSE}")' in rules and f'(subpath "{os.path.join(H2, ".claude", "daemon")}")' in rules, rules)
 
 print(f"{TOTAL[0] - len(FAILS)} из {TOTAL[0]} прошли")
 sys.exit(1 if FAILS else 0)

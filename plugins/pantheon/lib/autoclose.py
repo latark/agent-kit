@@ -12,9 +12,13 @@ metis-0534 и 0535» закрывает все три (metis-0583); упомин
 Слитый PR закрывает такую задачу: status done, closed —
 день слияния, release — «PR #N → коммит» (версия плагина, если PR поднял plugin.json), actual — из учёта по задачам
 (metrics/tasks.jsonl, metis-0294), нет замера — «нет замера»; в журнал задачи — строка с CLOSED_BY_MERGE.
+Номер выпуска (metis-0516): PR version не трогает (metis-0512), поэтому stamp_release дописывает его позже — когда в
+releases.json каталога у всех плагинов PR версия новее той, что была на коммите слияния: release — «pantheon 0.11.5
+(PR #N → коммит)», номер — версия при слиянии плюс один (первый выпуск после него). updated не двигает.
 Пустой actual у уже закрытой по слиянию задачи (сбой второй правки close_done) дописывает backfill_actual (metis-1401).
 В теле PR «часть <id>» или «часть №<номер>» — PR закрывает только часть задачи: его задачи не закрываются (и close_checked,
-metis-0660). Слово «часть» без номера рядом («личная часть карты») не в счёт (metis-1193, PART_RE).
+metis-0660). Слово «часть» без номера рядом («личная часть карты») не в счёт (metis-1193, PART_RE). «часть #482» —
+номер PR: PR частичный, но задачи с таким числом он не называет (metis-1241).
 Неотмеченные пункты «Готово, когда» (задачи с T.CRITERIA_FROM, metis-0503): слитый PR без «часть» ставит review и
 строку «слит, неотмечено N (пункты …)», а не done — хвосты не теряются; закрыть — отметить пункты, `pantheon task split` или --force.
 С metis-1255 он же заполняет пустой next (UNCHECKED_NEXT: какие пункты сверить; вписанный не трогает), а задача, висящая так дольше 3 суток, — хвост
@@ -31,7 +35,8 @@ metis-0660). Слово «часть» без номера рядом («лич�
 «часть» только не даёт закрыть. Догон (tick_backlog): каждый проход по новому кэшу отмечает принятые на head слияния
 пункты задач doing/review/waiting, у которых слитый PR в журнале, — и для PR, обработанных раньше, и для «принять»,
 записанного уже после слияния; отмечено всё — закрывает close_checked. Пункты
-задачи не из Closes (metis-1193, tick_named) — так же, если тело PR их называет: «пункт 3 metis-1050». Для этого
+задачи не из Closes (metis-1193, tick_named) — так же, если тело PR их называет: «пункт 3 metis-1050»; догон
+(tick_backlog) отмечает принятые argus пункты и без этого — по «PR #N» в журнале задачи. Для этого
 fetch кладёт в строку слитого PR head (headRefOid), base (baseRefName) и core (задето ли ядро, merged_core). Ядро по
 обоим путям переименования; переименование без старого пути и список файлов, обрезанный gh (больше 100), — ядро.
 Открытый PR, который так же закрывает задачу (без «часть»), ставит задаче todo/doing/waiting её направления review — один
@@ -56,7 +61,7 @@ from datetime import datetime
 _spec = importlib.util.spec_from_file_location("pantheon_review_rules_autoclose", os.path.join(os.path.dirname(os.path.abspath(__file__)), "review_rules.py"))
 _rules = importlib.util.module_from_spec(_spec)  # ядро (metis-1260): файл рядом, путь импорта под -I не нужен
 _spec.loader.exec_module(_rules)
-ID_RE, PART_RE, ITEM_RE = _rules.ID_RE, _rules.PART_RE, _rules.ITEM_RE
+ID_RE, PART_RE, ITEM_RE, part_matches = _rules.ID_RE, _rules.PART_RE, _rules.ITEM_RE, _rules.part_matches
 find_ids, closing_ids, is_part, named_items = _rules.find_ids, _rules.closing_ids, _rules.is_part, _rules.named_items
 
 
@@ -65,6 +70,7 @@ REPO_BUDGET = 75       # секунд на один репозиторий (meti
 FIRST_LOOKBACK = 48 * 3600  # первый проход (нет состояния) смотрит назад на столько: старые упоминания задач не трогаем
 KEEP = 500             # отметок обработанных PR в состоянии
 LIMIT = 100
+BODY_MAX = 65536  # тело PR в кэше — целиком (предел GitHub): «часть» и «Closes» после обрезки терялись (metis-0701)
 NO_METRIC = "нет замера"
 REVIEW_MARK = "открыт → review"  # строка журнала задачи, которой открытый PR поставил review (тот же текст в boardstatus.py)
 VERSION_RE = re.compile(r'^\+\s*"version"\s*:\s*"([^"]+)"')
@@ -75,13 +81,19 @@ def part_refs(body):
     """Задачи, названные после «часть» (metis-1235): (id с префиксом, голые номера) — «часть metis-1221» → id,
     «часть №1221» → число 1221. Отмечать принятые argus пункты PR «часть» должен и для них, а не только для Closes."""
     ids, nums = [], []
-    for m in PART_RE.finditer(body or ""):
+    for m in part_matches(body):
         got = ID_RE.search(m.group(0))
         if got:
             ids.append(got.group(0))
-        else:
+        elif "№" in m.group(0) or "задачи" in m.group(0).lower():   # «часть #482» — номер PR, не задачи (metis-1241)
             nums += [int(x) for x in re.findall(r"\d{3,}", m.group(0))[-1:]]
     return find_ids(*ids), nums
+
+
+def part_keys(body):
+    """Задачи после «часть» одним списком строк — id и голые номера без ведущих нулей (сверка overlap, metis-0676)."""
+    ids, nums = part_refs(body)
+    return ids + [str(n) for n in nums]
 
 
 def named_ids(branch, body, tasks):
@@ -138,20 +150,22 @@ def gh_text(args, env=None, timeout=90):
 
 
 def merged_day(iso):
-    """'2026-10-19T21:05:00Z' → '2026-10-20' (день слияния по часам этого Mac). Не разобрать — None."""
+    """'2026-10-19T21:05:00Z' → '2026-10-20' (день слияния по часам этого Mac). Не разобрать или
+    дата у края календаря (0001, 9999: сдвиг пояса выводит за него, metis-0456) — None."""
     try:
         d = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
-    except ValueError:
+        return (d.astimezone() if d.tzinfo else d).strftime("%Y-%m-%d")
+    except (ValueError, OverflowError, OSError):
         return None
-    return (d.astimezone() if d.tzinfo else d).strftime("%Y-%m-%d")
 
 
 def merged_ts(iso):
+    """Время слияния меткой; не разобрать или край календаря — None, как у merged_day."""
     try:
         d = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
-    except ValueError:
+        return d.timestamp() if d.tzinfo else d.astimezone().timestamp()
+    except (ValueError, OverflowError, OSError):
         return None
-    return d.timestamp() if d.tzinfo else d.astimezone().timestamp()
 
 
 def plugin_versions(diff_text):
@@ -470,7 +484,7 @@ def fetch(cache_file, state_file, t, repos, env=None, budget=FETCH_BUDGET, core=
             keep_prev(repo, "all", "не хватило времени прохода")
             continue
         data, err = gh_json(["pr", "list", "--repo", repo, "--state", "merged", "--limit", str(LIMIT), "--json",
-                             "number,headRefName,headRefOid,baseRefName,body,mergedAt,mergeCommit,files,changedFiles,"
+                             "number,headRefName,headRefOid,baseRefName,body,createdAt,mergedAt,mergeCommit,files,changedFiles,"
                              "isCrossRepository"],
                             env, timeout=min(90, rleft()))
         if err or not isinstance(data, list):
@@ -480,8 +494,8 @@ def fetch(cache_file, state_file, t, repos, env=None, budget=FETCH_BUDGET, core=
         for pr in data:
             if not isinstance(pr, dict):
                 continue
-            row = {"number": pr.get("number"), "headRefName": pr.get("headRefName") or "", "body": (pr.get("body") or "")[:4000],
-                   "mergedAt": pr.get("mergedAt"), "oid": ((pr.get("mergeCommit") or {}).get("oid") or ""),
+            row = {"number": pr.get("number"), "headRefName": pr.get("headRefName") or "", "body": (pr.get("body") or "")[:BODY_MAX],
+                   "createdAt": pr.get("createdAt"), "mergedAt": pr.get("mergedAt"), "oid": ((pr.get("mergeCommit") or {}).get("oid") or ""),
                    "cross": pr.get("isCrossRepository") is not False}  # PR из форка (или gh не сказал) — не PR пачки
             # path null у файла слитого PR — пропустить, а не упасть на endswith (metis-0674)
             files = [f["path"] for f in pr.get("files") or [] if isinstance(f, dict) and isinstance(f.get("path"), str)]
@@ -507,7 +521,7 @@ def fetch(cache_file, state_file, t, repos, env=None, budget=FETCH_BUDGET, core=
                                          if isinstance(f, dict) and _path_ok(f.get("path"))],
                                "ids": find_ids(p.get("headRefName"), p.get("body")),
                                "closes": closing_ids(p.get("headRefName"), p.get("body")),
-                               "part": is_part(p.get("body")),
+                               "part": is_part(p.get("body")), "parts": part_keys(p.get("body")),
                                "mergeable": str(p.get("mergeable") or "")[:20],  # CONFLICTING и др. (metis-1170)
                                "core": open_core(repo, p, core, sandbox, rleft)}
                               for p in o if isinstance(p, dict) and isinstance(p.get("number"), int)]
@@ -661,6 +675,7 @@ def run(pantheon, state_file, cache_file, t, repo_dirs, T, actual_for=None, acce
         tick_backlog(pantheon, t, merged, repo_dirs, T, accepted, log, errors, probes, released)
         close_checked(pantheon, t, merged, repo_dirs, T, actual_for, log, errors, open_ids)
         backfill_actual(pantheon, t, T, actual_for, log, errors)
+        stamp_release(pantheon, t, merged, repo_dirs, T, released, log, errors)
         probe_release(pantheon, t, T, released, log, errors)
         finished = True
     finally:  # сбой посреди прохода (не только ValueError): отметки уже обработанных PR не теряем, кэш прочтём заново
@@ -863,6 +878,52 @@ def backfill_actual(pantheon, t, T, actual_for, log, errors):
             log.append(f"{tid}: actual дописан ({val or NO_METRIC})")
         except ValueError as e:  # повторим на следующем проходе
             errors[f"actual {tid}"] = str(e)
+
+
+UNSTAMPED_RE = re.compile(r"PR #(\d+) → [0-9a-f]+")   # release без номера выпуска (release_text без versions)
+
+
+def next_release(version):
+    """Номер следующего выпуска, как bump в .github/scripts/release.py; не числа через точку — None."""
+    parts = str(version or "").split(".")
+    if not all(re.fullmatch(r"[0-9]+", x) for x in parts):
+        return None
+    return ".".join(parts[:-1] + [str(int(parts[-1]) + 1)])
+
+
+def stamp_release(pantheon, t, merged, repo_dirs, T, released, log, errors):
+    """metis-0516: номер выпуска в release закрытой по слиянию задачи. Строка слитого PR кэша несёт plugins и released
+    ({плагин: версия} на коммите слияния); вышел выпуск новее у всех плагинов — первый после слияния это версия + 1
+    (release.py поднимает на единицу одним коммитом всё неизданное). Чего-то не узнать — release остаётся как был."""
+    if not released:
+        return
+    rows = {(repo, r.get("number")): r for repo in repo_dirs for r in merged.get(repo) or [] if isinstance(r, dict)}
+    memo = {}
+    for tid, (_, head, body) in sorted(T.load_tasks(pantheon, T.WORK_TYPES).items()):
+        m = UNSTAMPED_RE.fullmatch(str(head.get("release") or ""))
+        if not m or head.get("status") != "done":
+            continue
+        n = int(m.group(1))
+        repo = next((r for r in sorted(repo_dirs) if f"{T.CLOSED_BY_MERGE} PR #{n} ({r}) →" in (body or "")), None)
+        row = rows.get((repo, n)) or {}
+        plugins, at = row.get("plugins"), row.get("released")
+        if not plugins or not isinstance(at, dict):
+            continue
+        try:
+            if repo not in memo:
+                memo[repo] = released(repo)
+            cur = memo[repo]
+            if not isinstance(cur, dict) or not all(p in at and version_newer(cur.get(p), at[p]) for p in plugins):
+                continue
+            vers = [(p, next_release(at[p])) for p in sorted(plugins)]
+            if not all(v for _, v in vers):
+                continue
+            text = "; ".join(f"{p} {v}" for p, v in vers) + f" ({head['release']})"
+            T.task_set(pantheon, t, tid, {"release": text}, actor="плановый проход", keep_updated=True)
+            log.append(f"{tid}: release — {text}")
+        except Exception as e:  # noqa: BLE001 — сбой одной задачи не роняет проход: повторим, тревога
+            memo.setdefault(repo, None)
+            errors[f"release {tid}"] = f"номер выпуска: {type(e).__name__}: {e}"
 
 
 # PR в журнале задачи (metis-0583): «PR #163», «PR 163», «…/pull/163», «owner/repo#163»

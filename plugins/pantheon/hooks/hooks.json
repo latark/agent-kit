@@ -76,6 +76,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$PANTHEON_ADDONS\" ] || exit 0; exec /bin/sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/ctx.py\" addon-gate",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PreToolUse": [
@@ -107,6 +117,17 @@
             "type": "command",
             "command": "case \"$PANTHEON_ROLE\" in domain-coordinator|workshop|hq) ;; *) exit 0 ;; esac; grep -Eqs 'owner_cap|limits[.]allow' \"${PANTHEON_HOME:-$HOME/ai/pantheon}/schedule.toml\" || exit 0; exec \"${CLAUDE_PLUGIN_ROOT}/bin/pantheon\" night agent-gate",
             "timeout": 15,
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$PANTHEON_ADDONS\" ] || exit 0; exec /bin/sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/ctx.py\" addon-gate",
+            "timeout": 10,
             "onFailure": "block"
           }
         ]
@@ -155,6 +176,17 @@
         ]
       }
     ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$PANTHEON_ADDONS\" ] || exit 0; exec /bin/sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/ctx.py\" addons",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "SessionStart": [
       {
         "hooks": [
@@ -183,6 +215,15 @@
             "command": "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/ctx.py\" rewake",
             "asyncRewake": true,
             "timeout": 60
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$PANTHEON_ADDONS\" ] || exit 0; exec /bin/sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/ctx.py\" addons",
+            "timeout": 10
           }
         ]
       }

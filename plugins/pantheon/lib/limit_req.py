@@ -11,7 +11,8 @@
 вопрос «[id] …» (P.consent_found, как у brew; текст вопроса не сверяется — п. 1.3 плана трения, 13.12); текст заявки
 согласием не считается. Заявка без «да»
 старше суток и разрешение после until не действуют; «да», данное позже суток после заявки, тоже не действует — нужна
-новая заявка (metis-1552). Данное вовремя «да» действует до until.
+новая заявка (metis-1552). Данное вовремя «да» действует до until. status при исчерпанных запусках пишет «взято N из M»,
+а не «действует» (metis-1560).
 """
 import contextlib
 import hashlib
@@ -158,7 +159,7 @@ def granted(t, night):
                 continue
         except P.ConsentLogError:
             return None
-        if req.get("runs") and night.runs_out(req["id"], req["runs"]):
+        if req.get("runs") and night.limit_runs().runs_out(req["id"], req["runs"]):
             continue
         if best is None or req["created"] > best[0]:
             best = (req["created"], {"pct": float(req["pct"]), "until": end, "targets": tuple(req["targets"]),
@@ -219,6 +220,12 @@ def cmd_status(night):
                  "late": "«да» позже суток после заявки — не действует, нужна новая заявка", None: "ждёт «да»"}.get(s, s)
         if s is None and P.now() - req["created"] > REQ_TTL:
             state = "без ответа больше суток — не действует"
+        if state == "действует" and req.get("runs"):
+            n = night.limit_runs().taken(req["id"])
+            if n is None:
+                state = "счёт запусков не читается — новых запусков нет"
+            elif n >= req["runs"]:
+                state = f"взято {n} из {req['runs']} — новых запусков нет"
         rows.append(f"{req['id']}  {state}  до {num(req['pct'])} % до {req['until']}  {', '.join(req['targets'])}")
     print("\n".join(rows) if rows else "заявок на разрешение расхода нет")
     return 0

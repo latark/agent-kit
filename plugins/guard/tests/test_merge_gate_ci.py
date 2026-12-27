@@ -962,6 +962,28 @@ def t_ci_full_tests(h):
           isinstance(got, str) and got.startswith(f"нет записи тестов на owner-x/proj@{sha[:12]}")
           and "не получен" in got, got)
 
+    # metis-1312: список файлов PR неполный (changedFiles больше) и переименование из scripts/ — CI вместо записи не в счёт
+    def listed(files, count):
+        mg._pr_files = lambda *a, **k: files
+        mg._ci_runs = lambda *a, **k: [ok]
+        mg._pr_view = lambda *a, **k: {"headRefOid": sha, "baseRefOid": BASE, "baseRefName": "develop",
+                                       "statusCheckRollup": [{k: v for k, v in ok.items() if k != "event"}],
+                                       "changedFiles": count}
+        mg.read_records = lambda: [rec("accept", "owner-x/proj", 7, sha, base="develop")]
+        return mg.gate_problem({"session_id": "s-merge", "agent_id": "m1"}, policy, "metis-pantheon",
+                               ["owner-x/proj"], [7], False, [sha], "СОВЕТ", False)
+
+    one = [{"filename": "src/a.ts"}]
+    got = listed(one, 1)
+    check("1312: список файлов полный — пропуск «засчитан CI»",
+          isinstance(got, tuple) and any("засчитан зелёный обязательный CI" in n for n in got[1]), got)
+    got = listed(one, 2)
+    check("1312: changedFiles больше списка — отказ «не получен»",
+          isinstance(got, str) and got.startswith("нет записи тестов") and "не получен" in got, got)
+    got = listed([{"filename": "tools/x.ts", "status": "renamed", "previous_filename": "scripts/run-checks.ts"}], 1)
+    check("1312: переименование из scripts/ — CI не засчитан",
+          isinstance(got, str) and "PR меняет scripts/run-checks.ts — CI не засчитан" in got, got)
+
     # шлюз целиком: agent-kit, CI зелёный, «принять» есть, записи tests нет — отказ, как раньше
     kit = "projects/agent-kit"
     h.seed(rec("accept", "latark/agent-kit", 7, sha))

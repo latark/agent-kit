@@ -39,6 +39,29 @@ def check(name, ok, detail=""):
     print(("ok  " if ok else "FAIL") + " " + name + ("" if ok or not detail else f"  [{detail}]"))
 
 
+def edge_dates():
+    """metis-0456: дата слияния у края календаря — None или день, но не исключение, в любом поясе; обычная — как была."""
+    old = os.environ.get("TZ")
+    try:
+        for tz in ("Asia/Bangkok", "America/New_York", "UTC"):
+            os.environ["TZ"] = tz
+            time.tzset()
+            for iso in ("0001-01-01T00:00:00Z", "9999-12-31T23:59:59Z", "0001-01-01T00:00:00", "9999-12-31T23:59:59"):
+                try:
+                    d, ts = A.merged_day(iso), A.merged_ts(iso)
+                    ok, got = (d is None or d == iso[:10]) and (ts is None or isinstance(ts, float)), (d, ts)
+                except (ValueError, OverflowError, OSError) as e:
+                    ok, got = False, repr(e)
+                check(f"край календаря {iso}, {tz}: без исключения (metis-0456)", ok, got)
+            check(f"обычная дата, {tz}: разобрана", A.merged_ts("2026-10-19T21:05:00Z") == 1792443900.0
+                  and A.merged_day("2026-10-19T21:05:00Z") == ("2026-10-20" if tz == "Asia/Bangkok" else "2026-10-19"))
+    finally:
+        os.environ.pop("TZ", None)
+        if old is not None:
+            os.environ["TZ"] = old
+        time.tzset()
+
+
 def day(t):
     return time.strftime("%Y-%m-%d", time.localtime(t))
 
@@ -122,7 +145,7 @@ def write_gh(gh, repo, state, prs):
 
 
 def pr(n, branch, body, t, oid="abcdef0123456789", files=None):
-    return {"number": n, "title": "t", "headRefName": branch, "body": body, "mergedAt": iso_utc(t),
+    return {"number": n, "title": "t", "headRefName": branch, "body": body, "createdAt": iso_utc(t - 3600), "mergedAt": iso_utc(t),
             "mergeCommit": {"oid": oid}, "files": [{"path": f} for f in files or []]}
 
 
@@ -130,11 +153,24 @@ def test_unit():
     check("closing_ids: ветка и «Closes/Fixes»; «См. также», «Дальше», «часть» — нет",
           A.closing_ids("metis-0001-x", "См. также metis-0002. Closes metis-0003, часть metis-0004") == ["metis-0001", "metis-0003"])
     for neg in ("Не закрывает metis-0002: остаётся п. 2b", "пока не закрываю metis-0002", "doesn't fix metis-0002",
-                "not closing metis-0002", "This PR does not close metis-0002", "Не исправляет metis-0002"):
+                "not closing metis-0002", "This PR does not close metis-0002", "Не исправляет metis-0002",
+                "не полностью закрывает metis-0002", "Пока не до конца закрывает metis-0002"):
         check(f"closing_ids: отрицание не закрывает — «{neg}»", A.closing_ids("x", neg) == [], str(A.closing_ids("x", neg)))
     check("closing_ids: отрицание у одной фразы не гасит другую", A.closing_ids("x", "Не закрывает metis-0002. Closes metis-0003") == ["metis-0003"])
     check("closing_ids: «Закрывает id» после «не» в другом предложении — закрывает",
           A.closing_ids("x", "Это не мелочь. Закрывает metis-0004") == ["metis-0004"])
+    for neg in ("не полностью\nзакрывает metis-0002", "does not fully\nclose metis-0002", "не\nзакрывает metis-0002",
+                "не полностью\r\nзакрывает metis-0002", "does not fully\r\nclose metis-0002", "не\r\nзакрывает metis-0002",
+                "не\nполностью закрывает metis-0002", "не полностью\n- закрывает metis-0002"):
+        check(f"closing_ids: отрицание действует через один перевод строки — {neg!r}",
+              A.closing_ids("x", neg) == [], str(A.closing_ids("x", neg)))
+    for yes in ("не первая, но вторая правка закрывает metis-0004", "Это не баг\nCloses metis-0004",
+                "Тесты: нет\nCloses metis-0004", "Это не баг\r\nCloses metis-0004", "Тесты: нет\r\nCloses metis-0004",
+                "Тесты: нет\n  - Closes metis-0004", "Тесты: нет\n* Closes metis-0004", "Это не баг\n\nзакрывает metis-0004",
+                "не\r\n\r\nзакрывает metis-0004", "Это не баг\n  \nзакрывает metis-0004",
+                "не\nполностью\nзакрывает metis-0004"):
+        check(f"closing_ids: отрицание не гасит — дальше двух слов, заглавная в начале строки, пустая строка — {yes!r}",
+              A.closing_ids("x", yes) == ["metis-0004"], str(A.closing_ids("x", yes)))
     # metis-1232: id в имени ветки пачки — story, её задачей PR не считаем; обычная ветка — как раньше
     check("closing_ids: batch/metis-0001 с «Closes metis-0002» — только metis-0002",
           A.closing_ids("batch/metis-0001", "Closes metis-0002") == ["metis-0002"])
@@ -143,6 +179,52 @@ def test_unit():
           A.closing_ids("metis-0003-x", "Closes metis-0002") == ["metis-0003", "metis-0002"])
     check("named_ids: batch/metis-0001 — story не называется, «Closes» и «часть» — да",
           A.named_ids("batch/metis-0001", "Closes metis-0002, часть metis-0004", {}) == ["metis-0002", "metis-0004"])
+    for form in ("часть пункта 2 metis-1051", "часть пунктов №2 metis-1051", "часть 1 из metis-1051",
+                 "часть пачки batch/metis-1048", "часть batch/metis-1048", "это только часть\nmetis-1051",
+                 "это только часть\nзакрывает metis-1051"):
+        check(f"is_part (metis-1202): PR частичный — {form!r}", A.is_part(form))
+    for form in ("остальное — часть\n\nCloses metis-1050", "личная часть\n- Closes metis-1050"):
+        check(f"is_part (metis-1202): «часть» перед строкой Closes — не «часть <id>»: {form!r}",
+              not A.is_part(form) and A.closing_ids("x", form) == ["metis-1050"])
+    for form in ("Часть:\nCloses metis-1050", "**Часть:**\n- Closes metis-1050", "часть пунктов 1 и 2 metis-1050",
+                 "часть пунктов 1–2 metis-1050", "часть пунктов №1, № 2 и 3 metis-1050", "часть пунктов 1, 2, и 4 metis-1050"):
+        check(f"is_part (metis-1202): PR частичный — {form!r}", A.is_part(form))
+    check("is_part: «Часть:», пустая строка, Closes — не частичный", not A.is_part("Часть:\n\nCloses metis-1050"))
+    nums = ", ".join(["1"] * 40)
+    t0 = time.monotonic()
+    got = A._rules.named_items("пункты " + nums + " готово")
+    for body in ("пункты " + nums + " карточки", "часть пунктов " + nums + " готово", "часть " * 10000,
+                 "часть пунктов " + "1, " * 20000, "часть " + "1 и " * 15000, "часть задачи " + "* " * 30000):
+        A._rules.named_items(body), A.is_part(body)
+    took = time.monotonic() - t0
+    check("список из 40 номеров и повторы «часть» разбираются быстро", got == {} and took < 20, took)
+    check("named_items: «пункты №1, № 2»", A._rules.named_items("пункты №1, № 2 metis-1050") == {"metis-1050": {1, 2}})
+    for body, want in (("пункты 1–3 metis-1050", {1, 2, 3}), ("пункты 1-3 и 5 metis-1050", {1, 2, 3, 5}),
+                       ("пункт №3 metis-1050", {3}), ("пункт 3 в metis-1050", {3}),
+                       ("пункты №1, №2 задачи metis-1050", {1, 2})):
+        check(f"named_items (metis-1202): {body!r}", A._rules.named_items(body) == {"metis-1050": want},
+              A._rules.named_items(body))
+    # тело PR до 65536 знаков: длинные пробельные серии не должны разбираться квадратично; порог — с запасом для CI
+    ws = (" \n \t\r\n    \n" * 8192)[:65536]
+    t0 = time.monotonic()
+    for head in ("часть", "часть задачи", "пункт", "пункты 1,", "Closes", "не", "часть metis-1051"):
+        for gap in (ws, " " * 65536, "\n" * 65536):
+            body = head + gap + "X"
+            A.closing_ids("x", body), A.is_part(body), A._rules.named_items(body)
+    took = time.monotonic() - t0
+    check("разбор тела из 65536 пробельных знаков быстрый", took < 20, took)
+    far = " " * 300 + "\n" + " " * 300
+    check("пробельная серия смысл не меняет: Closes, «часть», «пункт», отрицание и пустая строка",
+          A.closing_ids("x", "Closes" + " " * 300 + "metis-1050") == ["metis-1050"]
+          and A.is_part("часть" + far + "metis-1050") and A._rules.named_items("пункт" + far + "3" + far + "metis-1050")
+          == {"metis-1050": {3}} and A.closing_ids("x", "не" + far + "закрывает metis-1050") == []
+          and A.closing_ids("x", "не\n" + far + "закрывает metis-1050") == ["metis-1050"])
+    one, two = {"metis-0482": None}, {"metis-0482": None, "demo-0482": None}
+    check("named_ids (metis-1241): «часть №482» — задача с этим числом",
+          A.named_ids("x", "часть №482", one) == ["metis-0482"])
+    check("named_ids (metis-1241): два совпадения числа — ни одного", A.named_ids("x", "часть №482", two) == [])
+    check("named_ids (metis-1241): «часть #482» — номер PR: PR частичный, задачу не берёт",
+          A.is_part("часть #482") and A.named_ids("x", "часть #482", one) == [] and A.part_keys("часть #482") == [])
     check("find_ids: ветка и тело, без повторов, порядок",
           A.find_ids("metis-0001-fix", "Закрывает metis-0001 и demo-0002") == ["metis-0001", "demo-0002"])
     check("is_part: «часть <id>», «часть <номер>», «часть задачи <id>», «часть: <id>» — да; «участь», «частью» — нет",
@@ -629,6 +711,21 @@ def test_core_budget_and_rename():
         shutil.rmtree(tmp, True)
 
 
+def test_fetch_body_whole():
+    """metis-0701: «часть» и Closes дальше 4000 знаков тела PR не теряются в кэше."""
+    tmp, home, state, gh, env = make()
+    try:
+        cf, sf = os.path.join(state, "p.json"), os.path.join(state, "s.json")
+        body = "x" * 5000 + "\nчасть metis-0701"
+        write_gh(gh, "a/b", "merged", [pr(5, "metis-0701", body, T0)])
+        write_gh(gh, "a/b", "open", [])
+        A.fetch(cf, sf, T0, ["a/b"], env=dict(env))
+        row = A.load_state(cf)["merged"]["a/b"][0]
+        check("fetch: тело PR в кэше целиком — «часть» после 4000 знаков видна", A.is_part(row["body"]), len(row["body"]))
+    finally:
+        shutil.rmtree(tmp, True)
+
+
 def test_fetch_budget():
     tmp, home, state, gh, env = make()
     try:
@@ -777,6 +874,8 @@ def test_former_heads():
                                       "files": [], "isCrossRepository": True}])
         A.fetch(cf, os.path.join(state, "s.json"), T0 + 1200, ["a/b"], env=dict(env))
         c = A.load_state(cf)
+        check("fetch: у слитого в кэше есть createdAt — по нему метрика «PR от открытия до слияния» (metis-1610)",
+              [r.get("createdAt") for r in c["merged"]["a/b"]] == [iso_utc(T0 - 3600)] * 3, c["merged"])
         check("fetch: cross в кэше — False только у PR из самого репозитория (слитые и открытые)",
               [r.get("cross") for r in c["merged"]["a/b"]] == [False, True, True]
               and [r.get("cross") for r in c["open_prs"]["a/b"]] == [False, True], (c["merged"], c["open_prs"]))
@@ -937,6 +1036,72 @@ def test_board_problems_old_closed():
     check("board_problems: закрытая до 2026-10-20 без release/actual — не ошибка; с этой даты — ошибка (metis-0827)",
           sorted({i for i, _ in errs}) == ["x-0002", "x-0003"] and "x-0001" not in {i for i, _ in errs}, str(errs))
     check("board_problems: дата введения полей — константа RELEASE_FIELDS_FROM", T.RELEASE_FIELDS_FROM == "2026-10-20")
+
+
+def close_err(home, tid, changes=None, **kw):
+    """task_set(status=done) → текст отказа или "" (закрыта)."""
+    try:
+        T.task_set(home, T0, tid, {"status": "done", **(changes or {})}, **kw)
+        return ""
+    except ValueError as e:
+        return str(e)
+
+
+def test_close_bypasses():
+    """metis-0543: обходы правила «неотмеченное не закрывается» — новый текст без раздела, `task new --status done`,
+    чужой id вместо остатка; кто освобождён от правила — только pantheon role, плановый проход и владелец."""
+    tmp, home, state, gh, env = make()
+    try:
+        two = "Готово, когда:\n- [x] сделано одно\n- [ ] сделано второе\n"
+
+        def card(n, body=two):
+            return f"metis-{n:04d}", put(home, "metis-pantheon", f"metis-{n:04d}", body=body, created="2026-10-27")
+
+        # остаток есть, но result назван по другой задаче: id в result сверяется с остатком, а не с любым id
+        tid, p = card(30)
+        other, _ = card(31)  # до split: остаток берёт следующий свободный номер, card(31) после него затёр бы его файл
+        nid, _ = T.task_split(home, T0, tid, "Второе")
+        err = close_err(home, tid, {"result": f"остаток в {other}"})
+        check("0543: остаток есть, а result называет чужой id → отказ, статус прежний", "неотмечено 1" in err
+              and T.read(p)[0].get("status") == "doing", err)
+        err = close_err(home, tid, {"result": f"остальное — {nid}"})
+        check("0543: result с id своего остатка → done", err == "" and T.read(p)[0].get("status") == "done", err)
+        for n, actor in enumerate(("pantheon role", "плановый проход", "владелец"), 32):
+            tid, p = card(n)
+            err = close_err(home, tid, actor=actor)
+            check(f"0543: «{actor}» освобождён от правила → done", err == "" and T.read(p)[0].get("status") == "done", err)
+        tid, _ = card(35)
+        check("0543: «агент» не освобождён", "неотмечено 1" in close_err(home, tid, actor="агент"))
+        # новый текст вместе с закрытием
+        for n, new_body, name in ((36, "Всё переписано", "без раздела"),
+                                  (37, "Цель\n\nГотово, когда:\n- [ ] " + T.DONE_WHEN_HINT, "с одной заглушкой")):
+            tid, p = card(n)
+            before = text(p)
+            err = close_err(home, tid, body=new_body)
+            check(f"0543: текст {name} + status=done при неотмеченных в старом → отказ, файл не тронут",
+                  "неотмечено 1" in err and text(p) == before, err)
+        tid, p = card(38)
+        r = pan(env, T0, "task", "set", tid, "--body", "Всё переписано", "status=done")
+        check("0543 CLI: --body без раздела + status=done → код не 0, «неотмечено 1»", r.returncode != 0
+              and "неотмечено 1" in r.stderr and T.read(p)[0].get("status") == "doing", f"{r.returncode} {r.stderr}")
+        err = close_err(home, tid, body="Цель\n\nГотово, когда:\n- [x] сделано одно\n- [x] сделано второе")
+        check("0543: новый текст со своими отмеченными пунктами → done", err == "" and T.read(p)[0].get("status") == "done", err)
+        tid, p = card(39, "Просто текст\n")
+        check("0543: в старом тексте пунктов нет → --body и done проходят", close_err(home, tid, body="Другой текст") == "")
+        # task new --status done
+        d = os.path.join(home, "directions", "demo", "tasks")
+        base = ("task", "new", "--direction", "demo", "--title", "Сразу закрытая", "--status", "done")
+        for extra in (("--body", "Цель\n\n" + two), ("--body", "Цель", "--done-when", "проверено"),
+                      ("--body", "Цель\n\n## Готово, когда\n\n1. без чекбокса")):
+            r = pan(env, T0, *base, *extra)
+            check(f"0543 CLI: task new --status done {extra[-1]!r}: неотмеченные → код 2, файла нет", r.returncode == 2
+                  and "неотмечено: 1" in r.stderr and os.listdir(d) == [], f"{r.returncode} {r.stderr}")
+        for extra in (("--body", "Цель без пунктов"), ("--body", "Цель\n\nГотово, когда:\n- [x] проверено")):
+            r = pan(env, T0, *base, *extra)
+            check(f"0543 CLI: task new --status done {extra[-1]!r}: закрывать нечего → создана", r.returncode == 0,
+                  f"{r.returncode} {r.stderr}")
+    finally:
+        shutil.rmtree(tmp, True)
 
 
 def test_close_criteria():
@@ -1238,15 +1403,67 @@ def test_run_calls_backfill():
         shutil.rmtree(tmp, True)
 
 
+def test_stamp_release():
+    """metis-0516: номер выпуска дописан в release закрытой задачи, когда в каталоге вышла версия новее той, что при слиянии."""
+    import types
+    mark = f"- {T.CLOSED_BY_MERGE} PR #7 (o/r) → abc, closed 2026-12-01\n"
+    head = {"status": "done", "release": "PR #7 → abc"}
+    rows = {"d-1": ("p1", head, mark),
+            "d-2": ("p2", {"status": "done", "release": "pantheon 0.11.1 (PR #7 → abc)"}, mark),
+            "d-3": ("p3", {"status": "doing", "release": "PR #7 → abc"}, mark),
+            "d-4": ("p4", head, "- закрыта вручную\n")}
+    calls = []
+    Tm = types.SimpleNamespace(load_tasks=lambda p, w: rows, WORK_TYPES=(), CLOSED_BY_MERGE=T.CLOSED_BY_MERGE,
+                               task_set=lambda p, t, tid, ch, **kw: calls.append((tid, ch, kw.get("keep_updated"))))
+    row = {"number": 7, "plugins": ["pantheon", "guard"], "released": {"pantheon": "0.11.9", "guard": "0.5.1"}}
+
+    def stamp(cur, pr=row):
+        calls.clear()
+        errs = {}
+        A.stamp_release("pan", T0, {"o/r": [pr]}, {"o/r": {"d"}}, Tm, lambda repo: cur, [], errs)
+        return list(calls), errs
+    got = stamp({"pantheon": "0.11.12", "guard": "0.5.2"})
+    check("release: первый выпуск после слияния (версия при слиянии + 1), только закрытой задаче без номера (metis-0516)",
+          got == ([("d-1", {"release": "guard 0.5.2; pantheon 0.11.10 (PR #7 → abc)"}, True)], {}), got)
+    check("release: выпуска одного из плагинов ещё нет — не трогаем (metis-0516)",
+          stamp({"pantheon": "0.11.10", "guard": "0.5.1"}) == ([], {}), calls)
+    check("release: каталог не читается или версии при слиянии нет — не трогаем (metis-0516)",
+          stamp(None) == ([], {}) and stamp({"pantheon": "9", "guard": "9"}, {"number": 7, "plugins": ["pantheon"]}) == ([], {}), calls)
+
+    def boom(*a, **kw):
+        raise ValueError("проба")
+    Tm.task_set = boom
+    errs = stamp({"pantheon": "0.11.12", "guard": "0.5.2"})[1]
+    check("release: сбой записи — в errors «release d-1» (metis-0516)", list(errs) == ["release d-1"], errs)
+
+
+def test_run_calls_stamp():
+    """metis-0516: run() зовёт stamp_release. Мутант: вызов удалён."""
+    tmp, home, state, gh, env = make()
+    orig = A.stamp_release
+    got = []
+    try:
+        A.stamp_release = lambda pantheon, *a: got.append(pantheon)
+        run_cache(home, state, T0, {"latark/agent-kit": []})
+        check("run: stamp_release вызван один раз за проход (metis-0516)", got == [home], got)
+    finally:
+        A.stamp_release = orig
+        shutil.rmtree(tmp, True)
+
+
 def main():
+    test_stamp_release()
+    test_run_calls_stamp()
     test_lists_and_checked()
     test_unit()
     test_backfill_actual()
     test_run_calls_backfill()
     test_board_problems_unit()
     test_board_problems_old_closed()
+    edge_dates()
     test_attention_on_card()
     test_close_criteria()
+    test_close_bypasses()
     test_tick()
     test_fetch_same_pass_primary_only()
     test_old_and_errors()
@@ -1257,6 +1474,7 @@ def main():
     test_open_core_sessions_launch()
     test_board_line_core()
     test_stub_four_consumers()
+    test_fetch_body_whole()
     test_fetch_budget()
     test_fetch_keeps_rows_on_error()
     test_former_heads()

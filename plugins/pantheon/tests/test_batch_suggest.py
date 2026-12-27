@@ -5,6 +5,7 @@
 Запуск: python3 -I plugins/pantheon/tests/test_batch_suggest.py  (код выхода 0 — все прошли)
 """
 import atexit
+import hashlib
 import json
 import os
 import shutil
@@ -306,6 +307,72 @@ def write_fail():
     check("--apply: отказ attach по правилу (не сбой записи) — код 0", ok.returncode == 0, ok.stderr[-300:])
 
 
+def tree(home):
+    """{путь: sha256} всего дерева home — «ничего не записано» по содержимому, а не по одному полю (metis-0713). .lock — пустой файл
+    блокировки записи, не данные."""
+    out = {}
+    for d, _, names in os.walk(home):
+        for n in set(names) - {".lock"}:
+            p = os.path.join(d, n)
+            with open(p, "rb") as fh:
+                out[os.path.relpath(p, home)] = hashlib.sha256(fh.read()).hexdigest()
+    return out
+
+
+def writes_nothing():
+    """metis-0713: без --apply дерево home не меняется вовсе; плановый run трогает только «уверенные» (metis-0940)."""
+    tmp, home, state, view, env = make()
+    fill(home)
+    before = tree(home)
+    for a in ((), ("--json",), ("--direction", DIR), ("--direction", DIR, "--json")):
+        r = pan(env, "task", "batch-suggest", *a)
+        check(f"0713: batch-suggest {' '.join(a)} — код 0, есть что предложить, дерево home прежнее",
+              r.returncode == 0 and "metis-9010" in r.stdout and tree(home) == before, (r.stdout[-200:], r.stderr[-200:]))
+    for a in (("--direction", "--apply"), ("--direction", "--json"), ("--apply", "--direction"), ("--direction", "")):
+        r = pan(env, "task", "batch-suggest", *a)
+        check(f"0713: batch-suggest {a} — код 2, причина последней строкой, ничего не записано",
+              r.returncode == 2 and r.stdout == "" and "--direction" in (r.stderr.strip().splitlines() or [""])[-1]
+              and tree(home) == before, (r.returncode, r.stdout[-200:], r.stderr))
+    r = pan(env, "batch-suggest", "run")
+    after = tree(home)
+    changed = {os.path.basename(p) for p in {*before, *after} if before.get(p) != after.get(p)}
+    check("0713: run меняет только «уверенную» 9010 и её пачку", r.returncode == 0
+          and changed == {"metis-9010.md", "metis-9001.md"}, (changed, r.stderr[-200:]))
+
+    tmp, home, state, view, env = make()
+    fill(home)
+    for i in ("metis-9010", "metis-9011"):
+        os.remove(os.path.join(home, "directions", DIR, "tasks", i + ".md"))
+    joins = B.suggest(T.load_tasks(home, T.WORK_TYPES), DIR)["joins"]
+    before = tree(home)
+    r = pan(env, "batch-suggest", "run")
+    check("0713: «уверенных» нет — run пишет сводку, а дерево home не меняет", r.returncode == 0 and joins
+          and all(j["confidence"] != "high" for j in joins) and tree(home) == before
+          and os.path.exists(os.path.join(state, "batch-suggest.md")), (joins, r.stdout[-200:], r.stderr[-200:]))
+
+
+def inbox_out():
+    """metis-0713: входящие (direction: inbox) в сводку не идут ни командой, ни плановым проходом; явно — можно."""
+    tmp, home, state, view, env = make()
+    fill(home)
+    for i in ("inbox-9201", "inbox-9202"):
+        put(home, i, f"Входящая {i}: разобрать накладные", "Накладные склада: сверить `invoice_parser.py` и остатки.",
+            touches=["lib/invoice_parser.py"])
+        p = os.path.join(home, "directions", DIR, "tasks", i + ".md")
+        text = open(p, encoding="utf-8").read().replace(f"direction: {DIR}", "direction: inbox")
+        os.remove(p)
+        open(os.path.join(home, "inbox", "tasks", i + ".md"), "w", encoding="utf-8").write(text)
+    r = pan(env, "task", "batch-suggest", "--json")
+    dd = [x["direction"] for x in json.loads(r.stdout)["results"]] if r.returncode == 0 else []
+    check("0713: сводка без --direction — без inbox", dd == ["demo", DIR] and "inbox-92" not in r.stdout, (dd, r.stderr))
+    r = pan(env, "task", "batch-suggest", "--direction", "inbox")
+    check("0713: --direction inbox — явно посмотреть можно", r.returncode == 0 and "inbox-9201" in r.stdout, r.stdout[-300:])
+    r = pan(env, "batch-suggest", "run")
+    p = os.path.join(state, "batch-suggest.md")
+    txt = open(p, encoding="utf-8").read() if os.path.exists(p) else ""
+    check("0713: плановая сводка — без inbox", r.returncode == 0 and "metis-9020" in txt and "inbox-92" not in txt, txt[-300:])
+
+
 def main():
     tmp, home, state, view, env = make()
     fill(home)
@@ -315,6 +382,8 @@ def main():
     cli(home, env)
     apply_race()
     write_fail()
+    writes_nothing()
+    inbox_out()
     tmp2, home2, state2, view2, env2 = make()
     fill(home2)
     tick(home2, state2, view2, env2)

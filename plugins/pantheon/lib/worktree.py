@@ -11,7 +11,7 @@ Claude Code (2.1.325) в песочнице закрывает запись в .
 
 - репозиторий — тот, где стоит Bash (основная копия или его worktree; cwd — внутри основной копии), а у add с
   --repo — названный (metis-1572: папка оболочки субагента сбрасывается): абсолютный путь или ~/…, ровно корень
-  основной копии. Строку с --repo guard worktree-cmd пока не пропускает. В окне
+  основной копии. В окне
   направления (PANTHEON_WINDOW из domains.json) — только папка своего направления: самая глубокая папка направлений
   над репозиторием — его;
 - путь — строго `<репозиторий>/.claude/worktrees/<имя>`; имя, ветка и база — по белому шаблону WT_NAME (буквы,
@@ -49,6 +49,7 @@ P — модуль pantheon: его ставит загрузчик pantheon._at
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -109,7 +110,8 @@ def _repo(cwd, what="текущая папка"):
         seen_file = seen_file or os.path.lexists(dotgit)
         up = os.path.dirname(d)
         if up == d:
-            raise Refuse(f"{what} вне основной копии (worktree или подмодуль снаружи) — сначала cd в репозиторий"
+            cd = " — сначала cd в репозиторий" if what == "текущая папка" else ""   # с --repo cd не поможет
+            raise Refuse(f"{what} вне основной копии (worktree или подмодуль снаружи){cd}"
                          if seen_file else f"{what} не в git-репозитории")
         d = up
     r = _git(["rev-parse", "--path-format=absolute", "--git-common-dir"], d)
@@ -171,11 +173,14 @@ def _branch_exists(repo, b):
     return _git(["rev-parse", "--verify", "--quiet", "refs/heads/" + b], repo).returncode == 0
 
 
-def _add(repo, name, branch, base):
-    """branch None — копия без ветки (--detach) от base или HEAD."""
+def _add(repo, name, branch, base, named=False):
+    """branch None — копия без ветки (--detach) от base или HEAD; named — репозиторий из --repo."""
     target = _target(repo, name, create=False)
     if os.path.lexists(target):
-        raise Refuse(f"{P.tilde(target)} уже есть — другое имя или `pantheon worktree remove {name}`")
+        how = f"`pantheon worktree remove {name}`"
+        if named:   # remove без --repo берёт репозиторий папки оболочки, а guard пускает одну команду в строке
+            how = f"`cd {shlex.quote(repo)}`, затем отдельной командой {how}"
+        raise Refuse(f"{P.tilde(target)} уже есть — другое имя или {how}")
     if branch is None:
         if _git(["rev-parse", "--verify", "--quiet", (base or "HEAD") + "^{commit}"], repo).returncode != 0:
             raise Refuse(f"база «{base or 'HEAD'}» — не коммит")
@@ -483,7 +488,7 @@ def worktree_cmd(rest, cwd=None):
             name, branch, base, path = _parse_add(rest)
             repo = _repo(cwd) if path is None else _named_repo(path)
             _own(repo)
-            return _add(repo, name, branch, base)
+            return _add(repo, name, branch, base, named=path is not None)
         if sub == "remove" and (len(rest) == 1 or (len(rest) == 2 and rest[1] == "--force")):
             name = _ok_name(rest[0], "имя")
             repo = _repo(cwd)

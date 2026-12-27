@@ -115,9 +115,11 @@ while [ $# -gt 0 ]; do
     shift
 done
 if [ -n "$file" ]; then
-    [ "${FAKE_APPLY_FAIL:-}" = 1 ] && { echo "ERROR: syntax" >&2; exit 3; }
+    # FAKE_APPLY_FAIL — код сбоя psql; FAKE_APPLY_DONE — миграция при этом применилась
+    [ -n "${FAKE_APPLY_FAIL:-}" ] && [ -z "${FAKE_APPLY_DONE:-}" ] && { echo "ERROR: syntax" >&2; exit "$FAKE_APPLY_FAIL"; }
     cat "$file" >> "$FAKE_SCHEMA"
     [ -n "$sql" ] && echo "$sql" >> "$FAKE_LOG"
+    [ -n "${FAKE_APPLY_FAIL:-}" ] && exit "$FAKE_APPLY_FAIL"
     exit 0
 fi
 case $sql in
@@ -231,7 +233,7 @@ def _call(argv, env, mod):
     keep = dict(os.environ)
     os.environ.update({**GIT_ENV, "PATH": BIN + os.pathsep + keep.get("PATH", ""), "FAKE_LOG": LOG,
                        "FAKE_ENVLOG": ENVLOG, "FAKE_SCHEMA": SCHEMA, "SUPABASE_DB_URL": URL})
-    for k in ("FAKE_TABLE", "FAKE_COUNT", "FAKE_APPLY_FAIL", "PGHOST", "PGPASSWORD", "PGSSLMODE",
+    for k in ("FAKE_TABLE", "FAKE_COUNT", "FAKE_APPLY_FAIL", "FAKE_APPLY_DONE", "PGHOST", "PGPASSWORD", "PGSSLMODE",
               "PANTHEON_WINDOW"):
         os.environ.pop(k, None)
     for k, v in (env or {}).items():
@@ -290,7 +292,15 @@ for bad, word in (("host=db.example user=u password=secret", "нужен адр�
           code == 1 and word in err.strip().splitlines()[-1] and not calls.strip() and "secret" not in out + err,
           (code, err, calls))
 code, out, err, calls = call(["migrate", p(MIG)], {"FAKE_TABLE": "f"})
-check("таблицы schema_migrations нет — применено без записи версии", code == 0 and "insert into" not in calls, calls)
+applied = next((x for x in calls.splitlines() if " -f " in x), "")
+check("таблицы schema_migrations нет — создана и версия записана в той же транзакции, вывод это говорит (metis-1596)",
+      code == 0 and "--single-transaction" in applied
+      and "create table if not exists supabase_migrations.schema_migrations" in applied
+      and applied.index("create table") < applied.index("insert into supabase_migrations.schema_migrations (version) "
+                                                        "values ('20260101000000')")
+      and "создана, версия записана" in out, (code, out, calls))
+code, out, err, calls = call(["migrate", p(MIG)])
+check("таблица есть — её не создают", code == 0 and "create table if not exists" not in calls and "создана" not in out, calls)
 code, out, err, calls = call(["migrate", p(MIG), "--dry-run"], {"SUPABASE_DB_URL": None})
 check("--dry-run: код 0, база не тронута (ни psql, ни pg_dump), без SUPABASE_DB_URL",
       code == 0 and "проверено: " + MIG in out and not calls.strip(), (code, out, err, calls))
@@ -320,8 +330,65 @@ check("нет SUPABASE_DB_URL — код 1, база не названа", code 
 code, out, err, calls = call(["migrate", p(MIG)], {"FAKE_COUNT": "1"})
 check("версия уже в schema_migrations — код 1, «уже применена», миграция не запускалась",
       code == 1 and "уже применена" in err and " -f " not in calls, (err, calls))
-code, out, err, calls = call(["migrate", p(MIG)], {"FAKE_APPLY_FAIL": "1"})
-check("psql упал — код 1, «откатилась», схема та же", code == 1 and "откатилась" in err and "схема та же" in err, err)
+for psql in ("3", "1"):   # ошибку назвал сервер: в файле или на COMMIT — 3, в -c (запись версии) — 1
+    code, out, err, calls = call(["migrate", p(MIG)], {"FAKE_APPLY_FAIL": psql})
+    check(f"psql упал с кодом {psql} — код 1, «откатилась», схема та же",
+          code == 1 and "откатилась" in err and "схема та же" in err and "неизвестен" not in err, err)
+
+
+class Shim:
+    """Модуль mod с подменёнными именами — только для проверяемого модуля."""
+    def __init__(self, mod, **over):
+        self.__dict__.update(over)
+        self._mod = mod
+
+    def __getattr__(self, name):
+        return getattr(self._mod, name)
+
+
+def psql_timeout(mod):
+    """mod, у которого psql с миграцией не ответил за timeout."""
+    def run(cmd, *a, **kw):
+        if cmd[0] == "psql" and "-f" in cmd:
+            raise subprocess.TimeoutExpired(cmd, 1800)
+        return subprocess.run(cmd, *a, **kw)
+    mod.subprocess = Shim(subprocess, run=run)
+    return mod
+
+
+def no_disk(*a, **kw):
+    raise OSError("нет места")
+
+
+def broken_diff(mod):
+    mod.difflib = Shim(mod.difflib, unified_diff=no_disk)
+    return mod
+
+
+def broken_dump(mod):
+    mod._dump = no_disk
+    return mod
+
+
+# исход записи неизвестен (metis-1596): обрыв связи с базой (код 2, в том числе на COMMIT), сигнал, таймаут, схема
+# изменилась — «откатилась» было бы неправдой
+for what, env, prep, words in (
+        ("обрыв связи (код 2), схема та же", {"FAKE_APPLY_FAIL": "2"}, None, "схема та же"),
+        ("обрыв на COMMIT (код 2), миграция применилась", {"FAKE_APPLY_FAIL": "2", "FAKE_APPLY_DONE": "1"}, None,
+         "СХЕМА ИЗМЕНИЛАСЬ"),
+        ("код 3, а схема изменилась", {"FAKE_APPLY_FAIL": "3", "FAKE_APPLY_DONE": "1"}, None, "СХЕМА ИЗМЕНИЛАСЬ"),
+        ("таймаут psql", None, psql_timeout, "TimeoutExpired")):
+    code, out, err, calls = call(["migrate", p(MIG)], env, mod=prep and prep(load()))
+    last = err.strip().splitlines()[-1]
+    check(f"{what} — код 1, «исход неизвестен», проверить schema_migrations, не «откатилась»",
+          code == 1 and "исход неизвестен" in last and "schema_migrations" in last and words in last
+          and "откатилась" not in last and "secret" not in out + err, (code, err))
+code, out, err, calls = call(["migrate", p(MIG)], mod=broken_diff(load()))
+check("сбой диска после записи в базу — «применена или нет, неизвестно», а не «не применена»",
+      code == 1 and "неизвестно" in err and "schema_migrations" in err and "не применена" not in err, (code, err))
+code, out, err, calls = call(["migrate", p(MIG)], mod=broken_dump(load()))
+check("сбой диска до записи в базу — «миграция не применена»", code == 1 and "миграция не применена" in err
+      and " -f " not in calls, (code, err, calls))
 for argv in ([], ["migrate"], ["apply", p(MIG)], ["migrate", p(MIG), p(LOCAL)], ["migrate", p(MIG), "--force"]):
     code, out, err, calls = call(argv)
     check(f"вызов {argv[:1] + ['…'] * (len(argv) > 1)} не тот — код 2", code == 2, (argv, code, err))
@@ -747,7 +814,7 @@ check("record_origins: закреплён только a (github из merge_repo
 env = {**os.environ, **GIT_ENV, "PATH": BIN + os.pathsep + os.environ.get("PATH", ""), "PANTHEON_STATE": STATE,
        "PANTHEON_HOME": os.path.join(ROOT, "pantheon"), "PANTHEON_NO_NOTIFY": "1",
        "PANTHEON_CLAUDE_TMP": os.path.join(ROOT, "ctmp")}
-env.pop("PANTHEON_WINDOW", None)  # окно, из которого идёт тест, — не окно теста: у него нет списка в STATE теста
+for k in ("PANTHEON_WINDOW", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"): env.pop(k, None)  # noqa: E701 — терминал владельца
 os.makedirs(env["PANTHEON_CLAUDE_TMP"], exist_ok=True)
 r = subprocess.run([PY311, "-I", os.path.join(LIB, "run.py"), "supabase", "migrate", p(LOCAL), "--dry-run"], env=env,
                    capture_output=True, text=True, timeout=120, cwd=REPO)
@@ -964,5 +1031,19 @@ M36 = mutant("    env.update(PATH=GIT_PATH, ", "    env.update(")
 call(["migrate", os.path.join(R4, MIG), "--dry-run"], FAKE_PATH, mod=M36)
 check("мутант (PATH окружения) исполняет свой git первым в PATH — тест это видит", os.path.exists(GITMARK))
 
-print(f"\n{sum(results)}/{len(results)}")
+# мутанты исхода записи и таблицы версий (metis-1596)
+MU1 = mutant("ROLLED_BACK = (1, 3)", "ROLLED_BACK = (1, 2, 3)")
+check("мутант (обрыв связи сочтён откатом) — тест это видит",
+      "откатилась" in call(["migrate", p(MIG)], {"FAKE_APPLY_FAIL": "2"}, mod=MU1)[2])
+MU2 = mutant("    if code in ROLLED_BACK and not changed:", "    if code in ROLLED_BACK:")
+check("мутант (изменившаяся схема не в счёт) — тест это видит",
+      "откатилась" in call(["migrate", p(MIG)], {"FAKE_APPLY_FAIL": "3", "FAKE_APPLY_DONE": "1"}, mod=MU2)[2])
+MU3 = mutant('("" if known else VERSIONS_TABLE)', '""')
+check("мутант (таблица версий не создаётся) — тест это видит",
+      "create table if not exists" not in call(["migrate", p(MIG)], {"FAKE_TABLE": "f"}, mod=MU3)[3])
+MU4 = mutant("applying=lambda: begun.append(1)", "applying=None")
+check("мутант (начало записи не отмечено) — тест это видит",
+      "миграция не применена" in call(["migrate", p(MIG)], mod=broken_diff(MU4))[2])
+
+print(f"\n{sum(results)}/{len(results)} прошли")
 sys.exit(0 if all(results) else 1)

@@ -116,6 +116,17 @@ def entry(at, text):
     return f"\n## {datetime.fromtimestamp(at).strftime('%Y-%m-%d %H:%M:%S')}\n{text}\n"
 
 
+def approve_line(b, at, sha):
+    """Строка согласия владельца, как её пишет merge.approve → путь файла."""
+    d = os.path.join(b.state, "owner-log")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    p = os.path.join(d, "merge-approve.log")
+    with open(p, "a", encoding="utf-8") as fh:
+        fh.write(f"{datetime.fromtimestamp(at).astimezone().isoformat(timespec='seconds')} merge-approve "
+                 f"{REPO}#{PR} {sha}\n")
+    return p
+
+
 def stuck_alerts(b):
     return [ln for ln in b.alerts().splitlines() if "после «принять» argus" in ln]
 
@@ -377,13 +388,57 @@ req = dict(repo={REPO!r}, pr={PR}, sha={SHA!r}, by="x", created={T0})
 m.write_req(req); m.cmd_cancel([{str(PR)!r}, "-R", {REPO!r}])
 m.cmd_cancel([{str(PR)!r}, "-R", {REPO!r}])
 m.write_req(req); m.drop(req, "gate", "x")
+m.check_all = lambda *a, **k: ("fail", "x", None, None)
+m.write_req(req); m.finger(req)
 """
     b = box()
     os.makedirs(os.path.dirname(b.req_path()), mode=0o700, exist_ok=True)
     r = subprocess.run([mc.PY311, "-I", "-c", code], env=b.env(T0), capture_output=True, text=True, timeout=60)
     got = [ln for ln in r.stdout.splitlines() if ln.startswith("журнал")]
-    check("1533 п.3: снятие и запись о нём — под одним замком merge-queue (cancel с заявкой и без, снятие проходом)",
-          got == ["журнал cancelled True", "журнал cancelled True", "журнал gate True"], (r.stdout, r.stderr))
+    check("1533 п.3: снятие и запись о нём — под одним замком merge-queue (cancel с заявкой и без, снятие проходом "
+          "и после пальца)", got == ["журнал cancelled True", "журнал cancelled True", "журнал gate True",
+                                     "журнал gate-after True"], (r.stdout, r.stderr))
+
+
+def test_merging_not_requested():
+    """metis-1574: палец есть, gh pr merge идёт (заявки в очереди и итога в журнале нет) — обход её не ставит."""
+    code = f"""
+import sys; sys.path.insert(0, {mc.LIBDIR!r})
+import pantheon as p
+m = p.merge_mod()
+m.check_all = lambda *a, **k: ("ok", "", None, [])
+def gh_merge(req):
+    print("поставлено", m.stuck_mod().stuck_request([({REPO!r}, {PR}, {SHA!r}, {{}}, {{}})]))
+    return 1, "сбой"
+m.gh_merge = gh_merge
+req = dict(repo={REPO!r}, pr={PR}, sha={SHA!r}, by="x", created={T0})
+m.write_req(req); print(m.finger(req))
+"""
+    b = box()
+    os.makedirs(os.path.dirname(b.req_path()), mode=0o700, exist_ok=True)
+    r = subprocess.run([mc.PY311, "-I", "-c", code], env=b.env(T0), capture_output=True, text=True, timeout=60)
+    check("1574: обход посреди слияния после пальца заявку не возвращает",
+          "поставлено 0" in r.stdout and b.req() is None and b.log() == ["merge-failed"], (r.stdout, r.stderr, b.log()))
+    for name, ago, sha, want in (("моложе 6 ч", 6 * HOUR - 1, SHA, False), ("из будущего", -60, SHA, False),
+                                 ("6 ч назад", 6 * HOUR, SHA, True), ("на другой head", 60, SHA2, True)):
+        b = box()
+        approve_line(b, T0 - ago, sha)
+        b.run()
+        check(f"1574: строка согласия {name} — заявка {'стоит' if want else 'не ставится'}",
+              (b.req() is not None) is want, (b.req(), b.outs[-1]))
+    b = box()
+    p = approve_line(b, T0 - 10 * HOUR, SHA)
+    with open(p, "a", encoding="utf-8") as fh:
+        fh.write(f"вчера merge-approve {REPO}#{PR} {SHA}\nмусор\n")
+    b.run()
+    check("1574: битая строка согласия обход не роняет", b.req() is not None, b.outs[-1])
+    b = box()
+    p = approve_line(b, T0 - 10 * HOUR, SHA)
+    os.rename(p, p + "-away")
+    os.symlink(p + "-away", p)
+    r = b.run()
+    check("1574: журнал согласий — ссылка: заявки нет, код 1, тревога",
+          r.returncode == 1 and b.req() is None and "обход принятых PR" in b.alerts(), (r.returncode, b.outs[-1]))
 
 
 def test_network_without_lock():
@@ -478,6 +533,45 @@ def test_one_window_mixed():
           and "ждут окна: 1" in b.outs[-1], (b.req(7), b.req(8), b.req(9), b.outs[-1]))
 
 
+def test_one_window_old_heads():
+    """Окно ждёт щелчка, а его PR уже готовы на новых head: другому готовому PR второго окна нет."""
+    for name, old, other in (("пачка", (7, 8), 9), ("одиночная", (7,), 5)):
+        b = many(sorted((*old, other)))
+        if len(old) == 1:
+            journal(b, "merge-failed", T0 - 7 * HOUR, sha=head(other), pr=other)   # other — первым и одиночно
+        mc.request_batch(b, old)
+        b.set("touchid-rc", 2)   # окно не показать: уведомление, заявка ждёт щелчка, и проход её head не сверяет
+        b.run()
+        for pr in old:
+            b.view(head(pr + 10), pr=pr)
+            accepted(b, sha=head(pr + 10), pr=pr)
+        b.set("gh-list.json", json.dumps([
+            {"number": pr, "headRefOid": head(pr + 10 if pr in old else pr), "isDraft": False, "baseRefName": "main",
+             "updatedAt": f"2026-10-01T00:00:{pr:02d}Z"} for pr in (*old, other)]))
+        b.run(t=T0 + HOUR, extra=mc.AWAY)
+        check(f"1533 п.8: стоит {name} на прошлых head, её PR готовы на новых — второго окна нет",
+              b.req(other) is None and all((b.req(pr) or {}).get("sha") == head(pr) for pr in old)
+              and f"ждут окна: {len(old) + 1}" in b.outs[-1], (b.req(7), b.req(other), b.outs[-1]))
+
+
+def test_batch_one_created():
+    code = f"""
+import itertools, sys; sys.path.insert(0, {mc.LIBDIR!r})
+import pantheon as p
+m = p.merge_mod()
+tick = itertools.count({T0})
+p.now = lambda: float(next(tick))
+print("поставлено", m.stuck_mod().stuck_request([({REPO!r}, n, "%040x" % n, {{}}, {{}}) for n in (7, 8)]))
+"""
+    b = box()
+    os.makedirs(os.path.dirname(b.req_path()), mode=0o700, exist_ok=True)
+    r = subprocess.run([mc.PY311, "-I", "-c", code], env=b.env(T0), capture_output=True, text=True, timeout=60)
+    q7, q8 = b.req(7) or {}, b.req(8) or {}
+    check("1533 п.8: секунда сменилась посреди постановки — created у заявок пачки общий",
+          "поставлено 2" in r.stdout and q7.get("batch") == q8.get("batch") == [7, 8]
+          and q7.get("created") == q8.get("created"), (q7, q8, r.stdout, r.stderr))
+
+
 def test_tick():
     def kick(b):
         code = "import sys; sys.path.insert(0, %r); import pantheon as p; p.merge_kick()" % mc.LIBDIR
@@ -502,6 +596,6 @@ if __name__ == "__main__":
     bad = [n for n, ok in RESULTS if not ok]
     if bad:
         print("не прошли: " + "; ".join(bad))
-    print(f"{len(RESULTS) - len(bad)} из {len(RESULTS)} прошли")
+    print(f"{len(RESULTS) - len(bad)}/{len(RESULTS)} прошли")
     sys.stdout.flush()
     os._exit(1 if bad or not RESULTS else 0)

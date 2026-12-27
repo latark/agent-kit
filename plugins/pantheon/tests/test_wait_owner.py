@@ -10,6 +10,7 @@
 Запуск: python3.14 -I plugins/pantheon/tests/test_wait_owner.py  (код выхода 0 — все прошли)
 """
 import atexit
+import importlib.util
 import json
 import os
 import re
@@ -17,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -65,6 +67,17 @@ def sent(state):
         return []
 
 
+def journal(state):
+    """→ (строки журнала политики уведомлений, потрачено бюджета за день)."""
+    try:
+        with open(os.path.join(state, "notify-log.jsonl"), encoding="utf-8") as fh:
+            rows = [json.loads(ln) for ln in fh if ln.strip()]
+        with open(os.path.join(state, "notify.json"), encoding="utf-8") as fh:
+            return rows, json.load(fh).get("used")
+    except OSError:
+        return [], None
+
+
 def run(home, state, role="domain-coordinator", session="metis-pantheon", t=T0, ev=None, via="sh", raw=None,
         notify_log=None):
     env = {"PATH": "/usr/bin:/bin", "HOME": ROOT, "TMPDIR": ROOT, "PANTHEON_HOME": home, "PANTHEON_STATE": state,
@@ -106,6 +119,9 @@ check("запрос разрешения → одно уведомление в 
       sent(state) == ["Окно ждёт вас|metis-pantheon: Claude needs your permission to use Bash||wait-owner-metis-pantheon"],
       sent(state))
 check("хук ничего не печатает в окно", r.stdout == "", r.stdout)
+jlog, used = journal(state)
+check("0917: «ждёт вас» — одна строка журнала политики с показом и единица бюджета дня", len(jlog) == 1
+      and jlog[0]["id"] == "wait-owner-metis-pantheon" and jlog[0]["shown"] and used == 1, (jlog, used))
 
 # 2. повтор раньше 2 минут — тишина; через 121 с — новая строка
 r = run(home, state, t=T0 + 60)
@@ -265,17 +281,19 @@ STUB = os.path.join(ROOT, "stub-root")
 os.makedirs(os.path.join(STUB, "hooks"))
 os.makedirs(os.path.join(STUB, "bin"))
 shutil.copy(HOOK, os.path.join(STUB, "hooks", "wait-owner.py"))
-with open(os.path.join(STUB, "bin", "pantheon"), "w") as fh:
+with open(os.path.join(STUB, "bin", "pantheon"), "w", encoding="utf-8") as fh:
     fh.write('#!/bin/sh\nif [ "$1" = alert ]; then\n  if [ -e "$MARK" ]; then echo present >> "$OUT"; else echo absent >> "$OUT"; fi\n'
-             '  exit "${ALERT_RC:-0}"\nfi\nexit 0\n')
+             '  exit "${ALERT_RC:-0}"\nfi\n'
+             'if [ "$1" = notify ]; then echo "$*" >> "$OUT.args"; [ -z "$NOTIFY_HANG" ] || exec sleep 20; echo "не доставлено — проба" >&2; exit "${NOTIFY_RC:-0}"; fi\nexit 0\n')
 os.chmod(os.path.join(STUB, "bin", "pantheon"), 0o755)
 
 
-def run_stub(state, out, rc=0, t=T0):
+def run_stub(state, out, rc=0, t=T0, notify_rc=0, hook="wait-owner.py", hang=""):
     env = {"PATH": "/usr/bin:/bin", "HOME": ROOT, "TMPDIR": ROOT, "PANTHEON_STATE": state, "PANTHEON_NOW": str(t),
            "PANTHEON_ROLE": "workshop", "PANTHEON_SESSION": "w1", "PANTHEON_WAIT_OWNER_DELAY": "0", "OUT": out,
-           "MARK": os.path.join(state, "ctx", "wait-owner", "w1"), "ALERT_RC": str(rc)}
-    return subprocess.run([sys.executable, "-I", os.path.join(STUB, "hooks", "wait-owner.py")], input=json.dumps(EV),
+           "MARK": os.path.join(state, "ctx", "wait-owner", "w1"), "ALERT_RC": str(rc), "NOTIFY_RC": str(notify_rc),
+           "NOTIFY_HANG": hang}
+    return subprocess.run([sys.executable, "-I", os.path.join(STUB, "hooks", hook)], input=json.dumps(EV),
                           capture_output=True, text=True, env=env, timeout=60)
 
 
@@ -291,6 +309,156 @@ check("alert упал (код 1) → отметка снята", not os.path.exi
 run_stub(state, out, rc=0, t=T0 + 501)
 check("после сбоя следующий вызов снова шлёт alert", open(out).read().split() == ["present", "present"], open(out).read())
 
+# 0917: код сбоя доставки от pantheon notify — в журнале хука; доставлено — строки нет
+for code in (7, 0):
+    home, state = place()
+    r = run_stub(state, os.path.join(ROOT, f"stub-out-n{code}"), notify_rc=code)
+    logp = os.path.join(state, "logs", "ctx-hooks.log")
+    log = open(logp, encoding="utf-8").read() if os.path.exists(logp) else ""
+    check(f"0917: notify вернул {code} → " + ("код и причина в ctx-hooks.log, хук цел" if code else "строки сбоя нет"),
+          r.returncode == 0 and ("pantheon notify: код 7: не доставлено — проба" in log if code
+                                 else "pantheon notify" not in log), (r.returncode, r.stderr, log))
+
+# 0917 + 1627: сбой или зависание notify тревогу не теряет и не задваивает: alert один, отметка — «ушла», повтор молчит,
+# через 121 с — новая. Для зависания — копия хука со сроком вызова 1 с.
+with open(HOOK, encoding="utf-8") as fh:
+    hook_src = fh.read()
+fast = hook_src.replace("\nNOTIFY_LIMIT = 8\n", "\nNOTIFY_LIMIT = 1\n")
+with open(os.path.join(STUB, "hooks", "wait-owner-fast.py"), "w", encoding="utf-8") as fh:
+    fh.write(fast)
+for what, more in (("упал", {"notify_rc": 7}), ("завис", {"hang": "1", "hook": "wait-owner-fast.py"})):
+    home, state = place()
+    out = state + ".out"
+    r = run_stub(state, out, **more)
+    mark = os.path.join(state, "ctx", "wait-owner", "w1")
+    left = open(mark).read() if os.path.exists(mark) else None
+    run_stub(state, out, t=T0 + 1, **more)
+    one = open(out).read().split()
+    run_stub(state, out, t=T0 + 121, **more)
+    check(f"0917: notify {what} → тревога одна, повтор молчит, через 121 с — новая", fast != hook_src and r.returncode == 0
+          and one == ["present"] and left == str(T0) and open(out).read().split() == ["present"] * 2, (r.stderr, one, left))
+with open(out + ".args", encoding="utf-8") as fh:
+    args = fh.read().split()
+
+# 10в. metis-1259: сбой запуска alert (OSError) отметку снимает; отметку не записать — alert всё равно идёт;
+# из двух одновременных запросов занимает отметку один
+home, state = place()
+out = os.path.join(ROOT, "stub-out-3")
+os.chmod(os.path.join(STUB, "bin", "pantheon"), 0o644)
+r = run_stub(state, out)
+os.chmod(os.path.join(STUB, "bin", "pantheon"), 0o755)
+logp = os.path.join(state, "logs", "ctx-hooks.log")
+log = open(logp, encoding="utf-8").read() if os.path.exists(logp) else ""
+check("bin/pantheon без права запуска → код 0, строка в журнале, отметки нет",
+      r.returncode == 0 and "pantheon alert: PermissionError" in log
+      and not os.path.exists(os.path.join(state, "ctx", "wait-owner", "w1")), (r.returncode, r.stderr, log))
+
+home, state = place()
+out = os.path.join(ROOT, "stub-out-4")
+marks = os.path.join(state, "ctx", "wait-owner")
+os.makedirs(marks)
+os.chmod(marks, 0o500)
+r = run_stub(state, out)
+os.chmod(marks, 0o700)
+rec = open(out).read().split() if os.path.exists(out) else []
+check("папка отметки только на чтение → alert вызван", r.returncode == 0 and rec == ["absent"], (r.stderr, rec))
+
+home, state = place()
+spec = importlib.util.spec_from_file_location("wait_owner_claim", HOOK)
+os.environ["PANTHEON_STATE"] = state
+W = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(W)
+os.environ.pop("PANTHEON_STATE")
+got = (W.claim("w2", T0), W.claim("w2", T0 + 1), W.claim("w2", T0 + 121))
+check("вторая попытка при живой отметке — нет; протухшую занимает", got == (W.OURS, W.WAIT, W.OURS), got)
+real_recent = W.recent
+
+
+def slow_recent(name, t):
+    v = real_recent(name, t)
+    time.sleep(0.3)  # окно гонки: без блокировки оба вызова видят «отметки нет»
+    return v
+
+
+W.recent = slow_recent
+got = []
+both = [threading.Thread(target=lambda: got.append(W.claim("w3", T0))) for _ in range(2)]
+for th in both:
+    th.start()
+for th in both:
+    th.join()
+check("два одновременных запроса одного окна — тревогу шлёт один", sorted(got) == [W.OURS, W.WAIT], got)
+
+W.recent = real_recent
+
+# 10г. metis-1627: второй запрос, пока идёт alert первого, ждёт итога. Первый удался — одна тревога; упал, завис до
+# срока или его хук убит посреди alert — тревогу шлёт второй. Заглушка первого ждёт, пока тест не создаст файл GO.
+with open(os.path.join(STUB, "bin", "pantheon"), "w") as fh:
+    fh.write('#!/bin/sh\n[ "$1" = alert ] || exit 0\necho "start-$WHO" >> "$OUT"\n'
+             'if [ -n "$GO" ]; then while [ ! -e "$GO" ]; do sleep 0.05; done; fi\n'
+             '[ "${ALERT_RC:-0}" = 0 ] && echo "sent-$WHO" >> "$OUT"\nexit "${ALERT_RC:-0}"\n')
+
+
+def two(first_rc, limit_s="15", go=True, kill=False):
+    """Первый хук с долгим alert, второй приходит посреди него → (строки до итога первого, строки после, коды, отметка)."""
+    _, state = place()
+    out, gate = state + ".out", state + ".go"
+    env = {"PATH": "/usr/bin:/bin", "HOME": ROOT, "TMPDIR": ROOT, "PANTHEON_STATE": state, "PANTHEON_NOW": str(T0),
+           "PANTHEON_ROLE": "workshop", "PANTHEON_SESSION": "w1", "PANTHEON_WAIT_OWNER_DELAY": "0", "OUT": out,
+           "PANTHEON_WAIT_OWNER_LIMIT": limit_s}
+
+    def start(who, **more):
+        p = subprocess.Popen([sys.executable, "-I", os.path.join(STUB, "hooks", "wait-owner.py")], stdin=subprocess.PIPE,
+                             env=dict(env, WHO=who, **more), text=True)
+        p.stdin.write(json.dumps(EV))
+        p.stdin.close()
+        return p
+
+    def rec():
+        return open(out).read().split() if os.path.exists(out) else []
+    a = start("a", GO=gate, ALERT_RC=str(first_rc))
+    end = time.monotonic() + 30
+    while not rec() and time.monotonic() < end:
+        time.sleep(0.05)
+    if kill:
+        a.kill()
+    b = start("b")
+    time.sleep(1)
+    early = rec()
+    if go:
+        open(gate, "w").close()
+    codes = (a.wait(40), b.wait(40))
+    got = rec()[1:]
+    open(gate, "w").close()   # осиротевшая заглушка первого не остаётся жить
+    mark = os.path.join(state, "ctx", "wait-owner", "w1")
+    return early, got, codes, open(mark).read() if os.path.exists(mark) else None
+
+
+early, got, codes, left = two(0)
+check("1627: первый alert долгий и удался → второй ждал и промолчал, тревога одна",
+      early == ["start-a"] and got == ["sent-a"] and codes == (0, 0) and left == str(T0), (early, got, codes, left))
+early, got, codes, left = two(1)
+check("1627: первый alert долгий и упал → тревогу шлёт второй", early == ["start-a"] and got == ["start-b", "sent-b"]
+      and left == str(T0), (early, got, codes, left))
+early, got, codes, left = two(0, limit_s="3", go=False)
+check("1627: первый alert завис до срока → тревогу шлёт второй", early == ["start-a"] and got == ["start-b", "sent-b"]
+      and left == str(T0), (early, got, codes, left))
+early, got, codes, left = two(0, limit_s="3", go=False, kill=True)
+check("1627: хук первого убит посреди alert, отметка «run» осталась → тревогу шлёт второй",
+      early == ["start-a"] and got == ["start-b", "sent-b"] and left == str(T0), (early, got, codes, left))
+W.claim("w4", T0)
+with open(W.mark_path("w4"), "w") as fh:
+    fh.write(f"{T0} run 1")
+W.settle("w4", False)
+check("1627: сбой своего alert чужую отметку не снимает", os.path.exists(W.mark_path("w4")))
+with open(os.path.join(PLUGIN, "hooks", "hooks.json"), encoding="utf-8") as fh:
+    hook_limits = [h["timeout"] for groups in json.load(fh)["hooks"].values() for g in groups for h in g["hooks"]
+                   if "wait-owner.py" in h["command"]]
+check("1627: ожидание чужого alert, свой alert и уведомление укладываются в срок хука",
+      hook_limits and min(hook_limits) > W.DELAY + 1 + 2 * W.ALERT_LIMIT + W.NOTIFY_LIMIT, hook_limits)
+check("0917: хук даёт notify общий срок, и он меньше срока вызова хотя бы на 2 с (запуск Python)",
+      args[:3] == ["notify", "--within", str(W.NOTIFY_WITHIN)] and W.NOTIFY_WITHIN <= W.NOTIFY_LIMIT - 2, args)
+
 # 10. сбой уведомления (PANTHEON_NOTIFY_LOG — папка): код 0, строка alert есть, запись в журнал хука
 home, state = place()
 r = run(home, state, notify_log=ROOT)
@@ -303,5 +471,5 @@ check("pantheon notify: пустой текст и --title без значени
                          env={"PATH": "/usr/bin:/bin", "HOME": ROOT, "PANTHEON_HOME": home, "PANTHEON_STATE": state,
                               "PANTHEON_NOTIFY_LOG": nlog(state)}).returncode == 2 for a in (["--title", "x", " "], ["x", "--title"])))
 
-print(f"\n{sum(results)}/{len(results)} прошли")
+print(f"\n{sum(results)}/{len(results)}")
 sys.exit(0 if all(results) else 1)
