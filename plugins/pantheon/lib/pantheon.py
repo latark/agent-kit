@@ -10021,7 +10021,7 @@ def check(paths=None, quiet=False):
         unlinked = None if any(x is None for x in srcs) else T.unlinked_decisions(
             tasks_now, srcs[0], srcs[1], srcs[2].splitlines(), now())
         stuck = board_merged_open(T, now(), "merged_stuck")  # metis-1255; None — сбой, ключи «сверки» держит tail_alert
-        files, hold = T.file_tails(tasks_now, os.path.join(AI_HOME, "knowledge", "inbox"), PANTHEON, now(), TAIL_TEXT, stuck)
+        files, hold = T.file_tails(tasks_now, os.path.join(AI_HOME, "knowledge", "inbox"), PANTHEON, now(), stuck)
         tails = ([("хвост", f"{i}:{hashlib.sha1(ln.encode()).hexdigest()[:10]}", f"{i}: «{ln[:140]}»")
                   for i, ln in T.tail_lines(tasks_now, now())]
                  + files
@@ -10224,12 +10224,13 @@ def tails_board(items):
         write_atomic(pp, text)
 
 
-def tail_alert(T, items, hold=()):
+def tail_alert(T, items, hold):
     """Тревоги «хвосты не теряются» (metis-0504): items — [(вид, ключ, место)], вид хвост | отчёт | ревью, место — id
     задачи и строка журнала либо файл:строка; один раз на ключ, только о новых. Первый проход (STATE/tail-seen.json нет
     или испорчен) запоминает всё и даёт одну сводную тревогу без перечня (metis-0572). Чего в наборе больше нет — из
-    файла уходит; по виду называется не больше TAIL_SHOWN. hold — виды, чей источник не прочитан (metis-1255,
-    metis-0541): их прежние ключи остаются, тревог по ним нет."""
+    файла уходит; по виду называется не больше TAIL_SHOWN. hold — tailfiles.Hold, что не прочиталось (metis-1255,
+    metis-0541): у придержанных ключей прежние остаются, тревог по ним нет."""
+    tail_hold(hold.failed)
     p = path("tail-seen.json")
     try:
         with open(p, encoding="utf-8") as fh:
@@ -10238,15 +10239,13 @@ def tail_alert(T, items, hold=()):
             raise ValueError("не словарь")
     except (OSError, ValueError):
         seen = None
-    if seen is None and hold:  # первый проход — только по всем источникам: иначе непрочитанное потом придёт пачкой
+    if seen is None and hold.whole:  # первый проход без целого источника — нет: непрочитанное потом придёт пачкой
         return
     t = now()
     keep, shown_all = {}, set()
     for kind in TAIL_TEXT:
-        if kind in hold:
-            keep.update({k: v for k, v in (seen or {}).items() if k.startswith(kind + "|")})
-            continue
-        mine = [(f"{kind}|{k}", where) for kd, k, where in items if kd == kind]
+        keep.update({k: v for k, v in (seen or {}).items() if k.startswith(kind + "|") and hold(k)})
+        mine = [(f"{kind}|{k}", where) for kd, k, where in items if kd == kind and not hold(f"{kind}|{k}")]
         fresh = [(k, w) for k, w in mine if k not in seen] if seen is not None else []
         shown = fresh[:TAIL_SHOWN]
         if shown:

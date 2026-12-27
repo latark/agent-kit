@@ -181,6 +181,77 @@ def unread_source():
         check(f"0541: {what} снова читается — повторной тревоги нет", not got, str(got))
 
 
+def broken_file():
+    """metis-0541, ревью PR 754: один нечитаемый файл держит только свой ключ; долго не читается — тревога."""
+    tmp, home, state, env = make()
+    dir_a, dir_b = (os.path.join(home, "directions", x) for x in ("metis-pantheon", "zz-other"))
+    seen_p = os.path.join(state, "tail-seen.json")
+    old = os.path.join(dir_a, "review-1-a.md")
+    put(old, "- Д долг\n")
+    new(env, "первая")
+    new(env, "вторая")
+    run(env, "task", "set", "metis-0001", "--note", "остался хвост по resume")
+    run(env, "check", "--quiet", t=T0 + 10)
+    before = json.loads(read(seen_p))
+    os.chmod(old, 0)
+    loop = os.path.join(dir_a, "review-2-loop.md")
+    os.symlink(loop, loop)
+    hidden = os.path.join(dir_a, "review-3-hidden.md")
+    put(hidden, "- Д долг\n")
+    os.chmod(hidden, 0)
+    put(os.path.join(dir_b, "review-4-b.md"), "- Д долг\n")
+    run(env, "check", "--quiet", t=T0 + 60)
+    check("0541: битый файл в a, новый долг в b — тревога есть", lines_with(home, "review-4-b.md"), alerts_of(home))
+    check("0541: ключ долга из битого файла не стёрт", set(before) <= set(json.loads(read(seen_p))), str(before))
+    check("0541: один проход без чтения — тревоги о нём нет", not lines_with(home, "придержаны"), alerts_of(home))
+    for i in (2, 3, 4):
+        run(env, "check", "--quiet", t=T0 + 60 * i)
+    got = lines_with(home, "не читается 3 прохода подряд")
+    check("0541: три прохода подряд — одна тревога с файлом", len(got) == 1 and "review-2-loop.md" in got[0],
+          alerts_of(home))
+    os.chmod(old, 0o644)
+    os.chmod(hidden, 0o644)
+    os.remove(loop)
+    run(env, "check", "--quiet", t=T0 + 600)
+    check("0541: после починки долг из битого файла назван, прежний — не повторён",
+          len(lines_with(home, "review-3-hidden.md:1")) == 1 and not lines_with(home, "review-1-a.md:1"),
+          alerts_of(home))
+
+    task = os.path.join(dir_a, "tasks", "metis-0001.md")
+    os.chmod(task, 0)
+    run(env, "task", "set", "metis-0002", "--note", "остался хвост по очереди", t=T0 + 700)
+    run(env, "check", "--quiet", t=T0 + 760)
+    check("0541: нечитаемая задача держит свой ключ, хвост другой задачи назван",
+          any(k.startswith("хвост|metis-0001:") for k in json.loads(read(seen_p)))
+          and lines_with(home, "metis-0002: «"), alerts_of(home))
+    os.chmod(task, 0o644)
+
+
+def bad_counters():
+    """metis-1463, ревью PR 754: файл счётчиков не словарём не роняет сверку и перезаписывается."""
+    import importlib.util
+    tmp, home, state, env = make()
+    saved = dict(os.environ)
+    os.environ.update(env)
+    try:
+        spec = importlib.util.spec_from_file_location("pantheon_bad_counts", CLI)
+        P = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = P
+        spec.loader.exec_module(P)
+        p = P.path("svc-unknown.json")
+        for bad in ([1], {"qmd": "x"}):
+            P.write_json(p, bad)
+            ok = P.svc_unknown("qmd", P.SVC_UNKNOWN)
+            check(f"1463: svc-unknown.json = {bad} — считается пустым и перезаписан", ok and P.read_json(p) == {"qmd": 1},
+                  read(p))
+        P.write_json(p, [1])
+        check("1463: не словарь и служба отвечает — перезаписан пустым",
+              not P.svc_unknown("qmd", 0) and json.loads(read(p)) == {}, read(p))
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+
+
 def file_links():
     """metis-0542: общие имена и даты, строка таблицы, пробелы и точка в конце ссылки, предел чтения."""
     tmp = os.path.realpath(tempfile.mkdtemp(prefix="tail-links-"))
@@ -211,7 +282,14 @@ def file_links():
     put(review, "x" * T.READ_CHARS + "\n- Д долг\n")
     got = [os.path.basename(p) for p, _ in T.inbox_orphans({}, inbox, T0)]
     check("0542: файл в одну строку читается до предела: findings: 0 и Д за пределом не видны",
-          got == ["research-huge.md"] and T.review_debts({}, tmp, T0) == [], str(got))
+          got == ["research-huge.md"] and T.review_debts({}, tmp, T0) == [(review, None)], str(got))
+    put(review, "x\n" * 12000 + "?\n- Д долг\n")
+    with open(review, "r+b") as fh:
+        fh.seek(24000)
+        fh.write(b"\xff")
+    os.utime(review, (T0 - 48 * 3600,) * 2)
+    got = T.review_debts({}, tmp, T0)
+    check("0541: битый байт после 20 КБ не прячет находку Д", got == [(review, 12002)], str(got))
 
 
 def waits_word():
@@ -535,6 +613,8 @@ def main():
 if __name__ == "__main__":
     merged_stuck_e2e()  # до main: main печатает итог по results и выходит
     unread_source()
+    broken_file()
+    bad_counters()
     file_links()
     waits_word()
     main()

@@ -1,8 +1,9 @@
 """Пантеон: хвосты-файлы (отчёты knowledge/inbox и Д-долги ревью без задачи) для тревог планового прохода.
 
 Вынесено из tasks.py (metis-0541): tasks.py берёт отсюда inbox_orphans, review_debts, D_FINDING_RE, file_tails.
-Сбой чтения — не «пусто»: inbox_orphans и review_debts возвращают None, file_tails называет такие виды, и
-tail_alert держит их прежние ключи в STATE/tail-seen.json — после сбоя тревога не приходит заново.
+Сбой чтения — не «пусто»: путь непрочитанного файла или папки уходит в список bad, и file_tails отдаёт Hold —
+ключи, которые tail_alert придерживает (прежние в STATE/tail-seen.json остаются, новых тревог по ним нет). Один файл
+держит только свой ключ, остальное идёт своим чередом; придержанное долго называет tail_hold (jobs.py).
 """
 import os
 import re
@@ -16,6 +17,7 @@ READ_CHARS = 256 * 1024  # больше из файла не читается: �
 GENERIC_STEMS = {"report", "audit", "plan", ""}  # такие имена (и одна дата) встречаются в любом тексте
 DATE_RE = re.compile(r"\d{4}-\d\d-\d\d")
 WAITS_RE = re.compile(r"(жд[её]т)\s+(вас)", re.I)
+TASK_KINDS = ("хвост", "часть", "часть-пусто", "время", "сверка")  # ключ начинается с id задачи
 
 
 def _names(d):
@@ -35,32 +37,64 @@ def _mode_mtime(p, follow=True):
     return st.st_mode, st.st_mtime
 
 
-def _old_files(d, t, hours, pattern=None):
-    """Пути обычных файлов папки старше hours часов."""
+def _old_files(d, t, hours, bad, pattern=None):
+    """Пути обычных файлов папки старше hours часов; что не прочиталось (файл или папка «…/») — в bad."""
     out = []
-    for n in _names(d):
+    try:
+        names = _names(d)
+    except OSError:
+        bad.append(os.path.join(d, ""))
+        return out
+    for n in names:
         if pattern is None or pattern.match(n):
             p = os.path.join(d, n)
-            st = _mode_mtime(p)
+            try:
+                st = _mode_mtime(p)
+            except OSError:
+                bad.append(p)
+                continue
             if st and stat.S_ISREG(st[0]) and t - st[1] > hours * 3600:
                 out.append(p)
     return out
 
 
-def tasks_read(pantheon):
-    """False — папка задач или файл задачи не прочитались: набор задач неполный, хвосты по нему не считаются."""
-    try:
-        base = os.path.join(pantheon, "directions")
-        dirs = [os.path.join(pantheon, "inbox", "tasks")] + [os.path.join(base, x, "tasks") for x in _names(base)]
-        for d in dirs:
-            for n in _names(d):
-                st = _mode_mtime(os.path.join(d, n), follow=False) if n.endswith(".md") else None
+def tasks_unread(pantheon):
+    """Папки («…/») и файлы задач, которые не прочитались: набор задач без них неполный."""
+    bad = []
+
+    def names(d):
+        try:
+            return _names(d)
+        except OSError:
+            bad.append(os.path.join(d, ""))
+            return []
+
+    base = os.path.join(pantheon, "directions")
+    for d in [os.path.join(pantheon, "inbox", "tasks")] + [os.path.join(base, x, "tasks") for x in names(base)]:
+        for n in names(d):
+            p = os.path.join(d, n)
+            try:
+                st = _mode_mtime(p, follow=False) if n.endswith(".md") else None
                 if st and stat.S_ISREG(st[0]):
-                    with open(os.path.join(d, n), "rb") as fh:
+                    with open(p, "rb") as fh:
                         fh.read(1)
-    except OSError:
-        return False
-    return True
+            except OSError:
+                bad.append(p)
+    return bad
+
+
+class Hold:
+    """hold(ключ «вид|…») — придержан ли он; failed — что не прочиталось; whole — не прочитан источник целиком
+    (первый проход тогда не запоминается)."""
+
+    def __init__(self):
+        self.prefixes, self.keys, self.known, self.failed, self.whole = [], set(), None, [], False
+
+    def __call__(self, key):
+        if key in self.keys or key.startswith(tuple(self.prefixes)):
+            return True
+        kind, rest = key.split("|", 1)
+        return self.known is not None and kind in TASK_KINDS and rest.split(":")[0] not in self.known
 
 
 def _task_refs(tasks):
@@ -91,56 +125,86 @@ def plain_tails(items):
     return [(kind, key, WAITS_RE.sub(r"\1-\2", where)) for kind, key, where in items]
 
 
-def inbox_orphans(tasks, inbox_dir, t, hours=TAIL_FILE_HOURS):
+def inbox_orphans(tasks, inbox_dir, t, hours=TAIL_FILE_HOURS, bad=None):
     """[(путь, 1)] файлы inbox старше hours часов, на имя которых не ссылается ни одна задача; findings: 0 — исключение.
-    None — папку или файл не прочитали."""
+    Что не прочиталось — в bad."""
     text, words = _task_refs(tasks)
+    bad = [] if bad is None else bad
     out = []
-    try:
-        for p in _old_files(inbox_dir, t, hours):
-            if _file_linked(p, text, words):
-                continue
-            try:
-                with open(p, encoding="utf-8") as fh:
-                    if FINDINGS_ZERO_RE.search("\n".join(fh.read(READ_CHARS).split("\n")[:40])):
-                        continue
-            except UnicodeDecodeError:
-                pass  # не текст — ссылки на него всё равно нет
-            out.append((p, 1))
-    except OSError:
-        return None
+    for p in _old_files(inbox_dir, t, hours, bad):
+        if _file_linked(p, text, words):
+            continue
+        try:
+            with open(p, encoding="utf-8", errors="replace") as fh:
+                if FINDINGS_ZERO_RE.search("\n".join(fh.read(READ_CHARS).split("\n")[:40])):
+                    continue
+        except OSError:
+            bad.append(p)
+            continue
+        out.append((p, 1))
     return out
 
 
-def review_debts(tasks, pantheon, t, hours=TAIL_FILE_HOURS):
+def review_debts(tasks, pantheon, t, hours=TAIL_FILE_HOURS, bad=None):
     """[(путь, строка первой Д-находки)] из <pantheon>/directions/*/review-*.md, старше hours часов, без ссылки из задач.
-    None — папку или файл не прочитали."""
+    Строка None — в первых READ_CHARS знаках Д нет, а файл длиннее. Что не прочиталось — в bad."""
     text, words = _task_refs(tasks)
+    bad = [] if bad is None else bad
     rx = re.compile(r"review-.*\.md$")
     out = []
     base = os.path.join(pantheon, "directions")
     try:
-        for dn in _names(base):
-            for p in _old_files(os.path.join(base, dn), t, hours, rx):
-                if _file_linked(p, text, words):
-                    continue
-                try:
-                    with open(p, encoding="utf-8") as fh:
-                        for i, ln in enumerate(fh.read(READ_CHARS).split("\n"), 1):
-                            if D_FINDING_RE.match(ln):
-                                out.append((p, i))
-                                break
-                except UnicodeDecodeError:
-                    continue
+        dirs = _names(base)
     except OSError:
-        return None
+        bad.append(os.path.join(base, ""))
+        return out
+    for dn in dirs:
+        for p in _old_files(os.path.join(base, dn), t, hours, bad, rx):
+            if _file_linked(p, text, words):
+                continue
+            try:
+                with open(p, encoding="utf-8", errors="replace") as fh:  # битый байт не прячет находку
+                    for i, ln in enumerate(fh.read(READ_CHARS).split("\n"), 1):
+                        if D_FINDING_RE.match(ln):
+                            out.append((p, i))
+                            break
+                    else:
+                        if fh.read(1):
+                            out.append((p, None))
+            except OSError:
+                bad.append(p)
     return out
 
 
-def file_tails(tasks, inbox_dir, pantheon, t, kinds, stuck):
-    """(хвосты-файлы [(вид, путь, место)], виды с непрочитанным источником — tail_alert hold; без задач — все kinds)."""
-    got = {"отчёт": inbox_orphans(tasks, inbox_dir, t), "ревью": review_debts(tasks, pantheon, t), "сверка": stuck}
-    items = [(k, p, f"{p}:{n}") for k in ("отчёт", "ревью") for p, n in got[k] or []]
-    if not tasks_read(pantheon):
-        return items, tuple(kinds)
-    return items, tuple(k for k, v in got.items() if v is None)
+def file_tails(tasks, inbox_dir, pantheon, t, stuck):
+    """(хвосты-файлы [(вид, путь, место)], Hold — что придержать в tail_alert)."""
+    hold = Hold()
+    items = []
+    base = os.path.join(pantheon, "directions")
+    for kind, root, read in (("отчёт", inbox_dir, inbox_orphans), ("ревью", base, review_debts)):
+        bad = []
+        where = inbox_dir if kind == "отчёт" else pantheon
+        for p, n in read(tasks, where, t, bad=bad):
+            unseen = f"{p} (прочитан не весь: дальше {READ_CHARS // 1024}К знаков Д не искали)"
+            items.append((kind, p, unseen if n is None else f"{p}:{n}"))
+        for p in bad:
+            if p.endswith(os.sep):
+                hold.prefixes.append(f"{kind}|{p}")
+                hold.whole = hold.whole or p == os.path.join(root, "")
+            else:
+                hold.keys.add(f"{kind}|{p}")
+        hold.failed += bad
+    if stuck is None:
+        hold.prefixes.append("сверка|")
+        hold.whole = True
+        hold.failed.append("сверка (слитые PR)")
+    unread = tasks_unread(pantheon)
+    if unread:  # задачи неполны: придержать их ключи и ревью того же направления
+        hold.known = set(tasks)
+        for p in unread:
+            top = os.path.relpath(p, base).split(os.sep)[0]
+            if top != os.pardir:
+                hold.prefixes.append(f"ревью|{os.path.join(base, '' if top == os.curdir else top, '')}")
+        hold.failed += unread
+    hold.failed = sorted(set(hold.failed))
+    return items, hold
