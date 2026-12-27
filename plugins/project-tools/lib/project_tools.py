@@ -86,6 +86,9 @@ SKIP_DIRS = {"node_modules", "dist", "build", "out", "coverage", "vendor", "venv
 SCAN_DEPTH, SCAN_LIMIT = 3, 400
 CODEX_BEGIN = "# >>> project-tools (agent-kit): блок пишет `project-tools apply`, руками не править"
 CODEX_END = "# <<< project-tools"
+# git здесь идёт и вне песочницы (плановый проход: check и install): команду из подложенного .git/config не запускать
+# (metis-1200: core.fsmonitor исполнялся при ls-files)
+GIT = ("git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
 
 
 class Broken(Exception):
@@ -146,7 +149,7 @@ def project_root(start):
     """Вершина git-репозитория, иначе сама папка; второе значение — есть ли git."""
     start = os.path.realpath(start)
     try:
-        r = subprocess.run(["git", "-C", start, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+        r = subprocess.run([*GIT, "-C", start, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
                            timeout=5)
         top = r.stdout.strip() if r.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
@@ -697,7 +700,7 @@ def make_plan(root, is_git, update=(), accept=(), tolerant=False):
 
 def _tracked(root, rel):
     try:
-        return subprocess.run(["git", "-C", root, "ls-files", "--error-unmatch", rel], capture_output=True,
+        return subprocess.run([*GIT, "-C", root, "ls-files", "--error-unmatch", rel], capture_output=True,
                               timeout=5).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
@@ -816,8 +819,11 @@ def cmd_check(args):
         p = make_plan(root, is_git, tolerant=True)
         out = {"stacks": p.stacks, "missing": [{"tool": n, "stack": p.wanted[n]} for n in p.missing]}
         if args.probe and not args.no_net:
-            got_all, _ = probe_safe(root)
-            out["servers"] = [{"name": safe_name(n), "kind": k, **got} for n, k, got in got_all]
+            got_all, broke = probe_safe(root)
+            if broke:   # без поля servers: пустой список читался бы как «серверы убраны» (metis-1200)
+                out["servers_error"] = broke
+            else:
+                out["servers"] = [{"name": safe_name(n), "kind": k, **got} for n, k, got in got_all]
         print(json.dumps(out, ensure_ascii=False))
         return 0
     p = make_plan(root, is_git, args.update or ())

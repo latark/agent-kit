@@ -7,20 +7,23 @@
 
 Когда. Тик основного Mac зовёт tick(t) (pantheon.release_ticks). Для каждой папки каждого направления из domains.json,
 где есть .mcp.json, считается отпечаток входа проверки: .mcp.json, .claude/settings.json, .claude/settings.local.json
-папки и файл отпечатков одобрения project-tools на этом Mac. Отпечаток сменился — папка проверяется. Почему так, а не
+папки, файл отпечатков одобрения project-tools на этом Mac и ключи одобрения (enable*/disabled*) из
+~/.claude.json projects[корень] и ~/.claude/settings.json (остальное в них не в счёт). Отпечаток сменился — папка проверяется. Почему так, а не
 по слиянию PR или по перезапуску окна `--restart` (#455): PR сливают разными путями (CI-шлюз из окна роли, Touch ID,
 фраза, терминал владельца), а `--restart` необязателен. Сервер окну виден, только когда .mcp.json лежит в папке
 направления, — ровно это и ловит сверка папки, каким бы путём и когда бы ни пришла правка.
 Сервер не подключился (fail) или проверка не удалась — повтор раз в RETRY, пока отпечаток тот же, но не дольше RETRY_FOR.
 За проход — не больше PER_TICK проверок (каждая до 30 с сети): остальные папки ждут следующего прохода.
 
-Кому. Итог сменился с прошлого переданного — файл во входящих направления:
+Кому. Итог сменился с прошлого переданного (у «! не подключается» причина не в счёт: она меняется от пробы к пробе) —
+файл во входящих направления:
 ~/ai/pantheon/directions/<направление>/inbox/<время>-mcp-<hex>.md, шапка «От: плановый проход». Это тот же путь, что у
 `pantheon start "<поручение>"` и `pantheon read` (файл во входящих, координатор разбирает inbox/ по своему правилу).
 Файл не от Зевса: закончившую ход сессию он не поднимает (awake.zeus_order) — его прочтёт следующая. Папка увидена
 впервые и в ней только stdio-серверы — итог запоминается без файла (проверять нечего, а при выпуске это не должно
 засыпать всех координаторов); есть HTTP или SSE — файл и в первый раз. Серверы убраны совсем — без файла.
-Итог — строка `mcp-report:` в logs/tick.log; сбой проверки — тревога mcp-report-<направление>, успех её снимает.
+Итог — строка `mcp-report:` в logs/tick.log; сбой проверки или записи файла —
+тревога mcp-report-<направление>; снимает её проверка, чей итог передан или передавать нечего.
 PANTHEON_DRYRUN=1 — ничего не делает.
 
 Плагины проекта по заявке окна (metis-1409): `project-tools install` в окне роли не ставит плагин (песочница), а кладёт
@@ -28,6 +31,7 @@ PANTHEON_DRYRUN=1 — ничего не делает.
 на каждом Mac — снимает её и вне окна зовёт `project-tools install --dir <папка>`: что ставить и одобрено ли, команда
 решает сама по карте стеков и настройкам проекта. Итог — строка `mcp-report:`, сбой — тревога.
 """
+import contextlib
 import hashlib
 import json
 import os
@@ -44,6 +48,8 @@ RETRY_FOR = 24 * 3600    # и не дольше суток с тех пор, к�
 PER_TICK = 1
 INPUTS = (".mcp.json", os.path.join(".claude", "settings.json"), os.path.join(".claude", "settings.local.json"))
 MAX_INPUT = 1 << 20
+MAX_CLAUDE_JSON = 64 << 20   # ~/.claude.json с историей проектов бывает больше MAX_INPUT
+APPROVAL_KEYS = ("enabledMcpjsonServers", "disabledMcpjsonServers", "disabledMcpServers", "enableAllProjectMcpServers")
 MARK = {"ok": "+", "auth": "?", "fail": "!", "skip": "·"}
 NET_KINDS = ("http", "sse")
 WHO = "pantheon-tick"
@@ -70,22 +76,53 @@ def approved_file():
     return os.path.join(P.HOME, ".local", "state", "pantheon", "project-tools", "approved.json")
 
 
-def _read(path):
-    """Байты обычного файла до MAX_INPUT; ссылка, не файл, больше или нет — None."""
+def _read(path, limit=MAX_INPUT, follow=False):
+    """Байты обычного файла до limit; не файл, больше или нет — None; ссылка — None, если не follow."""
     try:
-        st = os.lstat(path)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_INPUT:
+        st = os.stat(path, follow_symlinks=follow)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
             return None
         with open(path, "rb") as fh:
-            return fh.read(MAX_INPUT + 1)
+            return fh.read(limit + 1)
     except OSError:
         return None
 
 
+def _settings(path, limit):
+    """Ваш файл настроек Claude Code (только чтение, ссылка годится, как у project-tools) → словарь; сбой — {}."""
+    try:
+        data = json.loads(_read(path, limit, follow=True) or b"{}")
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _project_root(folder):
+    """Ключ projects в ~/.claude.json, как у project-tools: вершина репозитория (без запуска git), иначе папка."""
+    d = folder
+    while not os.path.lexists(os.path.join(d, ".git")):
+        if os.path.dirname(d) == d:
+            return folder
+        d = os.path.dirname(d)
+    return d
+
+
+def approvals(folder):
+    """Ключи одобрения и отключения серверов из ~/.claude.json projects[корень] и ~/.claude/settings.json (metis-1200).
+    Только они: ~/.claude.json Claude Code переписывает постоянно, и весь файл давал бы пробу на каждом проходе."""
+    projects = _settings(os.path.join(P.HOME, ".claude.json"), MAX_CLAUDE_JSON).get("projects")
+    proj = projects.get(_project_root(folder)) if isinstance(projects, dict) else None
+    user = _settings(os.path.join(P.HOME, ".claude", "settings.json"), MAX_INPUT)
+    picked = [{k: d[k] for k in APPROVAL_KEYS if k in d} if isinstance(d, dict) else {} for d in (proj, user)]
+    return json.dumps(picked, sort_keys=True).encode()
+
+
 def inputs_key(folder):
-    """Отпечаток входа проверки папки: её .mcp.json и настройки одобрения, отпечатки project-tools на этом Mac."""
+    """Отпечаток входа проверки папки: её .mcp.json и настройки одобрения, отпечатки project-tools на этом Mac и ваши
+    ключи одобрения (approvals)."""
     h = hashlib.sha256()
-    for name, data in [(rel, _read(os.path.join(folder, rel))) for rel in INPUTS] + [("approved", _read(approved_file()))]:
+    for name, data in [(rel, _read(os.path.join(folder, rel))) for rel in INPUTS] \
+            + [("approved", _read(approved_file())), ("claude", approvals(folder))]:
         h.update(name.encode() + b"\0" + (b"-" if data is None else b"+" + hashlib.sha256(data).digest()))
     return h.hexdigest()[:32]
 
@@ -127,16 +164,23 @@ def due(rec, key, t):
     return t - probed >= RETRY and t - since < RETRY_FOR
 
 
-def inbox_dir(direction):
-    """Папка входящих направления: само направление уже есть, ссылки и не папки не годятся (создаёт inbox/)."""
-    d = os.path.join(P.PANTHEON, "directions", direction)
-    ib = os.path.join(d, "inbox")
-    if os.path.islink(d) or not os.path.isdir(d):
-        raise OSError(f"папки directions/{direction} нет или это ссылка")
-    if os.path.islink(ib) or (os.path.lexists(ib) and not os.path.isdir(ib)):
-        raise OSError(f"directions/{direction}/inbox — ссылка или не папка")
-    os.makedirs(ib, exist_ok=True)
-    return ib
+def inbox_fd(direction):
+    """Дескриптор папки входящих: само направление уже есть (inbox/ создаёт), ссылки и не папки не годятся. Дальше файл
+    пишется относительно дескриптора — подмена папки ссылкой после проверки никуда его не уведёт (metis-1200)."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        dfd = os.open(os.path.join(P.PANTHEON, "directions", direction), flags)
+    except OSError as e:
+        raise OSError(f"папки directions/{direction} нет или это ссылка") from e
+    try:
+        with contextlib.suppress(FileExistsError):
+            os.mkdir("inbox", dir_fd=dfd)
+        try:
+            return os.open("inbox", flags, dir_fd=dfd)
+        except OSError as e:
+            raise OSError(f"directions/{direction}/inbox — ссылка или не папка") from e
+    finally:
+        os.close(dfd)
 
 
 def message(folder, rows, t):
@@ -153,14 +197,26 @@ def message(folder, rows, t):
 
 def deliver(direction, folder, rows, t):
     """Файл итога во входящих направления (O_EXCL, без ссылок) → имя файла. Сбой — OSError."""
-    ib = inbox_dir(direction)
+    ib = inbox_fd(direction)
     name = datetime.fromtimestamp(t).strftime("%Y-%m-%d-%H%M%S") + f"-mcp-{os.urandom(3).hex()}.md"
-    fd = os.open(os.path.join(ib, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    try:
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=ib)
+    finally:
+        os.close(ib)
     try:
         os.write(fd, message(folder, rows, t).encode())
     finally:
         os.close(fd)
     return name
+
+
+def outcome(rows):
+    """Итог для сравнения с переданным: у fail причина не в счёт (metis-1200) — 502 и таймаут у лежащего сервера это тот
+    же итог."""
+    if rows is None:
+        return None
+    return [(r.get("name"), r.get("kind"), r.get("state"), None if r.get("state") == "fail" else r.get("why"))
+            for r in rows]
 
 
 def one(direction, folder, rec, key, t):
@@ -174,11 +230,12 @@ def one(direction, folder, rec, key, t):
         new["error"] = err
         P.alert_once(alert, err, f"итог проверки MCP координатору {direction} ({P.tilde(folder)}): {err}", WHO)
         return new, f"{direction}: {P.tilde(folder)}: проверка не удалась — {err}"
-    P.clear_once(alert)
     new["rows"] = rows
-    if rows == new["reported"]:
+    if outcome(rows) == outcome(new["reported"]):
+        P.clear_once(alert)
         return new, None
     if not rows or (new["reported"] is None and not any(r["kind"] in NET_KINDS for r in rows)):
+        P.clear_once(alert)
         new["reported"] = rows   # серверы убраны или впервые одни stdio — проверять нечего, файла нет
         return new, None
     try:
@@ -187,6 +244,7 @@ def one(direction, folder, rec, key, t):
         new["error"] = f"файл во входящие не записан ({e.strerror or e})"
         P.alert_once(alert, new["error"], f"итог проверки MCP координатору {direction}: {new['error']}", WHO)
         return new, f"{direction}: {new['error']}"
+    P.clear_once(alert)   # только после записи: иначе сбой записи тревожил бы заново на каждом повторе
     new["reported"] = rows
     marks = " ".join(f"{MARK[r['state']]}{r['name']}" for r in rows)
     return new, f"{direction}: {P.tilde(folder)}: {marks} → inbox/{name}"

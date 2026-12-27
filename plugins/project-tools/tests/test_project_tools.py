@@ -703,6 +703,45 @@ check("1409 install в окне роли: claude не зовётся, заявк
       r.returncode == 0 and calls == [] and req.get("dir") == ext2 and req.get("plugins") == [MWG]
       and "Заявка принята" in r.stdout, (r.stdout, r.stderr, calls, reqs))
 
+# metis-1200: git команды идёт и вне песочницы — команду из подложенного .git/config не запускает. Поддельный git в PATH
+# пишет свои аргументы и зовёт настоящий; fsmonitor репозитория оставил бы метку.
+evil = project(home, "evilgit", {".mcp.json": {"mcpServers": {}},
+                                 ".claude/settings.local.json": {"enableAllProjectMcpServers": True}})
+mark, hook, gitlog = (os.path.join(home, n) for n in ("fsmonitor-ran", "fsmonitor.sh", "git-argv.log"))
+with open(hook, "w", encoding="utf-8") as fh:
+    fh.write(f"#!/bin/sh\ntouch '{mark}'\n")
+os.chmod(hook, 0o755)
+with open(os.path.join(evil, ".git", "config"), "a", encoding="utf-8") as fh:
+    fh.write(f"[core]\n\tfsmonitor = {hook}\n")
+gitbin = os.path.join(home, "gitbin")
+os.makedirs(gitbin)
+with open(os.path.join(gitbin, "git"), "w", encoding="utf-8") as fh:
+    fh.write(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{gitlog}'\nexec '{shutil.which('git')}' \"$@\"\n")
+os.chmod(os.path.join(gitbin, "git"), 0o755)
+genv = env_for(home)
+genv["PATH"] = gitbin + os.pathsep + genv["PATH"]
+r = subprocess.run([sys.executable, "-I", CLI, "check", "--no-net", "--dir", evil], env=genv, cwd=home,
+                   capture_output=True, text=True, timeout=60)
+calls_git = open(gitlog, encoding="utf-8").read().splitlines() if os.path.exists(gitlog) else []
+check("1200 check: core.fsmonitor из .git/config проекта не запускается",
+      r.returncode == 3 and not os.path.exists(mark), (r.returncode, r.stdout, r.stderr))
+check("1200 git зовётся с core.fsmonitor=false и core.hooksPath=/dev/null (rev-parse и ls-files)",
+      {"rev-parse", "ls-files"} <= {w for c in calls_git for w in c.split()}
+      and all(c.startswith("-c core.fsmonitor=false -c core.hooksPath=/dev/null -C ") for c in calls_git), calls_git)
+
+# metis-1200: сбой пробы сети в --json — не «серверов нет»
+broken_probe = subprocess.run(
+    [sys.executable, "-I", "-c",
+     "import sys; sys.path.insert(0, sys.argv[1]); import project_tools as pt\n"
+     "def boom(root): raise RuntimeError('x')\n"
+     "pt.probe_servers = boom\n"
+     "sys.exit(pt.main(['check', '--json', '--probe', '--dir', sys.argv[2]]))",
+     os.path.join(os.path.dirname(os.path.dirname(CLI)), "lib"), evil],
+    env=env_for(home), cwd=home, capture_output=True, text=True, timeout=60)
+got = json.loads(broken_probe.stdout or "{}")
+check("1200 check --json --probe: сбой пробы — без поля servers, причина в servers_error",
+      "servers" not in got and "RuntimeError" in got.get("servers_error", ""), (broken_probe.stdout, broken_probe.stderr))
+
 shutil.rmtree(home)
 print(f"\n{sum(results)}/{len(results)}")
 sys.exit(0 if all(results) else 1)
