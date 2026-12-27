@@ -135,7 +135,8 @@ NotebookEdit, Read, Grep, Glob, WebFetch, Agent, Task, Skill, EnterWorktree) и 
 - **launchd-env.** Копия `/bin/launchctl` под другим именем (`cp /bin/launchctl ./lc && ./lc setenv …`), код из stdin или
   подстановки (`. /dev/stdin <<< '…'`, `source <(…)`), имя глобом (`/bin/launchc?l`) или по частям (`$(echo launch)ctl`,
   `read L <<< launch; ${L}ctl`) — ревью 84d пп. 3–4, 84f пп. 2–3. Имя из переменной, которую разбор вычисляет
-  (`L=launch; ${L}ctl`), guard ловит.
+  (`L=launch; ${L}ctl`), guard ловит. То же со `swiftc` (metis-0346): `sw?ftc`, `swift[c]`, `$(echo swift)c` проходят, а
+  `./usr/bin/swiftc` и `$(echo swiftc)` — отказ (`test_guard_cdp.py`).
 - **Чтение `.env` и `secrets/`** держат правила `Read(.env)`, `Read(.env.local)`, `Read(.env.*.local)`, `Read(secrets/**)`
   в managed-settings.json: Claude Code вливает их в denyRead песочницы (тест — `test_canaries.py`).
 - **Grep Пританея по `.git`** держит только песочница.
@@ -298,7 +299,9 @@ send-keys и т. п. — ввод от имени владельца), попо�
   (`PANTHEON_ROLE=hq`) — в `drafts/` любого направления из domains.json. Закрыто: код проектов, свой и чужой `STATUS.md`,
   планы и другие файлы направления, любые `inbox/`, `~/ai/knowledge`, `~/.claude`, память, временные папки; `agent_extra`
   из policy.toml для неё не действует. Пути сравниваются после realpath и без регистра (macOS): `drafts/../STATUS.md` и
-  симлинк из `drafts/` наружу — отказ. Правило draft-role: из инструментов, которые видит guard, ей открыты только Read,
+  симлинк из `drafts/` наружу — отказ, `.git`, `.gitattributes` и `.gitignore` в `directions/` на любой глубине — тоже
+  (всем ролям, metis-0496). `$HOME` в file_path Write и Edit guard не раскрывает (metis-0495): инструмент пишет его
+  буквально, в `<папка>/$HOME/…`; `~` — раскрывает, как и инструмент. Правило draft-role: из инструментов, которые видит guard, ей открыты только Read,
   Grep, Glob и эти три — Bash, NotebookEdit, WebFetch, Agent, Task и Skill закрыты (MCP и WebSearch закрывает список
   `tools:` в шапке роли). Главная сессия `--agent palamedes` (без agent_id) — те же границы.
 - **protect-config** защищает и саму папку `<репо>/.claude` как цель записи (`cp -R x <репо>/.claude/`, `mv`, `tar -C`, `rsync`):
@@ -1193,7 +1196,11 @@ owner-edit применяет плановый проход только по е
 берёт. Плановый проход не берёт `PANTHEON_PYTHON`, `PANTHEON_PY_DIRS` и `PYTHONEXECUTABLE` (на macOS она задаёт
 интерпретатор даже при `-I`). Кандидата он проверяет с `-I`, а config.toml с интерпретатором читает от домашней папки
 учётной записи, не от HOME и не из `PANTHEON_STATE`. Проход слияния и щелчок идут интерпретатором, который нашёл
-плановый проход. В остальном плановый проход ещё читает launchd-окружение, и `DYLD_*` доходит до его интерпретатора. Целиком этот путь закрывает только запрет ролям `launchctl setenv` (metis-0298).
+плановый проход. Функции оболочки `BASH_FUNC_*` из launchd-окружения плановый проход не исполняет: `bin/pantheon-tick`
+идёт с `/bin/sh -p` (metis-0344). В остальном он ещё читает launchd-окружение: `DYLD_*` доходит до его
+интерпретатора, а `BASH_FUNC_*` — до оболочек, которые он запускает сам, кроме прохода слияния (у того окружение с нуля).
+Щелчок по старому уведомлению, когда версию из его команды уже убрали из кэша, кончается кодом 127 и ничего не
+сливает; заявка ядра остаётся в очереди и через 24 ч снимается с тревогой (`expired`). Целиком этот путь закрывает только запрет ролям `launchctl setenv` (metis-0298).
 
 **Включение.** Новая схема включается строкой `[merge_client]` в policy.toml (даже пустой таблицей) — это шаг
 Метиды. До этого для своих папок всё как в 0.4.7: сливают только направления из `[merge]`, в его папках, `-R` — из
@@ -1895,8 +1902,8 @@ amend с force-push сжигает вердикты, как новый комм�
 - «Один номер PR» — на один вызов `gh pr merge`: `gh pr merge 5 … && gh pr merge 6 …` пройдёт двумя слияниями,
   каждое — со своими записями. Счётчика на всю команду нет, разбор Bash не наращиваем.
 
-Везде закрыто: `--admin` (и `--admin=…`), `--auto`, `GH_REPO`/`GH_HOST`, `cd` в команде, PR ссылкой или `$N` вместо
-номера, `-R` не из `[merge_repos]` своего направления, `gh api` с записью, push в main и master.
+Везде закрыто: `--admin` (и `--admin=…`), `--auto`, `GH_*` в команде и `GH_REPO`, `GH_HOST`, `GH_CONFIG_DIR` в
+окружении окна (metis-0312), `cd` в команде, PR ссылкой или `$N` вместо номера, `-R` не из `[merge_repos]` своего направления, `gh api` с записью, push в main и master.
 
 ## Управляемые настройки (SEC-28)
 

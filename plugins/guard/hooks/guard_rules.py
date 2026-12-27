@@ -441,11 +441,10 @@ PY_LOADER = re.compile(
     r"\brunpy\b|\bimportlib\b|\bspec_from_file_location\b|\bSourceFileLoader\b|\bload_source\b"
     r"|(?:(?<![\w.])|(?<=builtins\.)|(?<=__builtins__\.))(?:exec|compile)\s*\(|\b__import__\b"
 )
-# Текст tg_read.py, поданный в Python: $(cat tg_read.py), cat tg_read.py | python3 -, python3 - < tg_read.py
+# Текст tg_read.py, поданный в Python: $(cat tg_read.py), cat tg_read.py | python3 -, python3 - < tg_read.py;
+# test_tg_read.py — другой файл (граница слева, как у TG_FILE; metis-1606)
 TG_SOURCE = re.compile(
-    r"\$\([^)]*tg_read\.py|`[^`]*tg_read\.py|\b(?:cat|head|tail|sed|awk|perl|less|more|bat)\b[^|;&\n]*tg_read\.py"
-    r"|<\s*['\"]?\S*tg_read\.py"
-)
+    r"(?:\$\([^)]*|`[^`]*|\b(?:cat|head|tail|sed|awk|perl|less|more|bat)\b[^|;&\n]*|<\s*['\"]?\S*)(?<![\w-])tg_read\.py")
 WRITES_PY = re.compile(r"(?:>>?|\btee\b(?:\s+-a)?)\s*['\"]?[^\s;|&'\"]*\.py\b")
 # Тексты сообщений (git commit -m, gh pr --body) — не код: их из проверки импорта убираем
 MESSAGE_ARGS = re.compile(r"""(?<=\s)(?:-m|--message|--body|--title|-b|-t)(?:=|\s+)(?:"(?:\\.|[^"\\])*"|'[^']*')""")
@@ -889,6 +888,7 @@ DRAFT_ONLY_ROLES = {"palamedes"}
 DRAFT_TOOLS = {"Read", "Grep", "Glob", "Write", "Edit", "MultiEdit"}
 DRAFT_WRITE_TOOLS = {"Write", "Edit", "MultiEdit"}
 DRAFTS_DIR = "drafts"
+GIT_SERVICE = {".git", ".gitattributes", ".gitignore"}  # pantheon_allowed
 UNRESOLVED = "\0неразобранная-цель"
 # решение владельца 28.10 (п. 5): запуск и перезапуск окон (start, wake, resume, restart) ролям открыт; остальные
 # команды пульта, что выключают защиты или чужие службы, — только штаб и ваши сессии
@@ -906,9 +906,9 @@ def _key(path):
     return unicodedata.normalize("NFC", path).casefold() if IS_MAC else path
 
 
-def _expand(word, cwd):
-    w = word.replace("${HOME}", HOME).replace("$HOME", HOME)
-    w = os.path.expanduser(w)
+def _expand(word, cwd, shell=True):
+    """shell=False — путь из поля инструмента (file_path): $HOME там буквальное имя папки, metis-0495."""
+    w = os.path.expanduser(word.replace("${HOME}", HOME).replace("$HOME", HOME) if shell else word)
     return os.path.realpath(w if os.path.isabs(w) else os.path.join(cwd, w))
 
 
@@ -2619,7 +2619,7 @@ def write_targets(event, tool, tool_input):
         raw = bash_targets(tool_input.get("command") or "", cwd)
     else:
         p = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
-        raw = [_expand(p, cwd)] if p else []
+        raw = [_expand(p, cwd, shell=False)] if p else []
     return cwd, sorted(set(raw))
 
 
@@ -2709,9 +2709,9 @@ def drafts_allowed(pdir, parts, tool, domains):
 def pantheon_allowed(role, sub, pdir, rel, tool, exists, domains, policy):
     top = rel.split("/", 1)[0]
     hq = role == "hq" and not sub
-    if rel in (".", "") or top in (".git", ".gitattributes", ".gitignore"):
+    parts = rel.split("/")  # в directions/ (и её drafts/) git и его служебные файлы — отказ на любой глубине (metis-0496)
+    if rel in (".", "") or GIT_SERVICE & {top, *(parts if top == "directions" else ())}:
         return False, "git и служебные файлы ~/ai/pantheon роли не трогают: коммитит задача планового прохода pantheon-commit"
-    parts = rel.split("/")
     if role in DRAFT_ONLY_ROLES:
         return drafts_allowed(pdir, parts, tool, domains)
     # файлы задач (metis-0044): directions/<имя>/tasks/ и входящие владельца inbox/tasks/ — только `pantheon task`,
