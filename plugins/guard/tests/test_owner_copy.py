@@ -182,6 +182,63 @@ try:
                and "не скопирован" in t, (t, copies()))
         ok("до конца записи под именем копии ничего нет", seen and not any(x.endswith("vypiska.csv") for x in seen), seen)
 
+        # metis-1530: ссылку подменили, файл исчез между шагами — хук не падает, причина названа
+        real_path, real_judge, gone, calls = os.path.realpath, m.judge, H("Downloads/gone.csv"), []
+
+        def swapped(p, **kw):  # первый ответ — vypiska.csv, дальше — уже другой файл
+            if p != H("Downloads/link-ok.csv"):
+                return real_path(p, **kw)
+            calls.append(p)
+            return real_path(H("Downloads/vypiska.csv" if len(calls) == 1 else "Docs Box/a b.csv"))
+
+        def vanished(p, **kw):
+            got = real_path(p, **kw)
+            if p == gone and os.path.exists(gone):
+                os.unlink(gone)
+            return got
+
+        def broken(c, *a, **kw):
+            if c == gone:
+                raise FileNotFoundError(2, "нет файла", c)
+            return real_judge(c, *a, **kw)
+        for what, name, fn, text, want in (
+                ("ссылку подменили", "realpath", swapped, "~/Downloads/link-ok.csv", f"→ {first};"),
+                ("файл исчез после realpath", "realpath", vanished, "~/Downloads/gone.csv", f"не скопирован: {gone}"),
+                ("файл исчез посреди проверки", "judge", broken, "~/Downloads/gone.csv", "сбой проверки (FileNotFoundError)")):
+            reset()
+            touch(gone, "gone")
+            try:
+                setattr(os.path if name == "realpath" else m, name, fn)
+                t = go(text + " и ~/Downloads/vypiska.csv")
+            except (OSError, KeyError) as e:
+                t = f"упал: {type(e).__name__}"
+            finally:
+                os.path.realpath, m.judge = real_path, real_judge
+                if os.path.exists(gone):
+                    os.unlink(gone)
+            ok(f"{what} — хук не падает, соседний файл скопирован", t and want in t and copies() == [first], (t, copies()))
+        # ключ файла — сам файл: регистр пути не создаёт второй файл и не прячет запрет
+        low, up, was_mac = H("Downloads/reg.csv"), H("Downloads/REG.CSV"), m.owner_path.IS_MAC
+        touch(low, "reg")
+        same = os.path.exists(up)  # файловая система без регистра (macOS)
+        if not same:
+            touch(up, "REG")
+        try:
+            m.owner_path.IS_MAC = not same  # ключ по имени ошибся бы на обеих файловых системах
+            for text, want in (("~/Downloads/reg.csv. Нет, не открывай ~/Downloads/REG.CSV", 0 if same else 1),
+                               ("~/Downloads/reg.csv и ~/Downloads/REG.CSV", 1 if same else 2)):
+                reset()
+                t = go(text)
+                ok(f"регистр пути: «{text}» — копий {want}", len(copies()) == want, (t, copies()))
+            reset()
+            t = go("не открывай ~/Downloads/reg.csv. " + " ".join(["~/Downloads/REG.CSV"] * 2))
+            ok("регистр пути: последнее слово — о том же файле", len(copies()) == 1, (t, copies()))
+        finally:
+            m.owner_path.IS_MAC = was_mac
+            for p in {low, up}:
+                if os.path.exists(p):
+                    os.unlink(p)
+
         # «не открывай X»
         for how, text, want in (("не открывай X", "не открывай ~/Downloads/vypiska.csv", 0),
                                 ("X не открывай", "~/Downloads/vypiska.csv не открывай", 0),
@@ -394,7 +451,12 @@ try:
         ("готовая копия — и по ссылке", "os.open(cand, os.O_RDONLY | NOFOLLOW |", "os.open(cand, os.O_RDONLY |"),
         ("временный файл остаётся", "            os.unlink(tmp, dir_fd=dfd)", "            pass"),
         ("запись сразу под именем", '    tmp = ".tmp-" + secrets.token_hex(8)', '    tmp = name'),
-        ("«не открывай» не слышит", "if why is None and last[owner_path._key(real)]:", "if False:"),
+        ("«не открывай» не слышит", "if why is None and last[ids[c]]:", "if False:"),
+        ("настоящий путь — заново на каждом шаге", "        why = _safe(verdict, c, real)\n",
+         "        real = os.path.realpath(c)\n        ids[c] = _file_id(real)\n        why = _safe(verdict, c, real)\n"),
+        ("исчезнувший файл роняет проверку", "why = _safe(verdict, c, real)", "why = verdict(c, real)"),
+        ("исчезнувший файл роняет ключ", "        return owner_path._key(real)\n    return st", "        raise\n    return st"),
+        ("ключ файла — имя, а не файл", "    return st.st_dev, st.st_ino", "    return owner_path._key(real)"),
         ("срок — от копирования, а не от входа", "    lines, done = [], {}  #", "    lines, done, deadline = [], {}, time.monotonic() + BUDGET  #"),
         ("уборка по пути, а не от папки", "shutil.rmtree(name, dir_fd=rfd)", "shutil.rmtree(os.path.join(cache, SUBDIR, name))"),
         ("цепочка ссылок — одним realpath", "    hops = _hops(c)\n", "    hops = [os.path.abspath(c), os.path.realpath(c)]\n"),

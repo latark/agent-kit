@@ -31,14 +31,15 @@ sandbox.filesystem.allowWrite этого файла и лежит прямо в 
 копия с суффиксом «-2», «-3»…, прежняя остаётся как есть.
 
 «Не открывай ~/x» (узкая форма — owner_path.bans) — не копируется, строкой «не скопирован». Решает последнее упоминание
-файла в сообщении; назван сам файл — запрет на его папку в том же сообщении слабее. Прежние записи хук не смотрит:
+файла в сообщении — самого файла, а не его имени: другой регистр или жёсткая ссылка его не прячут (_file_id); назван
+сам файл — запрет на его папку в том же сообщении слабее. Прежние записи хук не смотрит:
 новое сообщение с путём файла и есть более позднее слово.
 
 Уборка: при каждом срабатывании папки дней owner-files старше 7 суток удаляются — относительно открытых без перехода
 по ссылкам папок (кэш → owner-files → день), так что подмена папки ссылкой посреди уборки наружу не уводит; ссылка
 вместо папки дня не удаляется и не обходится.
 
-Сбой мягкий: строка «не скопирован: <путь> — причина», сообщение владельца не блокируется (выход 0 всегда); сбой самого
+Сбой мягкий (файл исчез или ссылку подменили посреди работы — тоже): строка «не скопирован: <путь> — причина», сообщение владельца не блокируется (выход 0 всегда); сбой самого
 хука — строка в журнале сбоев guard. Выключить: GUARD_OFF=owner-copy.
 """
 import contextlib
@@ -318,24 +319,43 @@ def judge(c, real, home, allow, private, guard_check, deny=()):
     return None
 
 
+def _file_id(real):
+    """Ключ файла: устройство и inode — регистр пути ни при чём на любой файловой системе; файла уже нет — путь."""
+    try:
+        st = os.stat(real)
+    except OSError:
+        return owner_path._key(real)
+    return st.st_dev, st.st_ino
+
+
+def _safe(verdict, c, real):
+    """Ответ judge; файл или ссылка исчезли посреди проверки — причина не копировать, а не падение хука."""
+    try:
+        return verdict(c, real)
+    except OSError as e:
+        return f"сбой проверки ({type(e).__name__})"
+
+
 def copy_files(cands, cache, now, deadline, verdict):
-    """Копии названных файлов → строки для агента; verdict(путь, настоящий путь) — ответ judge."""
-    lines, done = [], {}  # done: настоящий путь → копия
-    last = {owner_path._key(os.path.realpath(c)): no for c, _, no in cands}  # решает последнее упоминание файла
-    for c in dict.fromkeys(c for c, _, _ in cands):
-        real = os.path.realpath(c)
-        why = verdict(c, real)
+    """Копии названных файлов → строки для агента; verdict(путь, настоящий путь) — ответ judge. Настоящий путь и ключ
+    файла берутся один раз: ссылку могут подменить между шагами, и второй ответ был бы о другом файле (metis-1530)."""
+    lines, done = [], {}  # done: ключ файла → копия
+    reals = {c: os.path.realpath(c) for c, _, _ in cands}
+    ids = {c: _file_id(real) for c, real in reals.items()}
+    last = {ids[c]: no for c, _, no in cands}  # решает последнее упоминание файла
+    for c, real in reals.items():
+        why = _safe(verdict, c, real)
         if why == "":
             continue
-        dst = done.get(owner_path._key(real))
-        if why is None and last[owner_path._key(real)]:
+        dst = done.get(ids[c])
+        if why is None and last[ids[c]]:
             why = "владелец просил его не открывать"
         if why is None and dst is None and len(done) >= MAX_FILES:
             why = f"больше {MAX_FILES} файлов в сообщении"
         if why is None:
             try:
                 dst = dst or copy_one(real, os.path.basename(real)[:200] or "file", cache, now, deadline)
-                done[owner_path._key(real)] = dst
+                done[ids[c]] = dst
                 lines.append(f"файл владельца скопирован: {c} → {dst}; обрабатывай копию")
                 continue
             except (Skip, OSError) as e:

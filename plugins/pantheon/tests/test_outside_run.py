@@ -301,12 +301,49 @@ PR = commit(SERVER, {"web/package.json": web("node ../tool.cjs pr")}, "pr")
 git(SERVER, "update-ref", "refs/pull/7/head", PR)
 git(SERVER, "checkout", "-q", "main")
 n, ok = len(touches), dict(R.load_state()["approved"])
+profiles, real_profile = [], R.profile
+
+
+def seen_profile(*a, **kw):
+    path = real_profile(*a, **kw)
+    with open(path) as fh:
+        profiles.append(fh.read())
+    return path
+
+
+def stores(c0):
+    """Заявка с вызова c0 → (склад pnpm установки, COREPACK_HOME установки и запуска, COREPACK_ENV_FILE обоих)."""
+    inst, start = calls()[c0], calls()[c0 + 1]
+    return (inst["cmd"][inst["cmd"].index("--store-dir") + 1], [x["env"].get("COREPACK_HOME") for x in (inst, start)],
+            [x["env"].get("COREPACK_ENV_FILE") for x in (inst, start)])
+
+
+shared = R.home("store")
+c0 = len(calls())
+res, rid = run("queue", "list")
+check("склад main — общий; .corepack.env из копии не читается ни установкой, ни запуском",
+      stores(c0) == (os.path.join(shared, "pnpm"), [os.path.join(shared, "corepack")] * 2, ["0", "0"]), stores(c0))
+R.profile = seen_profile
+c0 = len(calls())
+res, rid = run("queue", "list", flags=["--pr", "7"])
+R.profile = real_profile
+pnpm, homes, envf = stores(c0)
+own = R.home("w") + os.sep
+check("PR: склад pnpm и corepack свой, в папке заявки, а не общий", pnpm.startswith(own)
+      and all(h.startswith(own) for h in homes) and envf == ["0", "0"], (pnpm, homes, envf))
+check("PR: профиль установки открывает свой склад, общий — нет", len(profiles) == 2
+      and f"(subpath {O._q(os.path.dirname(pnpm))})" in profiles[0]
+      and all(O._q(shared) not in p for p in profiles), profiles[:1])
+check("PR: свой склад удалён с папкой заявки", not os.path.exists(os.path.dirname(pnpm)))
+n = len(touches)
 for i in (1, 2):
     res, rid = run("queue", "list", flags=["--pr", "7"])
     check(f"13. PR, запуск {i}: свой Touch ID, код head PR", len(touches) == n + i and res.get("sha") == PR
           and "КОД-MAIN pr" in text(rid), res)
 check("13. в окне сказано про изменённый скрипт; согласие PR не запомнено", "ИЗМЕНЕНЫ" in touches[-1]
       and R.load_state()["approved"] == ok, touches[-1])
+check("окно PR: код из PR, отличается от main, без обещания на будущее", "Код взят из PR 7" in touches[-1]
+      and "отличается от main" in touches[-1] and "без вопросов" not in touches[-1], touches[-1])
 res, rid = run("queue", "list", flags=["--pr", "8"])
 refused("PR нет на сервере — отказ", res, rid, "не найден")
 for name, files in (("тело скрипта", {"web/package.json": web("node ../tool.cjs new")}),
@@ -383,6 +420,33 @@ check("11. у запуска в журнале — start и done с SHA, отп�
     and len([e for e in events(kind="run-env") if e.get("event") == "start"]) >= len(done))
 check("rm: запись и согласие убраны", owner("rm", "queue")[0] == 0 and "queue" not in R.load_list()
       and "queue" not in R.load_state()["approved"])
+
+# --- текст окна ------------------------------------------------------------------------------------------------------
+def window_of(body, pr=None, keys=("DB_URL",)):
+    """Текст окна consent при совпавших отпечатках (main и PR различаются только файлами кода)."""
+    req = {"name": "queue", "approve": True, **({"pr": pr} if pr else {})}
+    R.consent({"approved": {}, "starts": {}, "live": None}, req, {**ENTRY, "keys": list(keys)}, W, body, "p", "p", MAIN1)
+    return touches[-1]
+
+
+finger[0] = 0
+same = window_of("node q.cjs", pr=7)
+check("окно PR при той же строке скрипта — всё равно «отличается от main»", "Код взят из PR 7" in same
+      and "отличается от main" in same and "ИЗМЕНЕНЫ" not in same, same)
+main_text = window_of("node q.cjs")
+check("окно main: обещает только запись, строку, lock и настройки; про файлы кода — сказано",
+      "пока скрипт" not in main_text and "строка скрипта, lock" in main_text
+      and "Файлы кода могут меняться без нового окна" in main_text and main_text.endswith("Скрипт: node q.cjs"), main_text)
+long = "node tool.cjs " + "x" * 1000 + " КОНЕЦ"
+for pr in (None, 7):
+    cut = window_of(long, pr=pr)
+    check(f"длинный скрипт (pr={pr}) — в пределе окна и с явной пометкой", len(cut) == 400 and "Скрипт: node tool.cjs x" in cut
+          and cut.endswith(f"… [обрезано, всего {len(long)} знаков]") and "КОНЕЦ" not in cut, cut)
+try:
+    window_of(long, keys=("K" * 400,))
+    check("шапка окна длиннее окна — отказ, а не тихий срез", False, touches[-1])
+except R.Refused as e:
+    check("шапка окна длиннее окна — отказ, а не тихий срез", "не помещается" in str(e), str(e))
 
 print(f"{TOTAL[0] - len(FAILS)} из {TOTAL[0]} прошли")
 sys.exit(1 if FAILS else 0)
