@@ -1012,9 +1012,11 @@ answer и плановый проход, это скрипты, guard их не 
 - Read выгрузки: папка `tg-read` во временной папке (`$TMPDIR`, `/tmp`, `/var/folders`), файл из `-o`,
   `--files-dir` или `split --out-dir` этой сессии, части `*.partNN-of-NN.md` рядом с ним; Read файла с шапкой выгрузки;
 - Read, Grep content и `cat`/`tail`/`grep` по папке заявок `~/.local/state/pantheon/read/` — по пути, и с offset;
-  то же по `$PANTHEON_STATE/read`, по относительному пути (cwd события и `cd` в команде), через `xargs` и по строкам
-  Grep content над родительской папкой (metis-0623). У `grep`, `rg`, `sed`, `awk`, `jq` шаблон поиска и программа путём
-  не считаются: `grep -rn '.local/state/pantheon/read' plugins` флага не ставит;
+  то же по `$PANTHEON_STATE/read`, по относительному пути (cwd события и каждая папка из `cd` в команде: прежние не
+  отбрасываются), через `xargs`, по строкам Grep content и вывода `grep`/`rg`/`ag` над родительской папкой,
+  рекурсивный поиск по предку папки заявок (`rg` и `ag` скрытые папки без `--hidden` не обходят) и любой `grep` из
+  самой папки (metis-0623). У `grep`, `rg`, `ag` шаблон поиска путём не считается:
+  `grep -rn '.local/state/pantheon/read' plugins` флага не ставит;
 - Grep в режиме content по выгрузкам: путь — в `path` или в начале строки вывода; `$TMPDIR/tg-read` в тексте найденной
   строки (исходник, документация) — не в счёт. Режимы files_with_matches и count показывают имена и числа — флага нет.
 

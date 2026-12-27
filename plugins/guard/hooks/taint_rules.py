@@ -349,43 +349,79 @@ def _resp_files(resp):
     return []
 
 
-# у этих команд первое слово без «-» — шаблон или программа, а не файл (metis-0623): значения их ключей с отдельным
-# словом тоже не пути
-_PATTERN_VALUE_OPTS = {"grep": "ABCmdD", "egrep": "ABCmdD", "fgrep": "ABCmdD", "rg": "ABCmdgtT", "ag": "ABCm",
-                       "sed": "", "awk": "Fv", "gawk": "Fv", "jq": ""}
+# у grep, rg, ag первое слово без «-» — шаблон поиска, а не файл (metis-0623); значения этих ключей с отдельным словом —
+# тоже не пути. У sed, awk, jq слова не отсеиваются: getline, r и R читают файл из самой программы
+_GREP_VALUE_OPTS = {"grep": "ABCmdD", "egrep": "ABCmdD", "fgrep": "ABCmdD", "rg": "ABCmdgtT", "ag": "m"}
+MAX_DIRS = 32  # папок в одной команде: больше — дальше cd не добавляют
 
 
 def _path_words(name, args):
-    """Слова команды чтения, которые могут быть путями: без шаблона поиска и программы sed/awk/jq."""
-    if name not in _PATTERN_VALUE_OPTS:
+    """Слова команды чтения, которые могут быть путями: у grep, rg, ag — без шаблона поиска."""
+    if name not in _GREP_VALUE_OPTS:
         return args
-    values = {f"-{c}" for c in _PATTERN_VALUE_OPTS[name]}
-    by_opt = any(re.match(r"-[ef]|--(?:regexp|expression|file|from-file)(?:=|$)", w) for w in args)
-    out, skip, pattern = [], False, not by_opt
-    for w in args:
+    values = {f"-{c}" for c in _GREP_VALUE_OPTS[name]}
+    pattern = "--files" not in args  # rg --files: шаблона нет
+    if name != "ag" and any(re.match(r"-[ef]|--(?:regexp|file)(?:=|$)", w) for w in args):
+        pattern = False  # шаблон задан ключом: все слова без «-» — файлы
+        values |= {"-e", "--regexp"}
+    out, skip, plain = [], False, False
+    for n, w in enumerate(args):
         if skip:
             skip = False
-        elif w in values or w in ("-e", "--regexp", "--expression"):
+        elif not plain and w == "--":
+            plain = True
+        elif not plain and w in values:
             skip = True
-        elif w.startswith("-"):
-            if not w.startswith(("-e", "--regexp=", "--expression=")):
+        elif not plain and w.startswith("-"):
+            if not (name != "ag" and w.startswith(("-e", "--regexp="))):
                 out.append(w)
         elif pattern:
             pattern = False
+            # перенаправление раньше шаблона (grep < файл …, 2>/dev/null grep-слова): где шаблон — не ясно, берём всё
+            if set(w) <= set("<>&") or (w.isdigit() and n + 1 < len(args) and args[n + 1][:1] in ("<", ">")):
+                out.append(w)
         else:
             out.append(w)
     return out
 
 
-def _grep_hits_read(text, cwd):
-    """Строка Grep content «путь:текст» или «путь-5-текст» называет файл заявки pantheon read — и без filenames в
-    ответе: поиск над родительской папкой (metis-0623)."""
-    prefixes = set()
+def _grep_hits_read(text, cwds):
+    """Строка вывода поиска «путь:текст» или «путь-5-текст» называет файл заявки pantheon read: поиск над родительской
+    папкой, и без filenames в ответе (metis-0623). Настоящее место — по папке, один раз на папку."""
+    prefixes, folders = set(), {}
     for line in text.split("\n"):
-        for m in re.finditer(r":|-\d+-", line[:1000]):
+        for n, m in enumerate(re.finditer(r":|-\d+-", line[:1000])):
             prefixes.add(line[:m.start()])
-            break
-    return any(p and (a := _abs(p, cwd)) and any(_under(a, r) for r in READ_ROOTS) for p in prefixes)
+            if n == 3:  # «-цифры-» бывает и в самом пути
+                break
+    for prefix in prefixes:
+        for cwd in cwds:
+            path = _abs(prefix, cwd) if prefix else None
+            if not path:
+                continue
+            folder = os.path.dirname(path)
+            if folder not in folders:
+                folders[folder] = _in_read(folder)
+            if folders[folder] or (os.path.islink(path) and _in_read(path)):
+                return True
+    return False
+
+
+def _searches_over_read(name, args, words, cwds):
+    """Рекурсивный поиск по папке, внутри которой лежат заявки pantheon read: он читает и их. rg и ag скрытые папки
+    без --hidden, -u и -. не обходят."""
+    quiet = name in ("rg", "ag")
+    if not quiet and not any(re.fullmatch(r"-[A-Za-z]*[rR][A-Za-z]*|--(?:dereference-)?recursive", w) for w in args):
+        return False
+    hidden = not quiet or any(re.fullmatch(r"-[A-Za-z.]*[u.][A-Za-z.]*|--hidden|--unrestricted", w) for w in args)
+    where = [p for w in words if not w.startswith("-") for cwd in cwds
+             if (p := _abs(w, cwd)) and not p.startswith("/dev/") and os.path.exists(p)] or list(cwds)
+    for top in {os.path.realpath(p) for p in where if p}:
+        for root in READ_ROOTS:
+            if os.path.isdir(root) and _under(root, top) and \
+                    (hidden or not any(x.startswith(".") for x in os.path.relpath(root, top).split("/"))):
+                return True
+    return False
 
 
 def _bash_source(event, sid, cmd):
@@ -405,32 +441,38 @@ def _bash_source(event, sid, cmd):
         add_dumps(sid, record)
     if hit:
         return hit
-    if has_dump(_resp_text(event.get("tool_response"))):
+    text = _resp_text(event.get("tool_response"))
+    if has_dump(text):
         return "Bash: вывод выгрузки tg_read"
     tg_vars = _tg_vars(cmd)
     segs = segments(cmd)
-    # xargs берёт имена файлов со stdin: их называет другая команда той же строки (ls …/read/r1 | xargs cat)
-    named = any(in_dump(_abs(w, cwd), event, sid) for seg in segs for w in seg if "/" in w)
+
+    def in_words(words, dirs):
+        return any(re.search(TEMP_TG_RX, w) or re.search(READ_DUMPS_RX, w) for w in words) \
+            or any(in_dump(_abs(w, d), event, sid) for w in words for d in dirs)
+
+    # все папки, где команда может оказаться: cd в подоболочке, `cd -`, popd и неудачный cd прежнюю не отменяют
+    cwds = [cwd]
     for seg in segs:
         if any(_is_tg_word(w, tg_vars) for w in seg):
             continue  # сам tg_read.py (verify, split) читает выгрузку для себя, в контекст она не идёт
         name, i = head(seg)
         args = seg[i + 1:]
-        if name in ("cd", "pushd"):  # дальше относительные пути — от новой папки (metis-0623)
+        if name in ("cd", "pushd"):  # дальше относительные пути — и от новой папки (metis-0623)
             to = next((w for w in args if not w.startswith("-")), None)
-            cwd = (_abs(to, cwd) or cwd) if to else HOME
+            new = [_abs(to, d) for d in cwds] if to else [HOME]
+            cwds += [d for d in dict.fromkeys(new) if d and d not in cwds][:MAX_DIRS - len(cwds)]
             continue
         if name not in READERS:
             continue
         words = _path_words(name, args)
-        files = [w for w in words if not w.startswith("-") and not w.isdigit()]
-        hit = any(re.search(TEMP_TG_RX, w) or re.search(READ_DUMPS_RX, w) for w in words) \
-            or any(in_dump(_abs(w, cwd), event, sid) for w in files)
-        if not hit and in_dump(cwd, event, sid):  # без путей читают текущую папку или имена со stdin
-            hit = "xargs" in seg[:i] or name in ("rg", "ag") or \
-                (name in ("grep", "egrep") and any(re.fullmatch(r"-[A-Za-z]*[rR][A-Za-z]*|--recursive", w)
-                                                   for w in args))
-        if hit or (named and "xargs" in seg[:i]):
+        search = name in _GREP_VALUE_OPTS
+        # xargs берёт имена файлов со stdin: их называет другая команда той же строки (ls read/r1 | xargs cat);
+        # в папке выгрузки xargs и любой grep читают её и без путей
+        xargs = "xargs" in seg[:i]
+        if in_words(words, cwds) or (xargs and in_words([w for s in segs for w in s], cwds)) \
+                or ((xargs or search) and any(in_dump(d, event, sid) for d in cwds)) \
+                or (search and (_searches_over_read(name, args, words, cwds) or _grep_hits_read(text, cwds))):
             return f"Bash: {name} по выгрузке tg_read"
     return None
 
@@ -455,7 +497,7 @@ def taint_source(event, sid):
         if in_dump(ti.get("path"), event, sid) or any(in_dump(f, event, sid) for f in _resp_files(resp)):
             return "Grep (content) по выгрузке tg_read"
         text = _resp_text(resp)
-        if re.search(GREP_TG_RX, text) or has_dump(text) or _grep_hits_read(text, event.get("cwd") or ""):
+        if re.search(GREP_TG_RX, text) or has_dump(text) or _grep_hits_read(text, [event.get("cwd") or ""]):
             return "Grep (content) по выгрузке tg_read"
     return None
 

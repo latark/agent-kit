@@ -575,7 +575,37 @@ def test_read_paths():
             ("PANTHEON_STATE: cat из его папки read", lambda h: bash(
                 h, f"cat {h}/pstate/read/r1/list.md", env={"PANTHEON_STATE": os.path.join(h, "pstate")})),
             ("PANTHEON_STATE: папка по умолчанию тоже", lambda h: bash(
-                h, f"cat {at(h)}/list.md", env={"PANTHEON_STATE": os.path.join(h, "pstate")}))):
+                h, f"cat {at(h)}/list.md", env={"PANTHEON_STATE": os.path.join(h, "pstate")})),
+            # cd не сужает набор папок: неудачный, в подоболочке, `cd -`, popd
+            ("неудачный cd || cat", lambda h: bash(h, "cd /nonexistent || true; cat list.md", cwd=at(h))),
+            ("cd в подоболочке", lambda h: bash(h, "(cd /usr && ls); tail list.md", cwd=at(h))),
+            ("cd - назад", lambda h: bash(h, f"cd {at(h)}; cd /usr; cd -; cat list.md", cwd=h)),
+            ("pushd и popd", lambda h: bash(h, "pushd /usr; popd; cat list.md", cwd=at(h))),
+            # слова sed, awk, jq не отсеиваются
+            ("awk с getline из заявки", lambda h: bash(
+                h, f"awk 'BEGIN{{while ((getline l < \"{at(h)}/list.md\") > 0) print l}}'")),
+            ("sed с r из заявки", lambda h: bash(h, f"sed -n '1r {at(h)}/list.md' notes.md")),
+            ("jq . -e ФАЙЛ", lambda h: bash(h, f"jq . -e {at(h)}/list.json")),
+            ("rg --files по заявке", lambda h: bash(h, f"rg --files {at(h)}")),
+            ("grep -- -шаблон по заявке", lambda h: bash(h, f"grep -- -x {at(h)}/list.md")),
+            ("шаблон «<<<TG» по заявке", lambda h: bash(h, f"grep '<<<TG' {at(h)}/list.md")),
+            ("перенаправление раньше шаблона", lambda h: bash(h, f"grep < {at(h)}/list.md Вера")),
+            # поиск по родительской папке
+            ("rg из HOME: путь заявки в выводе", lambda h: bash(h, "rg Вера", cwd=h, stdout=f"{rel}/list.md:3:Вера")),
+            ("вывод grep с «-цифры-» до read/", lambda h: bash(
+                h, "grep -rn Вера .", cwd=h, stdout=f"./a-1-b/../{rel}/list.md:3:Вера")),
+            ("grep -rh по предку заявок", lambda h: [os.makedirs(at(h)), bash(h, "grep -rh Вера ~/.local")][-1]),
+            ("rg --hidden по предку заявок", lambda h: [os.makedirs(at(h)), bash(h, "rg --hidden Вера", cwd=h)][-1]),
+            ("rg по ~/.local/state", lambda h: [os.makedirs(at(h)), bash(h, "rg -I Вера ~/.local/state")][-1]),
+            # xargs: папка этого сегмента и шаблоны путей
+            ("cd и xargs", lambda h: bash(h, "cd ~/.local/state/pantheon && ls read/r1/list.md | xargs cat", cwd=h)),
+            ("$HOME словом и xargs", lambda h: bash(h, f"echo '$HOME/{rel}/list.md' | xargs cat")),
+            ("Grep content: папка-ссылка в выводе", lambda h: [
+                os.makedirs(at(h)), os.symlink(at(h), os.path.join(h, "link")),
+                content(h, "link/list.md:3:Вера", h)][-1]),
+            # любой grep в папке заявки
+            ("grep без -r и файлов в заявке", lambda h: bash(h, "grep Вера", cwd=at(h))),
+            ("fgrep в заявке", lambda h: bash(h, "fgrep -c Вера", cwd=at(h)))):
         h = new_home()
         rc, _, err = run(h)
         check(f"пути read: флаг есть — {name}", rc == 0 and flag(h), err[-200:])
@@ -586,11 +616,11 @@ def test_read_paths():
             ("cat logs/read.jsonl", lambda h: bash(h, "cat ~/.local/state/pantheon/logs/read.jsonl")),
             ("grep пути заявок по исходникам", lambda h: bash(h, "grep -rn '.local/state/pantheon/read' plugins")),
             ("rg с ключом и путём заявок шаблоном", lambda h: bash(h, "rg -n -g '*.py' '/tmp/tg-read/' plugins")),
-            ("sed с путём заявок в программе", lambda h: bash(
-                h, "sed -n '\\#.local/state/pantheon/read/#p' notes.md")),
             ("Grep content: путь заявок в тексте строки",
              lambda h: content(h, f"notes.md:3:см. {rel}/list.md", h)),
-            ("cd из заявки и обычный файл", lambda h: bash(h, f"cd {at(h)} && cd /usr && cat share/x"))):
+            ("rg из HOME без --hidden", lambda h: [os.makedirs(at(h)),
+                                                   bash(h, "rg Вера", cwd=h, stdout="notes.md:1:Вера")][-1]),
+            ("grep -r по соседней папке", lambda h: [os.makedirs(at(h)), bash(h, "grep -rn Вера projects", cwd=h)][-1])):
         h = new_home()
         rc, _, err = run(h)
         check(f"пути read: флага нет — {name}", rc == 0 and not flag(h), err[-200:])
