@@ -739,7 +739,7 @@ for form, what in ((tform(own=SITE + "/checkout"), "собственный actio
                    (tform(action="https://yoomoney.ru/quickpay"), "formaction кнопки — yoomoney.ru")):
     got = B.classify(facts(SEND, fields=[TITLE], form=form), "submit")[0]
     check(f"[B2] classify: {what} — оплата", got == "pay", got)
-js = B.facts_js("#a")
+js = B.FACTS_JS   # без обёртки facts_js: в признаках капчи есть свой new URL (адрес фрейма, metis-0077)
 check("[B2][B4] FACTS_JS: адрес, метод и окно отправки — разобранные браузером formAction, formMethod, formTarget "
       "кнопки, свойства формы геттерами прототипа, <base target>, document.baseURI; не new URL от location.href",
       all(x in js for x in ("sp('formAction')", "sp('formMethod')", "sp('formTarget')", "fp('target')",

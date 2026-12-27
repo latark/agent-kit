@@ -66,6 +66,8 @@ class Daemon:
                 out["captcha"] = self.mark
             if expr == B.READ_JS:
                 out.update(title="Проверка", text="я не робот", links=[])
+            else:
+                out.update(w=80, h=20)   # замер действия: без размера отказ «не виден» раньше проверки капчи
             return 200, json.dumps(out)
         if path == "/open":
             self.tab = body["url"]
