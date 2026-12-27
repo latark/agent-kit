@@ -888,6 +888,7 @@ DRAFT_ONLY_ROLES = {"palamedes"}
 DRAFT_TOOLS = {"Read", "Grep", "Glob", "Write", "Edit", "MultiEdit"}
 DRAFT_WRITE_TOOLS = {"Write", "Edit", "MultiEdit"}
 DRAFTS_DIR = "drafts"
+GIT_SERVICE = {".git", ".gitattributes", ".gitignore"}  # pantheon_allowed
 UNRESOLVED = "\0неразобранная-цель"
 # решение владельца 28.10 (п. 5): запуск и перезапуск окон (start, wake, resume, restart) ролям открыт; остальные
 # команды пульта, что выключают защиты или чужие службы, — только штаб и ваши сессии
@@ -2708,9 +2709,9 @@ def drafts_allowed(pdir, parts, tool, domains):
 def pantheon_allowed(role, sub, pdir, rel, tool, exists, domains, policy):
     top = rel.split("/", 1)[0]
     hq = role == "hq" and not sub
-    if rel in (".", "") or top in (".git", ".gitattributes", ".gitignore"):
+    parts = rel.split("/")  # в directions/ (и её drafts/) git и его служебные файлы — отказ на любой глубине (metis-0496)
+    if rel in (".", "") or GIT_SERVICE & {top, *(parts if top == "directions" else ())}:
         return False, "git и служебные файлы ~/ai/pantheon роли не трогают: коммитит задача планового прохода pantheon-commit"
-    parts = rel.split("/")
     if role in DRAFT_ONLY_ROLES:
         return drafts_allowed(pdir, parts, tool, domains)
     # файлы задач (metis-0044): directions/<имя>/tasks/ и входящие владельца inbox/tasks/ — только `pantheon task`,

@@ -298,7 +298,8 @@ send-keys и т. п. — ввод от имени владельца), попо�
   (`PANTHEON_ROLE=hq`) — в `drafts/` любого направления из domains.json. Закрыто: код проектов, свой и чужой `STATUS.md`,
   планы и другие файлы направления, любые `inbox/`, `~/ai/knowledge`, `~/.claude`, память, временные папки; `agent_extra`
   из policy.toml для неё не действует. Пути сравниваются после realpath и без регистра (macOS): `drafts/../STATUS.md` и
-  симлинк из `drafts/` наружу — отказ. Правило draft-role: из инструментов, которые видит guard, ей открыты только Read,
+  симлинк из `drafts/` наружу — отказ, `.git`, `.gitattributes` и `.gitignore` в `directions/` на любой глубине — тоже
+  (всем ролям, metis-0496). Правило draft-role: из инструментов, которые видит guard, ей открыты только Read,
   Grep, Glob и эти три — Bash, NotebookEdit, WebFetch, Agent, Task и Skill закрыты (MCP и WebSearch закрывает список
   `tools:` в шапке роли). Главная сессия `--agent palamedes` (без agent_id) — те же границы.
 - **protect-config** защищает и саму папку `<репо>/.claude` как цель записи (`cp -R x <репо>/.claude/`, `mv`, `tar -C`, `rsync`):
