@@ -94,6 +94,7 @@ answer_at, answers_seen, pack_jobs, spent, last_used, resets_at, closed, last_ni
   snapshot_ok_min = 30     # снимок старше — лимит неизвестен, новое не запускается
   snapshot_max_min = 180   # снимок старше — ещё и строка в тревогах
   heavy_max = 2            # тяжёлых (сессии направлений в работе и тяжёлые задачи тика) столько — новое не запускается
+  load_per_core = 2        # самозапуск ждёт: load1 выше стольких на ядро и заняты оба места heavy (lib/load_gate.py)
 
   [limits.night]
   start = "23:00"          # ночь с …
@@ -237,7 +238,7 @@ KINDS = ("autostart", "wake", "respawn")
 CAP_ROLES = ("domain-coordinator", "workshop", "hq")  # окна, чьи новые субагенты держит потолок владельца (agent-gate)
 OVER_CAP = "--over-cap"  # ручной запуск сверх потолка — только из терминала владельца (launch_cap, metis-0444)
 LIMITS = {"warn_pp": 2.0, "red_pct": 65.0, "hard_pct": 85.0, "snapshot_ok_min": 30.0, "snapshot_max_min": 180.0,
-          "heavy_max": 2.0}
+          "heavy_max": 2.0, "load_per_core": 2.0}
 RED_CAP_GAP = 10.0  # красная зона — не выше потолка владельца минус столько п. п.: запас на окна владельца (решение 14.12)
 NIGHT = {"start": "23:00", "end": "08:00", "budget_pct": 3.0, "check_pct": 1.0, "cap_pct": 5.0, "carry_share": 0.3,
          "carry_after_pp": 5.0, "morning_after": "04:00", "morning_five_hour_max": 50.0, "last_night_pct": 10.0}
@@ -404,6 +405,7 @@ def primary():
 
 
 _SNAP = _part("night_snap")
+_part("load_gate")  # самозапуск на перегруженном Mac ждёт (metis-0700)
 _SNAP._finite = _finite
 _part("night_share").num = lambda x: num(x)  # доли недели Пантеон/проекты и потолок по доле (metis-0484)
 
@@ -726,8 +728,10 @@ def gate(kind, t, agents=None, registry=None, heavy=None, target=None, owner=Fal
     if heavy is None:
         heavy = heavy_count(agents, registry)
     hmax = cfg[0]["heavy_max"]
-    if heavy >= hmax:
-        return False, f"тяжёлых уже {heavy} из {hmax:g}"
+    busy = (f"тяжёлых уже {heavy} из {hmax:g}" if heavy >= hmax
+            else load_wait(target, t, cfg[0]["load_per_core"]) if kind == "autostart" else "")  # metis-0700
+    if busy:
+        return False, busy
     if d is not None:
         ok, why = night_new(load(d), m, cfg, t, target)
         if not ok:

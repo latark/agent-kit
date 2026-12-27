@@ -273,7 +273,7 @@ def run(args, timeout=None):
     binary, _ = _prepare()
     if not binary:
         return 1
-    return run_group([binary, *INDEX, *args], qmd_env(binary), workdir(), timeout)
+    return run_group(P.background([binary, *INDEX, *args]), qmd_env(binary), workdir(), timeout)
 
 
 class Interrupted(BaseException):

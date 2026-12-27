@@ -9584,8 +9584,8 @@ def board_metrics(T):
             log = open(path("metrics-run.log"), "a")
         except OSError:
             log = subprocess.DEVNULL
-        subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "metrics", "run"], stdin=subprocess.DEVNULL,
-                         stdout=log, stderr=log, start_new_session=True, close_fds=True)
+        subprocess.Popen(background([sys.executable, "-I", os.path.abspath(__file__), "metrics", "run"]),
+                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, close_fds=True)
     except Exception as e:  # noqa: BLE001 — сбой запуска учёта не ломает доску
         alert_once("metrics", type(e).__name__, f"учёт по задачам: не запустился ({type(e).__name__}: {e})", "board")
 
@@ -10562,6 +10562,7 @@ _attach("layout")         # карта «что где» и папки вне р
 _attach("core_review")    # pantheon gate core-review off|on|status — заявкой owner-edit (metis-1445)
 _attach("notify_now")     # pantheon notify: код доставки и учёт в политике (metis-0917)
 _attach("cardcheck")      # check: задача без карточки и карточка без задачи (metis-0579)
+_attach("bgrun")          # qmd и учёт метрик под taskpolicy -b (metis-0700)
 _attach("ticklog")        # длительность планового прохода целиком (metis-1629)
 _attach("hookd_svc")      # установщик демона хуков под сторожем и «всё совпало» (metis-0845, 1629)
 _attach("dircheck")       # direction check: AGENTS.md проекта, project-tools, «не видно из окна» (metis-1046, 1318)
