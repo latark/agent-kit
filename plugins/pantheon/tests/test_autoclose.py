@@ -1474,6 +1474,7 @@ def main():
     test_open_core_sessions_launch()
     test_board_line_core()
     test_stub_four_consumers()
+    test_fetch_body_whole()
     test_fetch_budget()
     test_fetch_keeps_rows_on_error()
     test_former_heads()

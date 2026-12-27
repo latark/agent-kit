@@ -192,8 +192,9 @@ def test_files_split_by_newline_only():
     with open(os.path.join(b.rec, "gh-files.jsonl"), "w", encoding="utf-8") as fh:
         fh.write(json.dumps(dict(rec, patch="+a\u2028b\u0085c"), ensure_ascii=False) + "\n")
     r = b.request()
-    tm.check("U+2028 в patch: список файлов прочитан, заявка стоит без ожидания",
-             r.returncode == 0 and b.req() is not None and "неполон" not in r.stdout, (r.stdout, r.stderr))
+    b.run()   # список файлов читает проход, не request
+    tm.check("U+2028 в patch: список файлов прочитан, окно одно, PR слит",
+             r.returncode == 0 and len(b.windows()) == 1 and len(b.merges()) == 1, (r.stdout, r.stderr, b.outs[-1]))
 
 
 def test_light_pinned_compare():

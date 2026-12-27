@@ -550,6 +550,23 @@ def test_system_cancel_alert():
                 check(f"1321: {out} — после двух тревоги нет", "закрыла система" not in b.alerts(), b.alerts())
         check(f"1321: {out} — тревог {want}",
               len(b.windows()) == 4 and b.alerts().count("закрыла система") == want, (b.windows(), b.alerts()))
+    cancel, plain = '{"la_code": -4, "shown_sec": 0}', '{"la_code": null, "shown_sec": 90}'
+    b = Box()
+    b.request()
+    b.set("touchid-rc", 3)
+    for i, out in enumerate((cancel, cancel, plain, cancel)):
+        b.set("touchid-out", out)
+        b.run(t=T0 + i * 700)
+    check("1321: два systemCancel, «ответа нет», ещё systemCancel — счёт сброшен, тревоги нет",
+          len(b.windows()) == 4 and "закрыла система" not in b.alerts(), (b.windows(), b.alerts()))
+    b = batch_box()
+    request_batch(b)
+    b.set("touchid-rc", 3)
+    b.set("touchid-out", cancel)
+    for i in range(4):
+        b.run(t=T0 + i * 700)
+    check("1321: пачка — тревога о systemCancel одна на всю пачку",
+          len(b.windows()) == 4 and b.alerts().count("закрыла система") == 1, (b.windows(), b.alerts()))
 
 
 def test_phrase_core_touchid_only():
