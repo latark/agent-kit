@@ -84,7 +84,7 @@ check("битый файл умолчаний не роняет расписан
 code = ("import sys; sys.path.insert(0, %r); import pantheon as p; "
         "print([p.parse_command(j.get('command')) is not None for j in p.default_jobs()])" % LIB)
 r = subprocess.run([PY311, "-I", "-c", code], env=env(), capture_output=True, text=True, timeout=60)
-check("все задания schedule-defaults.toml проходят parse_command", r.stdout.strip() == "[True]", (r.stdout, r.stderr))
+check("все задания schedule-defaults.toml проходят parse_command", r.stdout.strip() == "[True, True]", (r.stdout, r.stderr))
 
 # порядок (metis-0993): нетронутые умолчания первыми, потом задания владельца в его порядке; одноимённое стоит у владельца
 two = os.path.join(ROOT, "два.toml")
