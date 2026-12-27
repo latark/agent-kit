@@ -75,8 +75,8 @@ hosts = "primary" идут только на главном Mac (primary_host).
                                         открывается только по вашему «Да — ночь <дата>», sha256 пачки сверяется
   pantheon limit reset-mark             отметка досрочного сброса недели (metis-1067): замеры недели до неё не
                                         учитываются; только ваш терминал, из окна роли — отказ (lib/night.py)
-  pantheon read request|run|status|cancel   чтение переписки по заявке (metis-0267, 0508, lib/read.py): папка, чаты
-                                        по имени, @имени или ссылке → проход находит чаты → ваше «да» на [read-<rid>]
+  pantheon read request|run|status|cancel   чтение переписки по заявке (metis-0267, 0508, lib/read.py): папка, чат
+                                        (имя, @имя, ссылка; --in — папка или группа), снимок → чаты → ваше «да» на [read-<rid>]
                                         со списком чатов → выгрузка и один разбор → вы одобряете пункты; источник —
                                         надстройка из [read] в STATE/config.toml
   pantheon merge request|run|status|cancel   слияние PR ядра по Touch ID (metis-0285, lib/merge.py): заявка роли →
