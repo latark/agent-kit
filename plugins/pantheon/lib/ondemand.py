@@ -16,6 +16,9 @@ subscriptions/listen, и счёт по соединениям не отпуст�
 #947: SIGSEGV после простоя) — поднимается снова, не чаще раза в `restart_gap` секунд от прошлого запуска. Медленный,
 но живой сервер не трогаем: перезапуск только по выходу процесса.
 
+Код выхода (metis-0260): 1 — сервер пробовали поднять, и он не поднялся ни разу; причина — последней строкой журнала.
+0 — сервер хоть раз принял соединение или его и не поднимали. По ненулевому коду службу находит сборка служб.
+
 Только стандартная библиотека.
 Запасной путь для тестов: PANTHEON_LISTEN_FDS="3[,4…]" — готовые слушающие сокеты вместо launchd.
 """
@@ -104,10 +107,16 @@ class Proxy:
         self.last = time.monotonic()
         self.conns = set()
         self.stop = threading.Event()
+        self.was_up = False  # сервер хоть раз принял соединение
+        self.fail = ""  # причина последнего неудачного запуска; остановка прокси посреди запуска — не сбой
 
     def touch(self):
         with self.lock:
             self.last = time.monotonic()
+
+    def failed(self, why):
+        self.fail = why
+        log(why)
 
     def backend(self):
         """Порт идущего сервера; не шёл — поднять и дождаться приёма соединений. None — не поднялся."""
@@ -119,19 +128,28 @@ class Proxy:
             self.port = self.new_port()
             t0 = time.monotonic()
             self.next_warm = t0 + self.restart_gap
-            self.proc = self.start(self.port)
+            try:
+                self.proc = self.start(self.port)
+            except OSError as e:
+                self.proc = None
+                self.failed(f"сервер не запустился: {e}")
+                return None
             while time.monotonic() - t0 < self.ready_timeout and not self.stop.is_set():
                 if self.proc.poll() is not None:
-                    log(f"сервер не поднялся: вышел с кодом {self.proc.returncode}")
+                    self.failed(f"сервер не поднялся: вышел с кодом {self.proc.returncode}")
                     return None
                 try:
                     self.connect(self.port).close()
+                    self.was_up = True
                     log(f"сервер поднят за {time.monotonic() - t0:.1f} с, pid {self.proc.pid}")
                     self.touch()  # время запуска не съедает простой
                     return self.port
                 except OSError:
                     time.sleep(0.05)
-            log(f"сервер не принял соединение за {self.ready_timeout} с — гашу")
+            if self.stop.is_set():
+                log("остановка во время запуска сервера — гашу")
+            else:
+                self.failed(f"сервер не принял соединение за {self.ready_timeout} с — гашу")
             self.stop_backend()
             return None
 
@@ -241,5 +259,8 @@ class Proxy:
         for s in self.listeners:
             sel.unregister(s)
             s.close()  # закрываем свою копию; сокет launchd остаётся слушать
+        if self.fail and not self.was_up:
+            log(f"выход: {why}, код 1 — сервер ни разу не поднялся: {self.fail}")
+            return 1
         log(f"выход: {why}")
         return 0

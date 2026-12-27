@@ -34,22 +34,40 @@ from datetime import date, datetime, timedelta
 LIB = os.path.dirname(os.path.realpath(__file__))
 REASON_MAX = 200
 SOURCES = ("classifier", "sandbox")
-VALUE = r"""(?:"[^"]*"|'[^']*'|\S+)"""                                  # значение, в кавычках — целиком
+QUOTED = r"""(?:"(?:\\.|[^"\\])*"|'[^']*')"""
+VALUE = rf"(?:{QUOTED}|\S)+"                                              # слово оболочки: куски в кавычках — целиком
 CLS_RE = re.compile(r"[\w.+:-]{1,60}")
 WINDOW_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 ENV_ASSIGN = re.compile(r"[A-Za-z_]\w*=")
+# Граница маски (metis-1627, metis-1629): спрятать лишнее дешевле, чем показать секрет, но обычный текст читаем.
+#   «password X», «token X», «secret X», «api key X» без = и дефисов: X прячем, если он в кавычках или похож на значение —
+#   цифра (но не счёт «5», «5k», до 4 цифр), знак внутри («p@ss») или заглавная после строчной. Слово из одних букв
+#   («password reset page», «token usage 5k») остаётся: «password qwerty» от него не отличить — это известный остаток.
+#   key — любой ключ с = или :, кроме английских слов на -key («monkey:», «turkey:»).
+#   (?<![\w-]) перед [\w-]* — только ради скорости: без него длинное слово разбирается за квадрат длины.
+#   -b — cookie curl, только если в значении есть «=»: «git checkout -b имя» не трогаем.
+NOT_KEY = "".join(rf"(?<!\b{w})" for w in ("mon", "don", "tur", "hoc", "joc", "lac", "whis"))
+LIKE_VALUE = (r"""(?:(?=\\?["'])|(?!-)(?!\d{1,4}[kKmM%]?(?![\w@#$%^&*+=~-]))"""
+              r"(?=\S*\d|\S*\w[!@#$%^&*+=~]+\w|\S*[a-z][A-Z]))")
 SECRET_RX = (
-    re.compile(r"""(?i)\b(?:set-)?cookie\s*:\s*[^'"]*[^'"\s]"""),      # заголовок Cookie: — весь, до кавычки
+    # Cookie: — весь заголовок до кавычки, в которой он стоит; a="x" внутри — тоже; {'Cookie': 'sid=…'} — значение
+    re.compile(rf"""(?i)\b(?:set-)?cookie\\?["']?\s*:\s*"""
+               rf"""["']?(?:=\s*{QUOTED}|\\["']|[^'"\s]|\s(?=[^'"\s]))+"""),
     re.compile(r"(?i)(?<!\S)--(?:[\w-]*(?:password|passwd|token|secret|api-?key)|cookie)(?:\s+|=)" + VALUE),
+    re.compile(r"""(?<!\S)-[sSkLivfgGjnN]*b\s*(?=["']?[^\s"']*=)""" + VALUE),      # curl -b sid=X, -sb 'a=1; b=2'
     re.compile(r"(?<=sshpass )-p\s*" + VALUE),
-    # слитное -pX (mysql и т. п.); ключи find, perl и сборки с тем же началом не трогаем
-    re.compile(r"(?<!\S)-p(?!(?:rint0?|rune|erm|ath|thread|e)(?!\S))\S+"),
-    re.compile(r"(?i)[\w-]*(?<![a-z])pass\s*=\s*" + VALUE),                # pass=X, DB_PASS=X
+    # слитное -pX, -p'a b' (mysql и т. п.); ключи find, perl и сборки с тем же началом не трогаем
+    re.compile(r"(?<!\S)-p(?!(?:rint0?|rune|erm|ath|thread|e)(?!\S))" + VALUE),
+    re.compile(r"(?i)(?<![\w-])[\w-]*(?<![a-z])pass\s*=\s*" + VALUE),                # pass=X, DB_PASS=X
     re.compile(r"(?i)\b(?:basic|bearer)\s+\S+"),
     re.compile(r"(?<=://)[^/\s@]+@"),                                  # https://user:pass@host, https://TOKEN@host
-    re.compile(r"(?<!\S)(?:-u|--user)(?:\s+|=)\S+"),                    # curl -u user:pass
-    re.compile(r"(?i)[\w-]*(?:key|secret|passw(?:or)?d|token|authorization)\s*[=:]\s*\S+"),   # PGPASSWORD=, *_KEY=
+    re.compile(r"(?<!\S)(?:-u|--user)(?:\s+|=)" + VALUE),               # curl -u user:pass
+    # PGPASSWORD=, *_KEY=, "token": "x", Authorization: token X
+    re.compile(rf"(?i)(?<![\w-])[\w-]*(?:{NOT_KEY}key|secret|passw(?:or)?d|token|authorization)"
+               rf"""\\?["']?\s*[=:]\s*(?:token\s+)?""" + VALUE),
+    re.compile(r"(?i:(?<![\w-])[\w-]*(?:passw(?:or)?d|passphrase|token|secret|api[-_ ]?key)\s+(?:(?:is|was)\s+)?)"
+               + LIKE_VALUE + VALUE),                                 # password X, token X — граница выше
     re.compile(r"\b(?:sk|pk|ghp|gho|ghs|github_pat|xox[abpr]|AKIA|AIza)[-_A-Za-z0-9]{8,}"),
     re.compile(r"[A-Za-z0-9+/_=-]{24,}"),
     re.compile(r"/Users/[^/\s]+"),

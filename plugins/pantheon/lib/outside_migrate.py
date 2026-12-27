@@ -18,11 +18,19 @@ sha256 его содержимого и --dry-run. Адреса репозито
 Итог — в STATE/outside/runs/<ID>.json, рядом с заявкой (его ждёт команда роли) и событием в logs/outside.jsonl.
 
 Проход прерван: до записи в базу — «подай заново»; во время записи — «применена или нет, неизвестно» и тревога, сам он
-миграцию не повторяет. Повтор ID отклоняется, итог прежней заявки не тронут.
+миграцию не повторяет. Тревога — и без убитого прохода, когда исход записи неизвестен: обрыв связи с базой, таймаут psql
+(supabase_migrate.Unknown), сбой после начала записи. Убит между снятием заявки и файлом migrate-live.json — итог
+«queued» без заявки старше LOST_AFTER (300 с) становится failed «заявка потеряна» (lost, metis-1596). Повтор ID
+отклоняется, итог прежней заявки не тронут.
+
+`pantheon outside stop <ID>` снимает заявку, пока она в очереди; взятую проходом — отказ с кодом 1: прерванная на COMMIT
+запись оставила бы исход неизвестным.
 
 Из терминала владельца команда идёт прямо (supabase_migrate.main, ключ — в окружении); из Claude Code вне окна роли —
 отказ. Код: 0 — применено (или --dry-run прошёл), 1 — отказ или сбой, 2 — не тот вызов, 75 — итога ещё нет.
-Остаток: ключ — тот же, что у `outside test --script` (одна тестовая база проекта); боевой базе нужен свой.
+Остаток (SEC-40): ключ — тот же, что у `outside test --script` (одна тестовая база проекта), а боевую базу от тестовой
+код не отличает: по адресу этого не видно. Куда уйдёт миграция, решает владелец тем, какой ключ положил. Положил ключ
+боевой базы — в неё пойдут и тесты со скриптами. Боевой базе нужен свой ключ, такого пути здесь нет.
 """
 
 import hashlib
@@ -120,6 +128,22 @@ def cmd_request(argv):
     return O.wait_result(q, rid, WAIT)
 
 
+def stop(q, rid, res, queued):
+    """`outside stop` (cmd_stop): заявка миграции, ещё лежащая в очереди, снимается; взятую проходом стоп не прерывает.
+    Терминал владельца снимает и заявку окна. Ответ — как у _cancel_queued_test: True — снята, None — отказ (причина
+    выведена), False — не миграция: дальше общий путь; заявки test снимает он же."""
+    dirs = [d for d, _ in O.queue_dirs()] if q == O.root("queue") else [q]
+    for d in dirs if queued else ():
+        done = O._cancel_queued_test(d, rid, (KIND,))
+        if done is not False:
+            return done
+    if isinstance(res, dict) and res.get("kind") == KIND and res.get("state") not in O.FINAL:
+        O.err(f"{rid}: проход уже взял миграцию — «стоп» её не прерывает (обрыв записи оставил бы исход неизвестным); "
+              f"итог: pantheon outside status {rid}")
+        return None
+    return O._cancel_queued_test(q, rid) if queued else False
+
+
 # --- проход -------------------------------------------------------------------------------------------------------
 
 def verified(req, window):
@@ -165,7 +189,7 @@ def handle(qdir, window, rid, req):
 
     phase("check")
     O.save_result(qdir, rid, {"kind": KIND, "state": "running", **info})
-    lines = []
+    lines, unknown = [], False
     try:
         repo, source = verified(req, window)
         info.update(repo=repo, sha=source[2])
@@ -179,9 +203,12 @@ def handle(qdir, window, rid, req):
             lines.append(f"журнал: {run}")
         res = {"state": "done", "code": 0, "note": O.redact("\n".join(lines), keys)}
     except (Refused, S().Refused) as e:
-        res = {"state": "failed", "why": O.redact(str(e), keys)}
+        res, unknown = {"state": "failed", "why": O.redact(str(e), keys)}, isinstance(e, S().Unknown)
     except Exception as e:   # текст чужого исключения может нести ключ — наружу только класс
         res = {"state": "failed", "why": f"сбой прохода ({type(e).__name__}): {fate(live['phase'])}"}
+        unknown = live["phase"] == "apply"
+    if unknown:
+        alarm(rid, res["why"])
     O.save_result(qdir, rid, {"kind": KIND, **info, **res})
     O.log_event(id=rid, kind=KIND, event=res["state"], window=window, **info,
                 **({"why": res["why"][:600]} if "why" in res else {"code": res["code"]}))
@@ -193,6 +220,47 @@ def fate(phase):
             else "база не изменена, подай заново")
 
 
+def alarm(rid, why):
+    """Исход записи в базу неизвестен — тревога, одна на заявку. До save_result: проход, убитый между ними, повторит её
+    из recover, а после итога заявку уже никто не поднимет."""
+    P.alert_once("supabase-migrate", rid, f"pantheon supabase migrate: заявка {rid} — {why}", "pantheon-tick")
+
+
+def lost():
+    """[(очередь, ID)]: заявку проход снял с диска, а записать ничего не успел (убит до phase("check")) — итог queued
+    без заявки, без следа в runs, старше LOST_AFTER."""
+    out = []
+    for qdir in sorted({d for d, _ in O.queue_dirs()}):
+        dfd = O._open_dir(qdir)
+        if dfd is None:
+            continue
+        try:
+            names = set(O._listdir_safe(dfd))
+            for name in sorted(names):
+                rid = name.removesuffix(".result.json")
+                if name == rid or not O.ID_RE.fullmatch(rid) or rid + ".req.json" in names \
+                        or os.path.lexists(O.root("runs", rid + ".json")):
+                    continue
+                res = O._parse(O._read_in(dfd, name, 1024 * 1024))
+                if isinstance(res, dict) and (res.get("kind"), res.get("state")) == (KIND, "queued") and old(dfd, name):
+                    out.append((qdir, rid))
+        finally:
+            os.close(dfd)
+    return out
+
+
+def old(dfd, name):
+    try:
+        return P.now() - os.lstat(name, dir_fd=dfd).st_mtime > O.LOST_AFTER
+    except OSError:
+        return False
+
+
+def pending():
+    """Тику: есть заявка, прерванная или потерянная миграция."""
+    return O.pending_env(KIND) or os.path.lexists(live_file()) or bool(lost())
+
+
 def recover():
     """Прежний проход убит: его заявке — итог, но не повтор."""
     if not os.path.lexists(live_file()):
@@ -201,11 +269,18 @@ def recover():
     rid = str(live.get("id")) if isinstance(live, dict) else ""
     if O.ID_RE.fullmatch(rid) and (P.read_json(O.root("runs", rid + ".json"), None) or {}).get("state") not in O.FINAL:
         why = f"проход прерван: {fate(live.get('phase'))}"
+        if live.get("phase") == "apply":
+            alarm(rid, why)
         O.save_result(live.get("qdir"), rid, {"kind": KIND, "state": "failed", "why": why})
         O.log_event(id=rid, kind=KIND, event="recovered", why=why)
-        if live.get("phase") == "apply":
-            P.alert_once("supabase-migrate", rid, f"pantheon supabase migrate: заявка {rid} — {why}", "pantheon-tick")
     os.unlink(live_file())
+
+
+def recover_lost():
+    for qdir, rid in lost():
+        why = f"заявка потеряна (проход прерван до запуска): {fate('check')}"
+        O.save_result(qdir, rid, {"kind": KIND, "state": "failed", "why": why})
+        O.log_event(id=rid, kind=KIND, event="recovered", why=why)
 
 
 def cmd_pass():
@@ -216,6 +291,7 @@ def cmd_pass():
         if not got:
             return 0
         recover()
+        recover_lost()
         for _ in range(ROUNDS):   # по одной: убитый заход не теряет остальные заявки
             todo = O.requests((KIND,), limit=1)
             if not todo:

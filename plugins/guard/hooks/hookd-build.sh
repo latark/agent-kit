@@ -14,7 +14,8 @@
 # сессии. Подменённый cc или заголовок дали бы клиент, который отвечает «пропустить» на всё. Поэтому PATH —
 # только системный, команды — по абсолютным путям, а cc идёт через env -i: окружение пустое, кроме HOME, PATH и
 # TMPDIR — своей папки внутри закрытого кэша.
-# Один сборщик за раз — замок client-<SRC>.lock (старше 2 мин — брошен, снимается). Неудача — метка
+# Один сборщик за раз — замок client-<SRC>.lock (старше 2 мин — брошен, снимается); у --svc — pantheon-hookd.lock с
+# pid сборщика внутри: снимается, если pid мёртв или замок старше 10 мин. Неудача — метка
 # client-<SRC>.failed с причиной: фон hookd.sh больше не запускает сборку, повтор — --force. На macOS без
 # инструментов командной строки (xcode-select -p) cc не зовётся: заглушка /usr/bin/cc открыла бы окно установки.
 # Код 0 и путь к клиенту — собран или уже был; иначе код 1 и причина последней строкой.
@@ -75,9 +76,24 @@ if [ -n "$svc" ]; then
     /usr/bin/xcode-select -p >/dev/null 2>&1 || { echo "hookd-build: нет инструментов командной строки Xcode (xcode-select -p)" >&2; exit 1; }
     [ -x /usr/bin/cc ] || { echo "hookd-build: нет компилятора /usr/bin/cc" >&2; exit 1; }
     lock=$bin.lock
-    /bin/rm -rf "$lock" 2>/dev/null  # собирает только hookd-install.sh (терминал владельца или плановый проход Пантеона), не фон хука
-    /bin/mkdir "$lock" || { echo "hookd-build: папка $lock не создаётся" >&2; exit 1; }
-    trap '/bin/rm -rf "$lock" 2>/dev/null' EXIT
+    # Замок (metis-0845): собирают терминал владельца и плановый проход Пантеона, и снятый у живой сборки замок дал бы
+    # обеим общую временную папку. Чужой замок снимается, только если его pid мёртв или ему больше 10 мин
+    # (установщику дано 3 мин; старый pid мог достаться другому процессу); pid ещё не записан — только по возрасту
+    if ! /bin/mkdir "$lock" 2>/dev/null; then
+        [ -d "$lock" ] || { echo "hookd-build: папка $lock не создаётся" >&2; exit 1; }
+        owner=$(/usr/bin/head -n 1 "$lock/pid" 2>/dev/null)
+        case "$owner" in *[!0-9]*) owner= ;; esac
+        if [ -z "$(/usr/bin/find "$lock" -maxdepth 0 -mmin +10 2>/dev/null)" ] \
+            && { [ -z "$owner" ] || kill -0 "$owner" 2>/dev/null; }; then
+            echo "hookd-build: сборка pantheon-hookd уже идёт (pid ${owner:-не записан}, замок $lock)" >&2
+            exit 1
+        fi
+        /bin/rm -rf "$lock" 2>/dev/null
+        /bin/mkdir "$lock" 2>/dev/null || { echo "hookd-build: замок $lock не снимается или его взяла другая сборка" >&2; exit 1; }
+    fi
+    echo $$ >"$lock/pid" || { /bin/rm -rf "$lock"; echo "hookd-build: не записать $lock/pid" >&2; exit 1; }
+    # свой замок узнаём по pid: снятый по возрасту и взятый другой сборкой не трогаем
+    trap '[ "$(/usr/bin/head -n 1 "$lock/pid" 2>/dev/null)" != $$ ] || /bin/rm -rf "$lock" 2>/dev/null' EXIT
     cd "$h" && /usr/bin/env -i HOME="$HOME" PATH="$PATH" TMPDIR="$lock" /usr/bin/cc -O2 \
         -Wl,-sectcreate,__RESTRICT,__restrict,/dev/null -o "$lock/pantheon-hookd" "$ssrc" 2>"$lock/cc.log" \
         || { echo "hookd-build: cc: $(/usr/bin/tail -n 1 "$lock/cc.log")" >&2; exit 1; }

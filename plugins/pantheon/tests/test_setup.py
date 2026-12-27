@@ -225,6 +225,8 @@ def remote_commits(env):
 def backup_retry_refusal_tests():
     """Повтор, когда отправлять нельзя или некуда: причина и код 1."""
     for name, why in (("нет сервера", "не проверить"), ("открытый файл", "не зашифровал"),
+                      ("открытый файл в промежуточном коммите", "не зашифровал 1 файл(ов) (open.md) в коммите "),
+                      ("rev-list упал", "коммиты не перечислить"),
                       ("открытая история", "открытым текстом"),
                       ("снятая голова", "HEAD не на ветке")):
         root, env, _ = new_root(with_uv=True)
@@ -240,6 +242,20 @@ def backup_retry_refusal_tests():
                 fh.write("SECRET-PLAINTEXT-0476\n")
             subprocess.run(g + ["add", "-A"], check=True, env=dict(env, GC_NOENC="1"))
             subprocess.run(g + ["commit", "-q", "-m", "открытый"], check=True, env=dict(env, GC_NOENC="1"))
+        elif name == "открытый файл в промежуточном коммите":  # metis-1629: в HEAD файла уже нет, в истории открыт
+            with open(os.path.join(pan, "open.md"), "w", encoding="utf-8") as fh:
+                fh.write("SECRET-PLAINTEXT-1629\n")
+            subprocess.run(g + ["add", "open.md"], check=True, env=dict(env, GC_NOENC="1"))
+            subprocess.run(g + ["commit", "-q", "-m", "открытый"], check=True, env=dict(env, GC_NOENC="1"))
+            why += git_out(env, pan, "rev-parse", "HEAD").strip()[:12]
+            subprocess.run(g + ["rm", "-q", "--cached", "open.md"], check=True, env=env)
+            os.remove(os.path.join(pan, "open.md"))
+            subprocess.run(g + ["commit", "-q", "-m", "удалён"], check=True, env=env)
+        elif name == "rev-list упал":  # список коммитов не получен — push нельзя, а не «открытых нет»
+            git_stub = os.path.join(env["PATH"].split(":")[0], "git")
+            assert not os.path.exists(git_stub)
+            sh_file(git_stub, 'for a in "$@"; do [ "$a" = rev-list ] && { echo "rev-list: сбой заглушки" >&2; exit 1; }'
+                              '; done\nexec /usr/bin/git "$@"\n')
         elif name == "снятая голова":
             git_out(env, pan, "update-ref", "--no-deref", "HEAD", "HEAD")
         else:  # в ветку влита история без шифрования: второй корень
@@ -249,6 +265,8 @@ def backup_retry_refusal_tests():
             subprocess.run(g + ["merge", "-q", "--allow-unrelated-histories", "-m", "влито", other], check=True,
                            env=env)
         r = setup(env, "", "--add", "backup")
+        if name == "rev-list упал":
+            os.remove(git_stub)
         check(f"повтор после упавшего push, {name}: «не вышло», код 1, в «GitHub» ничего не ушло",
               r.returncode == 1 and "[не вышло] резервная копия" in r.stdout and why in r.stdout
               and not remote_commits(env), (r.returncode, r.stdout[-600:]))
