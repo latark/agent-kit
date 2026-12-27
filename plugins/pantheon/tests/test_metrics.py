@@ -765,8 +765,34 @@ def speed():
         check(f"скорость: {name} — {want}", f"- {name}: {want}\n" in out, out[out.find("## Скорость"):][:600])
 
 
+def load():
+    """metis-1611: доля времени под давлением из поддельного swap.jsonl; нет замеров — «нет данных»."""
+    tmp = tempfile.mkdtemp()
+    atexit.register(shutil.rmtree, tmp, True)
+    state = os.path.join(tmp, "state")
+    os.makedirs(state)
+    ctx = M.Ctx(os.path.join(tmp, "p"), state, tmp, T0 + 3600, None, None)
+    line = "- Доля времени под давлением памяти: "
+
+    def md(rows):
+        with open(os.path.join(state, "swap.jsonl"), "w", encoding="utf-8") as fh:
+            fh.write("".join(r + "\n" for r in rows))
+        return M.week_md(M.weekly(ctx, {}), ctx.t)
+
+    def row(pressure, t=T0):
+        return json.dumps({"t": t, "gb": 1.0, "working": 0, "pressure": pressure})
+
+    old = json.dumps({"t": T0, "gb": 1.0, "working": 0})
+    check("нагрузка: замеров с уровнем нет — «нет данных», а не 0", line + "нет данных\n" in md([old, row(None)]))
+    out = md([row(1), row(1), row(1), row(1), row(1), row(2), row(2), row(4), row(4, T0 - 9 * 86400), row(4, T0 + 7200),
+              old, row(None), "{обрыв", "[]"])
+    want = "38% (предупреждение 25%, критично 12%; замеров 8, время сна Mac не в счёт)"
+    check("нагрузка: доля замеров недели под давлением", line + want + "\n" in out, out[out.find("## Нагрузка"):][:300])
+
+
 unit()
 speed()
+load()
 limit()
 digest()
 argus_repo()

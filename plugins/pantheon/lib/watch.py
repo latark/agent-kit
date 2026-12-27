@@ -1201,7 +1201,7 @@ def swap(agents, t):
             if json.loads(ln)["t"] >= t - SWAP_KEEP_DAYS * 86400:
                 keep.append(ln)
     working = sum(1 for a in agents if a.get("state") == "working")
-    keep.append(json.dumps({"t": t, "gb": round(gb, 2), "working": working}))
+    keep.append(json.dumps({"t": t, "gb": round(gb, 2), "working": working, "pressure": P._memory_pressure()}))
     P.write_atomic(log, "\n".join(keep) + "\n")
     limit = threshold("swap_alert_gb", SWAP_ALERT_GB)
     if gb > limit:
