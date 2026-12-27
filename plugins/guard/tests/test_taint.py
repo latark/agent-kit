@@ -550,6 +550,23 @@ def test_read_requests():
         check(f"заявки read: флаг не ставит {name}", rc == 0 and not flag(h), err[-200:])
 
 
+def test_main_marks():
+    """Команды, на которых метку ставил taint.py до metis-0623, — ставят и теперь. {r} — папка заявки, {t} — выгрузка
+    во временной папке."""
+    for cmd in ("cat {r}/list.md", "tail -n 3 {t}/out.md", "cat $TMPDIR/tg-read/out.md",
+                "grep -rn '.local/state/pantheon/read' plugins", "rg -n -g '*.py' '/tmp/tg-read/' plugins",
+                "sed -n '\\#.local/state/pantheon/read/#p' notes.md", "sed -n '1r {r}/list.md' notes.md",
+                "awk 'BEGIN{{getline l < \"{r}/list.md\"}}'", "jq . -e {r}/list.json", "rg --files {r}",
+                "grep -- -x {r}/list.md", "grep '<<<TG' {r}/list.md", "grep < {r}/list.md Вера",
+                "grep 2>/dev/null {r}/list.md Вера", "grep -ie Вера {r}/list.md", "grep -rf words.txt {t}",
+                "rg -e Вера -- {r}", "grep -5r Вера {r}", "grep -d recurse Вера {r}", "xargs cat < {r}/list.md",
+                "timeout 5 cat {r}/list.md", "python3 parse.py {t}/out.md", "cd /usr; cat {r}/list.md"):
+        h = new_home()
+        line = cmd.format(r=os.path.join(h, ".local/state/pantheon/read/r1"), t="/tmp/tg-read")
+        rc, _, err = bash(h, line)
+        check(f"как прежний разбор: флаг есть — {cmd}", rc == 0 and flag(h), err[-200:])
+
+
 def test_read_paths():
     """metis-0623: папка заявок — относительным путём, через cd, cwd события и xargs, Grep над родителем; шаблон поиска
     путём не считается; HOME по ссылке и настоящим путём; PANTHEON_STATE."""
@@ -605,7 +622,17 @@ def test_read_paths():
                 content(h, "link/list.md:3:Вера", h)][-1]),
             # любой grep в папке заявки
             ("grep без -r и файлов в заявке", lambda h: bash(h, "grep Вера", cwd=at(h))),
-            ("fgrep в заявке", lambda h: bash(h, "fgrep -c Вера", cwd=at(h)))):
+            ("fgrep в заявке", lambda h: bash(h, "fgrep -c Вера", cwd=at(h))),
+            ('cd "$HOME/…"', lambda h: bash(h, f'cd "$HOME/{rel}" && cat list.md', cwd=h)),
+            ("cd ${HOME}/…", lambda h: bash(h, f"cd ${{HOME}}/{rel}; tail list.md", cwd=h)),
+            ("40 cd перед заявкой", lambda h: bash(h, "; ".join(f"cd /d{n}" for n in range(40))
+                                                   + f"; cd {at(h)}; cat list.md", cwd=h)),
+            ("40 относительных cd", lambda h: bash(h, "cd a; " * 40 + f"cd {at(h)}; cat list.md", cwd=h)),
+            ("шаблон — имя папки", lambda h: [os.makedirs(at(h)), os.makedirs(os.path.join(h, "projects"), exist_ok=True),
+                                              bash(h, "grep -rn projects", cwd=h)][-1]),
+            ("grep -5r по предку", lambda h: [os.makedirs(at(h)), bash(h, "grep -5r Вера ~/.local")][-1]),
+            ("grep -d recurse по предку", lambda h: [os.makedirs(at(h)),
+                                                     bash(h, "grep -d recurse Вера ~/.local")][-1])):
         h = new_home()
         rc, _, err = run(h)
         check(f"пути read: флаг есть — {name}", rc == 0 and flag(h), err[-200:])
@@ -614,8 +641,6 @@ def test_read_paths():
             ("cat …/read2/", lambda h: bash(h, f"cat {h}/.local/state/pantheon/read2/x.md")),
             ("cat …/readme/", lambda h: bash(h, f"cat {h}/.local/state/pantheon/readme/x.md")),
             ("cat logs/read.jsonl", lambda h: bash(h, "cat ~/.local/state/pantheon/logs/read.jsonl")),
-            ("grep пути заявок по исходникам", lambda h: bash(h, "grep -rn '.local/state/pantheon/read' plugins")),
-            ("rg с ключом и путём заявок шаблоном", lambda h: bash(h, "rg -n -g '*.py' '/tmp/tg-read/' plugins")),
             ("Grep content: путь заявок в тексте строки",
              lambda h: content(h, f"notes.md:3:см. {rel}/list.md", h)),
             ("rg из HOME без --hidden", lambda h: [os.makedirs(at(h)),
@@ -818,7 +843,7 @@ if __name__ == "__main__":
     for t in (test_sets, test_not_sets, test_read_requests, test_asks, test_reads_pass, test_bypass_and_deny_wins,
               test_clear_and_sessions, test_failures, test_hooks_json, test_no_signature_in_sources,
               test_code_vs_dump, test_code_vs_dump_mutants, test_reason_names_clearing,
-              test_rules_not_loaded, test_read_paths):
+              test_rules_not_loaded, test_main_marks, test_read_paths):
         t()
     print(f"\n{total - failed} из {total} прошли")
     sys.exit(1 if failed else 0)
