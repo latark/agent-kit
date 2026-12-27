@@ -147,6 +147,14 @@ check(code == 2, f"--snapshot из окна роли — отказ: {code} {out
 code, out = run("--kill")
 check(code == 2 and rows(OUT_LOG)[-1]["code"] == 2, f"чужой флаг — код 2 и строка журнала: {code} {out}")
 
+for log, in_window in ((OUT_LOG, False), (WIN_LOG, True)):
+    put(log, (json.dumps({"old": "x" * 90}) + "\n") * 5000)
+    run(in_window=in_window)
+    with open(log, encoding="utf-8") as fh:
+        tail = fh.read().splitlines()
+    check(os.path.getsize(log) < 300_000 and json.loads(tail[-1]).get("mode") in ("live", "snapshot"),
+          f"журнал обрезается, свежая строка на месте: {log} {os.path.getsize(log)}")
+
 os.remove(WIN_LOG)
 os.mkdir(WIN_LOG)
 code, out = run(in_window=True)

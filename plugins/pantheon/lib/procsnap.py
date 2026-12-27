@@ -9,7 +9,7 @@
 Аргументов и окружения процессов здесь нет вовсе: у ps просим только имя исполняемого файла (ucomm, от него basename);
 cwd (lsof) нужен, чтобы назвать направление и worktree, сам путь не выводится и не сохраняется.
 Каждый вызов — строка JSON в журнале (время, режим, код; без аргументов процессов): в окне роли —
-<кэш окна>/ps/calls.jsonl, вне окна — <state>/logs/ps.jsonl.
+<кэш окна>/ps/calls.jsonl, вне окна — <state>/logs/ps.jsonl; выше 400 тыс. байт остаётся хвост (trim_log).
 Коды: 0 — показано или записано; 1 — список процессов, снимок или журнал не прочитан или не записан; 2 — ошибка вызова;
 75 — в окне роли снимка нет или он старше STALE: плановый проход не идёт (pantheon jobs).
 """
@@ -260,8 +260,8 @@ def _window_dir():
     return os.path.dirname(os.path.realpath(tmp)) if tmp else None
 
 
-def journal(state, row):
-    """Строка в журнал вызовов. → None или причина, по которой не записана."""
+def journal(state, row, trim):
+    """Строка в журнал вызовов; trim (pantheon.trim_log) держит его в пределе. → None или причина отказа."""
     win = _window_dir()
     path = os.path.join(win, "ps", "calls.jsonl") if win else os.path.join(state, "logs", "ps.jsonl")
     try:
@@ -271,6 +271,7 @@ def journal(state, row):
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
     except OSError as e:
         return f"{type(e).__name__}: {path}"
+    trim(path)
     return None
 
 
@@ -312,7 +313,7 @@ def main(argv, cu, state, home):
            "window": _clean(os.path.basename(_window_dir() or "")), "role": _clean(os.environ.get("PANTHEON_ROLE") or "")}
     if age is not None:
         row["snapshot_age"] = round(age)
-    bad = journal(state, row)
+    bad = journal(state, row, cu.P.trim_log)
     if bad:
         print(f"pantheon ps: вызов не записан в журнал ({bad})")
         return code or 1
