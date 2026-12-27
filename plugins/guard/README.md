@@ -135,7 +135,8 @@ NotebookEdit, Read, Grep, Glob, WebFetch, Agent, Task, Skill, EnterWorktree) и 
 - **launchd-env.** Копия `/bin/launchctl` под другим именем (`cp /bin/launchctl ./lc && ./lc setenv …`), код из stdin или
   подстановки (`. /dev/stdin <<< '…'`, `source <(…)`), имя глобом (`/bin/launchc?l`) или по частям (`$(echo launch)ctl`,
   `read L <<< launch; ${L}ctl`) — ревью 84d пп. 3–4, 84f пп. 2–3. Имя из переменной, которую разбор вычисляет
-  (`L=launch; ${L}ctl`), guard ловит.
+  (`L=launch; ${L}ctl`), guard ловит. То же со `swiftc` (metis-0346): `sw?ftc`, `swift[c]`, `$(echo swift)c` проходят, а
+  `./usr/bin/swiftc` и `$(echo swiftc)` — отказ (`test_guard_cdp.py`).
 - **Чтение `.env` и `secrets/`** держат правила `Read(.env)`, `Read(.env.local)`, `Read(.env.*.local)`, `Read(secrets/**)`
   в managed-settings.json: Claude Code вливает их в denyRead песочницы (тест — `test_canaries.py`).
 - **Grep Пританея по `.git`** держит только песочница.
