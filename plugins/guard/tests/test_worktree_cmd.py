@@ -100,6 +100,18 @@ try:
            "pantheon \\\nworktree add x", "pantheon \\\nworktree add x (", "pantheon worktree \\\nadd x; id",
            "pan\\theon worktree add x (", "p'ant'heon worktree add x (",
            # разбор упал целиком, а пульт не первым словом — слова pantheon и worktree в тексте
+           "for w in a b; do pantheon worktree remove $w; done\ncat > n.md <<'EOF'\ntext\nEOF\necho (x",
+           "git worktree list\necho a; pantheon \\\nworktree add x (",
+           # разбор упал, слова на разных строках, но bash успеет выполнить вызов
+           "w=worktree\npantheon $w add /tmp/x\necho (x", "p=pantheon\n$p worktree add /tmp/x\necho (x",
+           "read p <<< pantheon\n$p worktree add x\necho (x", "set -- worktree\npantheon $1 add x\necho (x",
+           "p=$(basename /tmp/pantheon/)\n$p worktree remove x\necho (x",
+           "read p _ <<E\npantheon board\nE\n$p worktree remove x\necho (x",
+           "cd /tmp/pantheon/\n\"${PWD##*/}\" worktree remove x\necho (x",
+           "a=(\npantheon board\n)\n${a[0]} worktree remove x\necho (x",
+           "p=\"\npantheon board\"\nset -- $p\n$1 worktree remove x\necho (x",
+           "echo pantheon |\nxargs -I% % worktree add x\necho (x", "alias q=pantheon\nq worktree add x\necho (x",
+           "pantheon {worktre,}e add x\necho worktree\necho (x", "~/x/pantheon/bin/pantheon $w add x\n: worktree\necho (x",
            "echo $(pantheon worktree add x", "echo `pantheon worktree add x", "echo ok (pantheon worktree add x",
            "pantheon worktree add /tmp/x", "pantheon worktree add ~/x", "pantheon worktree add x*",
            "pantheon worktree move a b", "pantheon worktree prune", "pantheon worktree", "pantheon worktree add",
@@ -143,6 +155,11 @@ try:
     m = load(fn_replace(src, "check_worktree_cmd", fl, "        failed = False\n"))
     check("мутант: без отказа при сбое разбора — `echo $(pantheon worktree add x` проходит",
           run("echo $(pantheon worktree add x", m) is None)
+    same = "failed and WORKTREE_WORDS.search(norm) and "
+    check("самопроверка мутантов: слова где угодно в тексте — одно место", fn_count(src, "check_worktree_cmd", same) == 1)
+    m = load(fn_replace(src, "check_worktree_cmd", same, "failed and 'pantheon worktree' in norm and "))
+    check("мутант: слова только рядом — вызов через переменную проходит",
+          run("w=worktree\npantheon $w add /tmp/x\necho (x", m) is None)
     m = load(src.replace("|--detach)){0,4})", "|--detach)){0,5})"))
     check("мутант Д2: пять флагов вместо четырёх — образец пропускает",
           run("pantheon worktree add x --detach --base a --branch b --repo ~/r --detach", m) is None)

@@ -847,6 +847,11 @@ def test_restart_only_one_window_1122():
     _owner_said(e3, "restart-1311", "Перезапустить окна: mt-dir, ot-dir?", "Нет", T0 - 10)
     r = e3.run("restart", "--only", "mt-dir", "--owner", "restart-1311", t=T0, extra=go)
     check(r.returncode == 1 and "[resume]" not in r.stdout, f"«нет» после «да» не отменило: {r.stdout!r}")
+    # metis-1162: id другим регистром — тот же вопрос, позднее «нет» отменяет «да»
+    _owner_said(e3, "CASE-1162", "Перезапустить окно: mt-dir?", "Да", T0 - 30)
+    _owner_said(e3, "case-1162", "Перезапустить окно: mt-dir?", "Нет", T0 - 10)
+    r = e3.run("restart", "--only", "mt-dir", "--owner", "case-1162", t=T0, extra=go)
+    check(r.returncode == 1 and "[resume]" not in r.stdout, f"регистр id: «нет» после «да» не отменило: {r.stdout!r}")
     # имя-префикс: «да» на «Перезапустить окно: mt-dir2?» — не про mt-dir
     e4 = Env()
     e4.direction("mt-dir")

@@ -183,10 +183,12 @@ def test_unit():
                  "часть пачки batch/metis-1048", "часть batch/metis-1048", "это только часть\nmetis-1051",
                  "это только часть\nзакрывает metis-1051"):
         check(f"is_part (metis-1202): PR частичный — {form!r}", A.is_part(form))
-    for form in ("остальное — часть\n\nCloses metis-1050", "личная часть\n- Closes metis-1050"):
+    for form in ("остальное — часть\n\nCloses metis-1050", "личная часть\n- Closes metis-1050",
+                 "остальное — часть\n\ncloses metis-1050", "личная часть\nfixes metis-1050",
+                 "остальное — часть\n\n## Closes metis-1050", "Часть:\n\n### closes metis-1050"):
         check(f"is_part (metis-1202): «часть» перед строкой Closes — не «часть <id>»: {form!r}",
               not A.is_part(form) and A.closing_ids("x", form) == ["metis-1050"])
-    for form in ("Часть:\nCloses metis-1050", "**Часть:**\n- Closes metis-1050", "часть пунктов 1 и 2 metis-1050",
+    for form in ("Часть:\nCloses metis-1050", "Часть:\ncloses metis-1050", "Часть:\n## Closes metis-1050", "**Часть:**\n- Closes metis-1050", "часть пунктов 1 и 2 metis-1050",
                  "часть пунктов 1–2 metis-1050", "часть пунктов №1, № 2 и 3 metis-1050", "часть пунктов 1, 2, и 4 metis-1050"):
         check(f"is_part (metis-1202): PR частичный — {form!r}", A.is_part(form))
     check("is_part: «Часть:», пустая строка, Closes — не частичный", not A.is_part("Часть:\n\nCloses metis-1050"))
@@ -222,6 +224,10 @@ def test_unit():
     one, two = {"metis-0482": None}, {"metis-0482": None, "demo-0482": None}
     check("named_ids (metis-1241): «часть №482» — задача с этим числом",
           A.named_ids("x", "часть №482", one) == ["metis-0482"])
+    long = "часть №" + "4" * 5000   # int() такой строки — ValueError: проход падал бы на теле PR
+    check("part_refs: номер — от 3 до 9 цифр, длинное число не номер и не кусок номера",
+          A.part_refs(long) == ([], []) and A.part_refs("часть №1234567890") == ([], [])
+          and A.part_refs("часть №123456789") == ([], [123456789]) and A.is_part(long))
     check("named_ids (metis-1241): два совпадения числа — ни одного", A.named_ids("x", "часть №482", two) == [])
     check("named_ids (metis-1241): «часть #482» — номер PR: PR частичный, задачу не берёт",
           A.is_part("часть #482") and A.named_ids("x", "часть #482", one) == [] and A.part_keys("часть #482") == [])

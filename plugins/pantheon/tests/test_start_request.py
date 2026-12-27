@@ -2,7 +2,7 @@
 """metis-0771: `pantheon start <направление>` без других слов в окне Пританея (PANTHEON_ROLE=hq) — заявка в
 STATE/hq-rw/start-req, а не запуск; плановый проход (take_start_requests) превращает её в разовый запуск. Имя — только
 из реестра (domains.json), не направление с coordinator = false; подложенный файл заявки — тревога без запуска.
-Строки 15–18 модели угроз (drafts/0771-threat-model.md).
+Строки 15–18 модели угроз (README guard, «Модель угроз hq-projects»).
 metis-1066: `pantheon resume <направление>` и `pantheon wake hestia --task <id>` в окне hq — строки resume/task в той же
 заявке; проход исполняет их только при вашей записи в owner-log/zeus.md до заявки, иначе тревога без запуска.
 
@@ -193,6 +193,11 @@ try:
     got = dict(P.take_start_requests(doms, t + 120))
     check("17 подложенная заявка: лишний ключ — отказ", "не по образцу" in got.get("hermes-siteb", ""), got)
     check("17 подложенная заявка: имя не из реестра или не как у файла — отказ", "x" in got and not got["x"].startswith("at-"), got)
+    with open(req, "w") as fh:  # metis-0795 Д5: имя файла годится, target — другой: ловит только сверка с именем файла
+        fh.write(json.dumps({"target": "solo-led", "time": "x", "by": "zeus"}) + "\n")
+    got = dict(P.take_start_requests(doms, t + 180))
+    check("17 подложенная заявка: hermes-siteb.req с target solo-led — отказ",
+          "не по образцу" in got.get("hermes-siteb", "") and "solo-led" not in got, got)
     os.symlink(os.path.join(_ROOT, "elsewhere", "x"), req)
     got = dict(P.take_start_requests(doms, t + 240))
     check("17 заявка-ссылка — отказ (O_NOFOLLOW), ссылка снята",

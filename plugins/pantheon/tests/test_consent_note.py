@@ -428,6 +428,19 @@ with open(os.path.join(STATE, "consent-standing.jsonl"), "a", encoding="utf-8") 
     fh.write(json.dumps({"op": "grant", "class": "window-restart", "t": time.time() + 3600}) + "\n")
 code, so, se = cli("standing", "window-restart")
 check("впредь: галочка доски и строка «grant» в файле отзывов → не согласие, код 1", code == 1, so)
+log(" · окно вопросов", "вопрос: [METIS-1206] Перезапускать окна и впредь?\nответ: Да и впредь — класс window-restart", ago=30)
+code, so, se = cli("standing", "window-restart")
+check("впредь: id вопроса заглавными («[METIS-1206]») — засчитан, как у consent (metis-1162)",
+      code == 0 and "[METIS-1206]" in so, (code, so, se))
+log(" · окно вопросов", "вопрос: [metis-1206] Перезапускать окна и впредь?\nответ: Нет", ago=20)
+code, so, se = cli("standing", "window-restart")
+check("впредь: позднее «Нет» на тот же вопрос с id другим регистром отменяет «да и впредь»", code == 1, (code, so, se))
+log(" · окно вопросов", "вопрос: [METIS-1207] Запушить ветку?\nответ: Да", ago=30)
+log(" · окно вопросов", "вопрос: [metis-1207] Запушить ветку?\nответ: Нет", ago=20)
+code, so, se = cli("metis-1207", PANTHEON_ROLE="hestia", PANTHEON_TASK="metis-1207")
+check("consent из hestia: «да» с ID заглавными, затем «Нет» строчными → не согласие, метки нет",
+      code == 1 and "не «да»" in so and not os.path.exists(os.path.join(STATE, "hestia-consent", "metis-1207")),
+      (code, so, se))
 # отзыв: до нового «да и впредь» класс не действует
 code, so, se = cli("revoke", "push-pr")
 check("revoke push-pr → код 0, строка в consent-standing.jsonl", code == 0 and "отозвано" in so

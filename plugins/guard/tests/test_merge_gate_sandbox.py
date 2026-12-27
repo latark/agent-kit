@@ -259,6 +259,12 @@ def t_core_lists_unit(h):
         got = mg.sandbox_build_changes(real, real.replace(a, b, 1), path=P)
         check(f"настоящий sessions.py: снятие --settings в {name} — ядро", got == [name], got)
     # metis-1003: вызывающие корни запуска — тоже корни: вставка в них — ядро; новая функция рядом — нет (ниже)
+    # сам список сверяем с кодом: кто в sessions.py доходит до корней запуска — открытые функции и wake_*
+    check("настоящий sessions.py: SESSIONS_CALLERS — все открытые функции, что доходят до запуска окна",
+          _launch_callers(real) == set(mg.SESSIONS_CALLERS), _launch_callers(real) ^ set(mg.SESSIONS_CALLERS))
+    more = real + "\n\ndef wake_probe(a):\n    return _start_session(a)\n"
+    check("настоящий sessions.py: новая функция с запуском окна список красит",
+          _launch_callers(more) - set(mg.SESSIONS_CALLERS) == {"wake_probe"}, _launch_callers(more))
     for name in mg.SESSIONS_CALLERS:
         new = _edit_def(real, name, "return None")
         got = new and mg.sandbox_build_changes(real, new, path=P)
@@ -354,6 +360,18 @@ def drop_mark(p):
 def mark_text(p):
     return "снято " + p
 """
+
+
+def _launch_callers(src):
+    """Открытые функции sessions.py, которые зовут запуск окна (_start_session, _fresh_start) — сами или через свои
+    помощники с «_». start — сам корень; разборщик подкоманды wake зовёт wake_*, а не запуск."""
+    import ast
+    defs = {f.name: {n.id for n in ast.walk(f) if isinstance(n, ast.Name)} for f in ast.parse(src).body
+            if isinstance(f, ast.FunctionDef)}
+    reach = {"_start_session", "_fresh_start"}
+    while more := {f for f, used in defs.items() if used & {r for r in reach if r[0] == "_"}} - reach:
+        reach |= more
+    return {f for f in reach if f[0] != "_"} - {"start"}
 
 
 def _edit_def(src, name, line):

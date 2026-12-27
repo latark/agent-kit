@@ -22,7 +22,7 @@
       {
         "matcher": "WebFetch|WebSearch|Bash|Write|Edit|MultiEdit|NotebookEdit|SendMessage|CronCreate|ScheduleWakeup|mcp__.*",
         "hooks": [
-          { "type": "command", "command": "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/taint.py\"", "timeout": 10, "onFailure": "block" }
+          { "type": "command", "command": "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/hooks/taint.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/taint.py\"", "timeout": 10, "onFailure": "block" }
         ]
       }
     ],

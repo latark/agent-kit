@@ -86,7 +86,7 @@ def part_refs(body):
         if got:
             ids.append(got.group(0))
         elif "№" in m.group(0) or "задачи" in m.group(0).lower():   # «часть #482» — номер PR, не задачи (metis-1241)
-            nums += [int(x) for x in re.findall(r"\d{3,}", m.group(0))[-1:]]
+            nums += [int(x) for x in re.findall(r"(?<!\d)\d{3,9}(?!\d)", m.group(0))[-1:]]
     return find_ids(*ids), nums
 
 

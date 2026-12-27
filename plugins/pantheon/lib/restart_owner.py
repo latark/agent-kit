@@ -57,11 +57,11 @@ def owner_named(qid, names):
     found = P.consent_found(qid, P.HESTIA_CONSENT_DAYS)[0]
     final = {}
     for _, _, body in found:  # позднее «нет» на тот же вопрос отменяет прежнее «да» (как pantheon consent)
-        final[body.split("\nответ:")[0].strip()] = body
+        final[body.split("\nответ:")[0].strip().casefold()] = body  # id любым регистром — один вопрос
     out = set()
-    for q, body in final.items():
-        if P.consent_is_yes(body):
-            out |= set(names) & set(P.restart_q_names(q, qid))
+    for body in final.values():
+        if P.consent_is_yes(body):  # имена окон — из исходного текста вопроса, не из ключа в нижнем регистре
+            out |= set(names) & set(P.restart_q_names(body.split("\nответ:")[0].strip(), qid))
     return out
 
 
