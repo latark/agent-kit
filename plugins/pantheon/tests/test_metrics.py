@@ -784,8 +784,110 @@ def speed():
     check("скорость: full.jsonl обрезан — «неделя неполная» у флаки", flaky_line + note in out, out[-3000:])
 
 
+def load():
+    """metis-1611: доля времени под давлением из поддельного swap.jsonl; нет замеров — «нет данных»."""
+    tmp = tempfile.mkdtemp()
+    atexit.register(shutil.rmtree, tmp, True)
+    state = os.path.join(tmp, "state")
+    os.makedirs(state)
+    ctx = M.Ctx(os.path.join(tmp, "p"), state, tmp, T0 + 3600, None, None)
+    line = "- Доля времени под давлением памяти: "
+
+    def md(rows):
+        with open(os.path.join(state, "swap.jsonl"), "w", encoding="utf-8") as fh:
+            fh.write("".join(r + "\n" for r in rows))
+        return M.week_md(M.weekly(ctx, {}), ctx.t)
+
+    def row(pressure, t=T0):
+        return json.dumps({"t": t, "gb": 1.0, "working": 0, "pressure": pressure})
+
+    old = json.dumps({"t": T0, "gb": 1.0, "working": 0})
+    check("нагрузка: замеров с уровнем нет — «нет данных», а не 0", line + "нет данных\n" in md([old, row(None)]))
+    out = md([row(1), row(1), row(1), row(1), row(1), row(2), row(2), row(4), row(4, T0 - 9 * 86400), row(4, T0 + 7200),
+              old, row(None), "{обрыв", "[]"])
+    want = "38% (предупреждение 25%, критично 12%; замеров 8, время сна Mac не в счёт)"
+    check("нагрузка: доля замеров недели под давлением", line + want + "\n" in out, out[out.find("## Нагрузка"):][:300])
+
+
+def tools():
+    """metis-1612: петли и доля ошибок по ролям из поддельных транскриптов; нет вызовов — «нет данных»."""
+    tmp = tempfile.mkdtemp()
+    atexit.register(shutil.rmtree, tmp, True)
+    pantheon, projects = os.path.join(tmp, "p"), os.path.join(tmp, ".claude", "projects")
+    base = os.path.join(projects, "-x")
+    os.makedirs(os.path.join(base, "s1", "subagents"))
+    ctx = M.Ctx(pantheon, os.path.join(tmp, "state"), tmp, T0 + 3600, None, None)
+
+    def md():
+        return M.week_md(M.weekly(ctx, {}), ctx.t)
+
+    empty = md()
+    check("инструменты: транскриптов нет — «нет данных», таблицы и нулей нет",
+          "Нет данных: в транскриптах" in empty and "| роль |" not in empty, empty[-1500:])
+
+    def rec(kind, block, at):
+        return json.dumps({"type": kind, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(at)),
+                           "message": {"content": [block]}})
+
+    def use(i, arg, name="Bash", at=T0):
+        return rec("assistant", {"type": "tool_use", "id": i, "name": name, "input": arg}, at)
+
+    def res(i, err=False, at=T0):
+        return rec("user", {"type": "tool_result", "tool_use_id": i, "is_error": err, "content": "SECRET-TEXT"}, at)
+
+    def put(rel, lines, mtime=T0, role=None):
+        p = os.path.join(base, rel)
+        head = [json.dumps({"type": "agent-setting", "agentSetting": role})] if role else []
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write("".join(x + "\n" for x in head + lines))
+        os.utime(p, (mtime, mtime))
+
+    ls, pwd, same = {"c": "ls"}, {"c": "pwd"}, {"p": 1}
+    main = [  # серия из трёх ls — одна петля; тот же вход у разных инструментов — не петля; pwd, pwd — вторая
+        use("u1", ls), res("u1"), use("u2", ls), res("u2", True), use("u3", ls), res("u3"),
+        use("u4", same, "Read"), res("u4"), use("u5", same, "Grep"), res("u5"),
+        use("u6", pwd), res("u6"), use("u7", pwd),  # без итога: в долю не входит
+        res("чужой", True),
+        use("old", pwd, at=T0 - 9 * 86400), res("old", True, at=T0 - 9 * 86400), use("new", pwd, at=T0 + 7200),
+        '{"tool_use" обрыв', '["tool_use"]', json.dumps({"timestamp": "кривое", "x": "tool_use"})]
+    put("s1.jsonl", main, role="dev")
+    put("s2.jsonl", main, role="dev")  # продолженная сессия с копией истории
+    put("s1/subagents/agent-a.jsonl", [
+        use("a1", {"a": "SECRET-ARG", "b": 2}), res("a1", True), use("a2", {"b": 2, "a": "SECRET-ARG"}), res("a2"),
+        use("a3", {"c": "solo"}), res("a3")])
+    with open(os.path.join(base, "s1", "subagents", "agent-a.meta.json"), "w") as fh:
+        json.dump({"agentType": "talos"}, fh)
+    put("s1/subagents/agent-b.jsonl", [use("b1", {"c": "solo"}), res("b1")])  # другой агент — серия не продолжается
+    put("s3.jsonl", [use("n1", ls)])
+    put("stale.jsonl", [use("o1", ls), res("o1")], mtime=T0 - 9 * 86400, role="stale")
+    os.mkdir(os.path.join(base, "bad.jsonl"))  # не читается
+    os.utime(os.path.join(base, "bad.jsonl"), (T0, T0))
+
+    out = md()
+    part = out[out.find("## Петли"):][:900]
+    for name, row in (("dev: две петли, ошибки 1 из 6, чужая неделя и копия не в счёт", "| dev | 7 | 17% (1 из 6) | 2 |"),
+                      ("субагент — роль из meta.json, порядок ключей входа не важен", "| talos | 3 | 33% (1 из 3) | 1 |"),
+                      ("субагент без meta.json, чужая серия не продолжается", "| субагент без типа | 1 | 0% (0 из 1) | 0 |"),
+                      ("вызовы без итога — «нет данных», а не 0%", "| без роли | 1 | нет данных | 0 |")):
+        check(f"инструменты: {name}", row + "\n" in out, part)
+    check("инструменты: файл старше недели по mtime не читается", "stale" not in part, part)
+    check("инструменты: недоступный транскрипт назван", "Недоступных транскриптов: 1" in part, part)
+    M.publish(ctx, {})
+    written = ""
+    for folder, _, names in os.walk(pantheon):
+        for n in names:
+            with open(os.path.join(folder, n), encoding="utf-8") as fh:
+                written += fh.read()
+    check("инструменты: плановый проход транскрипты не читает — в файле недели отсылка к команде, а не нули",
+          "В файле недели не считается" in written and "| talos |" not in written, written[-1500:])
+    check("инструменты: аргументов вызовов и текстов нет ни в выводе, ни в файлах метрик",
+          "| talos |" in out and "SECRET" not in out + written, part)
+
+
 unit()
 speed()
+load()
+tools()
 limit()
 digest()
 argus_repo()
