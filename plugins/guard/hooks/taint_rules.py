@@ -15,12 +15,16 @@ def configure():
     загрузке (последней строкой файла) и из taint.configure(), когда процесс судит событие другого вызова с другим
     окружением (guard.set_context, демон хуков). TMPDIR и остальное окружение правила читают в момент проверки.
     Правила берут эти имена как глобальные модуля при вызове: копию `from taint_rules import HOME` не делать."""
-    global HOME, STATE, AI_HOME, CLAUDE, READ_DUMPS
+    global HOME, STATE, AI_HOME, CLAUDE, READ_ROOTS
     HOME = os.path.expanduser("~")
     STATE = os.path.join(HOME, ".local", "state", "tg-taint")
     AI_HOME = os.path.join(HOME, "ai")
     CLAUDE = os.path.join(HOME, ".claude")
-    READ_DUMPS = os.path.join(HOME, ".local", "state", "pantheon", "read")   # заявки pantheon read (metis-0508)
+    # заявки pantheon read (metis-0508) — в папке состояния Пантеона: по умолчанию и из PANTHEON_STATE, как берёт её
+    # сам pantheon (metis-0623); вторая только добавляет место, где чтение заражает
+    states = [os.path.join(HOME, ".local", "state", "pantheon"), os.environ.get("PANTHEON_STATE")]
+    roots = [os.path.normpath(os.path.join(os.path.abspath(d), "read")) for d in states if d]
+    READ_ROOTS = tuple(dict.fromkeys(roots + [os.path.realpath(r) for r in roots]))
 
 
 READ_DUMPS_RX = r"\.local/state/pantheon/read(?:/|$|[\s'\";|&])"
@@ -280,9 +284,14 @@ def _temp_roots(event):
     return out
 
 
+def _in_read(path):
+    """Путь (абсолютный) или его настоящее место — внутри папки заявок pantheon read."""
+    return any(_under(p, r) for p in (path, os.path.realpath(path)) for r in READ_ROOTS)
+
+
 def in_dump(path, event, sid):
     """Путь — выгрузка tg_read или её часть: папка tg-read во временной папке, путь из -o/--files-dir/--out-dir, папка
-    заявок pantheon read (READ_DUMPS) — по пути, без шапки в выводе: её нет при чтении с offset, tail и grep."""
+    заявок pantheon read (READ_ROOTS) — по пути, без шапки в выводе: её нет при чтении с offset, tail и grep."""
     if not isinstance(path, str) or not path:
         return False
     p0 = os.path.normpath(os.path.expanduser(path))
@@ -290,9 +299,9 @@ def in_dump(path, event, sid):
     homes = (HOME, os.path.realpath(HOME))
     roots = _temp_roots(event)
     dumps = load_dumps(sid) if sid else []
+    if _in_read(p0):
+        return True
     for p in cands:
-        if any(_under(p, r) for r in (READ_DUMPS, os.path.realpath(READ_DUMPS))):
-            return True
         parts = p.split("/")
         if "tg-read" in parts and not any(_under(p, h) for h in homes):
             prefix = "/".join(parts[:parts.index("tg-read")]) or "/"
@@ -340,6 +349,45 @@ def _resp_files(resp):
     return []
 
 
+# у этих команд первое слово без «-» — шаблон или программа, а не файл (metis-0623): значения их ключей с отдельным
+# словом тоже не пути
+_PATTERN_VALUE_OPTS = {"grep": "ABCmdD", "egrep": "ABCmdD", "fgrep": "ABCmdD", "rg": "ABCmdgtT", "ag": "ABCm",
+                       "sed": "", "awk": "Fv", "gawk": "Fv", "jq": ""}
+
+
+def _path_words(name, args):
+    """Слова команды чтения, которые могут быть путями: без шаблона поиска и программы sed/awk/jq."""
+    if name not in _PATTERN_VALUE_OPTS:
+        return args
+    values = {f"-{c}" for c in _PATTERN_VALUE_OPTS[name]}
+    by_opt = any(re.match(r"-[ef]|--(?:regexp|expression|file|from-file)(?:=|$)", w) for w in args)
+    out, skip, pattern = [], False, not by_opt
+    for w in args:
+        if skip:
+            skip = False
+        elif w in values or w in ("-e", "--regexp", "--expression"):
+            skip = True
+        elif w.startswith("-"):
+            if not w.startswith(("-e", "--regexp=", "--expression=")):
+                out.append(w)
+        elif pattern:
+            pattern = False
+        else:
+            out.append(w)
+    return out
+
+
+def _grep_hits_read(text, cwd):
+    """Строка Grep content «путь:текст» или «путь-5-текст» называет файл заявки pantheon read — и без filenames в
+    ответе: поиск над родительской папкой (metis-0623)."""
+    prefixes = set()
+    for line in text.split("\n"):
+        for m in re.finditer(r":|-\d+-", line[:1000]):
+            prefixes.add(line[:m.start()])
+            break
+    return any(p and (a := _abs(p, cwd)) and any(_under(a, r) for r in READ_ROOTS) for p in prefixes)
+
+
 def _bash_source(event, sid, cmd):
     cwd = event.get("cwd") or ""
     runs = tg_runs(cmd)
@@ -359,16 +407,30 @@ def _bash_source(event, sid, cmd):
         return hit
     if has_dump(_resp_text(event.get("tool_response"))):
         return "Bash: вывод выгрузки tg_read"
-    if not (re.search(TEMP_TG_RX, cmd) or re.search(READ_DUMPS_RX, cmd) or (sid and load_dumps(sid))):
-        return None  # путь выгрузки может стоять в команде относительным (tail out.md) — сверка по словам ниже
     tg_vars = _tg_vars(cmd)
-    for seg in segments(cmd):
+    segs = segments(cmd)
+    # xargs берёт имена файлов со stdin: их называет другая команда той же строки (ls …/read/r1 | xargs cat)
+    named = any(in_dump(_abs(w, cwd), event, sid) for seg in segs for w in seg if "/" in w)
+    for seg in segs:
         if any(_is_tg_word(w, tg_vars) for w in seg):
             continue  # сам tg_read.py (verify, split) читает выгрузку для себя, в контекст она не идёт
         name, i = head(seg)
-        if name in READERS and any(re.search(TEMP_TG_RX, w) or re.search(READ_DUMPS_RX, w)
-                                   or in_dump(_abs(w, cwd), event, sid)
-                                   for w in seg[i + 1:]):
+        args = seg[i + 1:]
+        if name in ("cd", "pushd"):  # дальше относительные пути — от новой папки (metis-0623)
+            to = next((w for w in args if not w.startswith("-")), None)
+            cwd = (_abs(to, cwd) or cwd) if to else HOME
+            continue
+        if name not in READERS:
+            continue
+        words = _path_words(name, args)
+        files = [w for w in words if not w.startswith("-") and not w.isdigit()]
+        hit = any(re.search(TEMP_TG_RX, w) or re.search(READ_DUMPS_RX, w) for w in words) \
+            or any(in_dump(_abs(w, cwd), event, sid) for w in files)
+        if not hit and in_dump(cwd, event, sid):  # без путей читают текущую папку или имена со stdin
+            hit = "xargs" in seg[:i] or name in ("rg", "ag") or \
+                (name in ("grep", "egrep") and any(re.fullmatch(r"-[A-Za-z]*[rR][A-Za-z]*|--recursive", w)
+                                                   for w in args))
+        if hit or (named and "xargs" in seg[:i]):
             return f"Bash: {name} по выгрузке tg_read"
     return None
 
@@ -393,7 +455,7 @@ def taint_source(event, sid):
         if in_dump(ti.get("path"), event, sid) or any(in_dump(f, event, sid) for f in _resp_files(resp)):
             return "Grep (content) по выгрузке tg_read"
         text = _resp_text(resp)
-        if re.search(GREP_TG_RX, text) or has_dump(text):
+        if re.search(GREP_TG_RX, text) or has_dump(text) or _grep_hits_read(text, event.get("cwd") or ""):
             return "Grep (content) по выгрузке tg_read"
     return None
 

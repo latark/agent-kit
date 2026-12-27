@@ -550,6 +550,65 @@ def test_read_requests():
         check(f"заявки read: флаг не ставит {name}", rc == 0 and not flag(h), err[-200:])
 
 
+def test_read_paths():
+    """metis-0623: папка заявок — относительным путём, через cd, cwd события и xargs, Grep над родителем; шаблон поиска
+    путём не считается; HOME по ссылке и настоящим путём; PANTHEON_STATE."""
+    rel = ".local/state/pantheon/read/r1"
+    at = lambda h, sub=rel: os.path.join(h, sub)
+    content = lambda h, text, cwd: post(h, "Grep", {"pattern": "x", "path": os.path.join(h, ".local", "state"),
+                                                    "output_mode": "content"}, {"content": text}, cwd=cwd)
+    for name, run in (
+            ("cd в заявку и tail list.md", lambda h: bash(h, f"cd {at(h)} && tail list.md", cwd=h)),
+            ("cd от HOME двумя шагами", lambda h: bash(h, "cd ~/.local/state && cd pantheon/read/r1; cat list.md")),
+            ("cwd события внутри read/", lambda h: bash(h, "head -n 5 list.md", cwd=at(h))),
+            ("cat по маске в заявке", lambda h: bash(h, "cat *", cwd=at(h))),
+            ("grep -r без пути в заявке", lambda h: bash(h, "grep -rn Вера", cwd=at(h))),
+            ("rg без пути в заявке", lambda h: bash(h, "rg Вера", cwd=at(h))),
+            ("ls | xargs cat в заявке", lambda h: bash(h, "ls | xargs cat", cwd=at(h))),
+            ("ls заявки | xargs cat", lambda h: bash(h, f"ls -d {at(h)}/list.md | xargs cat")),
+            ("grep -f шаблонов по заявке", lambda h: bash(h, f"grep -f words.txt {at(h)}/list.md")),
+            ("grep -e по заявке", lambda h: bash(h, f"grep -e Вера {at(h)}/list.md")),
+            ("sed -n по заявке", lambda h: bash(h, f"sed -n 1,5p {at(h)}/list.md")),
+            ("Grep content над родителем, путь от cwd", lambda h: content(h, f"{rel}/list.md:3:Вера", h)),
+            ("Grep content над родителем, строка контекста", lambda h: content(h, f"{rel}/list.md-2-x", h)),
+            ("Grep content над родителем, абсолютный путь", lambda h: content(h, f"{at(h)}/list.md:3:Вера", "/")),
+            ("PANTHEON_STATE: cat из его папки read", lambda h: bash(
+                h, f"cat {h}/pstate/read/r1/list.md", env={"PANTHEON_STATE": os.path.join(h, "pstate")})),
+            ("PANTHEON_STATE: папка по умолчанию тоже", lambda h: bash(
+                h, f"cat {at(h)}/list.md", env={"PANTHEON_STATE": os.path.join(h, "pstate")}))):
+        h = new_home()
+        rc, _, err = run(h)
+        check(f"пути read: флаг есть — {name}", rc == 0 and flag(h), err[-200:])
+    plain = {"type": "text", "file": {"content": "обычный текст"}}
+    for name, run in (
+            ("cat …/read2/", lambda h: bash(h, f"cat {h}/.local/state/pantheon/read2/x.md")),
+            ("cat …/readme/", lambda h: bash(h, f"cat {h}/.local/state/pantheon/readme/x.md")),
+            ("cat logs/read.jsonl", lambda h: bash(h, "cat ~/.local/state/pantheon/logs/read.jsonl")),
+            ("grep пути заявок по исходникам", lambda h: bash(h, "grep -rn '.local/state/pantheon/read' plugins")),
+            ("rg с ключом и путём заявок шаблоном", lambda h: bash(h, "rg -n -g '*.py' '/tmp/tg-read/' plugins")),
+            ("sed с путём заявок в программе", lambda h: bash(
+                h, "sed -n '\\#.local/state/pantheon/read/#p' notes.md")),
+            ("Grep content: путь заявок в тексте строки",
+             lambda h: content(h, f"notes.md:3:см. {rel}/list.md", h)),
+            ("cd из заявки и обычный файл", lambda h: bash(h, f"cd {at(h)} && cd /usr && cat share/x"))):
+        h = new_home()
+        rc, _, err = run(h)
+        check(f"пути read: флага нет — {name}", rc == 0 and not flag(h), err[-200:])
+
+    # HOME — ссылка, а путь настоящий; и наоборот: HOME настоящий, а путь идёт через ссылку внутрь read/
+    h = new_home()
+    os.makedirs(at(h))
+    link = h + "-link"
+    os.symlink(h, link)
+    post(link, "Read", {"file_path": os.path.join(os.path.realpath(at(h)), "list.md")}, plain)
+    check("пути read: HOME по ссылке, Read настоящим путём", flag(h), "")
+    h = new_home()
+    os.makedirs(at(h))
+    os.symlink(at(h), os.path.join(h, "заявка"))
+    post(h, "Read", {"file_path": os.path.join(h, "заявка", "list.md")}, plain)
+    check("пути read: Read через ссылку в папку заявки", flag(h), "")
+
+
 def _read(h, text, path="projects/app/x.txt"):
     return post(h, "Read", {"file_path": os.path.join(h, path)}, {"type": "text", "file": {"content": text}})
 
@@ -729,7 +788,7 @@ if __name__ == "__main__":
     for t in (test_sets, test_not_sets, test_read_requests, test_asks, test_reads_pass, test_bypass_and_deny_wins,
               test_clear_and_sessions, test_failures, test_hooks_json, test_no_signature_in_sources,
               test_code_vs_dump, test_code_vs_dump_mutants, test_reason_names_clearing,
-              test_rules_not_loaded):
+              test_rules_not_loaded, test_read_paths):
         t()
     print(f"\n{total - failed} из {total} прошли")
     sys.exit(1 if failed else 0)
