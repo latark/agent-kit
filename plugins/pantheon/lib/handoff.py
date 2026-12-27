@@ -29,6 +29,10 @@
   остальное             → вопрос владельцу «да/нет» через Зевса (`pantheon task new … --question … --option …`)
 Подсказку роль получает сама: хук hooks/refusal.py на отказ песочницы и «команда не найдена» (PostToolUseFailure)
 и на отказ классификатора (PermissionDenied → отметка → PostToolBatch); на отказ guard — `pantheon handoff route`.
+Сессия финансов (metis-1220: окно plutus-finance или cwd в ~/ai/life/finances) банки снимает сама, командами проекта:
+вместо «браузер — Харон» ей приходит этот путь и его границы (OWN_BANKS), в журнал передач такой отказ не идёт.
+«Команда не найдена» (нет timeout и т. п.) отказом браузера не считается ни у кого: совпали только слова о демоне —
+подсказки и строки журнала нет.
 
 Где Touch ID НЕ действует (touch_refusal, перечень — README guard, раздел «Touch ID: где не действует»):
   оплата — только руками владельца; важная форма — только руками; удаление пачки — только «да» словами; правка самих
@@ -251,9 +255,39 @@ def route(text):
     return ASK[0], ASK[1], ASK[3], ASK[4]
 
 
-def hint(text, source="role"):
-    """Подсказка роли: кто умеет, как передать, и запрет давать владельцу команды."""
+# metis-1220: банки снимает сама только сессия финансов — по окну направления и папке проекта, а не все роли
+FINANCE_WINDOW = "plutus-finance"
+FINANCE_DIR = ("ai", "life", "finances")
+OWN_BANKS = ("Банки снимай без посредников, командами проекта (scripts/*_pull.py, pages.py через scripts/cdp.py). "
+             "Границы: только чтение, своя вкладка (session), деньги не двигать, капчу не проходить, вход — за "
+             "владельцем, /close демона не вызывать. Отказала сама команда проекта — не обходи: текст отказа в отчёт и "
+             "задачей metis-pantheon.")
+
+
+def finance_here(window=None, cwd=None):
+    """Сессия финансов: окно направления plutus-finance или рабочая папка внутри ~/ai/life/finances."""
+    if window == FINANCE_WINDOW:
+        return True
+    if not isinstance(cwd, str) or not os.path.isabs(cwd):
+        return False
+    root = os.path.realpath(os.path.join(home(), *FINANCE_DIR))
+    path = os.path.realpath(cwd)
+    return path == root or path.startswith(root + os.sep)
+
+
+def ordinary(text, source):
+    """Сбой обычной команды, а не отказ браузера: команды нет, а о браузере говорят лишь слова в тексте вызова."""
+    return source == "nocmd" and route(text)[0] == "browser"
+
+
+def hint(text, source="role", own=False):
+    """Подсказка роли: кто умеет, как передать, и запрет давать владельцу команды. own — сессия финансов
+    (finance_here): браузер ей не передавать. Обычный сбой (ordinary) — пустая строка."""
+    if ordinary(text, source):
+        return ""
     key, who, _, how = route(text)
+    if own and key == "browser":
+        who, how = "сама сессия финансов", OWN_BANKS
     src = SOURCE_RU.get(source, source)
     if source == "sandbox" and key == ASK[0]:   # запись или сеть мимо песочницы — заявкой на право (metis-0680)
         who, how = "«да» владельца на право окну", GRANT_HOW
@@ -1033,10 +1067,16 @@ def cmd_route(args):
     src = kv.get("--source", "role")
     if not text or src not in SOURCES:
         return err("вызов: pantheon handoff route [--source " + "|".join(SOURCES) + "] [--task ID] [--] <текст отказа>")
+    if ordinary(text, src):
+        print("Пантеон: это сбой обычной команды (команды нет), а не отказ браузера — поправь команду.")
+        return 0
     key, _, outcome, _ = route(text)
     win, role = who()
-    log(src, key, outcome, local=bool(os.environ.get("PANTHEON_TMP")), window=win, role=role, task=kv.get("--task"))
-    print(hint(text, src))
+    own = finance_here(win, os.getcwd())
+    if not (own and key == "browser"):   # снимает сама — никому не передано
+        log(src, key, outcome, local=bool(os.environ.get("PANTHEON_TMP")), window=win, role=role,
+            task=kv.get("--task"))
+    print(hint(text, src, own))
     return 0
 
 
