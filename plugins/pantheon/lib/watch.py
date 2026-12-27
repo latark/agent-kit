@@ -2524,7 +2524,7 @@ def cc_version(t, blind=False):
     if old == v:
         return
     if old:
-        ok, lines = infra_check()
+        ok, lines = infra_check(agents_silent=True) if blind else infra_check()
         P.alert(f"Claude Code обновился: {old} → {v}; проверка опор: "
                 + ("в порядке" if ok else "НЕ в порядке — " + "; ".join(x for x in lines if x.startswith("НЕТ"))[:300]
                    + " — Метиде: разобрать (pantheon infra-check)")
@@ -5224,10 +5224,11 @@ def agents_answer():
         return False, f"claude agents --json отвечает ({type(e).__name__})"
 
 
-def infra_check():
+def infra_check(agents_silent=False):
     """Лёгкие проверки без модели: guard отказывает на запретном, хуки плагина на месте, claude agents отвечает,
     управляемые настройки совпадают с guard. Живые проверки (пробуждение после /clear, сообщение между сессиями,
-    поднятие уснувшей) — в наборе проверок качества шага 1.6."""
+    поднятие уснувшей) — в наборе проверок качества шага 1.6. agents_silent — проход уже знает, что claude agents не
+    ответил: второй раз не зовём, иначе проход ждёт ещё один срок (metis-1195)."""
     res = []
 
     def add(ok, text):
@@ -5249,7 +5250,7 @@ def infra_check():
             "хуки pantheon: UserPromptSubmit, Stop, SessionStart, PostToolUse")
     except (OSError, ValueError):
         add(False, "hooks.json pantheon читается")
-    add(*agents_answer())
+    add(*((False, "claude agents --json отвечает (в этом проходе уже не ответил)") if agents_silent else agents_answer()))
     # с проверенным деревом guard (merge.managed_source), как у прохода, а не с клоном маркетплейса (metis-0718); дерева
     # или поставленного файла нет — строки нет, как раньше
     with contextlib.suppress(OSError):

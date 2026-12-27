@@ -707,7 +707,7 @@ def test_cc_update_survives_agents_timeout_1180():
     open(e.st("cc-version"), "w").write("2.1.200\n")
     r = e.run("watch", t=T0 + 60, extra=SLOW)
     a = e.alerts()
-    check("Claude Code обновился: 2.1.200 → 2.1.292" in a and "claude agents --json отвечает (TimeoutExpired)" in a,
+    check("Claude Code обновился: 2.1.200 → 2.1.292" in a and "claude agents --json отвечает (в этом проходе уже" in a,
           f"1180: тревога «обновился» потеряна при таймауте claude agents: {a[-400:]!r} {r.stderr[-300:]!r}")
     check("«версия Claude Code» упала" not in a, f"1180: проверка версии упала трассой: {a[-300:]!r}")
     check(open(e.st("cc-version")).read().strip() == "2.1.292", "1180: cc-version не обновлён")

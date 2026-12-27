@@ -224,6 +224,26 @@ def test_hestia_reap_broken_card_open_0689():
     check(reaped("doing", spoil=os.remove) == gone, "0689: карточки нет — не убрана")
 
 
+def test_blind_pass_asks_agents_once_1195():
+    """metis-1195: claude agents не ответил, а Claude Code обновился — infra_check берёт известный неответ и второй раз
+    команду не зовёт; тревога «обновился» и строка НЕТ на месте. Обычный проход спрашивает её сам."""
+    e = Env()
+    with open(e.st("cc-version"), "w") as fh:
+        fh.write("2.1.200\n")
+    cnt = os.path.join(e.tmp, "agents-count")
+    e.run("watch", t=T0, extra={"FAKE_AGENTS_COUNT": cnt, "FAKE_AGENTS_BAD": ",".join(map(str, range(1, 9)))})
+    n, a = len(open(cnt).read()), e.alerts()
+    check("Claude Code обновился: 2.1.200" in a and "НЕТ claude agents --json отвечает (в этом проходе" in a,
+          f"1195: нет тревоги с неответом: {a[-400:]!r}")
+    check(n == 1, f"1195: claude agents вызван {n} раз, а не 1")
+    e = Env()
+    with open(e.st("cc-version"), "w") as fh:
+        fh.write("2.1.200\n")
+    e.run("watch", t=T0)
+    check("Claude Code обновился: 2.1.200" in e.alerts() and "в этом проходе уже" not in e.alerts(),
+          f"1195: зрячий проход взял неответ: {e.alerts()[-300:]!r}")
+
+
 if __name__ == "__main__":
     sys.path.append(os.path.join(os.path.dirname(ROOT), "guard", "tests"))
     from _par import run_cases  # случаи параллельно, каждый в своём fork (metis-0544)
