@@ -1608,10 +1608,10 @@ def _version_problem(files):
 # импортируемый файл не test_*.py (помощники _*.py, json.py и прочие тени модулей, conftest, .pyc, .so, .pth,
 # metis-1164, 1165) и тесты, которые импортируют другие тесты, metis-1073) — не лёгкий при любом пути, как и удаление,
 # переименование, копирование, пустой или неполный список. Не лёгкий и тест с добавленной строкой, выключающей проверки
-# (light_weak: выход из процесса, пропуск теста, return, assert True, широкий except, одиночный CR).
-# Файлы сверяются дважды: pulls/N/files
-# и compare base...head — второй привязан к коммиту (push A→B→A между запросами, metis-1073). Текст LIGHT_*, light_pr,
-# light_accept и light_same_head в merge.py и merge_gate.py совпадает дословно — сверяет test_merge_light (AST)
+# (light_weak: выход из процесса, любое skip, return, assert True, широкий except, одиночный CR).
+# Файлы сверяются дважды: pulls/N/files и compare base...head — второй привязан к коммиту (push A→B→A между
+# запросами, metis-1073). Текст LIGHT_*, light_pr, light_end, light_weak, light_accept и light_same_head в merge.py
+# и merge_gate.py совпадает дословно — сверяет test_merge_light (AST)
 LIGHT_EFFORT = "high"
 LIGHT_TEST_RE = re.compile(r"plugins/[a-z0-9_-]+/tests/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*")
 LIGHT_DOC_RE = re.compile(r"(?:(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*readme[A-Za-z0-9_.-]*|drafts/[A-Za-z0-9_-]"
@@ -1624,9 +1624,7 @@ LIGHT_NOT_RE = re.compile(r"(?:^|/)(?:\.|(?:roles|skills|agents|commands|hooks|t
                           r"|owner_cap|push_accepted|read|read_pick|watch|watch_infra|wt_cleanup)\.py$", re.I)
 LIGHT_WEAK_RE = re.compile(
     r"^\+(?:.*(?:\b_exit\b|\bsys\.exit\b|\bSystemExit\b|\b(?:exit|quit)\s*\("
-    r"|\b_?skip(?:_?(?:test|if|unless|case|check))?\s*\(|\.skip(?:if)?\s*\(|\bmark\.skip|importorskip|SkipTest"
-    r"|__unittest_skip|@[\w.]*skip|\bskip\s*[:=]\s*True\b|\bskip\w*\.(?:append|add)\s*\("
-    r"|\bprint\s*\(.*(?:[\"']\s*skip\b|пропуск|пропущен)|xfail|expectedFailure"
+    r"|skip|\bprint\s*\(.*(?:пропуск|пропущен)|xfail|expectedFailure"
     r"|\bassert(?:True)?\s*\(?\s*(?:True|1)\s*(?:[),#;]|$)"
     r"|\bexcept\s*:|\bexcept\b[^:#]*\b(?:Base)?Exception\b"
     r"|[:;]\s*return(?:\s+(?:None|True|False|0))?\s*(?:[#;].*)?$)"

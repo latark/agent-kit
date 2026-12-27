@@ -60,9 +60,6 @@ LIGHT = [
     ("test_*.py в подпапке tests/", [f("plugins/guard/tests/sub/test_new.py", "added")]),
     ("выход в удалённой строке контекста, не добавленной", [{**f(T), "patch": "@@ -1 +1 @@\n sys.exit(0)\n+x"}]),
     ("return со значением из проверки", [{**f(T), "patch": "@@ -1 +1 @@\n+    return got[0]"}]),
-] + [(f"слово skip без пропуска: «{x.strip()}»", [{**f(T), "patch": f"@@ -1 +1 @@\n+{x}"}])
-     for x in ('def test_env_of_skip():', '    skip = "resume-skip"', '    n0 = log().count(skip)', '# пропуск (SKIP)',
-               '    check("P.SKIPPED", rc == P.SKIPPED)', '    apply_skips(home)', '    assert 1 == n')
 ] + [(f"выход с итогом последней строкой: {x}", new("def t_x():", "    check(1)", "", x))
      for x in ("sys.exit(main())", "sys.exit(main(CASES))", "sys.exit(1 if FAILS else 0)", "os._exit(1 if tm.FAILS else 0)",
                "sys.exit(0 if all(results) else 1)", "sys.exit(0 if results and all(results) else 1)",
@@ -132,7 +129,9 @@ HEAVY = [
                   "    return; check(1)", "    assert True", "    assert(True), 'x'", "    self.assertTrue(True)",
                   "    skip('нет node')", "@unittest.skipIf(True, 'x')", "    pytest.skip('x')", "    it.skip('x')",
                   "    print('skip test_x: нет порта')", '    print(f"пропущено: {e}")', "    SKIPPED_BIND.append(name)",
-                  "pytestmark = pytest.mark.skip", "    x = 1\r    sys.stdout.close()")
+                  "pytestmark = pytest.mark.skip", "    SKIP |= {name}", "    SKIP.update(names)",
+                  "from unittest import skip as later", "@unittest.skip", "def test_env_of_skip():", "    # skip",
+                  "    x = 1\r    sys.stdout.close()")
 ] + [(f"новый файл: {name}", new(*lines), "выключать проверки") for name, lines in (
     ("выход не последней строкой", ("sys.exit(main())", "check(1)")),
     ("sys.exit(0) последней строкой", ("check(1)", "sys.exit(0)")),
