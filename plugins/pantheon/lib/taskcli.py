@@ -27,10 +27,30 @@ TASK_NEW_VALUE_FLAGS = {"--direction", "--title", "--project", "--text", "--body
 TASK_NEW_BOOL_FLAGS = {"--risky"}
 TASK_SPLIT_VALUE_FLAGS = {"--title", "--done-when", "--text", "--mode", "--mode-why"}
 TASK_SET_VALUE_FLAGS = {"--note", "--option", "--body", "--body-file", "--force"}
+# `task set`: флаги ночного цикла — то же, что поле=значение. --wave — прежнее имя --release (metis-0069): выпуск
+# строкой «pantheon 0.11.50»
+TASK_SET_FIELD_FLAGS = {"--release": "release", "--wave": "release", "--batch": "batch", "--night": "night",
+                        "--estimate": "estimate", "--actual": "actual", "--acceptance": "acceptance", "--mode": "mode",
+                        "--mode-why": "mode_why", "--goal-metric": "goal_metric"}
+# Флаги со значением по подкомандам — для flag_pairs; у остальных подкоманд — TASK_OTHER_VALUE_FLAGS
+TASK_VALUE_FLAGS = {"new": TASK_NEW_VALUE_FLAGS, "split": TASK_SPLIT_VALUE_FLAGS,
+                    "set": TASK_SET_VALUE_FLAGS | set(TASK_SET_FIELD_FLAGS)}
+TASK_OTHER_VALUE_FLAGS = {"--direction", "--owner", "--by", "--hours", "--days"}
 # Повторяемые флаги — списки; любой другой повторённый флаг — отказ (argus b, круг 2): `opt()` берёт последнее
 # значение, и `--body "Цель" --body "Готово, когда"` молча терял бы первую часть. --wave — прежнее имя --release.
 TASK_REPEATABLE_FLAGS = {"--option", "--touches", "--depends-on", "--done-when"}
 TASK_FLAG_ALIASES = {"--wave": "--release"}
+
+
+def flag_pairs(args, value_flags):
+    """Аргументы → [(слово, значение или None)] слева направо: слово после флага со значением — его значение, даже если
+    похоже на флаг. `--note "--body"` не подменяет текст задачи словом, которое стоит после (metis-0490)."""
+    out, i = [], 0
+    while i < len(args):
+        val = args[i + 1] if args[i] in value_flags and i + 1 < len(args) else None
+        out.append((args[i], val))
+        i += 1 if val is None else 2
+    return out
 
 
 def task_repeat_error(sub, a, seen):
@@ -508,7 +528,7 @@ def _task_cmd(rest):
     sub, args = rest[0], rest[1:]
 
     def opt(name, many=False):
-        vals = [args[i + 1] for i, a in enumerate(args[:-1]) if a == name]
+        vals = [v for a, v in flag_pairs(args, TASK_VALUE_FLAGS.get(sub, TASK_OTHER_VALUE_FLAGS)) if a == name and v is not None]
         return vals if many else (vals[-1] if vals else None)
 
     try:
@@ -548,7 +568,7 @@ def _task_cmd(rest):
                       "waiting_on": opt("--waiting-on"), "question": opt("--question"), "why": opt("--why"),
                       "recommend": opt("--recommend"), "if_no_answer": opt("--if-no-answer"),
                       "options": opt("--option", True) or None, "depends_on": opt("--depends-on", True) or None,
-                      "risky": True if "--risky" in args else None, "executor": opt("--executor"), "parent": opt("--parent"),
+                      "risky": True if ("--risky", None) in flag_pairs(args, TASK_NEW_VALUE_FLAGS) else None, "executor": opt("--executor"), "parent": opt("--parent"),
                       "from": opt("--from"), "source": opt("--source"), "goal_metric": opt("--goal-metric")}
             if not opt("--direction") or not opt("--title"):
                 print("pantheon task new: нужны --direction и --title", file=sys.stderr)
@@ -573,10 +593,7 @@ def _task_cmd(rest):
                 print(no_parent_hint(T, tid, opt("--direction"), opt("--mode")), file=sys.stderr)
         elif sub == "set" and args:
             tid, changes, note, i, seen, force = args[0], {}, None, 1, set(), None
-            # --wave — прежнее имя --release (metis-0069): выпуск строкой «pantheon 0.11.50»
-            night_flags = {"--release": "release", "--wave": "release", "--batch": "batch", "--night": "night", "--estimate": "estimate",
-                           "--actual": "actual", "--acceptance": "acceptance", "--mode": "mode", "--mode-why": "mode_why",
-                           "--goal-metric": "goal_metric"}  # ночной цикл: флаги как у --due
+            night_flags = TASK_SET_FIELD_FLAGS  # ночной цикл: флаги как у --due
             j = 1  # повтор одиночного флага — отказ до чтения --body-file и до записи; шаг — как в разборе ниже
             while j < len(args):
                 if args[j] in TASK_SET_VALUE_FLAGS | set(night_flags) and j + 1 < len(args):

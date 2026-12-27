@@ -4451,14 +4451,14 @@ WORD_RE = re.compile(r"[\w-]+")
 
 
 def task_words(body):
-    """Слова текста задачи до «## Журнал»: id в теле связывает задачу со словом владельца, упоминание в журнале — нет."""
-    m = re.search(r"^## Журнал", body or "", re.M)
-    return WORD_RE.findall((body or "")[:m.start()] if m else (body or ""))
+    """Слова текста до «## Журнал» и id в скобках из журнала: слово владельца связывает и запись «[id]» (metis-0490)."""
+    head, _, log = ("\n" + (body or "")).partition("\n## Журнал")
+    return WORD_RE.findall(head) + re.findall(r"\[([a-z0-9][a-z0-9-]{0,40})\]", log)
 
 
 def unlinked_decisions(tasks, decisions_text, zeus_log_text, board_lines, t, minutes=UNLINKED_MIN, days=UNLINKED_DAYS):
-    """id слов владельца старше minutes минут (и не старше days дней) без задачи: нет задачи с этим id, id нет в теле
-    ни одной задачи до «## Журнал» (статус любой, dropped — тоже решение) и в decisions.md нет отдельной строки
+    """id слов владельца старше minutes минут (и не старше days дней) без задачи: нет задачи с этим id, id нет в тексте
+    ни одной задачи, а «[id]» — в её журнале (статус любой, dropped — тоже решение), и в decisions.md нет отдельной строки
     «не задача: [id] — причина». Слова владельца, цитаты и другие формы слова пометкой не считаются (argus a, b)."""
     cands = {i for ts, i in owner_ids(decisions_text, zeus_log_text, board_lines, t)
              if minutes * 60 < t - ts <= days * 86400}
