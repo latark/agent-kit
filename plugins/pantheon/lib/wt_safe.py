@@ -248,8 +248,8 @@ def shrink(base, t, remove=True, cap=ARCHIVE_MAX_MB * 1024 * 1024):
             if left <= cap:
                 break
             if all(_old(st, t - ARCHIVE_MIN_AGE) for _, _, st in rows):
-                left -= sum(st.st_size for _, _, st in rows)
                 cut, more = _remove(fds, rows)
+                left -= sum(cut)   # не удалённое остаётся в счёте (metis-1680)
                 sizes += cut
                 bad += more
     return len(sizes), sum(sizes), total - sum(sizes), bad

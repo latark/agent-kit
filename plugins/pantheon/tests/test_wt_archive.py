@@ -481,6 +481,32 @@ def test_flag_keeps_pair_1679():
             check(gone == 0 and bad and all(map(os.path.exists, pair)), f"1679: uchg: {gone} {bad}")
 
 
+def test_cap_skips_flagged_1680():
+    """Самая старая пара с флагом uchg остаётся в счёте: уходят следующие по старшинству до предела, более новые целы
+    (подставной st_flags: на Linux chflags нет)."""
+    e, _, _ = C.repo()
+    now = time.time() + 400 * DAY
+    pair = [big(e, "patches/a.patch", 9, now, 100 / GB), big(e, "untracked/a.tar.gz", 9, now, 200 / GB)]
+    b, c, d = [big(e, f"untracked/{n}.tar.gz", days, now, 100 / GB) for n, days in (("b", 5), ("c", 4), ("d", 3))]
+    fields = ("st_ino", "st_ctime_ns", "st_size", "st_mode", "st_mtime", "st_ctime")
+    ino = os.stat(pair[0]).st_ino
+    with C.in_process(e) as watch:
+        real = os.stat
+
+        def flagged(*a, **kw):
+            st = real(*a, **kw)
+            return types.SimpleNamespace(**{k: getattr(st, k) for k in fields},
+                                         st_flags=stat.UF_IMMUTABLE if st.st_ino == ino else 0)
+
+        os.stat = flagged
+        try:
+            got = watch.WS.shrink(e.st("wt-archive"), now, cap=500)
+        finally:
+            os.stat = real
+    check(got[:3] == (1, 100, 500) and len(got[3]) == 1 and "a.patch" in got[3][0], f"1680: счёт: {got}")
+    check(all(map(os.path.exists, (*pair, c, d))) and not os.path.exists(b), "1680: удалено не то")
+
+
 @contextlib.contextmanager
 def passing(e, reqs):
     """Проход worktrees() в процессе: lock взят, тревоги — в список, заявки — reqs (кэши окон не читаются)."""
