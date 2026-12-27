@@ -36,7 +36,8 @@ plugins/*/.claude-plugin/plugin.json и .claude-plugin/releases.json (объек
 файла с флагом — что он делает, сколько строк, кто его изменил (сессия Claude по её записи в ~/.claude/projects:
 папка, время, инструмент; «не сессия Claude» — главный признак атаки, как у Cisco: правку сделала программа;
 читаются только SCAN_SESSIONS свежих записей по SCAN_BYTES с конца — не всё просмотрено, так и сказано: «автор не
-найден в последних N сессиях»), и
+найден в последних N сессиях»; упоминание файла в команде Bash при неполном просмотре идёт с оговоркой «лишь
+упоминание»), и
 текст карточки для доски с советом. Сбой самой проверки — код 3 (вызывающий держит всё).
 """
 import contextlib
@@ -664,6 +665,8 @@ def explain(repo, flags, stats):
         if w:
             name = f"«{w['title']}» ({w['sid']})" if w["title"] else w["sid"]
             how = w["tool"] if w["strong"] else "команда Bash"
+            if cut and not w["strong"]:  # в how, а не в who: строка «когда:» при одной сессии берётся отсюда
+                how += " (лишь упоминание; просмотрено не всё — правка могла быть за пределом просмотра)"
             info["who"] = (f"сессия Claude {name}{', субагент' if w['sub'] else ''} в {w['cwd'].replace(home, '~')}, "
                            f"{local_time(w['ts'])}, {how}")
             sessions[path] = (name, f"{local_time(w['ts'])}, {how}")
