@@ -30,6 +30,7 @@
    "plugins/pantheon/lib/map_tick.py",
    "plugins/pantheon/lib/mcp_report.py",
    "plugins/pantheon/lib/merge.py",
+   "plugins/pantheon/lib/merge_stuck.py",
    "plugins/pantheon/lib/night.py",
    "plugins/pantheon/lib/nightly_tick.py",
    "plugins/pantheon/lib/outside.py",
@@ -167,7 +168,7 @@
     "merge_problem": 72
    },
    "backrefs": 31,
-   "lines": 3890
+   "lines": 3894
   },
   "plugins/guard/hooks/owner_copy.py": {
    "lines": 442
@@ -370,7 +371,7 @@
    "lines": 977
   },
   "plugins/guard/tests/test_merge_gate_core.py": {
-   "lines": 503
+   "lines": 506
   },
   "plugins/guard/tests/test_merge_gate_gh.py": {
    "C901": {
@@ -569,12 +570,12 @@
   },
   "plugins/pantheon/lib/answers.py": {
    "C901": {
-    "_pick": 16
+    "_pick": 18
    },
    "PLR0912": {
-    "_pick": 15
+    "_pick": 17
    },
-   "lines": 387
+   "lines": 402
   },
   "plugins/pantheon/lib/archive.py": {
    "C901": {
@@ -750,7 +751,7 @@
    "PLR0915": {
     "_exec_locked": 60
    },
-   "lines": 1119
+   "lines": 1120
   },
   "plugins/pantheon/lib/fullsuite.py": {
    "lines": 86
@@ -835,7 +836,7 @@
    "PLR0912": {
     "ci_verdict": 14,
     "cmd_request": 20,
-    "cmd_run": 15,
+    "cmd_run": 13,
     "finger": 15,
     "gate": 24,
     "process": 21,
@@ -845,8 +846,12 @@
     "gate": 63,
     "process_batch": 66
    },
-   "backrefs": 122,
-   "lines": 3391
+   "backrefs": 110,
+   "lines": 3285
+  },
+  "plugins/pantheon/lib/merge_stuck.py": {
+   "backrefs": 17,
+   "lines": 307
   },
   "plugins/pantheon/lib/metrics.py": {
    "C901": {
@@ -1033,7 +1038,7 @@
     "status": 180,
     "tick": 95
    },
-   "lines": 10764
+   "lines": 10750
   },
   "plugins/pantheon/lib/pconfig.py": {
    "lines": 116
@@ -1076,6 +1081,12 @@
    },
    "backrefs": 13,
    "lines": 333
+  },
+  "plugins/pantheon/lib/private_extract.py": {
+   "lines": 261
+  },
+  "plugins/pantheon/lib/procsnap.py": {
+   "lines": 320
   },
   "plugins/pantheon/lib/qmd.py": {
    "C901": {
@@ -1142,7 +1153,7 @@
     "review_cmd": 101
    },
    "backrefs": 51,
-   "lines": 905
+   "lines": 904
   },
   "plugins/pantheon/lib/review_rules.py": {
    "backrefs": 5,
@@ -1311,7 +1322,7 @@
    "PLR0912": {
     "pack_problems": 13
    },
-   "lines": 395
+   "lines": 396
   },
   "plugins/pantheon/lib/worktree.py": {
    "backrefs": 33,
@@ -1604,7 +1615,7 @@
    "lines": 94
   },
   "plugins/pantheon/tests/test_chat_answer.py": {
-   "lines": 986
+   "lines": 1013
   },
   "plugins/pantheon/tests/test_check_skills.py": {
    "PLR0915": {
@@ -1699,7 +1710,7 @@
    "PLR0915": {
     "tests": 424
    },
-   "lines": 907
+   "lines": 908
   },
   "plugins/pantheon/tests/test_gitout.py": {
    "lines": 433
@@ -1717,7 +1728,7 @@
    "PLR0915": {
     "main": 73
    },
-   "lines": 271
+   "lines": 311
   },
   "plugins/pantheon/tests/test_handoff.py": {
    "lines": 1577
@@ -1823,7 +1834,7 @@
     "test_ci_required_names": 61,
     "test_request_refusals": 51
    },
-   "lines": 801
+   "lines": 804
   },
   "plugins/pantheon/tests/test_merge_batch.py": {
    "lines": 692
@@ -1854,7 +1865,7 @@
    "lines": 243
   },
   "plugins/pantheon/tests/test_merge_stuck.py": {
-   "lines": 275
+   "lines": 507
   },
   "plugins/pantheon/tests/test_merge_summary.py": {
    "lines": 99
@@ -1863,7 +1874,7 @@
    "PLR0915": {
     "test_light_no_window": 56
    },
-   "lines": 698
+   "lines": 701
   },
   "plugins/pantheon/tests/test_metrics.py": {
    "PLR0915": {
@@ -2021,8 +2032,14 @@
    },
    "lines": 253
   },
+  "plugins/pantheon/tests/test_private_extract.py": {
+   "lines": 321
+  },
   "plugins/pantheon/tests/test_probes.py": {
    "lines": 208
+  },
+  "plugins/pantheon/tests/test_procsnap.py": {
+   "lines": 175
   },
   "plugins/pantheon/tests/test_project_registry.py": {
    "PLR0915": {
@@ -2054,11 +2071,11 @@
   },
   "plugins/pantheon/tests/test_review.py": {
    "PLR0915": {
-    "delta_checks": 57,
+    "delta_checks": 58,
     "report_tests": 108,
     "run_all": 194
    },
-   "lines": 787
+   "lines": 793
   },
   "plugins/pantheon/tests/test_review_loop.py": {
    "lines": 125
@@ -2514,6 +2531,10 @@
    "plugins/pantheon/lib/pantheon.py"
   ],
   "plugins/pantheon/lib/merge.py": [
+   "plugins/pantheon/lib/merge_stuck.py",
+   "plugins/pantheon/lib/pantheon.py"
+  ],
+  "plugins/pantheon/lib/merge_stuck.py": [
    "plugins/pantheon/lib/pantheon.py"
   ],
   "plugins/pantheon/lib/metrics.py": [
@@ -2592,6 +2613,7 @@
    "plugins/pantheon/lib/perm.py",
    "plugins/pantheon/lib/plugins.py",
    "plugins/pantheon/lib/pr_out.py",
+   "plugins/pantheon/lib/private_extract.py",
    "plugins/pantheon/lib/qmd.py",
    "plugins/pantheon/lib/quarantine.py",
    "plugins/pantheon/lib/read.py",
