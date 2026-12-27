@@ -374,8 +374,8 @@ def test_static(root):
         pl = {"error": repr(e)}
     lst = ((pl.get("Sockets") or {}).get("Listeners") or {})
     check("hookd-install.sh --print: plist без меток @…@, сокет 0600 в ~/.cache/pantheon/hookd, без KeepAlive, "
-          "ThrottleInterval 1–2 с, первый процесс pantheon-hookd (папка hooks этого дерева)",
-          r.returncode == 0 and b"@" not in r.stdout.replace(b"<?xml", b"")
+          "ThrottleInterval 1–2 с, единственный аргумент — pantheon-hookd, папки hooks в plist нет (она в метке .hooks)",
+          r.returncode == 0 and HOOKS.encode() not in r.stdout and b"@" not in r.stdout.replace(b"<?xml", b"")
           and pl.get("Label") == "pantheon.svc.hookd"
           and lst.get("SockPathName") == os.path.join(home, SOCK_REL) and lst.get("SockPathMode") == 0o600
           and lst.get("SockFamily") == "Unix" and lst.get("SockType") == "stream"

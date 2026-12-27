@@ -370,6 +370,35 @@ def test_build_svc(root):
     return out5 if code5 == 0 else None
 
 
+def test_build_lock(root):
+    """Замок --svc (metis-0845): чужой снимается только с мёртвым pid или по возрасту — на откате живой был бы снят."""
+    home = os.path.join(root, "blk")
+    lock = os.path.join(TH.hookd_dir(home), "bin", "pantheon-hookd.lock")
+    dead = subprocess.Popen(["/usr/bin/true"])
+    dead.wait()
+    me = os.getpid()
+    # (случай, pid в замке, возраст в секундах, замок держит сборку)
+    for name, pid, age, held in (("живой pid, свежий", me, 0, True), ("pid не записан, свежий", None, 0, True),
+                                 ("живой pid, старше 10 мин", me, 900, False), ("мёртвый pid", dead.pid, 0, False),
+                                 ("pid не записан, старше 10 мин", None, 900, False)):
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(lock)
+        if pid is not None:
+            with open(os.path.join(lock, "pid"), "w") as fh:
+                fh.write(f"{pid}\n")
+        if age:
+            os.utime(lock, (time.time() - age,) * 2)
+        code, _, err = build_svc(home)
+        built = os.path.exists(lock[:-len(".lock")])
+        if held:
+            check(f"замок --svc: {name} — код 1 «уже идёт», замок цел, ничего не собрано",
+                  code == 1 and "сборка pantheon-hookd уже идёт" in err.splitlines()[-1] and os.path.isdir(lock)
+                  and not built, (code, err[-300:], built))
+        else:
+            check(f"замок --svc: {name} — снят, собрано, свой замок убран",
+                  code == 0 and built and not os.path.exists(lock), (code, err[-300:], built))
+
+
 INJ_C = r'''
 #include <fcntl.h>
 #include <stdlib.h>
@@ -863,6 +892,7 @@ def main():
         if not MAC:
             print("пропущено: нужен macOS — pantheon-hookd (launch.h)")
         if svc:
+            test_build_lock(root)
             test_hardened(root, svc)
             test_wrapper(root, svc)
         test_install(root, svc)
