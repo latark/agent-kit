@@ -428,6 +428,10 @@ with open(os.path.join(STATE, "consent-standing.jsonl"), "a", encoding="utf-8") 
     fh.write(json.dumps({"op": "grant", "class": "window-restart", "t": time.time() + 3600}) + "\n")
 code, so, se = cli("standing", "window-restart")
 check("впредь: галочка доски и строка «grant» в файле отзывов → не согласие, код 1", code == 1, so)
+log(" · окно вопросов", "вопрос: [METIS-1206] Перезапускать окна и впредь?\nответ: Да и впредь — класс window-restart", ago=30)
+code, so, se = cli("standing", "window-restart")
+check("впредь: id вопроса заглавными («[METIS-1206]») — засчитан, как у consent (metis-1162)",
+      code == 0 and "[METIS-1206]" in so, (code, so, se))
 # отзыв: до нового «да и впредь» класс не действует
 code, so, se = cli("revoke", "push-pr")
 check("revoke push-pr → код 0, строка в consent-standing.jsonl", code == 0 and "отозвано" in so
