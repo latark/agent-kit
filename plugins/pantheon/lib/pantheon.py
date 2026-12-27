@@ -3164,12 +3164,14 @@ def grant_read_apply(data, paths):
 
 def grants_apply(name, data, grants, folders=()):
     """Разрешения окна name (и «*») — в его настройки, без повторов. folders — свои папки окна (grant_over_own)."""
-    for g in grants:
-        if g["window"] != name and not (g["window"] == "*" and not GRANT_STAR_SKIP.fullmatch(name)):
-            continue
-        g = grant_over_own(name, g, folders)
-        if g.get("read"):
-            grant_read_apply(data, g["read"])
+    mine = [grant_over_own(name, g, folders) for g in grants
+            if g["window"] == name or (g["window"] == "*" and not GRANT_STAR_SKIP.fullmatch(name))]
+    # read всех разрешений — одним вызовом и до write: grant_read_apply узнаёт свои запреты по allowWrite окна, и после
+    # первого открытия или записи второе разрешение молча не применялось (metis-1553)
+    read = [x for g in mine for x in g.get("read", [])]
+    if read:
+        grant_read_apply(data, read)
+    for g in mine:
         for k, keys in GRANT_KEYS.items():
             if k not in g:
                 continue
