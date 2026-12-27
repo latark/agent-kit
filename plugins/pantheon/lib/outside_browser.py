@@ -4,7 +4,7 @@
 `channel: "chrome"` поднимает его заново на каждый тест, и у владельца — пачка окон macOS о сбое. Два рубежа:
 - refusal — понятный отказ до запуска, когда по команде и настройке Playwright видно, что поднимется APPS. Только при
   уверенности: `--project` (браузер решает выбранный проект) и channel по условию не судим. Так же отказ про полный
-  Chromium (metis-1665: channel "chromium", headless: false) — ему нужен headless shell;
+  Chromium (metis-1665: channel "chromium", headless: false; `--headed`, metis-1666) — ему нужен headless shell;
 - APPS в запрете process-exec профиля (outside.profile_text) — для всего, чего refusal не увидел (channel в самих
   тестах, turbo, `cd …`, сервер): запуск браузера — обычная ошибка теста, без падения и окна.
 Свой Chromium Playwright не APPS: запрет профиля его не трогает. Ядро зовётся через O (lib/outside.py)."""
@@ -29,6 +29,8 @@ COMMENT = re.compile(r"""("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\]
 CHANNEL = re.compile(r"""\bchannel["']?\s*:\s*(["'`])((?:chrome|msedge)(?:-(?:beta|dev|canary))?)\1""")
 FULL = re.compile(r"""\bchannel["']?\s*:\s*(["'`])chromium\1|\bheadless["']?\s*:\s*false\b""")
 STRING = re.compile(r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`""")
+# `}` и module.exports с новой строки без `;` (metis-1666): конец оператора; пробел после `}` меняется на `;`
+BLOCK_END = re.compile(r"\}\s(?=\s*module\.exports\b)")
 # скобки открывающие и закрывающие, границы выражения, знаки условия — для conditional
 TOKEN = re.compile(r"([([{])|([)\]}])|([;,]|\b(?:export|import|const|let|var|return)\b)"
                    r"|(\?(?![.:])|&&|\|\||\b(?:if|else|case)\b)")
@@ -36,7 +38,7 @@ ADVICE = ("Под sandbox-exec он падает на старте, и у вла
           "возьмёт свой chromium headless shell (`playwright install --only-shell chromium`); нужен именно "
           "установленный браузер — гоняй e2e не через outside, а в CI или в выкладке проекта")
 FULL_ADVICE = ("Это полный Chromium, а не headless shell: под sandbox-exec он может упасть на старте с окнами о сбое у "
-               "владельца. Что делать: убери channel: \"chromium\" и headless: false — Playwright возьмёт chromium "
+               "владельца. Что делать: убери channel: \"chromium\", headless: false и --headed — Playwright возьмёт chromium "
                "headless shell (`playwright install --only-shell chromium`); нужен полный браузер — гоняй e2e не через "
                "outside, а в CI или в выкладке проекта")
 
@@ -60,10 +62,11 @@ def bodies(cwd, line):
 
 def conditional(text, pos):
     """Место pos настройки (комментарии вырезаны) стоит под условием: `?`, `&&`, `||` в выражении вокруг него или в
-    объемлющем, `if`/`else`/`case` перед блоком. Без `;` соседнее выражение отделяют `export`, `const` и т. п. Ошибка
+    объемлющем, `if`/`else`/`case` перед блоком. Без `;` соседнее выражение отделяют `export`, `const` и т. п., а
+    `module.exports` — только сразу после `}` (`if (CI) module.exports = …` остаётся под условием). Ошибка
     в сторону «под условием» — не отказ: запуск держит профиль."""
     depth, done = 0, False
-    masked = STRING.sub(lambda s: " " * len(s[0]), text)
+    masked = BLOCK_END.sub("};", STRING.sub(lambda s: " " * len(s[0]), text))
     for t in reversed(list(TOKEN.finditer(masked, 0, pos))):
         opening, closing, edge, cond = t.groups()
         if closing:
@@ -112,7 +115,11 @@ def refusal(d, cwd, line):
         if CD.search(body):   # папка настройки неизвестна
             continue
         for args in PLAYWRIGHT.findall(body):
-            hit = None if "--project" in args else config_browser(d, cwd, args)
+            if "--project" in args:
+                continue
+            hit = config_browser(d, cwd, args)
+            if not hit and "--headed" in args.split():   # то же, что headless: false в настройке (metis-1666)
+                hit = "команда", "playwright test --headed, Playwright поднимет полный Chromium", FULL_ADVICE
             if hit:
                 return f"прогон не начат: {hit[0]} — {hit[1]}. {hit[2]}"
     return None
