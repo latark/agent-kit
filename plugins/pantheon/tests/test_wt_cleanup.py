@@ -1229,10 +1229,12 @@ def test_long_walk_says_where_0912():
             verdict, text = watch.wt_one(root, logs, dict(watch._copies(root))[logs], watch.WtCtx([], [], T0))
             check(verdict == "keep" and "«logs»" in text and os.path.isdir(logs), f"0912: тревога без места: {verdict} {text}")
             check(watch.WS.why_long(link, 10, 20, watch.IGNORED_SKIP, lambda: None) == "", "0912: место при целых пределах")
-            # metis-1665: путь до самой крупной папки, не глубже трёх уровней; поровну в подпапках — сама папка
+            # metis-1665: путь до самой крупной папки, целиком (metis-1666); поровну в подпапках — сама папка
+            long = "/".join(c * 60 for c in "abc") + "/d"
             for name, parts, want in (
                     ("w-deep", {"ui/app/shots": 30, "ui/other": 3, "ec": 5}, "в «ui/app/shots»"),
-                    ("w-four", {"a/b/c/d": 30}, "в «a/b/c»"),
+                    ("w-four", {"a/b/c/d": 30}, "в «a/b/c/d»"),
+                    ("w-long", {long: 30}, f"в «{long}»"),
                     ("w-even", {"ui/a": 15, "ui/b": 15}, "в «ui»"),
                     ("w-root", {"": 30, "s": 2}, "в корне копии")):
                 wt = copy(folder, g, name)
