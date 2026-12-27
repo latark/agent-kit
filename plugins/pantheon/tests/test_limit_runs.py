@@ -378,6 +378,107 @@ def test_wake_all_without_allow_1571():
     check(rc == 0 and not started and out.count("будет поднята") == 2, f"--dry-run: {rc} {out!r}")
 
 
+def cap_state(e):
+    return P.read_json(os.path.join(e.state, "owner-cap.json"), {})["cards"]
+
+
+def test_one_card_per_boundary_1579():
+    """metis-1579: неделя выше потолка и разрешения сразу — по карточке на границу, повторный общий wake новых не
+    заводит; сброс закрывает обе."""
+    e = fresh(95.0, CAP90 + allow('"dir-beta"', pct=94))
+    for _ in range(3):
+        rc, started, _, _ = wake_all(["dir-alpha", "dir-beta"])
+        check(rc == 2 and not started, f"выше обоих потолков поднято: {rc} {started}")
+    check(len(e.cards()) == 2 and OC.cap_alerts(e) == 2 and len(cap_state(e)) == 2,
+          f"карточек {len(e.cards())}, тревог {OC.cap_alerts(e)}: {cap_state(e)}")
+    N.cap_close("сброс", 92.0, T)  # расход между границами: закрыта только карточка 94
+    check([c["pct"] for c in cap_state(e).values()] == [90.0], f"после сброса до 92: {cap_state(e)}")
+    N.cap_close("сброс", 1.0, T)
+    check(not cap_state(e) and all(c.get("status") == "dropped" for c in e.cards().values()), f"не закрыты: {e.cards()}")
+    wake_all(["dir-alpha", "dir-beta"])
+    check(len(e.cards()) == 4 and OC.cap_alerts(e) == 4, f"новое превышение без вопроса: {len(e.cards())}")
+
+
+def test_old_cap_record_1579():
+    """Запись прежнего вида (одна, с key) — та же карточка, не новая."""
+    e = fresh(95.0, CAP90)
+    gate("dir-alpha")
+    (key, rec), = cap_state(e).items()
+    P.write_json(P.path("owner-cap.json"), {**rec, "key": key})
+    gate("dir-alpha")
+    check(len(e.cards()) == 1 and OC.cap_alerts(e) == 1, f"прежняя запись: {len(e.cards())} карточек")
+
+
+def broken_alerts(e):
+    return [ln for ln in e.alerts().splitlines() if "счёт запусков по разрешению не читается" in ln]
+
+
+def test_broken_state_one_alert_1579():
+    """metis-1579: битый limit-runs.json — одна тревога с путём и действием; починка отметку снимает."""
+    for text in ("{oops", "[1]", f'{{"{DEC}": "0"}}'):
+        e = fresh(95.0, CAP90 + allow())
+        raw_state(text)
+        for _ in range(3):
+            check(not gate("dir-alpha"), f"{text!r}: шлюз открыт")
+        got = broken_alerts(e)
+        check(len(got) == 1 and P.path("limit-runs.json") in got[0] and "исправить файл" in got[0], f"{text!r}: {got}")
+    # починен — отметка снята
+    raw_state("{}")
+    gate("dir-alpha")
+    check(not os.path.exists(P.once_path("limit-runs-broken")), "отметка тревоги не снята после починки")
+    e = fresh(95.0, CAP90 + allow())
+    gate("dir-alpha")
+    check(not broken_alerts(e), f"без файла — тревога: {broken_alerts(e)}")
+    os.environ["PANTHEON_DRYRUN"] = "1"
+    try:
+        raw_state("{oops")
+        gate("dir-alpha")
+    finally:
+        del os.environ["PANTHEON_DRYRUN"]
+    check(not os.path.exists(P.once_path("limit-runs-broken")), "пробный запуск поставил отметку тревоги")
+
+
+def test_reasons_differ_1579():
+    """metis-1579: «кончились» и «счёт не читается» — разные сообщения, и в пометке разрешения, и в отказе старта."""
+    fresh(95.0, CAP90 + allow())
+    raw_state(f'{{"{DEC}": 1}}')
+    note = N.allow_read(T)[1]
+    check("кончились (1 из 1)" in note and "не читается" not in note, f"кончились: {note!r}")
+    raw_state("{oops")
+    note = N.allow_read(T)[1]
+    check("не читается" in note and P.path("limit-runs.json") in note and "кончились" not in note, f"битый: {note!r}")
+    R._DEAD.add(DEC)
+    raw_state("{}")
+    check("не записать" in N.allow_read(T)[1], f"не списан: {N.allow_read(T)[1]!r}")
+    for text, want, other in (("{oops", "не читается", "забрал"), (f'{{"{DEC}": 1}}', "забрал", "не читается")):
+        fresh(95.0, CAP90 + allow())
+        check(gate("dir-alpha"), "шлюз закрыт")
+        raw_state(text)
+        whys = []
+        quiet(run, "dir-alpha", lambda: 0, whys.append)
+        check(whys and want in whys[0] and other not in whys[0], f"{text!r}: {whys}")
+
+
+def test_claude_error_returns_run_1579():
+    """metis-1579: claude вышел с ошибкой при запуске (настоящий путь свежего старта) — запуск возвращён."""
+    fresh(95.0, CAP90 + allow())
+    glob = P._fresh_start.__globals__
+    saved = P.agents_all, P.window_launch, glob["fresh_target"]
+    seen = []
+
+    def launch(*a, **k):
+        seen.append(spent())
+        return [sys.executable, "-c", "raise SystemExit(2)"]
+    P.agents_all, P.window_launch = (lambda: []), launch
+    glob["fresh_target"] = lambda name, origin: ("workshop", P.PANTHEON, "win.json", name)
+    try:
+        check(gate("dir-alpha"), "шлюз закрыт")
+        got, err = quiet(P.fresh_start, "dir-alpha", {"id": "aaaaaaaa"}, "текст", "tick")
+    finally:
+        P.agents_all, P.window_launch, glob["fresh_target"] = saved
+    check(got == 2 and seen == [1] and spent() == 0, f"код {got}, при запуске взято {seen}, осталось {spent()}: {err}")
+
+
 def tree(name, text=None):
     if text is None:
         with open(os.path.join(TN.LIB, name), encoding="utf-8") as fh:
@@ -445,4 +546,5 @@ if __name__ == "__main__":
             traceback.print_exc()
             TN.FAILS.append(f"{fn.__name__}: {type(ex).__name__}: {ex}")
     print(f"тестов: {len(tests)}, не прошло: {len(TN.FAILS)}")
+    print(f"{len(tests) - len(TN.FAILS)}/{len(tests)} прошли")
     sys.exit(1 if TN.FAILS else 0)

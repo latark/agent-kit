@@ -145,7 +145,7 @@ metis-0275 работал как разрешение). Достигнут — �
 годится: в пределах недели расход не убывает. Кривая запись (pct не число в (0, 100], nan, until = "reset" без since,
 кривая дата) не действует, а `pantheon night status` пишет почему; кривая или истёкшая запись — ещё и одна тревога
 в watch (причина в тексте). При достижении (главный Mac, дежурный или шлюз) —
-одна строка в тревогах с уведомлением и одна карточка Зевсу «Ждёт вас» на неделю, отметку сброса и pct (STATE/owner-cap.json; сброс, признанный пробой, карточку закрывает, cap_close):
+одна строка в тревогах с уведомлением и одна карточка Зевсу «Ждёт вас» на неделю, отметку сброса и pct (STATE/owner-cap.json: по записи на границу; сброс, признанный пробой, карточку закрывает, cap_close):
 стоять до сброса или поднять до pct + 10 %. Идущее не рвём: отказ — только новому.
 
 Хук `pantheon night agent-gate` (hooks.json, PreToolUse Agent|Task): в окне координатора (PANTHEON_ROLE
@@ -390,7 +390,7 @@ def allow_read(t):
     if runs is not None and (isinstance(runs, bool) or not isinstance(runs, int) or runs < 1 or not targets):
         return None, "запись [limits.allow] не разобрана: runs — целое от 1 и только с target"
     if runs is not None and _limit_runs().runs_out(decision, runs):
-        return _by_request(t, f"запуски по {decision} кончились ({runs} из {runs}) или счёт не читается")
+        return _by_request(t, _limit_runs().out_why(decision, runs))
     return {"pct": float(pct), "until": end, "targets": targets, "decision": decision, "runs": runs}, ""
 
 
@@ -485,18 +485,18 @@ def jump_quiet(m, pct, t):
 
 
 def cap_close(result, sure, t):
-    """Карточка потолка больше не нужна: сброс признан или скачок опровергнут, расход sure ниже её pct. Ждущую
-    закрыть, запись и отметку тревоги снять — новое превышение даст новую карточку."""
+    """Сброс признан или скачок опровергнут: карточки с pct выше sure закрыть, их записи и отметки тревог снять."""
     with P.lock("owner-cap"):
         sp = P.path("owner-cap.json")
-        st = P.read_json(sp, {})
-        if not isinstance(st, dict) or not st.get("key") or sure >= (_num_or_none(st, "pct") or 0.0):
-            return
-        got = P.tasks_mod().load_tasks(P.PANTHEON).get(st.get("card_id"))
-        if got and got[1].get("status") == "waiting":
-            _close_card(st, t, "dropped", result)
-        P.write_json(sp, {})
-        P.clear_once("owner-cap")
+        cards = _limit_runs().cap_cards(P.read_json(sp, {}))
+        for key, c in list(cards.items()):
+            if sure >= (_num_or_none(c, "pct") or 0.0):
+                continue
+            if (got := P.tasks_mod().load_tasks(P.PANTHEON).get(c.get("card_id"))) and got[1].get("status") == "waiting":
+                _close_card(c, t, "dropped", result)
+            del cards[key]
+            P.write_json(sp, {"cards": cards})
+            P.clear_once(f"owner-cap-{key}")
 
 
 def cap_notice(t, m, cap):
@@ -515,10 +515,9 @@ def cap_notice(t, m, cap):
     tid = None
     with P.lock("owner-cap"):
         sp = P.path("owner-cap.json")
-        st = P.read_json(sp, {})
-        st = st if isinstance(st, dict) else {}
-        if st.get("key") == key:
-            return st.get("card_id")
+        cards = _limit_runs().cap_cards(P.read_json(sp, {}))
+        if key in cards:
+            return cards[key].get("card_id")
         title = f"Решить: стоять до сброса недели или поднять потолок до {num(up)} %"
         stay = f"А — стоять до сброса недели ({reset}): новых запусков и исполнителей нет, идущие доделывают шаг"
         raise_ = (f"Б — поднять потолок до {num(up)} %: потолок перестанет закрывать запуски раньше {num(up)} % недели; "
@@ -539,9 +538,10 @@ def cap_notice(t, m, cap):
             P.alert_daily("owner-cap-card", f"карточку о потолке владельца не завести: {type(e).__name__}: "
                                             f"{str(e)[:120]}", "night")
         else:
-            P.write_json(sp, {"key": key, "card_id": tid, "at": P.stamp(t), "pct": cap["pct"], "used": m["used"]})
+            new = {"card_id": tid, "at": P.stamp(t), "pct": cap["pct"], "used": m["used"]}  # прошлые недели не копим:
+            P.write_json(sp, {"cards": {**{k: v for k, v in cards.items() if int(k.split("-")[0]) * 3600 > t}, key: new}})
     text = f"{why} — новые запуски стоят до сброса недели ({reset})" + (f", вопрос владельцу {tid}" if tid else "")
-    P.alert_once("owner-cap", key, text, "night", note=text)
+    P.alert_once(f"owner-cap-{key}", key, text, "night", note=text, group="owner-cap")
     return tid
 
 

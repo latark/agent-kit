@@ -16,7 +16,11 @@ holders. Файл есть, но не читается (не JSON, не объе
 
 Запуск, который шлюз пропустил только по такому разрешению (lean), а взять его уже не вышло, не идёт: разрешение забрал
 другой. Запуск, которому разрешение не нужно (неделя ниже потолка и красной зоны), на счёт не смотрит.
+Файл не читается — одна тревога с путём и действием (_tell, metis-1579), починенный файл отметку снимает.
+claude вышел с ошибкой при запуске (код не 0 и не 124) — запуск возвращается; поднялось ли всё же окно, в этом случае
+не проверяется.
 """
+import contextlib
 import json
 import os
 import subprocess
@@ -42,10 +46,42 @@ def _load():
         with open(P.path("limit-runs.json"), encoding="utf-8") as fh:
             st = json.load(fh)
     except FileNotFoundError:
-        return {}
+        st = {}
     except (OSError, ValueError):
-        return None
-    return st if isinstance(st, dict) else None
+        st = None
+    st = st if isinstance(st, dict) else None
+    _tell(st)
+    return st
+
+
+def _tell(st):
+    """Счёт не читается (весь файл или чьё-то число) — одна тревога: путь и что сделать; читается — отметку снять."""
+    if os.environ.get("PANTHEON_DRYRUN") == "1":
+        return
+    # «ждёт вас» — alert() не повторит строку за сутки и там, где отметку alert_once не записать (окно в песочнице)
+    with contextlib.suppress(Exception):  # тревога не должна ронять шлюз: отказ по счёту остаётся
+        if st is not None and all(_count(st, k) is not None for k in st if k != "holders"):
+            P.clear_once("limit-runs-broken")
+            return
+        text = (f"ждёт вас: счёт запусков по разрешению не читается — {P.path('limit-runs.json')}; новых запусков по runs "
+                'нет. Что сделать: исправить файл (JSON вида {"limit-…": сколько взято}); удаление обнулит счёт')
+        P.alert_once("limit-runs-broken", "broken", text, "night", note=text)
+
+
+def cap_cards(st):
+    """owner-cap.json → {ключ: запись}, по карточке на каждую границу (metis-1579); прежний вид — одна запись с key."""
+    st = st if isinstance(st, dict) else {}
+    got = st.get("cards", {st["key"]: st} if st.get("key") else {})
+    return {k: v for k, v in got.items() if isinstance(v, dict)} if isinstance(got, dict) else {}
+
+
+def out_why(decision, runs):
+    """Почему по decision нет запуска: «кончились» и «счёт не читается» — разные причины (metis-1579)."""
+    if taken(decision) is None:
+        return f"счёт запусков по {decision} не читается ({P.path('limit-runs.json')})"
+    if decision in _DEAD:
+        return f"счёт запусков по {decision} не записать"
+    return f"запуски по {decision} кончились ({runs} из {runs})"
 
 
 def _count(st, decision):
@@ -172,7 +208,9 @@ def one_run(name, start, lost, allow_for, t):
     if took is None:
         al = allow_for(t, name) if need else None
         if need and (not al or al.get("runs")):
-            why = f"запуск по {need} не взят: его забрал другой старт или разрешение кончилось"
+            why = f"запуск по {need} не взят: " + (f"счёт запусков не читается ({P.path('limit-runs.json')})"
+                                                   if taken(need) is None else
+                                                   "его забрал другой старт или разрешение кончилось")
             P.start_log(f"runs-skip\t{name}\t{why}")
             print(f"pantheon: {name} — пропуск, {why}", file=sys.stderr)
             return lost(why)
