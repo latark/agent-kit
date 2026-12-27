@@ -7,6 +7,7 @@ hestia, лид направления без координатора), свеж
 pantheon._attach до выполнения этого файла, имена из __all__ становятся именами pantheon.
 """
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -1385,10 +1386,11 @@ def capacity_log(row):
         os.makedirs(P.STATE, exist_ok=True)
         fd = os.open(P.path("capacity.jsonl"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
         try:
+            fcntl.flock(fd, fcntl.LOCK_EX)  # trim_log переписывает файл: строка соседнего start не теряется (metis-1624)
             os.write(fd, (json.dumps(row, ensure_ascii=False) + "\n").encode())
+            P.trim_log(P.path("capacity.jsonl"), whole_lines=True)
         finally:
             os.close(fd)
-    P.trim_log(P.path("capacity.jsonl"), whole_lines=True)
 
 
 NO_WORD_WHY = (f"запуск от Зевса без вашего слова в его окне за {OWNER_WORD_WINDOW // 60} мин "

@@ -179,6 +179,52 @@ def test_unit():
           A.closing_ids("metis-0003-x", "Closes metis-0002") == ["metis-0003", "metis-0002"])
     check("named_ids: batch/metis-0001 — story не называется, «Closes» и «часть» — да",
           A.named_ids("batch/metis-0001", "Closes metis-0002, часть metis-0004", {}) == ["metis-0002", "metis-0004"])
+    for form in ("часть пункта 2 metis-1051", "часть пунктов №2 metis-1051", "часть 1 из metis-1051",
+                 "часть пачки batch/metis-1048", "часть batch/metis-1048", "это только часть\nmetis-1051",
+                 "это только часть\nзакрывает metis-1051"):
+        check(f"is_part (metis-1202): PR частичный — {form!r}", A.is_part(form))
+    for form in ("остальное — часть\n\nCloses metis-1050", "личная часть\n- Closes metis-1050"):
+        check(f"is_part (metis-1202): «часть» перед строкой Closes — не «часть <id>»: {form!r}",
+              not A.is_part(form) and A.closing_ids("x", form) == ["metis-1050"])
+    for form in ("Часть:\nCloses metis-1050", "**Часть:**\n- Closes metis-1050", "часть пунктов 1 и 2 metis-1050",
+                 "часть пунктов 1–2 metis-1050", "часть пунктов №1, № 2 и 3 metis-1050", "часть пунктов 1, 2, и 4 metis-1050"):
+        check(f"is_part (metis-1202): PR частичный — {form!r}", A.is_part(form))
+    check("is_part: «Часть:», пустая строка, Closes — не частичный", not A.is_part("Часть:\n\nCloses metis-1050"))
+    nums = ", ".join(["1"] * 40)
+    t0 = time.monotonic()
+    got = A._rules.named_items("пункты " + nums + " готово")
+    for body in ("пункты " + nums + " карточки", "часть пунктов " + nums + " готово", "часть " * 10000,
+                 "часть пунктов " + "1, " * 20000, "часть " + "1 и " * 15000, "часть задачи " + "* " * 30000):
+        A._rules.named_items(body), A.is_part(body)
+    took = time.monotonic() - t0
+    check("список из 40 номеров и повторы «часть» разбираются быстро", got == {} and took < 20, took)
+    check("named_items: «пункты №1, № 2»", A._rules.named_items("пункты №1, № 2 metis-1050") == {"metis-1050": {1, 2}})
+    for body, want in (("пункты 1–3 metis-1050", {1, 2, 3}), ("пункты 1-3 и 5 metis-1050", {1, 2, 3, 5}),
+                       ("пункт №3 metis-1050", {3}), ("пункт 3 в metis-1050", {3}),
+                       ("пункты №1, №2 задачи metis-1050", {1, 2})):
+        check(f"named_items (metis-1202): {body!r}", A._rules.named_items(body) == {"metis-1050": want},
+              A._rules.named_items(body))
+    # тело PR до 65536 знаков: длинные пробельные серии не должны разбираться квадратично; порог — с запасом для CI
+    ws = (" \n \t\r\n    \n" * 8192)[:65536]
+    t0 = time.monotonic()
+    for head in ("часть", "часть задачи", "пункт", "пункты 1,", "Closes", "не", "часть metis-1051"):
+        for gap in (ws, " " * 65536, "\n" * 65536):
+            body = head + gap + "X"
+            A.closing_ids("x", body), A.is_part(body), A._rules.named_items(body)
+    took = time.monotonic() - t0
+    check("разбор тела из 65536 пробельных знаков быстрый", took < 20, took)
+    far = " " * 300 + "\n" + " " * 300
+    check("пробельная серия смысл не меняет: Closes, «часть», «пункт», отрицание и пустая строка",
+          A.closing_ids("x", "Closes" + " " * 300 + "metis-1050") == ["metis-1050"]
+          and A.is_part("часть" + far + "metis-1050") and A._rules.named_items("пункт" + far + "3" + far + "metis-1050")
+          == {"metis-1050": {3}} and A.closing_ids("x", "не" + far + "закрывает metis-1050") == []
+          and A.closing_ids("x", "не\n" + far + "закрывает metis-1050") == ["metis-1050"])
+    one, two = {"metis-0482": None}, {"metis-0482": None, "demo-0482": None}
+    check("named_ids (metis-1241): «часть №482» — задача с этим числом",
+          A.named_ids("x", "часть №482", one) == ["metis-0482"])
+    check("named_ids (metis-1241): два совпадения числа — ни одного", A.named_ids("x", "часть №482", two) == [])
+    check("named_ids (metis-1241): «часть #482» — номер PR: PR частичный, задачу не берёт",
+          A.is_part("часть #482") and A.named_ids("x", "часть #482", one) == [] and A.part_keys("часть #482") == [])
     check("find_ids: ветка и тело, без повторов, порядок",
           A.find_ids("metis-0001-fix", "Закрывает metis-0001 и demo-0002") == ["metis-0001", "demo-0002"])
     check("is_part: «часть <id>», «часть <номер>», «часть задачи <id>», «часть: <id>» — да; «участь», «частью» — нет",
@@ -661,6 +707,21 @@ def test_core_budget_and_rename():
               A.base_tip("a/b", "main", {"PATH": "/usr/bin:/bin", "PANTHEON_GH": fake}, gate) == tip)
         check("С1: нет gh — None", A.base_tip("a/b", "main", {"PATH": "/nonexistent"}, gate) is None)
         check("С1: плохое имя ветки — None", A.base_tip("a/b", "../x", {"PANTHEON_GH": fake}, gate) is None)
+    finally:
+        shutil.rmtree(tmp, True)
+
+
+def test_fetch_body_whole():
+    """metis-0701: «часть» и Closes дальше 4000 знаков тела PR не теряются в кэше."""
+    tmp, home, state, gh, env = make()
+    try:
+        cf, sf = os.path.join(state, "p.json"), os.path.join(state, "s.json")
+        body = "x" * 5000 + "\nчасть metis-0701"
+        write_gh(gh, "a/b", "merged", [pr(5, "metis-0701", body, T0)])
+        write_gh(gh, "a/b", "open", [])
+        A.fetch(cf, sf, T0, ["a/b"], env=dict(env))
+        row = A.load_state(cf)["merged"]["a/b"][0]
+        check("fetch: тело PR в кэше целиком — «часть» после 4000 знаков видна", A.is_part(row["body"]), len(row["body"]))
     finally:
         shutil.rmtree(tmp, True)
 
@@ -1413,6 +1474,7 @@ def main():
     test_open_core_sessions_launch()
     test_board_line_core()
     test_stub_four_consumers()
+    test_fetch_body_whole()
     test_fetch_budget()
     test_fetch_keeps_rows_on_error()
     test_former_heads()

@@ -11,6 +11,7 @@ guard нет готовой шапки выгрузки (чтение исход
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 
@@ -18,6 +19,7 @@ import sys
 # Срок самого guard (DEADLINE) это не меняет и им не проверяется.
 SUB_TIMEOUT = 60
 import tempfile
+import time
 import atexit as _atexit
 import shutil as _shutil
 
@@ -28,6 +30,7 @@ _atexit.register(_shutil.rmtree, _ROOT, True)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TAINT = os.path.join(os.path.dirname(HERE), "hooks", "taint.py")
+RULES = os.path.join(os.path.dirname(HERE), "hooks", "taint_rules.py")
 GUARD = os.path.join(os.path.dirname(HERE), "hooks", "guard.py")
 SHIM = os.path.join(HERE, "_guard_shim.py")
 PY = sys.executable
@@ -548,6 +551,156 @@ def test_read_requests():
         check(f"заявки read: флаг не ставит {name}", rc == 0 and not flag(h), err[-200:])
 
 
+def test_main_marks():
+    """Команды, на которых метку ставил taint.py до metis-0623, — ставят и теперь. {r} — папка заявки, {t} — выгрузка
+    во временной папке."""
+    for cmd in ("cat {r}/list.md", "tail -n 3 {t}/out.md", "cat $TMPDIR/tg-read/out.md",
+                "grep -rn '.local/state/pantheon/read' plugins", "rg -n -g '*.py' '/tmp/tg-read/' plugins",
+                "sed -n '\\#.local/state/pantheon/read/#p' notes.md", "sed -n '1r {r}/list.md' notes.md",
+                "awk 'BEGIN{{getline l < \"{r}/list.md\"}}'", "jq . -e {r}/list.json", "rg --files {r}",
+                "grep -- -x {r}/list.md", "grep '<<<TG' {r}/list.md", "grep < {r}/list.md Вера",
+                "grep 2>/dev/null {r}/list.md Вера", "grep -ie Вера {r}/list.md", "grep -rf words.txt {t}",
+                "rg -e Вера -- {r}", "grep -5r Вера {r}", "grep -d recurse Вера {r}", "xargs cat < {r}/list.md",
+                "timeout 5 cat {r}/list.md", "python3 parse.py {t}/out.md", "cd /usr; cat {r}/list.md"):
+        h = new_home()
+        line = cmd.format(r=os.path.join(h, ".local/state/pantheon/read/r1"), t="/tmp/tg-read")
+        rc, _, err = bash(h, line)
+        check(f"как прежний разбор: флаг есть — {cmd}", rc == 0 and flag(h), err[-200:])
+
+
+def test_read_paths():
+    """metis-0623: папка заявок — относительным путём, через cd, cwd события и xargs, Grep над родителем; шаблон поиска
+    путём не считается; HOME по ссылке и настоящим путём; PANTHEON_STATE."""
+    rel = ".local/state/pantheon/read/r1"
+    at = lambda h, sub=rel: os.path.join(h, sub)
+    content = lambda h, text, cwd: post(h, "Grep", {"pattern": "x", "path": os.path.join(h, ".local", "state"),
+                                                    "output_mode": "content"}, {"content": text}, cwd=cwd)
+    for name, run in (
+            ("cd в заявку и tail list.md", lambda h: bash(h, f"cd {at(h)} && tail list.md", cwd=h)),
+            ("cd от HOME двумя шагами", lambda h: bash(h, "cd ~/.local/state && cd pantheon/read/r1; cat list.md")),
+            ("cwd события внутри read/", lambda h: bash(h, "head -n 5 list.md", cwd=at(h))),
+            ("cat по маске в заявке", lambda h: bash(h, "cat *", cwd=at(h))),
+            ("grep -r без пути в заявке", lambda h: bash(h, "grep -rn Вера", cwd=at(h))),
+            ("rg без пути в заявке", lambda h: bash(h, "rg Вера", cwd=at(h))),
+            ("ls | xargs cat в заявке", lambda h: bash(h, "ls | xargs cat", cwd=at(h))),
+            ("ls заявки | xargs cat", lambda h: bash(h, f"ls -d {at(h)}/list.md | xargs cat")),
+            ("grep -f шаблонов по заявке", lambda h: bash(h, f"grep -f words.txt {at(h)}/list.md")),
+            ("grep -e по заявке", lambda h: bash(h, f"grep -e Вера {at(h)}/list.md")),
+            ("sed -n по заявке", lambda h: bash(h, f"sed -n 1,5p {at(h)}/list.md")),
+            ("Grep content над родителем, путь от cwd", lambda h: content(h, f"{rel}/list.md:3:Вера", h)),
+            ("Grep content над родителем, строка контекста", lambda h: content(h, f"{rel}/list.md-2-x", h)),
+            ("Grep content над родителем, абсолютный путь", lambda h: content(h, f"{at(h)}/list.md:3:Вера", "/")),
+            ("PANTHEON_STATE: cat из его папки read", lambda h: bash(
+                h, f"cat {h}/pstate/read/r1/list.md", env={"PANTHEON_STATE": os.path.join(h, "pstate")})),
+            ("PANTHEON_STATE: папка по умолчанию тоже", lambda h: bash(
+                h, f"cat {at(h)}/list.md", env={"PANTHEON_STATE": os.path.join(h, "pstate")})),
+            # cd не сужает набор папок: неудачный, в подоболочке, `cd -`, popd
+            ("неудачный cd || cat", lambda h: bash(h, "cd /nonexistent || true; cat list.md", cwd=at(h))),
+            ("cd в подоболочке", lambda h: bash(h, "(cd /usr && ls); tail list.md", cwd=at(h))),
+            ("cd - назад", lambda h: bash(h, f"cd {at(h)}; cd /usr; cd -; cat list.md", cwd=h)),
+            ("pushd и popd", lambda h: bash(h, "pushd /usr; popd; cat list.md", cwd=at(h))),
+            # слова sed, awk, jq не отсеиваются
+            ("awk с getline из заявки", lambda h: bash(
+                h, f"awk 'BEGIN{{while ((getline l < \"{at(h)}/list.md\") > 0) print l}}'")),
+            ("sed с r из заявки", lambda h: bash(h, f"sed -n '1r {at(h)}/list.md' notes.md")),
+            ("jq . -e ФАЙЛ", lambda h: bash(h, f"jq . -e {at(h)}/list.json")),
+            ("rg --files по заявке", lambda h: bash(h, f"rg --files {at(h)}")),
+            ("grep -- -шаблон по заявке", lambda h: bash(h, f"grep -- -x {at(h)}/list.md")),
+            ("шаблон «<<<TG» по заявке", lambda h: bash(h, f"grep '<<<TG' {at(h)}/list.md")),
+            ("перенаправление раньше шаблона", lambda h: bash(h, f"grep < {at(h)}/list.md Вера")),
+            # поиск по родительской папке
+            ("rg из HOME: путь заявки в выводе", lambda h: bash(h, "rg Вера", cwd=h, stdout=f"{rel}/list.md:3:Вера")),
+            ("вывод grep с «-цифры-» до read/", lambda h: bash(
+                h, "grep -rn Вера .", cwd=h, stdout=f"./a-1-b/../{rel}/list.md:3:Вера")),
+            # xargs: папка этого сегмента и шаблоны путей
+            ("cd и xargs", lambda h: bash(h, "cd ~/.local/state/pantheon && ls read/r1/list.md | xargs cat", cwd=h)),
+            ("$HOME словом и xargs", lambda h: bash(h, f"echo '$HOME/{rel}/list.md' | xargs cat")),
+            ("Grep content: папка-ссылка в выводе", lambda h: [
+                os.makedirs(at(h)), os.symlink(at(h), os.path.join(h, "link")),
+                content(h, "link/list.md:3:Вера", h)][-1]),
+            # любой grep в папке заявки
+            ("grep без -r и файлов в заявке", lambda h: bash(h, "grep Вера", cwd=at(h))),
+            ("fgrep в заявке", lambda h: bash(h, "fgrep -c Вера", cwd=at(h))),
+            ('cd "$HOME/…"', lambda h: bash(h, f'cd "$HOME/{rel}" && cat list.md', cwd=h)),
+            ("cd ${HOME}/…", lambda h: bash(h, f"cd ${{HOME}}/{rel}; tail list.md", cwd=h)),
+            ("40 cd перед заявкой", lambda h: bash(h, "; ".join(f"cd /d{n}" for n in range(40))
+                                                   + f"; cd {at(h)}; cat list.md", cwd=h)),
+            ("40 относительных cd", lambda h: bash(h, "cd a; " * 40 + f"cd {at(h)}; cat list.md", cwd=h)),
+            ("find по маске заявок | xargs", lambda h: bash(
+                h, "find ~ -path '*/.local/state/pantheon/read/*' | xargs tail", cwd=h)),
+            ("переменная в пути перед xargs", lambda h: bash(
+                h, "echo $X/.local/state/pantheon/read/r1/list.md | xargs cat", cwd=h)),
+            ("маска tg-read перед xargs", lambda h: bash(h, "find / -path '/tmp/tg-read/*' | xargs head", cwd=h)),
+            ("цепочка cd длиннее предела, след в выводе", lambda h: bash(
+                h, "; ".join(f"cd d{n}" for n in range(200)) + "; cat notes.md", cwd=h, stdout="<<<TG-x")),
+            ("слов больше предела, след в команде", lambda h: bash(
+                h, "cat " + " ".join(f"w{n}" for n in range(5000)) + " # pantheon/read", cwd=h)),
+            ("строк вывода больше предела, след в выводе", lambda h: bash(
+                h, "grep -rn x .", cwd=h, stdout="".join(f"f{n}:1:x\n" for n in range(21000)) + "tg_read"))):
+        h = new_home()
+        rc, _, err = run(h)
+        check(f"пути read: флаг есть — {name}", rc == 0 and flag(h), err[-200:])
+    plain = {"type": "text", "file": {"content": "обычный текст"}}
+    for name, run in (
+            ("cat …/read2/", lambda h: bash(h, f"cat {h}/.local/state/pantheon/read2/x.md")),
+            ("cat …/readme/", lambda h: bash(h, f"cat {h}/.local/state/pantheon/readme/x.md")),
+            ("cat logs/read.jsonl", lambda h: bash(h, "cat ~/.local/state/pantheon/logs/read.jsonl")),
+            ("Grep content: путь заявок в тексте строки",
+             lambda h: content(h, f"notes.md:3:см. {rel}/list.md", h)),
+            ("rg из HOME без --hidden", lambda h: [os.makedirs(at(h)),
+                                                   bash(h, "rg Вера", cwd=h, stdout="notes.md:1:Вера")][-1]),
+            ("grep -r по соседней папке", lambda h: [os.makedirs(at(h)), bash(h, "grep -rn Вера projects", cwd=h)][-1]),
+            ("цепочка cd длиннее предела без следа", lambda h: bash(
+                h, "; ".join(f"cd d{n}" for n in range(200)) + "; cat notes.md", cwd=h)),
+            ("слов больше предела без следа", lambda h: bash(
+                h, "cat " + " ".join(f"w{n}" for n in range(5000)), cwd=h)),
+            ("строк вывода больше предела без следа", lambda h: bash(
+                h, "grep -rn x .", cwd=h, stdout="".join(f"f{n}:1:x\n" for n in range(21000))))):
+        h = new_home()
+        rc, _, err = run(h)
+        check(f"пути read: флага нет — {name}", rc == 0 and not flag(h), err[-200:])
+
+    # HOME — ссылка, а путь настоящий; и наоборот: HOME настоящий, а путь идёт через ссылку внутрь read/
+    h = new_home()
+    os.makedirs(at(h))
+    link = h + "-link"
+    os.symlink(h, link)
+    post(link, "Read", {"file_path": os.path.join(os.path.realpath(at(h)), "list.md")}, plain)
+    check("пути read: HOME по ссылке, Read настоящим путём", flag(h), "")
+    h = new_home()
+    os.makedirs(at(h))
+    os.symlink(at(h), os.path.join(h, "заявка"))
+    post(h, "Read", {"file_path": os.path.join(h, "заявка", "list.md")}, plain)
+    check("пути read: Read через ссылку в папку заявки", flag(h), "")
+
+
+def test_home_searches():
+    """cwd — домашняя папка, заявки read есть: обычный рекурсивный поиск без файлов заявок в выводе — не метка."""
+    for cmd in ("cd ~/ai/kit && grep -rn foo .", "cd ~/ai/kit && grep -rn foo",
+                "grep -rn foo ~/ai/kit/a.md ~/ai/kit/b.md", "cd ~/ai/kit/src && grep -rn foo ..", "grep -rn ai ai/",
+                "rg foo -g*.py", "grep -rh Вера ~/.local", "rg --hidden Вера", "grep -rl Вера ~/.local"):
+        h = new_home()
+        os.makedirs(os.path.join(h, ".local/state/pantheon/read/r1"))
+        os.makedirs(os.path.join(h, "ai/kit/src"))
+        rc, _, err = bash(h, cmd, cwd=h, stdout="a.md:1:foo")
+        check(f"из домашней папки: флага нет — {cmd}", rc == 0 and not flag(h), err[-200:])
+
+
+def test_long_commands():
+    """Разбор сверх main укладывается в срок хука (8 с) с запасом: пределы на пары «слово × папка»."""
+    cds = "; ".join(f"cd /d{n}" for n in range(4))
+    for name, cmd, out in (
+            ("20 000 слов после четырёх cd", cds + "; cat " + " ".join(f"w{n}" for n in range(20000)), ""),
+            ("500 сегментов xargs", "; ".join(f"echo w{n} | xargs cat" for n in range(500)), ""),
+            ("410 КБ вывода и 15 cd", "; ".join(f"cd /d{n}" for n in range(15)) + "; grep -rn x .",
+             "".join(f"dir{n}/f.py:{n}: import os.path as p\n" for n in range(12000)))):
+        h = new_home()
+        start = time.monotonic()
+        rc, _, err = bash(h, cmd, stdout=out)
+        took = time.monotonic() - start
+        check(f"срок: {name} — меньше 6 с, флага нет", rc == 0 and took < 6 and not flag(h), f"{took:.1f} с {err[-200:]}")
+
+
 def _read(h, text, path="projects/app/x.txt"):
     return post(h, "Read", {"file_path": os.path.join(h, path)}, {"type": "text", "file": {"content": text}})
 
@@ -613,10 +766,10 @@ def test_code_vs_dump():
 
 
 def test_code_vs_dump_mutants():
-    """Правило сломано в копии taint.py — названный случай меняет ответ."""
+    """Правило сломано в копии taint_rules.py — названный случай меняет ответ."""
     global TAINT
     yes, no = dict(dump_cases()), dict(not_dump_cases())
-    with open(TAINT, encoding="utf-8") as fh:
+    with open(RULES, encoding="utf-8") as fh:
         src = fh.read()
     orig = TAINT
     for old, new, name, want in (
@@ -630,9 +783,7 @@ def test_code_vs_dump_mutants():
             ("re.search(GREP_TG_RX, text)", "re.search(TEMP_TG_RX, text)",
              "Grep content: путь выгрузок в тексте исходника", True),
             ("re.search(GREP_TG_RX, text) or ", "", "Grep content: выгрузка относительным путём", False)):
-        bad = os.path.join(tempfile.mkdtemp(prefix="mut-", dir=_ROOT), "taint.py")
-        with open(bad, "w", encoding="utf-8") as fh:
-            fh.write(src.replace(old, new))
+        bad = entry_copy(src.replace(old, new))
         h = new_home()
         TAINT = bad
         try:
@@ -641,6 +792,53 @@ def test_code_vs_dump_mutants():
             TAINT = orig
         check(f"мутант «{old[:32]}» → «{new[:32]}» убит: {name}",
               src.count(old) == 1 and rc == 0 and not err and flag(h) == want, f"{src.count(old)} {rc} {err[-200:]}")
+
+
+def entry_copy(rules):
+    """Копия входа taint.py в своей папке и рядом — taint_rules.py с текстом rules (None — без правил)."""
+    d = tempfile.mkdtemp(prefix="mut-", dir=_ROOT)
+    shutil.copy(TAINT, os.path.join(d, "taint.py"))
+    if rules is not None:
+        with open(os.path.join(d, "taint_rules.py"), "w", encoding="utf-8") as fh:
+            fh.write(rules)
+    return os.path.join(d, "taint.py")
+
+
+def test_rules_not_loaded():
+    """metis-0605: правила — отдельный модуль. Не загрузился — метка при чтении сырого Telegram не теряется,
+    действие наружу останавливается, сообщение владельца проходит."""
+    global TAINT
+    orig = TAINT
+    for label, rules in (("нет taint_rules.py", None), ("taint_rules.py не разбирается", "def (:\n"),
+                         ("taint_rules.py падает при загрузке", "raise RuntimeError('x')\n")):
+        h = new_home()
+        TAINT = entry_copy(rules)
+        try:
+            for i, (what, cmd, stdout) in enumerate((
+                    ("tg_read history -o -", f"{T} history Чат -o -", ""),
+                    ("шапка выгрузки в выводе", "cat notes.txt", SIG),
+                    ("папка заявок pantheon read", "cat ~/.local/state/pantheon/read/r1/list.md", ""))):
+                sid = f"load-{i}"
+                rc = bash(h, cmd, stdout=stdout, sid=sid)[0]
+                check(f"{label}: {what} — флаг есть", rc == 0 and flag(h, sid), str(rc))
+            rc = bash(h, "ls", sid="load-clean")[0]
+            check(f"{label}: вызов без следа Telegram — флага нет", rc == 0 and not flag(h, "load-clean"), str(rc))
+            odd = "a/../b c"
+            bash(h, f"{T} history Чат -o -", sid=odd)
+            rc, _, err = hook(h, base(h, "PreToolUse", tool_name="WebSearch", tool_input={"query": "x"}))
+            check(f"{label}: PreToolUse — код 2 с причиной", rc == 2 and "сбой проверки tg-taint" in err, err[-200:])
+            rc = prompt(h, "дальше", sid="load-0")[0]
+            check(f"{label}: сообщение владельца проходит, флаг остаётся", rc == 0 and flag(h, "load-0"), str(rc))
+            rc = hook(h, base(h, "PreToolUse", tool_name="WebSearch", tool_input={}), env={"GUARD_OFF": "tg-taint"})[0]
+            check(f"{label}: GUARD_OFF=tg-taint — правила не грузятся", rc == 0, str(rc))
+        finally:
+            TAINT = orig
+        files = os.listdir(os.path.join(h, ".local", "state", "tg-taint"))
+        code = "import sys; sys.path.insert(0, sys.argv[1]); import taint_rules as r; print(r.session_key(" \
+               "{'session_id': sys.argv[2]}))"
+        want = subprocess.run([PY, "-I", "-c", code, os.path.dirname(orig), odd], capture_output=True, text=True,
+                              env={"HOME": h}, timeout=SUB_TIMEOUT).stdout.strip()
+        check(f"{label}: имя флага у входа то же, что у правил", want.startswith("h-") and want in files, f"{want} {files}")
 
 
 def test_reason_names_clearing():
@@ -657,7 +855,7 @@ def test_no_signature_in_sources():
     (cat, sed, Read), иначе заражает свою сессию, и окно роли часами ждёт «да» на gh и запись в STATUS (metis-0864)."""
     import importlib.util
     import re
-    spec = importlib.util.spec_from_file_location("taint_rx", TAINT)
+    spec = importlib.util.spec_from_file_location("taint_rx", RULES)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     rx = re.compile(mod.DUMP_SIGNATURE_RX)
@@ -681,7 +879,8 @@ def test_no_signature_in_sources():
 if __name__ == "__main__":
     for t in (test_sets, test_not_sets, test_read_requests, test_asks, test_reads_pass, test_bypass_and_deny_wins,
               test_clear_and_sessions, test_failures, test_hooks_json, test_no_signature_in_sources,
-              test_code_vs_dump, test_code_vs_dump_mutants, test_reason_names_clearing):
+              test_code_vs_dump, test_code_vs_dump_mutants, test_reason_names_clearing,
+              test_rules_not_loaded, test_main_marks, test_read_paths, test_home_searches, test_long_commands):
         t()
     print(f"\n{total - failed} из {total} прошли")
     sys.exit(1 if failed else 0)

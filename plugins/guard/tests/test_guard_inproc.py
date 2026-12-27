@@ -107,6 +107,32 @@ def entry_checks(home):
     print(json.dumps(out, ensure_ascii=False))
 
 
+def debt_checks(home):
+    """metis-1166: код хука вне 0 и 2 — не «allow»; хук, отказывающий на всё, не даёт test_shell_diff пройти пустым."""
+    import contextlib
+    import io
+
+    import test_shell_diff as D
+
+    real = C.hook
+    C.hook = lambda *a, **k: subprocess.CompletedProcess([], 99, "", "сбой")
+    try:
+        got = C.run(home, C.br, None, "Bash", {"command": "ls"})
+    finally:
+        C.hook = real
+    check("код хука 99 — не решение «allow»", got == "код 99", got)
+    D.run_all = lambda cases: []
+    D.check = lambda cmd: (cmd, {}, dict.fromkeys(D.ROLES, "deny"))
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out):
+            D.main()
+        code = None
+    except SystemExit as e:
+        code = e.code
+    check("shell_diff: отказ на true — код 1", code == 1 and "на команду" in out.getvalue(), (code, out.getvalue()))
+
+
 def main():
     if sys.argv[1:2] == ["--entry"]:
         return entry_checks(sys.argv[2])
@@ -120,6 +146,7 @@ def main():
         rows = [["вход guard.py: проба", False, f"код {r.returncode} {r.stderr[-300:]}"]]
     for name, ok, detail in rows:
         check(name, ok, detail)
+    debt_checks(home)
     print(f"\n{total - failed} из {total} прошли")
     sys.exit(1 if failed else 0)
 

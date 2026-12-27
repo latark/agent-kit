@@ -12,8 +12,8 @@
   отказ Write или Edit файла в $TMPDIR («File has not been read yet») — не запускать;
 - roles/_parts/report.part: сданный лог прогона не перезаписывать и закрывать от записи (`chmod a-w`);
 - `{{> tmp}}` есть в каждом roles/*.tmpl (обход всех шаблонов, новый шаблон тоже), кроме словаря исключений NO_TMP,
-  где у каждой роли причина: momus и palamedes — Bash нет (и это сверено с disallowedTools), шесть ролей — решение в metis-0371;
-  устаревшее исключение (шаблона нет или tmp уже есть) — тоже красное. У шаблонов с tmp, кроме hq, есть `{{> report}}`;
+  где у каждой роли причина: momus и palamedes — Bash нет (и это сверено с disallowedTools);
+  устаревшее исключение (шаблона нет или tmp уже есть) — тоже красное. У шаблонов с tmp, кроме hq и chiron, есть `{{> report}}`;
 - ни в одном шаблоне и части нет предсказуемой папки: пути `$TMPDIR/tmp-…` и `tmp-…/` без `XXXXXX` (codex-dev:
   поручение — в своей папке из `mktemp -d -p "$TMPDIR" tmp-codex-<ветка>-XXXXXX`), а `mkdir -p` упомянут только в
   запрете «Не `mkdir -p` — на чужой папке он молча вернёт 0»;
@@ -93,9 +93,8 @@ NO_BASH = "Bash нет"
 NO_TMP = {
     "momus": NO_BASH,
     "palamedes": NO_BASH,  # исполнитель без кода (metis-0224): команд оболочки нет
-    **{r: "решение в metis-0371" for r in ("apollo", "clio", "iris", "prometheus", "hestia", "chiron")},
 }
-NO_REPORT = {"hq"}  # Пританей пишет владельцу, а не отчёт DONE-01 наверх
+NO_REPORT = {"hq", "chiron"}  # пишут владельцу или Зевсу в своём формате, не отчёт DONE-01
 templates = {f[:-len(".tmpl")]: read(ROLES, f) for f in sorted(os.listdir(ROLES)) if f.endswith(".tmpl")}
 parts = {f: read(PARTS, f) for f in sorted(os.listdir(PARTS)) if f.endswith(".part")}
 with_tmp = {r for r, text in templates.items() if "{{> tmp}}" in text}

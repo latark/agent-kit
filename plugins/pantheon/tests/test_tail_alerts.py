@@ -143,6 +143,176 @@ def merged_stuck_hold(env, state, t):
           len(lines_with(env["PANTHEON_HOME"], "PR слит больше 3 суток")) == 1, alerts_of(env["PANTHEON_HOME"]))
 
 
+def unread_source():
+    """metis-0541: папка или файл не прочитались — прежние ключи остаются, после починки тревога не приходит заново."""
+    tmp, home, state, env = make()
+    inbox = os.path.join(tmp, "ai", "knowledge", "inbox")
+    dirp = os.path.join(home, "directions", "metis-pantheon")
+    seen_p = os.path.join(state, "tail-seen.json")
+    put(os.path.join(inbox, "research-old.md"), "# a\n")
+    put(os.path.join(dirp, "review-1-argus.md"), "1. Д a.py:1 долг\n")
+    new(env, "задача с хвостом")
+    run(env, "task", "set", "metis-0001", "--note", "остался хвост по resume")
+
+    def locked(path, t):
+        mode = os.stat(path).st_mode & 0o777
+        os.chmod(path, 0)
+        try:
+            return run(env, "check", "--quiet", t=t)
+        finally:
+            os.chmod(path, mode)
+
+    locked(inbox, T0 + 5)
+    check("0541: первый проход без прочитанного inbox — слежение не начато", not os.path.exists(seen_p))
+    run(env, "check", "--quiet", t=T0 + 10)
+    before = json.loads(read(seen_p))
+    n = len(alerts_of(home).splitlines())
+    check("0541: первый проход по всем источникам запомнил все три вида",
+          {k.split("|")[0] for k in before} >= {"хвост", "отчёт", "ревью"}, str(before))
+    for i, (what, path) in enumerate((("папка inbox", inbox), ("файл ревью", os.path.join(dirp, "review-1-argus.md")),
+                                      ("папка задач", os.path.join(dirp, "tasks")))):
+        r = locked(path, T0 + 60 * (i + 1))
+        kept = json.loads(read(seen_p))
+        check(f"0541: {what} не читается — ключи tail-seen.json на месте", set(before) <= set(kept),
+              f"{kept} {r.stderr}")
+        run(env, "check", "--quiet", t=T0 + 60 * (i + 1) + 30)
+        got = [ln for ln in alerts_of(home).splitlines()[n:]
+               if "хвост в журнале" in ln or "файл inbox старше" in ln or "ревью с находкой Д" in ln]
+        check(f"0541: {what} снова читается — повторной тревоги нет", not got, str(got))
+
+
+def broken_file():
+    """metis-0541, ревью PR 754: один нечитаемый файл держит только свой ключ; долго не читается — тревога."""
+    tmp, home, state, env = make()
+    dir_a, dir_b = (os.path.join(home, "directions", x) for x in ("metis-pantheon", "zz-other"))
+    seen_p = os.path.join(state, "tail-seen.json")
+    old = os.path.join(dir_a, "review-1-a.md")
+    put(old, "- Д долг\n")
+    new(env, "первая")
+    new(env, "вторая")
+    run(env, "task", "set", "metis-0001", "--note", "остался хвост по resume")
+    run(env, "check", "--quiet", t=T0 + 10)
+    before = json.loads(read(seen_p))
+    os.chmod(old, 0)
+    loop = os.path.join(dir_a, "review-2-loop.md")
+    os.symlink(loop, loop)
+    hidden = os.path.join(dir_a, "review-3-hidden.md")
+    put(hidden, "- Д долг\n")
+    os.chmod(hidden, 0)
+    put(os.path.join(dir_b, "review-4-b.md"), "- Д долг\n")
+    run(env, "check", "--quiet", t=T0 + 60)
+    check("0541: битый файл в a, новый долг в b — тревога есть", lines_with(home, "review-4-b.md"), alerts_of(home))
+    check("0541: ключ долга из битого файла не стёрт", set(before) <= set(json.loads(read(seen_p))), str(before))
+    check("0541: один проход без чтения — тревоги о нём нет", not lines_with(home, "придержаны"), alerts_of(home))
+    for i in (2, 3, 4):
+        run(env, "check", "--quiet", t=T0 + 60 * i)
+    got = lines_with(home, "не читается 3 прохода подряд")
+    check("0541: три прохода подряд — одна тревога с файлом", len(got) == 1 and "review-2-loop.md" in got[0],
+          alerts_of(home))
+    os.chmod(old, 0o644)
+    os.chmod(hidden, 0o644)
+    os.remove(loop)
+    run(env, "check", "--quiet", t=T0 + 600)
+    check("0541: после починки долг из битого файла назван, прежний — не повторён",
+          len(lines_with(home, "review-3-hidden.md:1")) == 1 and not lines_with(home, "review-1-a.md:1"),
+          alerts_of(home))
+
+    task = os.path.join(dir_a, "tasks", "metis-0001.md")
+    os.chmod(task, 0)
+    run(env, "task", "set", "metis-0002", "--note", "остался хвост по очереди", t=T0 + 700)
+    run(env, "check", "--quiet", t=T0 + 760)
+    check("0541: нечитаемая задача держит свой ключ, хвост другой задачи назван",
+          any(k.startswith("хвост|metis-0001:") for k in json.loads(read(seen_p)))
+          and lines_with(home, "metis-0002: «"), alerts_of(home))
+    os.chmod(task, 0o644)
+
+
+def bad_counters():
+    """metis-1463, ревью PR 754: файл счётчиков не словарём не роняет сверку и перезаписывается."""
+    import importlib.util
+    tmp, home, state, env = make()
+    saved = dict(os.environ)
+    os.environ.update(env)
+    try:
+        spec = importlib.util.spec_from_file_location("pantheon_bad_counts", CLI)
+        P = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = P
+        spec.loader.exec_module(P)
+        p = P.path("svc-unknown.json")
+        for bad in ([1], {"qmd": "x"}):
+            P.write_json(p, bad)
+            ok = P.svc_unknown("qmd", P.SVC_UNKNOWN)
+            check(f"1463: svc-unknown.json = {bad} — считается пустым и перезаписан", ok and P.read_json(p) == {"qmd": 1},
+                  read(p))
+        P.write_json(p, [1])
+        check("1463: не словарь и служба отвечает — перезаписан пустым",
+              not P.svc_unknown("qmd", 0) and json.loads(read(p)) == {}, read(p))
+        P.write_json(p, {"qmd": 2, "gone": 2})
+        P.services_sync({"service": []})  # обе выбыли из расписания
+        check("1463: служба выбыла из расписания — счёт сброшен", P.read_json(p) == {}, read(p))
+        P.write_json(p, {"qmd": 2, "gone": 2})
+        check("1463: счёт службы из расписания остаётся", P.svc_forget({"qmd": {}}) == {"qmd"}
+              and P.read_json(p) == {"qmd": 2}, read(p))
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+
+
+def file_links():
+    """metis-0542: общие имена и даты, строка таблицы, пробелы и точка в конце ссылки, предел чтения."""
+    tmp = os.path.realpath(tempfile.mkdtemp(prefix="tail-links-"))
+    inbox = os.path.join(tmp, "knowledge", "inbox")
+
+    def orphans(body, *names):
+        for n in names:
+            put(os.path.join(inbox, n), "# a\n")
+        tasks = {"x-0001": ("p", {"id": "x-0001"}, body)}
+        got = {os.path.basename(p) for p, _ in T.inbox_orphans(tasks, inbox, T0)}
+        for n in names:
+            os.remove(os.path.join(inbox, n))
+        return got
+
+    generic = ("report.md", "audit.md", "plan.md", "2026-10-26.md", "report-2026-10-26.md")
+    got = orphans("2026-10-26 report audit plan report.md audit.md plan.md report-2026-10-26.md", *generic)
+    check("0542: общее имя и дата в имени не связаны с задачей только по имени", got == set(generic), str(got))
+    got = orphans("см. inbox/report.md и research-qmd-2026-10-26.md", "report.md", "research-qmd-2026-10-26.md")
+    check("0542: ссылка с папкой и ссылка на особое имя с датой — связь есть", not got, str(got))
+    got = orphans("разбор «Отчёт по теме.md», затем notes-x.md. Ещё memo.md.", "Отчёт по теме.md", "notes-x.md",
+                  "memo.md")
+    check("0542: имя с пробелами и ссылка с точкой в конце фразы — тревоги нет", not got, str(got))
+    check("0542: строка таблицы «| Д |» — долг; «| Б |» — нет",
+          T.D_FINDING_RE.match("| Д | a.py:1 долг |") and T.D_FINDING_RE.match("|Д1|x|")
+          and not T.D_FINDING_RE.match("| Б | a.py:1 |"))
+    put(os.path.join(inbox, "research-huge.md"), "x" * T.READ_CHARS + "\nfindings: 0\n")
+    review = os.path.join(tmp, "directions", "metis-pantheon", "review-9-huge.md")
+    put(review, "x" * T.READ_CHARS + "\n- Д долг\n")
+    got = [os.path.basename(p) for p, _ in T.inbox_orphans({}, inbox, T0)]
+    check("0542: файл в одну строку читается до предела: findings: 0 и Д за пределом не видны",
+          got == ["research-huge.md"] and T.review_debts({}, tmp, T0) == [(review, None)], str(got))
+    put(review, "x\n" * 12000 + "?\n- Д долг\n")
+    with open(review, "r+b") as fh:
+        fh.seek(24000)
+        fh.write(b"\xff")
+    os.utime(review, (T0 - 48 * 3600,) * 2)
+    got = T.review_debts({}, tmp, T0)
+    check("0541: битый байт после 20 КБ не прячет находку Д", got == [(review, 12002)], str(got))
+
+
+def waits_word():
+    """metis-0542: «ждёт вас» из строки журнала не уходит в alerts.md и на доску."""
+    tmp, home, state, env = make()
+    new(env, "задача")
+    os.makedirs(os.path.join(tmp, "view", "Доска"), exist_ok=True)
+    run(env, "check", "--quiet", t=T0 + 10)
+    run(env, "task", "set", "metis-0001", "--note", "остался хвост: ответ ждёт вас с пятницы", t=T0 + 20)
+    run(env, "check", "--quiet", t=T0 + 60)
+    board = read(os.path.join(tmp, "view", "Доска", "Хвосты.md"))  # папку создаём до check: без неё файла нет
+    got = lines_with(home, "в журнале")
+    check("0542: «ждёт вас» из журнала не попадает в alerts.md и Хвосты.md",
+          len(got) == 1 and "ждёт-вас" in got[0] and "ждёт вас" not in got[0]  # в шапке alerts.md эти слова есть всегда
+          and "ждёт-вас" in board and "ждёт вас с пятницы" not in board, f"{alerts_of(home)} {board}")
+
+
 def main():
     tmp, home, state, env = make()
     inbox = os.path.join(tmp, "ai", "knowledge", "inbox")
@@ -449,4 +619,9 @@ def main():
 
 if __name__ == "__main__":
     merged_stuck_e2e()  # до main: main печатает итог по results и выходит
+    unread_source()
+    broken_file()
+    bad_counters()
+    file_links()
+    waits_word()
     main()

@@ -51,6 +51,12 @@ themis-library = ["~/projects/lecture-notes", "~/projects/law-feed"]
 athena-shop = ["~/projects/shopKeeperApp"]
 hermes-site = ["~/projects/sitebuilder"]
 
+# Пути приложения продукта (metis-0906): направление → шаблоны от корня репозитория. PR вне них сливается без talos.
+# `**/` — ноль и больше папок, `**` — что угодно, `*` и `?` — без «/», `!шаблон` — исключение. Раздела у направления
+# нет — talos нужна всегда.
+[merge_client_ui]
+athena-shop = ["app/**", "public/**", "package.json", "!**/*.check.ts", "!**/__fixtures__/**"]
+
 # Репозитории, которые направление сливает (owner/repo на github.com) — и свои, и чужие через -R / --repo.
 # С guard 0.5.4 строка нужна каждому сливающему направлению: без неё шлюз слияния закрывает слияние и без -R.
 # Пример: сессия направления стоит в law-feed, а сливает и PR lecture-notes. -R на репозиторий защит — это

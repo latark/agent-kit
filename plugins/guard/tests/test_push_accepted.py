@@ -238,6 +238,65 @@ def t_blocker_line(h):
     stopped("«Б:» без причины и не в начале строки: push остановлен", s.push())
 
 
+def _side_branch(s, msg):
+    """Чужая ветка от init с коммитом msg, влитая в ветку PR слиянием."""
+    tm.git(s.p, "checkout", "-q", "-B", "side", s.h.sha["agent-kit"])
+    with open(os.path.join(s.p, "side.txt"), "w") as fh:
+        fh.write("side\n")
+    tm.git(s.p, "add", "side.txt")
+    tm.git(s.p, "commit", "-q", "-m", msg)
+    tm.git(s.p, "checkout", "-q", BRANCH)
+
+
+def t_blocker_side_branch(h):
+    """metis-0884: «Б:» из коммита подтянутой чужой ветки (не base) push не пропускает; в сообщении слияния — да."""
+    for msg, want in ((None, stopped), ("Merge side\n\nБ: argus Б1 — нужна правка из side", passed)):
+        h.reset()
+        s = FilePush(h)
+        s.pr(CORE_FILES)
+        s.accepts(2)
+        _side_branch(s, "чужое\n\nБ: argus Б1 — блокер другого PR")
+        tm.git(s.p, "merge", "-q", "--no-ff", *(["-m", msg] if msg else ["--no-edit"]), "side")
+        s.new = tm.git(s.p, "rev-parse", "HEAD")
+        # слияние меняет дифф PR — перенос «принять» не спасает
+        want(f"«Б:» в чужой ветке, своя строка в слиянии {bool(msg)}", s.push())
+
+
+def t_blocker_rewrite(h):
+    """metis-0884: amend с прежней «Б:» (дословно то же сообщение) — не новая причина; другое сообщение — новая."""
+    s = Push(h)
+    s.pr(CORE_FILES)
+    tm.git(s.p, "reset", "-q", "--hard", s.tip)
+    s.commit("правка\n\nБ: argus Б1 — красный тест")
+    s.tip = s.new
+    tm.git(s.p, "update-ref", f"refs/remotes/origin/{BRANCH}", s.tip)
+    s.pr(CORE_FILES)
+    s.accepts(2)
+    tm.git(s.p, "commit", "-q", "--amend", "--allow-empty", "--date=2030-01-01T00:00:00", "--no-edit")
+    stopped("amend с прежней «Б:»: push остановлен", s.push(f"git push -f origin {BRANCH}", role=None))
+    tm.git(s.p, "commit", "-q", "--amend", "--allow-empty", "-m", "правка\n\nБ: argus Б2 — другой блокер")
+    passed("amend с новой «Б:»: push идёт", s.push(f"git push -f origin {BRANCH}", role=None))
+    tm.git(s.p, "reset", "-q", "--hard", s.tip)
+    s.commit("правка\n\nБ: argus Б1 — красный тест")
+    passed("тот же текст «Б:» новым коммитом без переписывания — push идёт", s.push(role=None))
+
+
+def t_push_base_merged_unit(h):
+    """metis-0884 (журнал): ветки _push_base_merged напрямую — сбой git и клон без отпечатка — пропуск (True), слияния
+    нет — False."""
+    mg = tm._load_merge_gate("merge_gate_push_base")
+    out = {"v": None}
+    mg._git = lambda d, *a: out["v"]
+    mg._carry_git = lambda d, repo, base: (None, "не клон")
+    view, call = {}, lambda bases: mg._push_base_merged("d", REPO, view, "a" * 40, "b" * 40, bases)
+    check("_push_base_merged: git не ответил — пропуск", call(["c" * 40]) is True)
+    out["v"] = ""
+    check("_push_base_merged: слияния нет — False", call(["c" * 40]) is False)
+    out["v"] = "d" * 40 + "\n"
+    check("_push_base_merged: слияние, base нет — пропуск", call([]) is True)
+    check("_push_base_merged: слияние, git папки без base — пропуск", call(["c" * 40]) is True)
+
+
 def t_not_this_pr(h):
     """PR закрыт, слит, на другой ветке или другом head, конфликт с base — push идёт."""
     for why, fields in (("PR слит", {"state": "MERGED"}), ("PR закрыт", {"state": "CLOSED"}),
@@ -487,7 +546,8 @@ def t_files_parallel(h):
     check("gh pr view дождался запроса файлов (запросы параллельно)", waited == [True], waited)
 
 
-LIGHT_FILES = [{"filename": "plugins/guard/tests/test_new.py", "status": "added", "additions": 9, "deletions": 0},
+LIGHT_FILES = [{"filename": "plugins/guard/tests/test_new.py", "status": "added", "additions": 9, "deletions": 0,
+                "patch": "@@ -0,0 +1 @@\n+x"},
                {"filename": "README.md", "status": "modified", "additions": 1, "deletions": 1,
                 "patch": "@@ -1 +1 @@\n-a\n+b"}]
 
@@ -523,7 +583,7 @@ def t_light_head_swap(h):
     view = {"state": "OPEN", "headRefName": BRANCH, "headRefOid": s.tip, "mergeable": "MERGEABLE",
             "baseRefOid": tm.BASE, "baseRefName": "main", "changedFiles": len(LIGHT_FILES)}
 
-    def case(after, fits=True):
+    def case(after, fits=True, pinned=LIGHT_FILES):
         mg = tm._load_merge_gate("merge_gate_swap")
         views = iter([[dict(view)], after])
         calls = []
@@ -532,9 +592,11 @@ def t_light_head_swap(h):
             calls.append(args[:2])
             if args[0] == "api" and "/files" in args[1]:
                 return [dict(f) for f in LIGHT_FILES]
+            if args[0] == "api" and "/compare/" in args[1]:
+                return None if pinned is None else [{"files": [dict(f) for f in pinned]}]
             return next(views, None) if args[:2] == ["pr", "view"] else None
         mg._gh_json = gh
-        left = iter([True, fits])
+        left = iter([True, fits, True])
         mg._gh_fits = lambda: next(left, False)
         r = tm.rec("accept", REPO, 7, s.tip)
         r["models"], r["efforts"] = ["claude-opus-5-5"], ["high"]
@@ -552,6 +614,11 @@ def t_light_head_swap(h):
                               ("время хука кончилось до второго gh pr view", [dict(view)], False)):
         why, _ = case(after, fits)
         check(f"{name}: не лёгкий, одного «принять» мало — push идёт", why is None, why)
+    for name, pinned in (("compare base...head с кодом (A→B→A)", [{"filename": "plugins/guard/hooks/x.py",
+                                                                   "status": "modified", "patch": "+x"}]),
+                         ("compare не ответил", None)):
+        why, _ = case([dict(view)], pinned=pinned)
+        check(f"{name}: не лёгкий — push идёт", why is None, why)
 
 
 def t_core_count_same():
