@@ -3167,12 +3167,14 @@ def grant_read_apply(data, paths):
 
 def grants_apply(name, data, grants, folders=()):
     """Разрешения окна name (и «*») — в его настройки, без повторов. folders — свои папки окна (grant_over_own)."""
-    for g in grants:
-        if g["window"] != name and not (g["window"] == "*" and not GRANT_STAR_SKIP.fullmatch(name)):
-            continue
-        g = grant_over_own(name, g, folders)
-        if g.get("read"):
-            grant_read_apply(data, g["read"])
+    mine = [grant_over_own(name, g, folders) for g in grants
+            if g["window"] == name or (g["window"] == "*" and not GRANT_STAR_SKIP.fullmatch(name))]
+    # read всех разрешений — одним вызовом и до write: grant_read_apply узнаёт свои запреты по allowWrite окна, и после
+    # первого открытия или записи второе разрешение молча не применялось (metis-1553)
+    read = [x for g in mine for x in g.get("read", [])]
+    if read:
+        grant_read_apply(data, read)
+    for g in mine:
         for k, keys in GRANT_KEYS.items():
             if k not in g:
                 continue
@@ -7863,7 +7865,7 @@ MERGE_REQUEST_CMDS = ["pantheon merge request *", "pantheon merge status", "pant
 
 def merge_kick():
     """Заявки на слияние по Touch ID (metis-0285), отставшие управляемые настройки guard (metis-0710) и раз в час обход
-    принятых PR без заявки (merge.stuck_pass) — отдельным процессом: окно ждёт пальца до двух минут, тик не ждёт."""
+    принятых PR без заявки (merge.stuck_run) — отдельным процессом: окно ждёт пальца до двух минут, тик не ждёт."""
     try:
         if not (merge_mod().pending() or merge_mod().managed_check() or merge_mod().stuck_due()) or locked("merge-run"):
             return

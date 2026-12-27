@@ -357,7 +357,8 @@
   классификатор считает обычными. `--admin`, `--auto`, `gh api` и ядро защит (`plugins/guard/`,
   `plugins/pantheon/roles/`, `plugins/pantheon/lib/window_rules.py`, сборка окон `sandbox_build` в
   `plugins/pantheon/lib/pantheon.py`, с metis-0598 `plugins/pantheon/hooks/ctx.py`, `plugins/pantheon/hooks/hooks.json`,
-  `plugins/pantheon/lib/merge.py`, `plugins/pantheon/lib/plugin_map.py`, `plugins/pantheon/plugins-by-role.toml`,
+  `plugins/pantheon/lib/merge.py`, с metis-1533 `plugins/pantheon/lib/merge_stuck.py`,
+  `plugins/pantheon/lib/plugin_map.py`, `plugins/pantheon/plugins-by-role.toml`,
   с metis-0858 `plugins/pantheon/lib/review_rules.py`, `plugins/pantheon/lib/answers.py`, с metis-1051
   `plugins/pantheon/lib/supabase_migrate.py`, с metis-0951
   общий код пакетов `plugins/pantheon/packs/` (сами пакеты — в `~/.claude/pantheon/packs`) и запуск окна
@@ -667,10 +668,13 @@
   так же закрывает задачу (без «часть»), ставит задаче todo/doing её направления `review` — один раз на PR (строка
   «PR #N (репозиторий) открыт → review» в журнале задачи). С metis-0665 у открытого PR в кэше ещё ветка и файлы —
   для сверки пересечения ниже, когда gh в окне роли не отвечает.
-- Принятые PR без заявки на слияние (`stuck_pass` в `lib/merge.py`): раз в час плановый проход обходит открытые PR
+- Принятые PR без заявки на слияние (`lib/merge_stuck.py`): раз в час плановый проход обходит открытые PR
   `[merge_repos]` metis-pantheon с «принять» argus. Шлюз пройден — сам ставит обычную заявку `pantheon merge request`, не
-  пройден, а «принять» старше 24 ч — одна тревога в сутки с причиной. Сам обход не сливает. Отказ владельца или
-  `pantheon merge cancel` на этот head — ни заявки, ни тревоги, до нового коммита.
+  пройден, а «принять» старше 24 ч — одна тревога в сутки с причиной и координатором направления репозитория. Сам обход
+  не сливает, а к GitHub ходит после прохода слияния, так что окно Touch ID его не ждёт. Отказ владельца в окне или
+  `pantheon merge cancel` на этот head (можно и без стоящей заявки) — ни заявки, ни тревоги, до нового коммита;
+  «не сливай #N» владельца — до его «слей #N <hex>». Окно за обход — одно: готовые PR одного репозитория идут пачкой (до 5), остальные ждут. После трёх неудач на
+  head новых заявок нет, одна тревога (metis-1533).
 - Цель задачи «было → стало»: `pantheon task new … --goal-metric "время разбора: 40 мин → 10 мин"` или `task set ID
   goal_metric="…"` (`goal_metric=` — убрать). Необязательная, одна строка до 200 знаков; видна в `task show` и на
   карточке доски, только если заполнена.
