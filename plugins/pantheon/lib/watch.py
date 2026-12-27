@@ -914,12 +914,29 @@ def auto_rm(agents, doms, t):
                 "claude --resume", "watch")
 
 
+def _task_open(tid):
+    """Открыта ли задача окна. Битая карточка (waiting без waiting_on, шапка не читается) load_tasks пропускает, но файл
+    есть — задача не закрыта, пока в нём не стоит done|dropped (metis-0689). Файла нет — False."""
+    T = P.tasks_mod()
+    if not tid or not T.ID_RE.fullmatch(str(tid)):
+        return False
+    known = T.load_tasks(P.PANTHEON).get(tid)
+    heads = [known[1]] if known else []
+    for path in [] if known else T.task_files(P.PANTHEON):
+        if os.path.basename(path) == f"{tid}.md":
+            try:
+                heads.append(T.read(path)[0] or {})
+            except (T.HeaderError, OSError, UnicodeDecodeError):
+                heads.append({})
+    return any(h.get("status") not in ("done", "dropped") for h in heads)
+
+
 def hestia_reap(agents, t):
     """Уборка Гестии (metis-0671): служебная сессия hestia после задачи висит в claude agents (призрак без процесса,
     закончившая ход). Убираем claude stop + rm (P.stop_and_rm, как pantheon stop) БЕЗ метки stopped/hestia: с ней
     следующий wake hestia отказал бы «остановлена вами». Убираем, если (а) процесса нет вовсе (ghost, либо
     done/stopped/failed без pid) или (б) задача окна (PANTHEON_TASK из settings/run/hestia.json, куда её кладёт wake
-    hestia) закрыта (done|dropped) либо неизвестна, а сессия не working. Working с открытой задачей, blocked с живым процессом и
+    hestia) закрыта (done|dropped) либо файла её нет, а сессия не working. Working с открытой задачей, blocked с живым процессом и
     открытой задачей, запись моложе минуты и подъём под start-hestia — не трогаем. Переписка остаётся. Пауза
     планировщика и техперезапуск — как у auto_rm."""
     if dry() or P.maintenance_active() or os.path.exists(P.path("paused")):
@@ -929,10 +946,7 @@ def hestia_reap(agents, t):
     if not cands:
         return
     tid = ((P.read_json(P.path("settings", "run", "hestia.json"), {}).get("env") or {}).get("PANTHEON_TASK") or "")
-    head = None
-    if tid and P.tasks_mod().ID_RE.fullmatch(str(tid)):
-        head = (P.tasks_mod().load_tasks(P.PANTHEON).get(tid) or (None, None, None))[1]
-    is_open = bool(head) and head.get("status") not in ("done", "dropped")  # waiting/inbox — открыта (metis-0677)
+    is_open = _task_open(tid)  # waiting/inbox (metis-0677) и битая карточка (metis-0689) — открыта
     with P.lock("start-hestia", block=False) as got:
         if not got:
             return  # wake hestia поднимает сессию прямо сейчас

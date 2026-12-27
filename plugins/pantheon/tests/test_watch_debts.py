@@ -188,6 +188,42 @@ def test_relay_15_minutes_and_failure_0304():
     check(len(_relayed(e)) == 3, f"новый пункт через 15 мин не передан: {e.calls()}")
 
 
+def test_hestia_reap_broken_card_open_0689():
+    """metis-0689: карточку задачи Гестии load_tasks пропускает (waiting без waiting_on, битая шапка) — файл есть, задача
+    не закрыта: живая Гестия цела. Битая, но done — и карточка, которой нет вовсе — убирается."""
+    live = [bg("hestia", "done", "h8h8h8h8-1", pid=os.getpid())]
+
+    def reaped(status, extra="", spoil=None):
+        e = _hestia_env(status, extra=extra)
+        path = next(os.path.join(d, "athena-0071.md") for d, _, fs in os.walk(e.pantheon) if "athena-0071.md" in fs)
+        if spoil:
+            spoil(path)
+        check(not P_task_valid(e, status), f"0689: {status} {extra!r}: карточка загрузилась — случай не проверен")
+        e.agents(live)
+        e.run("watch", t=T0)
+        check("«уборка Гестии» упала" not in e.alerts(), f"0689: проверка упала: {e.alerts()}")
+        return _hestia_calls(e)
+
+    def no_head(path):
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("status: waiting\n")
+
+    def bad_value(path):   # tasks.read → HeaderError
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write('---\ntype: task\nid: athena-0071\ntitle: {проба\nstatus: doing\n---\n')
+
+    def no_title(path):
+        text = open(path, encoding="utf-8").read().replace("title: проба\n", "")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    check(not reaped("waiting", "next: ждём consent\n"), "0689: waiting без waiting_on — живая Гестия погашена")
+    check(not reaped("doing", spoil=no_head), "0689: шапка не читается — живая Гестия погашена")
+    check(not reaped("doing", spoil=bad_value), "0689: HeaderError — живая Гестия погашена")
+    gone = [["stop", "h8h8h8h8"], ["rm", "h8h8h8h8"]]
+    check(reaped("done", spoil=no_title) == gone, "0689: битая done не убрана")
+    check(reaped("doing", spoil=os.remove) == gone, "0689: карточки нет — не убрана")
+
+
 if __name__ == "__main__":
     sys.path.append(os.path.join(os.path.dirname(ROOT), "guard", "tests"))
     from _par import run_cases  # случаи параллельно, каждый в своём fork (metis-0544)
