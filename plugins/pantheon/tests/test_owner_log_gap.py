@@ -27,6 +27,7 @@
 Запуск: python3 -I plugins/pantheon/tests/test_owner_log_gap.py  (0 — прошли)
 """
 import atexit
+import importlib.util
 import json
 import os
 import shutil
@@ -282,5 +283,17 @@ check("обычная запись ввода, после которой тра�
       "хук %s до записи; журнал хуков: %s" % ("дошёл до ожидания" if went else "не дошёл за 60 с",
                                              " | ".join(hook_lines("p-typed"))))
 
-print("%d/%d" % (sum(results), len(results)))
+# 51-я сессия в queued-used.json вытесняет самую давнюю отметку, а не первую по алфавиту (metis-0263)
+spec = importlib.util.spec_from_file_location("ctx_mark", HOOK)
+ctx = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ctx)
+ctx.CTX = tempfile.mkdtemp(prefix="marks-")
+for i in range(50):
+    ctx.queued_mark("z%02d" % i, "k")
+ctx.queued_mark("z00", "k2")  # старая сессия отметилась снова — она свежая
+ctx.queued_mark("a-new", "k")
+left = [sid for sid in ["a-new", "z00", "z01", "z02"] if ctx.queued_used(sid)]
+check("51-я сессия вытесняет самую давнюю отметку (z01), а не первую по алфавиту", left == ["a-new", "z00", "z02"], left)
+
+print("%d/%d прошли" % (sum(results), len(results)))
 sys.exit(0 if all(results) else 1)

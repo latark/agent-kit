@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""pantheon-setup ищет brew и terminal-notifier и вне PATH — в папках Homebrew (metis-1593). Идёт и на Linux: только
+lib/setup.py и заглушки во временной папке.
+
+Запуск: python3 -I plugins/pantheon/tests/test_setup_brew.py  (код выхода 0 — все прошли)
+"""
+import contextlib
+import importlib.util
+import io
+import os
+import sys
+import tempfile
+
+LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib")
+spec = importlib.util.spec_from_file_location("pantheon_setup", os.path.join(LIB, "setup.py"))
+S = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(S)
+results = []
+
+
+def check(name, ok, detail=""):
+    results.append(ok)
+    print(("ok   " if ok else "FAIL ") + name + ("" if ok else f": {detail!r}"))
+
+
+def stub(folder, name):
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, name)
+    with open(path, "w") as f:
+        f.write("#!/bin/sh\nexit 0\n")
+    os.chmod(path, 0o755)
+    return path
+
+
+def notifier(path, brew_dirs):
+    os.environ.update(PATH=path, PANTHEON_BREW_DIRS=brew_dirs)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        S.step_notifier()
+    return out.getvalue()
+
+
+check("по умолчанию — папки Homebrew на Apple Silicon и Intel",
+      S.BREW_DIRS.split(":") == ["/opt/homebrew/bin", "/usr/local/bin"], S.BREW_DIRS)
+with tempfile.TemporaryDirectory(prefix="tmp-setup-brew-") as root:
+    empty, arm, intel, inpath = (os.path.join(root, n) for n in ("empty", "arm", "intel", "inpath"))
+    os.makedirs(empty)
+    dirs = arm + ":" + intel
+
+    out = notifier(empty, dirs)
+    check("нет ни brew, ни программы — короткая команда и совет поставить Homebrew",
+          "[пропуск]" in out and "`brew install terminal-notifier`" in out and "https://brew.sh" in out, out)
+
+    brew = stub(intel, "brew")
+    out = notifier(empty, dirs)
+    check("brew вне PATH — команда полным путём, без совета ставить Homebrew",
+          f"`{brew} install terminal-notifier`" in out and "https://brew.sh" not in out, out)
+
+    stub(inpath, "brew")
+    out = notifier(inpath, dirs)
+    check("brew в PATH — короткая команда", "`brew install terminal-notifier`" in out and brew not in out, out)
+
+    found = stub(intel, "terminal-notifier")
+    out = notifier(empty, dirs)
+    check("программа вне PATH, в папке Homebrew — «уже стоит» с путём",
+          f"[ок] terminal-notifier: уже стоит: {found}" in out, out)
+
+    stub(inpath, "terminal-notifier")
+    out = notifier(inpath, dirs)
+    check("программа в PATH — «уже стоит» без пути", "[ок] terminal-notifier: уже стоит\n" in out, out)
+
+print(f"\n{sum(results)}/{len(results)} прошли")
+sys.exit(0 if all(results) else 1)

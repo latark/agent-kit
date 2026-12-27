@@ -182,6 +182,7 @@ def unit():
     r1 = M.record(ctx, tasks, "metis-0901")
     check("закрытие: строка metis-0901 записана", r1 is not None and len(M.read_rows(rows_path)) == 1)
     r1 = r1 or {}
+    check("строка учёта хранит итог последнего круга argus_last", r1.get("argus_last") == "принять", r1.get("argus_last"))
     check("исполнитель — роль субагента с наибольшим расходом, не рецензент: dev-opus",
           r1.get("executor") == "dev-opus", r1.get("executor"))
     check("модель и effort исполнителя: opus-5-5, high",
@@ -526,11 +527,128 @@ def cli():
           (p.returncode, len(rows), p.stderr[-300:]))
     p = run("metrics", "summary")
     check("CLI metrics summary: свод в окно", p.returncode == 0 and "По исполнителю × модели × effort" in p.stdout)
+    check("CLI metrics summary: действия владельца посчитаны по журналу (metrics_ctx дал acts и to_owner)",
+          "- «прочее»: " in p.stdout, p.stdout[-600:])
     with open(policy, "wb") as fh:
         fh.write(b'[merge_repos]\nx = ["\xff"]\n')
     p = run("metrics", "summary")
     check("policy.toml не в UTF-8: metrics без трассы, код 0",
           p.returncode == 0 and "Traceback" not in p.stderr, (p.returncode, p.stderr[-300:]))
+
+
+def digest():
+    """metis-0492, 0389 (шаг 1), 1055: «—» без принятых, «слит» по номеру, p50/p90, «нет данных», действия владельца."""
+    def row(i, hours, rounds=1, status="done", **kw):
+        r = {"id": f"x-{i:04d}", "status": status, "direction": "d", "executor": "e", "model": "m", "effort": "h",
+             "start_at": "2026-10-19T00:00:00", "closed_at": f"2026-10-19T{hours:02d}:00:00", "hours": float(hours),
+             "argus_rounds": rounds, "argus_rejects": 0, "returns": 0, "usd": 1.0, "tokens_total": 1000,
+             "owner_notes": 1, "owner_answers": 0, "owner_moves": 0, "owner_returns": 0}
+        r.update(kw)
+        return r
+
+    t = datetime(2026, 10, 20, 12, 0).timestamp()
+    md = M.week_md(M.summary([row(1, 1, status="dropped", rounds=0)], t), t)
+    line = [x for x in md.split("\n") if x.startswith("| 2026-W43 | 0 |")]
+    check("0492: неделя без принятых — «без вмешательства» прочерк, не False%",
+          line and "False" not in md and line[0].split(" | ")[-2] == "—", line)
+    said = {f"a-{i}": ("p", {}, "- 2026-10-19 — " + x) for i, x in enumerate(
+        ["#89 слит", "влит через #50", "#90 не слит", "#91 не влит", "слить #92 позже"])}
+    check("0492: «#89 слит» и «влит через #50» — слияние; «не слит», «не влит», «слить» — нет",
+          M.merged_index(said) == {"a-0", "a-1"}, M.merged_index(said))
+    into = {"a-0": ({}, "", "main влит в #696")}
+    check("0389: «main влит в #696» — не слияние PR", M.merged_index(into) == set(), M.merged_index(into))
+
+    back = {f"a-{i}": ("p", {}, x) for i, x in enumerate(
+        ["#287 влит main, head a3ba8e7c", "#150 влит origin/main (f64e3e5)", "#7 влит в main", "#8 слит, head 1a2b"])}
+    check("1624: «#N влит main» — не слияние PR; «#N влит в main» и «#N слит» — слияние",
+          M.merged_index(back) == {"a-2", "a-3"}, M.merged_index(back))
+
+    # 0389 п.1–2: напечатанная строка замера — токенов на принятую (все круги) и вмешательства на задачу
+    s = M.summary([row(1, 1, tokens_total=1000), row(2, 3, tokens_total=5000, owner_answers=1)], t)
+    check("0389: строка замера — 3K токенов на принятую, заметок 1.00 и ответов 0.50 на задачу",
+          "| 2026-W43 | 2 | 3K | 1.00 | 1.00 | 1.00 | 0.50 | 0.00 | 0.00 | 0% |" in M.week_md(s, t), M.week_md(s, t))
+
+    tmp = tempfile.mkdtemp(prefix="tmp-metrics-owner-")
+    atexit.register(shutil.rmtree, tmp, True)
+    log = os.path.join(tmp, "notify-log.jsonl")
+    ev = lambda hm, tid, **kw: dict({"time": f"2026-10-{hm}", "id": tid, "outcome": None}, **kw)
+    write_jsonl(log, [ev("18T00:00:00", "z-0000"),
+                      ev("19T01:00:00", "x-0001"),  # ждала 01:00–03:00 (ответ), закрытие цикла позже
+                      ev("19T05:00:00", "x-0001", outcome="answer", answered="2026-10-19T03:00:00"),
+                      ev("19T02:00:00", "x-0002")])  # вопрос открыт: ждёт до конца задачи (02:00–10:00)
+    O = M.owner_mod()
+    waits = O.waits(log)
+    rows = [row(1, 4), row(2, 10), row(3, 20)]
+    md = M.week_md(M.summary(rows, t, waits=waits), t)
+    want = "| 2026-W43 | 3 | 10.0 | 20.0 | 2.0 | 20.0 | 2.0 | 8.0 | мало данных |"
+    check("0389: p50/p90 — всего 10/20, работа 2/20, ждёт владельца 2/8, ячейка меньше 20 помечена", want in md,
+          [x for x in md.split("\n") if x.startswith("| 2026-W43 | 3")])
+    early = [row(4, 5, start_at="2026-10-17T00:00:00")]
+    check("0389: задача взята раньше журнала — ожидание неизвестно, а не ноль",
+          O.split(early[0], waits) is None and O.waits(os.path.join(tmp, "нет")) is None)
+    # несрочный вопрос идёт сводкой: строки показа нет, только закрытие
+    bare = os.path.join(tmp, "notify-bare.jsonl")
+    write_jsonl(bare, [ev("18T00:00:00", "z-0000"),
+                       ev("19T10:05:00", "x-0001", outcome="answer", answered="2026-10-19T10:00:00",
+                          shown="2026-10-19T00:00:00"),
+                       ev("19T10:00:00", "x-0002", outcome="closed", shown=None),
+                       ev("18T12:00:00", "x-0003", outcome="closed", shown=None)])
+    bw = O.waits(bare)
+    check("0389: закрытие без строки показа — начало из shown: работа 2 ч, ожидание 10 ч",
+          O.split(row(1, 12), bw) == (2.0, 10.0), O.split(row(1, 12), bw))
+    check("0389: начала нет, цикл закрыт после взятия — ожидание неизвестно, а не ноль",
+          O.split(row(2, 12), bw) is None, O.split(row(2, 12), bw))
+    check("0389: цикл без начала закрыт до взятия — ожидание 0", O.split(row(3, 12), bw) == (12.0, 0.0),
+          O.split(row(3, 12), bw))
+    check("0389: без журнала — «нет данных» и число известных",
+          "| 2026-W43 | 1 | 5.0 | 5.0 | нет данных | нет данных | нет данных | нет данных | мало данных, "
+          "ожидание известно у 0 из 1 |" in M.week_md(M.summary([row(1, 5)], t), t))
+    g = M.summary([row(1, 1, rounds=0)], t)
+    check("0389: ноль возвратов без кругов argus — «нет данных», с кругом — 0; таблица помечает «мало данных»",
+          "| нет данных | 0 | 1.0 | 0 | мало данных |" in M.week_md(g, t)
+          and "| 0 | 0 | 1.0 | 0 | мало данных |" in M.week_md(M.summary([row(1, 1)], t), t), M.week_md(g, t))
+    many = M.summary([row(i, 1) for i in range(20)], t)["week"]["total"]
+    check("0389: 20 задач — без «мало данных»", M._cell(many)[-1] == "—", M._cell(many))
+
+    owner_digest(tmp, t, rows)
+
+
+def owner_digest(tmp, t, rows):
+    """metis-1055: действия владельца по поддельному журналу."""
+    O = M.owner_mod()
+    ol = os.path.join(tmp, "owner-log")
+    write_jsonl(os.path.join(ol, "board.jsonl"), [
+        {"time": "2026-10-19T10:00:00", "kind": "answer", "id": "b-0002", "question": "Отправить письмо?", "answer": "да"}])
+    with open(os.path.join(ol, "merge-approve.log"), "w", encoding="utf-8") as fh:
+        fh.write("2026-10-19T10:00:00+0000 merge-approve o/r#1 abc\n2026-10-01T10:00:00+0000 merge-approve o/r#0 a\n")
+    alerts = os.path.join(tmp, "alerts.md")
+    cmd = "2026-10-19 09:00 · watch · окно ждёт вас: запустить `python3 -I refill.py`\n"
+    with open(alerts, "w", encoding="utf-8") as fh:
+        fh.write(cmd + cmd + "2026-10-19 09:00 · watch · журнал: выполните `make x`\n"
+                 + "2026-10-01 09:00 · watch · запустить `old`\n2026-10-19 09:00 · watch · выполните `sudo y`\n")
+    at = lambda h: datetime(2026, 10, 19, h, 0).timestamp()
+    acts = {"b-0002": [at(10), at(10) + 30], "c-0003": [at(11)], "old-0001": [at(1) - 30 * 86400]}
+    to_owner = lambda text, who: not text.startswith("журнал: ")
+    a = O.owner_actions(ol, alerts, acts, {"c-0003": "Выбрать цвет"}, to_owner, M.week_start(t), t)
+    check("1055: вход — Touch ID и sudo, необратимое — ответ про отправку, прочее — ответ и команда (раз)",
+          {k: len(v) for k, v in a.items()} == {"вход": 2, "необратимое": 1, "прочее": 2}, a)
+    md = M.week_md(M.summary([], t, owner=a), t)
+    check("1055: три числа и каждая строка прочего с источником",
+          "- «вход»: 2" in md and "- «необратимое»: 1" in md and "- «прочее»: 2" in md
+          and "- ответ по задаче — c-0003" in md and "- команда `python3 -I refill.py` — alerts.md:1" in md, md)
+    os.mkdir(os.path.join(ol, "zeus.md"))  # окно вопросов есть, но не читается — считать без него нельзя
+    check("1055: zeus.md не читается — «нет данных», а не заниженный счёт",
+          O.owner_actions(ol, alerts, acts, {}, to_owner, M.week_start(t), t) is None)
+    os.rmdir(os.path.join(ol, "zeus.md"))
+    check("1055: журнала владельца нет — «нет данных», а не нули",
+          O.owner_actions(os.path.join(tmp, "нет"), alerts, {}, {}, to_owner, 0, t) is None
+          and "нет данных: журнал владельца не прочитан" in M.week_md(M.summary([], t), t))
+    ctx = M.Ctx(tmp, tmp, tmp, t)
+    ctx.acts, ctx.to_owner = (lambda: acts), to_owner
+    write_jsonl(ctx.rows_path, rows)
+    s = M.weekly(ctx, {"c-0003": ("p", {"title": "Выбрать цвет"}, "")})
+    check("1055/0389: weekly берёт журналы из ctx — действия и ожидания в своде",
+          len(s["owner"]["прочее"]) == 2 and s["waits"] is not None, (s["owner"], s["waits"]))
 
 
 def limit():
@@ -598,6 +716,7 @@ def limit():
 
 unit()
 limit()
+digest()
 argus_repo()
 argus_multi()
 argus_sha()

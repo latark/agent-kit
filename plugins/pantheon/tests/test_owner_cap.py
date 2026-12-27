@@ -94,11 +94,13 @@ def test_criterion_cap50_week50():
           and "[zeus-limit-budget]" in body, f"карточка: {h}")
     check(cap_alerts(e) == 1, f"тревога потолка должна быть одна: {e.alerts()!r}")
     st = json.load(open(os.path.join(e.state, "owner-cap.json")))
-    check(st.get("card_id") in cards, f"owner-cap.json: {st}")
+    check([c.get("card_id") for c in st["cards"].values()] == list(cards), f"owner-cap.json: {st}")
     # новая неделя (другой сброс) — новый вопрос; та же неделя, другой pct — тоже
     e.snap(T + WEEK, 50.0, e.resets + WEEK)
     N.gate("wake", T + WEEK, heavy=0)
     check(len(e.cards()) == 2 and cap_alerts(e) == 2, f"новая неделя без нового вопроса: {len(e.cards())}")
+    st = json.load(open(os.path.join(e.state, "owner-cap.json")))
+    check(len(st["cards"]) == 1, f"запись прошлой недели не убрана: {st}")
 
 
 def test_watch_alone_notices():
@@ -260,6 +262,12 @@ def test_cap_bad_record_alert_once():
             e.watch(T + 60 * k)
         al = e.alerts()
         check(al.count("потолок владельца не действует") == 1 and word in al, f"{word}: {al!r}")
+        # metis-0446: запись исправили и сломали так же — тревога снова, а не молчание по старой отметке
+        for k, cur in ((3, CAP50), (4, sec)):
+            with open(os.path.join(e.pantheon, "schedule.toml"), "w") as fh:
+                fh.write('primary_host = "mac-a"\n' + cur)
+            e.watch(T + 60 * k)
+        check(e.alerts().count("потолок владельца не действует") == 2, f"{word}, снова: {e.alerts()!r}")
 
 
 def test_cap_broken_records():
@@ -487,6 +495,21 @@ def test_limit_request_1459():
         args.update([bad])
         rc, q2, out = _request(*[x for kv in args.items() for x in kv])
         check(rc != 0 and not q2, f"1459: кривая заявка {bad} принята: {out!r}")
+
+
+def test_limit_bind_fields_1520():
+    """metis-1520: подмена любого поля заявки [limit-…] (всё, что входит в номер) делает её невалидной."""
+    env(66.0, 36.0, sec="")
+    _, q, out = _request("--pct", "75", "--until", "2030-01-01 23:00", "--target", "dir-alpha", "--why", "зачем",
+                         "--runs", "2")
+    with open(os.path.join(P.STATE, "hq-rw", "limit-req", q[1:q.index("]")] + ".json"), encoding="utf-8") as fh:
+        req = json.load(fh)
+    other = {"pct": 90.0, "until": "2030-01-02", "targets": ["dir-beta"], "runs": 9, "why": "другое", "nonce": "0" * 16,
+             "role": "x", "window": "x"}
+    lr = N._limit_req()
+    check(lr.valid(req, N._NightRules), f"1520: заявка сама по себе не годится: {req!r} {out!r}")
+    for key in sorted(set(req) - {"id", "created"}):
+        check(key in other and not lr.valid(dict(req, **{key: other[key]}), N._NightRules), f"1520: подмена поля {key} принята: {req!r}")
 
 
 def _limit_status():

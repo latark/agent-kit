@@ -135,8 +135,20 @@ def find_ids(*texts):
 
 CLOSE_RE = re.compile(r"(?<!\w)(?i:close[sd]?|fix(?:es|ed)?|resolve[sd]?|закрыва(?:ет|ю)|закры(?:л|ла|ли|то)|исправля(?:ет|ю)|исправил[аи]?)"
                       r"\s*[:\-]?\s+(" + ID_RE.pattern + ")")
-# перед глаголом отрицание («не закрывает», «пока не закрываю», «doesn't fix», «not closing») — PR задачу не закрывает
-NEG_BEFORE_RE = re.compile(r"(?:(?<!\w)(?:не|нет|not|never|no)|n['’]t)\s+(?:\w+\s+)?$", re.I)
+# перед глаголом отрицание («не закрывает», «не до конца закрывает», «doesn't fix», «not closing») — PR задачу не
+# закрывает. Между отрицанием и глаголом — до двух слов; всё вместе действует и через один перевод строки («не
+# полностью\nзакрывает», метка списка в новой строке не в счёт). Рвут отрицание пустая строка и глагол с заглавной в
+# начале строки («не баг\nCloses», «нет\n- Closes» — закрывает, metis-0343)
+_NEG_SEP = r"(?:[^\S\n]*\n[^\S\n]*(?:[-*][^\S\n]+)?|[^\S\n]+)"
+NEG_BEFORE_RE = re.compile(r"(?:(?<!\w)(?:не|нет|not|never|no)|n['’]t)" + _NEG_SEP + r"(?:\w+" + _NEG_SEP + r"){0,2}$", re.I)
+
+
+def _negated(body, m):
+    """Стоит ли перед глаголом m (CLOSE_RE) отрицание — правило у NEG_BEFORE_RE."""
+    lines = body[:m.start()].split("\n")
+    if len(lines) > 1 and m.group(0)[0].isupper() and re.fullmatch(r"\s*(?:[-*]\s+)?", lines[-1]):
+        return False
+    return bool(NEG_BEFORE_RE.search("\n".join(lines[-2:])))  # две строки — не больше одного перевода
 
 
 # после «Closes <id>» — список (metis-0583): «, <id>», «и <id>», «and <id>», «; <id>», «& <id>». Номер без префикса
@@ -173,7 +185,7 @@ def closing_ids(branch, body):
     body = body or ""
     ids = []
     for m in CLOSE_RE.finditer(body):
-        if not NEG_BEFORE_RE.search(body[:m.start()]):
+        if not _negated(body, m):
             ids += [m.group(1)] + _id_list(body, m.end(1), m.group(1))
     if (branch or "").startswith("batch/"):
         return find_ids(*ids)

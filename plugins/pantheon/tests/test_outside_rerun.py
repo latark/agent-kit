@@ -200,8 +200,17 @@ check("run_failed: настоящий вывод run-tests — ok b–e, FAIL a"
 # --- 2. красный дозапуск: упавшие и затронутые, опорой он не станет ---------------------------------------------------
 C2 = commit({"plugins/kit/lib/b.txt": "good2\n"}, "c2: b правка, a ещё красный")
 n0 = ncalls()
-r2 = run()
+_save, SAVED = O.save_result, []
+O.save_result = lambda qd, rid, res, *a: (SAVED.append(dict(res)), _save(qd, rid, res, *a))[1]
+try:
+    r2 = run()
+finally:
+    O.save_result = _save
 e2 = full_log()[-1]
+# metis-0761 (j2): пока дозапуск идёт, это видно по итогу running — без **extra в run_test полей нет
+running = [r for r in SAVED if r.get("state") == "running"]
+check("итог running дозапуска несёт rerun_of и files",
+      bool(running) and all(r.get("rerun_of") == R1 and r.get("files") == LABELS[:2] for r in running), SAVED)
 check("дозапуск: --only упавших (a) и затронутых диффом (b), rerun_of — красный полный",
       r2.get("rerun_of") == R1 and r2.get("files") == LABELS[:2] and ncalls() == n0 + 1
       and last_cmd()[-1].endswith(" --only kit/test_a.py,kit/test_b.py") and r2.get("code") == 1
@@ -467,6 +476,8 @@ GOOD = ("run-tests: 2 файлов\nok   kit/test_a.py · 0.1 с · провер
 check("run_failed: строки ok/FAIL из хвоста упавшего не в счёт", O.run_failed(GOOD) == (["kit/test_a.py"],
                                                                                       ["kit/test_b.py"], []),
       O.run_failed(GOOD))
+check("run_failed: причина раннера после итога не мешает разбору (metis-1616)",
+      O.run_failed(GOOD + "run-tests: красный: kit/test_b.py — код 1\n") == O.run_failed(GOOD) is not None)
 check("run_failed: нет итога (прерван) — None", O.run_failed(GOOD.rsplit("итого", 1)[0]) is None)
 check("run_failed: итог не последней строкой — None", O.run_failed(GOOD + "heavy: ещё строка\n") is None)
 check("run_failed: числа итога не сошлись со строками — None",
@@ -617,6 +628,21 @@ try:
           and '"red-share-error"' in evs and "сломано" in evs, (calls_, evs[-300:]))
 finally:
     O.read_full = _rf_full
+
+# --- metis-0761 (j1): тик просыпается ради проверки заявок сторожем, когда другого дела нет -------------------------------
+_quiet = {"_queued_ids": lambda *a, **kw: [], "_stale": lambda: [], "_zombies": lambda **kw: [],
+          "overdue_accepts": lambda: [], "_watch_due": lambda t=None: []}
+_keep = {k: getattr(O, k) for k in _quiet}
+for k, v in _quiet.items():
+    setattr(O, k, v)
+try:
+    idle = O.pending_test()
+    O._watch_due = lambda t=None: [("running", "q", "r")]
+    due = O.pending_test()
+finally:
+    for k, v in _keep.items():
+        setattr(O, k, v)
+check("pending_test: нет дела — False, только due у сторожа — True", idle is False and due is True, (idle, due))
 
 print(f"{TOTAL[0] - len(FAILS)} из {TOTAL[0]} прошли")
 sys.exit(1 if FAILS else 0)

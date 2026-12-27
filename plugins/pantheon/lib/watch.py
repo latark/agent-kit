@@ -425,6 +425,7 @@ def _watch(dry=False):
               ("цели направлений", lambda: goal_dates(t)),
               ("swap", lambda: swap(agents, t)),
               ("виновники памяти", lambda: P.culprits_mod().watch_check(agents, t)),
+              ("askpass висит", lambda: P.culprits_mod().askpass_check()),  # metis-0341
               ("worktree", lambda: worktrees(agents, reg, doms, t)),
               ("основная копия agent-kit", lambda: main_copy(t)),
               ("кэши песочниц", lambda: sandbox_sweep(t)),
@@ -1736,8 +1737,8 @@ def wt_journal(t, root, wt, branch, head, kind, saved):
     """Строка убранной копии в STATE/wt-archive/removed-<день>.txt: время, репозиторий, копия, ветка, HEAD, почему,
     архивы. → путь журнала или None (не записался — копия уже убрана, это скажет итог)."""
     p = wt_archive(f"removed-{today(t)}.txt")
-    line = "\t".join([datetime.fromtimestamp(t).strftime("%H:%M"), root.replace(P.HOME, "~"), os.path.basename(wt),
-                      branch or "detached", head, kind, " ".join(x.replace(P.HOME, "~") for x in saved)])
+    line = "\t".join([datetime.fromtimestamp(t).strftime("%H:%M"), P.tilde(root), os.path.basename(wt),
+                      branch or "detached", head, kind, " ".join(map(P.tilde, saved))])
     try:
         os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "a", encoding="utf-8") as fh:
@@ -1832,7 +1833,7 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     out = outward_links(wt, deadline, repo=root, limit=walk)
     if out is None or out[0]:
         what = ("обход длиннее лимита (%d / %d записей)" % (walk, DEPS_LIMIT) if out is None else
-                "ссылки наружу (%d, первая: %s → %s)" % (out[0], out[1][0], out[1][1].replace(P.HOME, "~")))
+                "ссылки наружу (%d, первая: %s → %s)" % (out[0], out[1][0], P.tilde(out[1][1])))
         return "keep", f"в ней {what}"
     archive = branch is None and not empty and not on_origin
     if dry:
@@ -2071,7 +2072,7 @@ def worktrees(agents, registry, doms, t):
         for root in seen:
             need_prune, blockers = _prune_state(root, ctx.live)
             for path, ex in blockers:
-                P.alert_once(f"watch-prune-{path}", "unreadable", f"запись копии {path.replace(P.HOME, '~')} "
+                P.alert_once(f"watch-prune-{path}", "unreadable", f"запись копии {P.tilde(path)} "
                              f"недоступна ({ex}) — prune отложен", "watch")
             if need_prune and not blockers:
                 # без --expire: git worktree prune по умолчанию убирает записи без папки сразу (срок
@@ -2091,7 +2092,7 @@ def worktrees(agents, registry, doms, t):
     if removed:
         P.alert_once("watch-wt-removed", today(t), f"уборка копий: убрано {len(removed)} — " + "; ".join(removed[:3])
                      + (f" и ещё {len(removed) - 3}" if len(removed) > 3 else "")
-                     + f"; журнал дня — {wt_archive('removed-' + today(t) + '.txt').replace(P.HOME, '~')}", "watch")
+                     + f"; журнал дня — {P.tilde(wt_archive('removed-' + today(t) + '.txt'))}", "watch")
 
 
 MAIN_COPY_LAG = 86400        # основная копия agent-kit отстала от origin/main дольше — тревога (metis-1027)
@@ -2109,7 +2110,7 @@ def main_copy(t):
     gd = os.path.join(root, ".git")
     if not os.path.lexists(gd):
         return
-    short = root.replace(P.HOME, "~")
+    short = P.tilde(root)
     key = "watch-main-copy"
     if os.path.islink(gd) or not os.path.isdir(gd) or os.path.lexists(os.path.join(gd, "commondir")):
         P.alert_once(key, "gitdir", f"основная копия {short}: .git не каталог репозитория (файл, ссылка или "
@@ -2161,11 +2162,11 @@ def _find_copy(path, roots):
     if os.path.basename(parent) != "worktrees" or os.path.basename(os.path.dirname(parent)) != ".claude":
         return None, f"{path}: не копия .claude/worktrees/<имя> — такие эта команда не трогает"
     if root not in roots:
-        return None, f"{path}: репозиторий {root.replace(P.HOME, '~')} не из папок реестра (directions.toml)"
+        return None, f"{path}: репозиторий {P.tilde(root)} не из папок реестра (directions.toml)"
     for w, block in _copies(root):
         if w == wt:
             return (root, wt, block), None
-    return None, f"{path}: такой копии нет в `git worktree list` репозитория {root.replace(P.HOME, '~')}"
+    return None, f"{path}: такой копии нет в `git worktree list` репозитория {P.tilde(root)}"
 
 
 def wt_cmd(rest):
@@ -2206,7 +2207,7 @@ def wt_cmd(rest):
         except OSError as e:
             print(f"заявка не записана: {e.strerror or e}", file=sys.stderr)
             return 1
-        print(f"заявка принята: плановый проход (раз в 5 мин) уберёт {wt.replace(P.HOME, '~')}, когда в ней нет живой "
+        print(f"заявка принята: плановый проход (раз в 5 мин) уберёт {P.tilde(wt)}, когда в ней нет живой "
               "сессии, субагента и правок моложе 10 мин; грязную — сначала в патч и архив. Итог — "
               "STATE/wt-archive/removed-<день>.txt, отказ — строкой в alerts.md")
         return 0
@@ -2225,7 +2226,7 @@ def wt_cmd(rest):
             print("lock уборки копий (STATE/locks/worktrees.lock) не взят — копию не трогаю", file=sys.stderr)
             return 1
         verdict, text = wt_one(root, wt, block, WtCtx(agents, P.sessions_registry(), t), requested=True, dry=dry_run)
-    short = wt.replace(P.HOME, "~")
+    short = P.tilde(wt)
     if verdict == "removed":
         print(f"убрана: {text}")
         P.clear_once(f"watch-wt-{wt}")
@@ -2269,7 +2270,7 @@ def wt_plan(folders):
             if not _in_worktrees(wt) or not os.path.lexists(wt):
                 continue
             verdict, text = wt_one(root, wt, block, ctx, dry=True)
-            print(f"{verdict}\t{wt.replace(P.HOME, '~')}\t{text}")
+            print(f"{verdict}\t{P.tilde(wt)}\t{text}")
     return 0
 
 
@@ -2471,7 +2472,7 @@ def sandbox_sweep(t):
     mb = sandbox_mb(root, force=bool(removed))
     if mb is not None and mb > cap:
         P.alert_once("watch-sandbox-cap", today(t), f"кэши песочниц {mb} МБ при потолке {cap} МБ даже после уборки "
-                     f"({root.replace(P.HOME, '~')}) — координатору: посмотреть, что держит место", "watch")
+                     f"({P.tilde(root)}) — координатору: посмотреть, что держит место", "watch")
     else:
         P.clear_once("watch-sandbox-cap")
 
@@ -3241,10 +3242,13 @@ def owner_elsewhere(h, d):
 
 def push_key(h, pos):
     """Порядок задач в толчке самозапуска (metis-0292): основные раньше запаса, затем priority (меньше — важнее),
-    порядок пачки (поле order), затем отметка владельца. Запас — order от 10**6 (migrate_batches) или место «запас»."""
+    порядок пачки (поле order), затем отметка владельца. Запас — order от 10**6 (migrate_batches) или «запас» последним
+    словом места («Имя · место», BATCH_RE)."""
     T = P.tasks_mod()
     o = T._ord(h)
-    spare = (10 ** 6 <= o < 10 ** 9) or "запас" in str(h.get("batch") or "").lower()
+    place = str(h.get("batch") or "")
+    m = T.BATCH_RE.match(place)
+    spare = (10 ** 6 <= o < 10 ** 9) or (m.group(2) if m else place).lower().split()[-1:] == ["запас"]
     return (spare, T._prio(h), o, pos)
 
 
@@ -3507,7 +3511,7 @@ def autostart(agents, registry, doms, t, dry=False):
             if isinstance(got, str):
                 why = got
             elif not trusted(got[2]):
-                why = f"нет доверия к {got[2].replace(P.HOME, '~')} — одна интерактивная сессия claude там и «Да»"
+                why = f"нет доверия к {P.tilde(got[2])} — одна интерактивная сессия claude там и «Да»"
         if not why:
             chosen.update({i: d for i in tids})
         if dry and swap:
@@ -5272,7 +5276,7 @@ def wake_one(rest, who="владелец", over=False):
     got = P.start_target(("workshop" if name.startswith("daedalus-") else name),
                          [name[len("daedalus-"):]] if name.startswith("daedalus-") else [])
     if not isinstance(got, str) and not trusted(got[2]):
-        print(f"{name}: нет доверия к {got[2].replace(P.HOME, '~')} — одна интерактивная сессия claude там и «Да»",
+        print(f"{name}: нет доверия к {P.tilde(got[2])} — одна интерактивная сессия claude там и «Да»",
               file=P.sys.stderr)
         return 1
     # metis-0261 А, круг 4 (ревью argus-b3 п. 1): задание из окна роли — запуск от её имени, как start --from zeus: только
@@ -5467,7 +5471,7 @@ def infra_check():
         P.clear_once("hooks-python-no-tomllib")
     else:
         P.alert_once("hooks-python-no-tomllib", "1", HOOKS_NO_TOMLLIB, "watch")
-    add(*_setup_python_line())
+    res.extend([_setup_python_line(), *P.culprits_mod().daemon_role_lines()])  # daemon_role_lines — metis-0336
     lines = [("готово  " if ok else "НЕТ     ") + text for ok, text in res]
     return all(ok for ok, _ in res), lines
 

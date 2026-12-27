@@ -405,14 +405,27 @@ def step_backup(name=BACKUP_REPO):
     return True
 
 
+BREW_DIRS = "/opt/homebrew/bin:/usr/local/bin"  # Homebrew: Apple Silicon и Intel
+
+
+def brew_which(name):
+    """Программа из PATH, а нет — из папок Homebrew: после его установки PATH терминала их ещё может не знать
+    (metis-1593). PANTHEON_BREW_DIRS — подмена папок для тестов."""
+    return shutil.which(name) or shutil.which(name, path=os.environ.get("PANTHEON_BREW_DIRS") or BREW_DIRS)
+
+
 def step_notifier():
     """Только проверка (metis-0009): сам terminal-notifier не ставится и не запускается."""
-    if shutil.which("terminal-notifier"):
-        report("terminal-notifier", "ок", "уже стоит")
+    found = brew_which("terminal-notifier")
+    if found:
+        report("terminal-notifier", "ок", "уже стоит" if shutil.which("terminal-notifier") else f"уже стоит: {found}")
     else:
+        # brew вне PATH — команда полным путём: короткая в терминале владельца не найдётся
+        brew = "brew" if shutil.which("brew") else brew_which("brew")
+        hint = "" if brew else " (нет команды brew — сначала Homebrew, https://brew.sh)"
         report("terminal-notifier", "пропуск",
-               "не найден; поставьте сами: `brew install terminal-notifier` (нет команды brew — сначала Homebrew, "
-               "https://brew.sh). Без него уведомления приходят без перехода в карточку")
+               f"не найден; поставьте сами: `{brew or 'brew'} install terminal-notifier`{hint}. "
+               "Без него уведомления приходят без перехода в карточку")
     print(PLAT.NOTIFY_HELP, flush=True)
 
 
