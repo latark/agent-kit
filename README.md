@@ -859,8 +859,10 @@
   сам откат — «архив НЕ откатан (причина)» и что убрать руками (metis-0810). От коммита прохода переписывание закрыто
   блокировкой `board-git` в `STATE/hq-rw/locks` (metis-0882): команду зовёт окно Зевса, а `STATE/locks/pantheon-git` ему не
   открыт. `pantheon commit` и `pantheon archive` берут `board-git` под `pantheon-git`; она занята дольше 60 с — board
-  archive отказывает кодом 1 («повтори», ничего не записано), а коммит и архив ждут следующего прохода (код 75, тревога —
-  если синхронизации нет больше 6 ч).
+  archive отказывает кодом 1 («повтори», ничего не записано). Коммит тогда ждёт следующего прохода, а `pantheon archive`
+  пропускает только доску: тревоги и STATUS.md архивирует (metis-1002). Код у обоих 75; тревога одна, когда блокировка не
+  взята и синхронизации (`commit-ok.json`), а если её не было — с первого отказа (`board-locked.json` в STATE), нет
+  больше 6 ч.
   `pantheon archive` (плановая задача, по шаблону `name = "archive"`, `command = "pantheon archive"`, `every = 1440`,
   `class = "light"`, `hosts = "primary"`) переносит из длинных STATUS.md разделы `## ` с датой старше суток в
   `archive/STATUS-ГГГГ-ММ.md`; файл длиннее 9 000 знаков, где резать нечего (строки без даты), — тревога, не режет.
@@ -1476,7 +1478,10 @@
 - `.github/workflows/release.yml` и `.github/scripts/release.py` — выпуск после слияния (metis-0512): на push в main
   поднимают `version` тронутых с прошлого выпуска плагинов и пишут `.claude-plugin/releases.json` одним коммитом от
   github-actions[bot]. PR номер версии не трогают: шлюз guard такой PR не сливает (AGENTS.md «Выпуск»). `.github` —
-  ядро шлюза: право записи в main есть только у этого workflow.
+  ядро шлюза: право записи в main есть только у этого workflow. `release.py --dry-run` называет, что поднял бы, и
+  ничего не пишет. Номер выпуска в поле release закрытой задачи («pantheon 0.11.5 (PR #N → коммит)») дописывает
+  плановый проход, когда `releases.json` каталога получил версию новее той, что была при слиянии
+  (`autoclose.stamp_release`, metis-0516).
 - `plugins/pantheon/lib/release_tick.py` — выпуск без Actions (metis-0880, решение владельца 06.11): кончились минуты,
   workflow release не запустился — плановый проход основного Mac сам выполняет `python3 -I .github/scripts/release.py
   --push`. Код берётся только из своей копии `STATE/release/agent-kit`, сброшенной на свежий origin/main (fetch,
