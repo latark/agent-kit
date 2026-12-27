@@ -593,6 +593,18 @@ def t_not_recorded(h):
     silent("поиск строки", 'grep "pantheon review test" README.md')
     told("цепочка", "не простая", "cd . && " + ok)
     told("«;» внутри кавычек", "не простая", f'pantheon review reject latark/tg-read 3 {sha} --why "a; b"', "argus")
+    # вызов узнаём по разбору команды, а не по тексту: слова в кавычках, комментарии и heredoc файла — не вызов
+    acc = "pantheon review accept latark/tg-read 3 " + sha
+    for name, cmd in (("текст коммита", f'git commit -m "x; {acc}"'), ("вторая строка в кавычках", f"echo 'a\n{acc}'"),
+                      ("heredoc файла", f"cat > /tmp/x <<'EOF'\n{acc}\nEOF"), ("комментарий", f"# x\n# {acc}\nls"),
+                      ("heredoc в подстановке", f"git commit -m \"$(cat <<'EOF'\n{acc}\nEOF\n)\""),
+                      ("status рядом с текстом", f"pantheon review status latark/tg-read 3; echo '; {acc}'")):
+        silent(name, cmd)
+    for name, cmd in (("sh -c", f"sh -c '{acc}'"), ("bash -lc с цепочкой", f'bash -lc "cd x; {acc}"'),
+                      ("eval", f"eval '{acc}'"), ("подоболочка", f"(cd . && {acc})"), ("if", f"if {acc}; then ls; fi"),
+                      ("heredoc в bash", f"bash <<'EOF'\n{acc}\nEOF"), ("конвейер", f"{acc} | tee /tmp/a"),
+                      ("heredoc через cat в bash", f"cat <<'EOF' | bash\n{acc}\nEOF"), ("полный путь", f"ls; /opt/bin/{acc}")):
+        told(name, "не простая", cmd, "argus")
     told("фон", "в фон", ok, background=True)
     told("ненулевой код", "с кодом 1", ok, response={"exit_code": 1})
     told("чужая роль", "пишет только argus", f"pantheon review accept latark/tg-read 3 {sha}{CL}")
