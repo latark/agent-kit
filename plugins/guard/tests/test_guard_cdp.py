@@ -413,7 +413,15 @@ def main():
             "echo /usr/bin/swiftc; swift''c x.swift", "/usr/bin/swiftc -v; swift\"\"c x.swift",
             "/usr/bin/swiftc -v && swi\\ftc x.swift", "/usr/bin/swiftc -v; Swiftc x.swift",
             "/usr/bin/swiftc -v; S=swift; $S\"\"c x.swift", "/usr/bin/swiftc a.swift && SWIFTC b.swift",
-            "/usr/bin/swiftc a; \"swift\"c b", "/usr/bin/swiftc a; S=swift; ${S}c b")],
+            "/usr/bin/swiftc a; \"swift\"c b", "/usr/bin/swiftc a; S=swift; ${S}c b",
+            # metis-0346: хвост пути совпал, но это не /usr/bin/swiftc; имя из подстановки, где swiftc есть в тексте
+            "./usr/bin/swiftc x.swift", "usr/bin/swiftc x.swift", "../usr/bin/swiftc x.swift",
+            "/tmp/usr/bin/swiftc x.swift", "$(echo swiftc) x.swift", "`echo swiftc` x.swift",
+            "$(which swiftc) x.swift", "swift{c,x} x.swift")],
+        # metis-0346: имя глобом или по частям, где слова swiftc в тексте нет, — известный остаток ниже модели угроз
+        # (решение 19.10, README «Остатки»): тест держит границу — разбор ради него не наращивают
+        *[(f"launchd-env: {c!r} — остаток, проходит", "allow", br, "dev-opus", True, B(c)) for c in (
+            "sw?ftc x.swift", "swift[c] x.swift", "/usr/bin/sw*tc x.swift", "$(echo swift)c x.swift")],
         *[(f"launchd-env: {c!r} — можно", "allow", br, "dev-opus", True, B(c)) for c in (
             "/usr/bin/swiftc x.swift", "env A=1 /usr/bin/swiftc -o out x.swift", "grep -n swiftc merge.py")],
         ("launchd-env: владелец swiftc — можно", "allow", ".", "", False, B("swiftc x.swift")),
