@@ -111,6 +111,11 @@ def last_call(before):
     return got[-1] if got else {}
 
 
+def plain(path):
+    """Профиль без ключей тестов: profile-<хеш>.sb, не profile-db-…"""
+    return bool(O.PROFILE_RE.fullmatch(os.path.basename(path))) and "-db" not in os.path.basename(path)
+
+
 def leaks(text):
     return [s for s in SECRETS if s in (text or "")]
 
@@ -126,7 +131,7 @@ check("test --script на APP: строка своего проекта в ок�
 check("test --script на APP: токен аккаунта и dev-ключи — нет",
       "SUPABASE_ACCESS_TOKEN" not in env and "DEV_ONLY" not in env, sorted(env))
 check("test --script на APP: профиль profile-db.sb с портом базы",
-      os.path.basename(c.get("profile", "")) == "profile-db.sb"
+      os.path.basename(c.get("profile", "")).startswith("profile-db-")
       and '(remote tcp "*:6543")' in open(c["profile"]).read(), c.get("profile"))
 check("test --script на APP: pg_dump из libpq в PATH", LIBPQ in env.get("PATH", "").split(":"), env.get("PATH"))
 _log = open(res["log"]).read() if res.get("log") else ""
@@ -382,7 +387,7 @@ c = last_call(n0)
 check("проверка проекта на APP: строки базы в окружении нет", c and "SUPABASE_DB_URL" not in c.get("env", {}),
       sorted(c.get("env", {})))
 check("проверка проекта на APP: обычный профиль, libpq не в PATH",
-      os.path.basename(c.get("profile", "")) == "profile.sb" and LIBPQ not in c.get("env", {}).get("PATH", ""),
+      plain(c.get("profile", "")) and LIBPQ not in c.get("env", {}).get("PATH", ""),
       (c.get("profile"), c.get("env", {}).get("PATH")))
 
 # --- test --sha --script на APP (своя копия на коммите): ключ тот же, установка зависимостей — без него ----------
@@ -396,7 +401,7 @@ inst_c = [x for x in got if x["cmd"][1:2] in (["ci"], ["install"])]
 check("test --sha --script: прогон получил строку своего проекта",
       res.get("state") == "done" and res.get("code") == 0 and run_c and run_c[-1]["env"].get("SUPABASE_DB_URL") == URL_APP, (res.get("state"), res.get("why")))
 check("test --sha --script: установка зависимостей — без строки и с обычным профилем",
-      all("SUPABASE_DB_URL" not in x["env"] and x["profile"].endswith("profile.sb") for x in inst_c), len(inst_c))
+      all("SUPABASE_DB_URL" not in x["env"] and plain(x["profile"]) for x in inst_c), len(inst_c))
 
 # --- другой проект: только свой ключ ---------------------------------------------------------------------------
 commit(OTHER, {"package.json": json.dumps({"name": "other", "scripts": {"test": 'echo "o=$SUPABASE_DB_URL"'}})}, "o2")
@@ -412,7 +417,7 @@ q, rid = new_request("metis-y", OTHER, "test", "--script", "test")
 run_pass()
 c = last_call(n0)
 check("test --script на OTHER без своего файла: ключа нет (чужой не берётся)",
-      c and "SUPABASE_DB_URL" not in c.get("env", {}) and c["profile"].endswith("profile.sb"), sorted(c.get("env", {})))
+      c and "SUPABASE_DB_URL" not in c.get("env", {}) and plain(c["profile"]), sorted(c.get("env", {})))
 
 # --- сервер APP: только dev-ключи ------------------------------------------------------------------------------
 _real_pick = O.pick_port
@@ -426,7 +431,7 @@ try:
           dev and dev[-1]["env"].get("DEV_ONLY") == "1" and "SUPABASE_DB_URL" not in dev[-1]["env"],
           (O.load_result(q, rid) or {}).get("why"))
     check("сервер APP: обычный профиль, libpq не в PATH",
-          dev and dev[-1]["profile"].endswith("profile.sb") and LIBPQ not in dev[-1]["env"]["PATH"])
+          dev and plain(dev[-1]["profile"]) and LIBPQ not in dev[-1]["env"]["PATH"])
 finally:
     O.pick_port = _real_pick
     kill_all_servers()
