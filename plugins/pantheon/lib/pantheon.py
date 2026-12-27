@@ -1421,9 +1421,11 @@ def _fp_board_inputs():
 
 def _fp_board_auto():
     """Входы автоблока board-auto.md (metis-0397): ревью, STATUS.md, decisions.md, журнал владельца — размер и время
-    правки; открытые PR и неделя — по содержимому кэша и целым процентам (fetch и строка статуса пишут их часто)."""
+    правки; открытые PR и неделя — по содержимому кэша и целым процентам (fetch и строка статуса пишут их часто).
+    Планы направлений и их список в directions.toml — тоже вход: строки «План …: расхождений N» (metis-1238)."""
     B = boardtext_mod()
-    return _fp_files(B.watch_files(PANTHEON, STATE)) + [("open_prs", B.open_prs(path("autoclose-prs.json"))),
+    plans = [p for p, _ in _plugin_map_mod("plancheck").plans(PANTHEON, now())]
+    return _fp_files(B.watch_files(PANTHEON, STATE) + [os.path.join(PANTHEON, "directions.toml")] + plans) + [("open_prs", B.open_prs(path("autoclose-prs.json"))),
                                                         ("pr_stale", B.pr_stale(path("autoclose-prs.json"))),
                                                         ("week", board_week()),
                                                         ("merge_queue", B.merge_queue(STATE)),  # waiting-auto (0829)
