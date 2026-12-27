@@ -21,7 +21,6 @@ hosts = "primary" идут только на главном Mac (primary_host).
   pantheon plugins update [--quiet]     новые версии плагинов agent-kit (плановый проход раз в 10 мин): ставит
                                         выпуск, если запись в releases.json каталога совпала с ним (версия и дерево);
                                         тесты — в GitHub Actions до слияния, локального прогона нет (п. 8, 27.10);
-                                        на новом выпуске смотрит tests на main: красный — тревога на коммит (metis-0587);
                                         после установки плановый проход перезапускает свободные окна (metis-0181)
   pantheon plugins accept [--new] [guard] [pantheon]   принять установленное дерево как проверенное (verified.json):
                                         живой код и окна ролей идут только на проверенное (metis-0321); только руками
@@ -105,10 +104,11 @@ hosts = "primary" идут только на главном Mac (primary_host).
                                         терминале владельца (lib/outside_secret.py, metis-1135); его получат
                                         outside serve и login вне окна роли, в выводе только имя; ask … --task ID —
                                         заявка из окна: владелец вводит ключ в окне Touch ID со скрытым полем
-  pantheon browser health|open|read|eval|allow|click|type|submit|delete|status|run   браузер владельца для роли
+  pantheon browser health|open|read|eval|download|allow|click|type|submit|delete|status|run   браузер владельца для роли
                                         charon без пароля и порта (lib/browser.py, metis-0760, 0765): заявка из окна →
                                         проход вне окна; чтение — сайты reads.toml; действия — по поручению (allow),
                                         отправка и удаление — Touch ID или «да» на каждую; оплата и важные формы — нет
+                                        download URL --task ID — файл в inbox направления задачи (докачка Range)
   pantheon handoff route|touch|status|cancel|run   отказ роли → кто умеет (lib/handoff.py, metis-0832, 0775): route —
                                         подсказка (Харон, Гестия, outside, read, «да» через Зевса); touch — действие из
                                         белого списка (worktree-remove, deploy, cdp-restart, service-restart) → окно
@@ -182,7 +182,7 @@ hosts = "primary" идут только на главном Mac (primary_host).
                     (decisions.md, окно вопросов, ответ в чате) дольше 30 мин без задачи — тревога один раз на id: связь — [id] в
                     тексте задачи до «## Журнал» (любой статус) или строка «не задача: [id] — причина» в decisions.md;
                     тревога называет до 12 новых id, остальные — следующим проходом; источник не прочитался — проход
-                    пропущен; id в пометке — как в окне вопросов (бывает без дефиса). Пустые --option не варианты;
+                    пропущен; задача без карточки или карточка без задачи — тревога один раз (lib/cardcheck.py); id в пометке — как в окне вопросов (бывает без дефиса). Пустые --option не варианты;
                     пустой --body/--body-file в task set — отказ, код 2; вопрос с текстом без --why/вариантов — предупреждение
   pantheon task show ID
   pantheon task cost ID                 стоимость задачи по транскриптам (lib/taskcost.py): токены по видам и моделям и $ —
@@ -1104,12 +1104,11 @@ def parse_command(cmd):
             return None  # install (claude mcp add уровня пользователя) и прочее — только руками
         if argv[1] == "plugins" and (argv[2:3] != ["update"] or any(a != "--quiet" for a in argv[3:])):
             return None
-        if argv[1] == "batch-suggest" and argv[2:] != ["run"]:
-            return None  # задача прохода — только `batch-suggest run`; --force и task batch-suggest --apply — руками
-        if argv[1] == "read" and argv[2:] != ["run"]:
-            return None  # заявку подаёт окно, а не задача прохода; проход — только `read run`
-        if argv[1] == "reap" and argv[2:] != ["--auto"]:
-            return None  # проход гасит только брошенное (`reap --auto`, metis-0617); --apply и --pid — руками и Гестия
+        # проходу — только эти аргументы: batch-suggest --force и reap --apply/--pid — руками (metis-0617), заявку read
+        # подаёт окно, а ps проход только пишет снимок (metis-1586)
+        only = {"batch-suggest": ["run"], "read": ["run"], "reap": ["--auto"], "ps": ["--snapshot"]}
+        if argv[2:] != only.get(argv[1], argv[2:]):
+            return None
         return [os.path.join(PLUGIN, "bin", "pantheon")] + argv[1:]
     if argv[0] == "claude":
         if argv[1:2] != ["-p"]:
@@ -2558,14 +2557,13 @@ def domains_build(if_changed=False):
         domains[name] = folders
         if isinstance(d.get("pnpm_store"), str):
             stores[name] = d["pnpm_store"]
-        if "addons" in d:
-            addons[name], bad = addon_folders(folders, d["addons"])
-            if bad:
-                alert_once(f"addons-{name}", repr(bad), f"directions.toml: addons направления {name} не взяты — "
-                           f"{', '.join(map(str, bad))}: аддон — папка из folders этого направления, кроме первой (папки "
-                           "запуска)", "pantheon")
-            else:
-                clear_once(f"addons-{name}")
+        addons[name], bad = addon_folders(folders, d.get("addons", []))
+        if bad:
+            alert_once(f"addons-{name}", repr(bad), f"directions.toml: addons направления {name} не взяты — "
+                       f"{', '.join(map(str, bad))}: аддон — папка из folders этого направления, кроме первой (папки "
+                       "запуска)", "pantheon")
+        else:
+            clear_once(f"addons-{name}")
         # лиды направления — субагенты его окна (P0-6); имена как у roles_build
         bases = d.get("leads") if isinstance(d.get("leads"), list) else []
         if re.fullmatch(r"[a-z0-9]+-[a-z0-9-]+", name):
@@ -4170,26 +4168,37 @@ def window_dirs(folders):
 # папки из folders, чьи проекты к работе направления относятся не всегда (sessync, tg-read у Метиды). Папка остаётся
 # рабочей (--add-dir, права, хуки пакета), но её CLAUDE.md, .claude/rules и AGENTS.md в старт окна и каждого субагента
 # не идут. Сам Claude Code правила папки --add-dir при чтении её файла не подгружает (проба 27.12, 2.1.358), поэтому
-# окно получает указатель в файле AGENTS.md, а субагент — строку хука SubagentStart (ctx.py addons, ADDONS_ENV).
+# окно и субагент получают указатель хуком SessionStart и SubagentStart (ctx.py addons), а первую правку в аддоне без
+# чтения его правил отклоняет PreToolUse (ctx.py addon-gate). Всё — по ADDONS_ENV из того же файла настроек, что и
+# claudeMdExcludes: у продолженной сессии (respawn) исключения без указателя не бывает.
 # Исключаются только файлы самих папок: в worktree аддона (.claude/worktrees/<имя>) правила грузятся как обычно.
 ADDONS_ENV = "PANTHEON_ADDONS"
 ADDON_MEMORY = ("CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/rules/**")
 
 
 def addon_folders(folders, addons):
-    """Поле addons реестра → ([настоящие пути], [что не взято]): только папки из folders и не папка запуска."""
+    """Поле addons реестра → ([настоящие пути], [что не взято]): только папки из folders, внутри которых нет ни папки
+    запуска, ни ~/.claude (иначе исключились бы их правила)."""
     if not isinstance(addons, list):
         return [], [addons]
-    allowed, good, bad = window_folders(folders)[1:], [], []
+    wf, good, bad = window_folders(folders), [], []
+    keep = [*wf[:1], os.path.realpath(os.path.join(HOME, ".claude"))]
+    allowed = [f for f in wf[1:] if not any(_under(k, f) for k in keep)]
     for a in addons:
         p = os.path.realpath(os.path.expanduser(a)) if isinstance(a, str) and a else None
         (good if p in allowed else bad).append(p if p in allowed else a)
     return list(dict.fromkeys(good)), bad
 
 
-def addon_excludes(dirs, addons):
-    """claudeMdExcludes окна: файлы памяти папок --add-dir, которые лежат в аддонах (и вложенных в них проектов)."""
-    return [os.path.join(d, m) for d in dirs if any(_under(d, a) for a in addons) for m in ADDON_MEMORY]
+def in_addon(d, folders, addons):
+    """Папка --add-dir относится к аддону: ближайшая к ней папка из folders — аддон (вложенная своя папка — нет)."""
+    near = max((f for f in window_folders(folders) if _under(d, f)), key=len, default=None)
+    return near in addons
+
+
+def addon_excludes(folders, addons):
+    """claudeMdExcludes окна: файлы памяти папок --add-dir, которые относятся к аддонам, вместе с вложенными проектами."""
+    return [os.path.join(d, m) for d in window_dirs(folders)[1] if in_addon(d, folders, addons) for m in ADDON_MEMORY]
 
 
 FOLDER_TEXT_LIMIT = 256 << 10  # AGENTS.md и CLAUDE.md папки окна: больше — не вклеиваем в системную подсказку
@@ -4864,12 +4873,7 @@ def window_flags(window, name=None):
         clear_once(f"untrusted-dir-{window}")
     args = [x for d in dirs for x in ("--add-dir", d)]
     parts = [f"# Правила проекта {tilde(os.path.dirname(a))} (AGENTS.md)\n\n{text}"
-             for a, text in window_agents_md(launch, [d for d in dirs if not any(_under(d, a) for a in side)])]
-    side = [a for a in side if a in dirs]
-    if side:
-        parts.append("# Аддоны направления\n\nПравила этих проектов в контекст не загружены. Перед работой в любом из них "
-                     "прочитай его CLAUDE.md и AGENTS.md (какие есть) и следуй им; поручаешь работу там субагенту — назови "
-                     "ему папку проекта: " + ", ".join(tilde(a) for a in side) + ".")
+             for a, text in window_agents_md(launch, [d for d in dirs if not in_addon(d, folders, side)])]
 
     def run_file(ext, text):
         out = path("settings", "run", f"{name or window}.{ext}")
@@ -5216,8 +5220,10 @@ def sandbox_build(domains, policy_path, stores=None, leads=None, stop_live=False
             data["env"][ADD_DIRS_ENV] = "1"
             side = (addons or {}).get(name)
             if side:  # правила аддонов — не в старт окна и субагентов, а строкой-указателем (addon_excludes)
-                data["claudeMdExcludes"] = addon_excludes(window_dirs(folders)[1], side)
-                data["env"][ADDONS_ENV] = os.pathsep.join(side)
+                data["claudeMdExcludes"] = addon_excludes(folders, side)
+                # указатель — только на папки, которые окно подключает (без ~/.claude и пути через ссылку); доверие
+                # меняется между сборками, его проверяет сам хук (ctx.py addon_trusted)
+                data["env"][ADDONS_ENV] = os.pathsep.join(a for a in side if a in window_dirs(folders)[1])
             deny_list = data["permissions"].setdefault("deny", [])
             deny_list += [t for t in WORKTREE_TOOLS if t not in deny_list]
             data["sandbox"]["excludedCommands"] += window_excluded(name)
@@ -8085,7 +8091,11 @@ def metrics_ctx():
             repos = tomllib.load(fh).get("merge_repos")
     except (OSError, ValueError, tomllib.TOMLDecodeError):  # ValueError — в том числе UnicodeDecodeError
         repos = None
-    return metrics_mod().Ctx(PANTHEON, STATE, HOME, now(), BOARD, repos if isinstance(repos, dict) else None)
+    ctx = metrics_mod().Ctx(PANTHEON, STATE, HOME, now(), BOARD, repos if isinstance(repos, dict) else None)
+    ctx.acts = lambda: owner_acts()[0]  # metis-1055: тот же счёт ответов, что у уведомлений
+    ctx.to_owner = lambda text, who: notify_mod().alert_route(text, False, who)[0] == "owner" \
+        and not notify_mod().journal_line(text)
+    return ctx
 
 
 def metrics_on_close(T, tid):
@@ -8118,8 +8128,7 @@ def metrics_cmd(rest):
         print(f"учёт: строк дописано {len(rows)}; свод — {tilde(os.path.dirname(ctx.rows_path))}")
         return 0
     if sub == "summary":
-        print(M.week_md(M.summary(M.read_rows(ctx.rows_path), ctx.t, M.post_merge_index(tasks),
-                                M.merged_index(tasks)), ctx.t))
+        print(M.week_md(M.weekly(ctx, tasks), ctx.t))
         return 0
     if sub == "backfill":
         opts, dry, i = {}, False, 0
@@ -8360,7 +8369,12 @@ def check_moved(quiet=False, force=False):
         try:
             fix_moved_claude_json()
         except Exception as e:   # починка — попутно: её сбой не мешает проверке, но виден в logs/check.log
-            print(f"moved: сбой починки ~/.claude.json: {type(e).__name__}: {e}")
+            line = f"moved: сбой починки ~/.claude.json: {type(e).__name__}: {e}"
+            last = path("moved-claude-json.last")   # тот же дедуп, что в fix_moved_claude_json
+            if line != _read_text(last):
+                print(line)
+                with contextlib.suppress(OSError):
+                    write_atomic(last, line)
     if not any(M.done(n, HOME) for n in M.MOVES):
         if not force:
             clear_once("check-moved")
@@ -9539,12 +9553,15 @@ def metrics_pass(T):
     cost_pass(T)
 
 
-def trim_log(log_path, limit=400_000, keep=200_000):
-    """Журнал дописывается; выше предела остаётся хвост в keep символов."""
+def trim_log(log_path, limit=400_000, keep=200_000, whole_lines=False):
+    """Журнал дописывается; выше предела остаётся хвост в keep символов. whole_lines — без обрезанной первой строки
+    (JSONL, metis-0378)."""
     try:
         if os.path.getsize(log_path) > limit:
             with open(log_path, encoding="utf-8", errors="ignore") as fh:
                 data = fh.read()[-keep:]
+            if whole_lines:
+                data = data[data.find("\n") + 1:]
             with open(log_path, "w", encoding="utf-8") as fh:
                 fh.write(data)
     except OSError:
@@ -10006,6 +10023,7 @@ def check(paths=None, quiet=False):
     if not paths:
         manual_pages_check(quiet)  # backlog.md и decision-map.md без правки дольше 3 дней (metis-0920)
         board_md_check(quiet)  # board.md: размер «Сейчас», дата «Обновлено», сроки «По датам» (metis-0769)
+        cards_check(T, quiet)  # задача без карточки и карточка без задачи (metis-0579)
     if not paths and not quiet:
         off = autoclose_off_reason(now())
         if off:
@@ -10560,6 +10578,7 @@ _attach("gitout")         # git push|fetch окна мимо песочницы 
 _attach("perm")           # запрос разрешения окна роли — Зевсу, ответ владельца — окну (metis-1250)
 _attach("layout")         # карта «что где» и папки вне раскладки (metis-0899)
 _attach("core_review")    # pantheon gate core-review off|on|status — заявкой owner-edit (metis-1445)
+_attach("cardcheck")      # check: задача без карточки и карточка без задачи (metis-0579)
 
 
 def main(argv):

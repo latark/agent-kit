@@ -14,7 +14,7 @@ import time
 __all__ = [
     "TASK_NEW_VALUE_FLAGS", "TASK_NEW_BOOL_FLAGS", "TASK_SPLIT_VALUE_FLAGS", "TASK_SET_VALUE_FLAGS",
     "TASK_REPEATABLE_FLAGS", "TASK_FLAG_ALIASES", "task_repeat_error", "task_flag_error", "task_body_arg",
-    "_read_or_empty", "READ_SUBS", "_cards_fp", "_task_cmd", "cost_mod", "session_noted", "cost_cmd", "cost_pass", "task_new_notify", "goal_line", "overlap_open_prs", "no_parent_hint", "ready_overlap_lines", "overlap_lines", "batch_suggest_cmd", "task_cmd",
+    "_read_or_empty", "READ_SUBS", "_cards_fp", "_task_cmd", "cost_mod", "session_noted", "owner_word_mark", "cost_cmd", "cost_pass", "task_new_notify", "goal_line", "overlap_open_prs", "no_parent_hint", "ready_overlap_lines", "overlap_lines", "batch_suggest_cmd", "task_cmd",
 ]
 
 
@@ -333,6 +333,15 @@ def cost_mod():
     return _COST
 
 
+def owner_word_mark(T, tid, touched=True):
+    """from=«слово владельца» без записи в журнале владельца — пометка (lib/owner_word.py, metis-0515)."""
+    if touched:
+        spec = importlib.util.spec_from_file_location("pantheon_owner_word", os.path.join(P.LIB, "owner_word.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.mark(P, T, tid)
+
+
 def session_noted(res, tid, changed=True):
     """(путь, шапка) от task_set|task_claim → они же; статус сменён командой — запись «сессия → задача» (metis-0325)."""
     if changed:
@@ -556,6 +565,7 @@ def _task_cmd(rest):
                                 need_story_criteria=True, **fields)
             print(f"{tid} {os.path.relpath(p, P.PANTHEON)}")
             task_new_notify(T, tid, opt("--direction"), opt("--title"), body_text)
+            owner_word_mark(T, tid)
             for w in T.option_warns(fields):
                 print(f"предупреждение · {w}", file=sys.stderr)
             if (not opt("--parent") and not opt("--batch") and (opt("--type") or "task") != "story"
@@ -644,6 +654,7 @@ def _task_cmd(rest):
                 if not changes and new_body is None:
                     return 0
             print(f"{tid}: {head.get('status')} · {os.path.relpath(p, P.PANTHEON)}")
+            owner_word_mark(T, tid, "from" in changes)
             if "owner" in changes and (os.environ.get("PANTHEON_SESSION") or "").strip():
                 # metis-0725: owner сменили из окна — строка цели по нему (передал другой сессии — «снята», взял — «остаётся»)
                 print(goal_line(T, tid, head, T.load_tasks(P.PANTHEON, T.WORK_TYPES)))

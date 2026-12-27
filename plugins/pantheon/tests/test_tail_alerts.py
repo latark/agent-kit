@@ -435,6 +435,14 @@ def main():
           all(dr.match(x) for x in ("- Д · a:1 x", "1. Д — a", "  * **Д** a", "Д: a", "- Д a", "- Д3 a", "Д1. a", "**Д2** — a", "- **Д12** a"))
           and not any(dr.match(x) for x in ("Д3б a", "Добавь Д", "- Б a", "Дифф 1", "Д", "- Д")))
 
+    # metis-0540: моложе суток — не долг; ссылка по имени без расширения (stem) — ссылка есть
+    tmp7 = os.path.realpath(tempfile.mkdtemp(prefix="tail-debts-"))
+    for name, age in (("review-old.md", 48), ("review-young.md", 1), ("review-stem.md", 48)):
+        put(os.path.join(tmp7, "directions", "metis-pantheon", name), "- Д · a.py:1 долг\n", age_h=age)
+    debts = [os.path.basename(p) for p, _ in T.review_debts(mk("x-0001", "разбор review-stem заведён"), tmp7, T0)]
+    check("0540: review_debts — свежее ревью (моложе суток) и ссылка без расширения не долг, старое без ссылки — долг",
+          debts == ["review-old.md"], debts)
+
     print(f"\n{sum(results)}/{len(results)}")
     sys.exit(0 if all(results) else 1)
 

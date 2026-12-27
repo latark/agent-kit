@@ -56,3 +56,13 @@ pantheon/test_outside (случаи serve поднимают серверы на
   «window_plan вне окна» в test_run_tests.py.
 
 test_outside.py:864: `try/except PermissionError` вокруг проверки порта оставлен — в окне файл WINDOW_BIND снимается пробой, а вне окна это защита от падения на закрытом bind.
+
+## Ещё пять файлов (metis-1517)
+
+| Файл | Причина | Список | В окне |
+|---|---|---|---|
+| pantheon/test_qmd | подставная служба qmd слушает локальный порт, bind в окне закрыт | `WINDOW_BIND` | строка `skip` |
+| guard/test_hookd, test_hookd_svc | сокету демона нужен путь до 103 байт: под TMPDIR окна он длиннее, тест берёт `/tmp`, а туда окно не пишет | `WINDOW_TMP` | строка `skip` |
+| pantheon/test_outside_stop, test_outside_replace | `git init` — EPERM `.git/hooks` под tmp кэша окна | `WINDOW_FS` | идут в `/tmp/claude-<uid>`; нет его — строка `skip` |
+
+В CI пробы проходят, и все пять идут как раньше. Замер в окне после правки не делался: тесты на Mac не гоняют (metis-1115).

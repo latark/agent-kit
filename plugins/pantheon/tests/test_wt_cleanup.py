@@ -77,6 +77,32 @@ def journal(e):
     return out
 
 
+def test_journal_home_prefix():
+    """metis-1624: путь, где HOME — только начало имени (<HOME>2/…), не сокращается до «~2/…»."""
+    e, folder, g = repo()
+    home = os.path.join(folder, "h")
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import pantheon as P; h = P.HOME; "
+            "p = P.watch_mod().wt_journal(0, h + '2/repo', '/x/w', 'b', 'abc', 'k', [h + '/a', h + '2/a']); "
+            "print(open(p, encoding='utf-8').read(), end='')")
+    env = {**os.environ, "HOME": home, "PANTHEON_HOME": os.path.join(folder, "p"),
+           "PANTHEON_STATE": os.path.join(folder, "st")}
+    r = subprocess.run([sys.executable, "-c", code, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib")], env=env, capture_output=True,
+                       text=True)
+    cells = r.stdout.rstrip("\n").split("\t")
+    check(cells[1:2] == [home + "2/repo"] and cells[-1] == f"~/a {home}2/a", f"тильда в журнале: {r.stdout!r} {r.stderr}")
+
+
+def test_wt_done_path_home_link():
+    """metis-1624: HOME — ссылка, копия названа настоящим путём — «wt done» всё равно пишет её от «~»."""
+    e, folder, g = repo()
+    wt = copy(folder, g, "w-short")
+    age(wt, 3600)
+    link = os.path.join(e.tmp, "home-link")
+    os.symlink(os.path.realpath(e.home), link)
+    r = e.run("wt", "done", wt, "--dry-run", t=T0, extra={"HOME": link})
+    check(r.stdout.startswith("~/projects/g-dir/.claude/worktrees/w-short: "), f"путь копии не от «~»: {r.stdout!r} {r.stderr!r}")
+
+
 def test_squash_merged_pr_cache():
     """Копия после squash-слияния: HEAD не предок main (в main — один общий коммит вместо двух), PR её ветки слит по
     кэшу gh → убрана через сутки, ветка осталась. Та же копия без строки в кэше — неслитая, ждёт WORKTREE_DAYS."""
@@ -528,7 +554,7 @@ def test_change_after_save_keeps_copy():
             return {} if default is None else default
 
     saved_p, orig = watch.P, watch.wt_save
-    watch.set_core(types.SimpleNamespace(HOME=e.home, path=lambda *a: e.st(*a), read_json=read_json))
+    watch.set_core(types.SimpleNamespace(HOME=e.home, path=lambda *a: e.st(*a), read_json=read_json, tilde=str))
     try:
         for name, late in (("w-race", True), ("w-norace", False)):
             wt = copy(folder, g, name)
@@ -575,7 +601,7 @@ def test_lock_refused_does_nothing():
     saved_p = watch.P
     watch.set_core(types.SimpleNamespace(HOME=e.home, path=lambda *a: e.st(*a), read_json=lambda p, d=None: d or {},
                                          lock=refused, alert_once=noop, clear_once=noop, alert=noop,
-                                         wt_roots=lambda fs: [os.path.realpath(f) for f in fs]))
+                                         tilde=str, wt_roots=lambda fs: [os.path.realpath(f) for f in fs]))
     try:
         watch.worktrees([], [], {"g-dir": [folder]}, T0)
     finally:
@@ -667,7 +693,7 @@ def test_walk_deadline_1236():
 
     saved_p, saved_one = watch.P, watch.wt_one
     watch.set_core(types.SimpleNamespace(HOME=e.home, path=lambda *a: e.st(*a), lock=taken, alert_once=noop,
-                                         wt_roots=lambda fs: [os.path.realpath(f) for f in fs],
+                                         tilde=str, wt_roots=lambda fs: [os.path.realpath(f) for f in fs],
                                          clear_once=noop, alert=noop, read_json=lambda p, d=None: store.get(p, d),
                                          write_json=lambda p, v: store.__setitem__(p, v)))
     watch.wt_one = one
@@ -980,7 +1006,7 @@ def test_too_many_entries_refused_1562():
     saved_p, saved_limit, saved_tmp = watch.P, watch.QUIET_LIMIT, os.environ.pop("PANTHEON_TMP", None)
     watch.set_core(types.SimpleNamespace(HOME=e.home, path=lambda *a: e.st(*a), read_json=read_json, lock=taken,
                                          now=lambda: T0, agents_all=lambda: [], sessions_registry=lambda: {},
-                                         wt_roots=lambda fs: [os.path.realpath(f) for f in fs], clear_once=noop,
+                                         tilde=str, wt_roots=lambda fs: [os.path.realpath(f) for f in fs], clear_once=noop,
                                          alert=noop, write_json=noop,
                                          alert_once=lambda key, val, text, src: said.append(text)))
     watch.QUIET_LIMIT = 1

@@ -570,6 +570,31 @@ def main():
     n0 = len(caprows())
     run("start", "athena-shop", "x", "--from", "zeus", "--dry-run")
     check("start --dry-run — замера в capacity.jsonl нет", len(caprows()) == n0)
+    # metis-0378: журнал замеров не растёт без предела; обрезка оставляет целые строки и свежий замер
+    open(agents_file, "w").write("[]")
+    with open(cap, "rb") as fh:
+        saved = fh.read()
+    with open(cap, "wb") as fh:
+        fh.write(b"".join(b'{"old": %d, "pad": "%s"}\n' % (i, b"x" * 100) for i in range(4000)))
+        fh.write(b'{"old": "\xff"}\n')
+    r = run("start", "athena-shop", "обрезка", "--from", "tick")
+    with open(cap, "rb") as fh:
+        kept = fh.read()
+    try:
+        rows = caprows()
+    except ValueError:
+        rows = []
+    check("capacity.jsonl больше 400 000 байт — после замера меньше, строки целые, свежий замер последний",
+          r.returncode == 0 and len(kept) < 400_000 and rows and rows[0].get("old", 0) > 0
+          and rows[-1].get("target") == "athena-shop")
+    os.remove(cap)
+    os.mkdir(cap)
+    open(agents_file, "w").write("[]")
+    r = run("start", "athena-shop", "журнал-папка", "--from", "tick")
+    check("capacity.jsonl не записать (это папка) — запуск всё равно идёт, код 0", r.returncode == 0)
+    os.rmdir(cap)
+    with open(cap, "wb") as fh:
+        fh.write(saved)
     # origin по окну вызова (ревью argus-b #110): PANTHEON_ROLE=hq — zeus, другая роль — tick, без роли — owner
     open(agents_file, "w").write("[]")
     red = {"FAKE_SWAP_MB": "5000.00"}

@@ -80,6 +80,12 @@ def proj(home, tid):
     return T.load_tasks(home, T.WORK_TYPES)[tid][1]["project"]
 
 
+def break_project(home, tid, value):
+    """Старая карточка с чужим project: task set такое больше не пишет (metis-0453)."""
+    path, head, body = T.load_tasks(home, T.WORK_TYPES)[tid]
+    T.write_task(path, dict(head, project=value), body)
+
+
 def snapshot(home):
     out = {}
     for root, _, files in os.walk(home):
@@ -87,6 +93,36 @@ def snapshot(home):
             p = os.path.join(root, f)
             out[p] = open(p, encoding="utf-8").read()
     return out
+
+
+def task_set_checks(env, home, a, b, c):
+    """task set и split не принимают чужой project (metis-0453)."""
+    before = snapshot(home)
+    for bad in ("мусор", "входящие"):
+        r = run(env, "task", "set", a, f"project={bad}")
+        check(f"task set project={bad}: отказ, код 1, ничего не записано",
+              r.returncode == 1 and bad in r.stderr and snapshot(home) == before, (r.returncode, r.stderr[-200:]))
+    r = run(env, "task", "new", "--direction", "beta-dir", "--title", "X", "--text", "тело задачи", "--project", "входящие")
+    check("task new --project входящие вне inbox: отказ", r.returncode == 1 and snapshot(home) == before, r.stderr[-200:])
+    r = run(env, "task", "set", c, "project=proj-one и proj-two")
+    check("task set project из реестра принят", r.returncode == 0 and proj(home, c) == "proj-one и proj-two", r.stderr[-200:])
+    break_project(home, b, "входящие")
+    r = run(env, "task", "split", b, "--title", "Остаток", "--done-when", "пункт")
+    rid = r.stdout.split()[0] if r.returncode == 0 else None
+    check("split карточки с project «входящие» вне inbox: остаток получает проект направления",
+          rid and proj(home, rid) == "plain-dir", (r.returncode, r.stderr[-200:]))
+    if rid:
+        os.remove(T.load_tasks(home, T.WORK_TYPES)[rid][0])
+    break_project(home, b, "plain-dir")
+
+
+def closed_card(env, home):
+    """Закрытая 8 дней назад карточка со старым project → id."""
+    week = T0 - 8 * 86400
+    old = run(env, "task", "new", "--direction", "metis-pantheon", "--title", "Старая", "--text", "тело задачи", t=week).stdout.split()[0]
+    assert run(env, "task", "set", old, "status=done", t=week).returncode == 0
+    break_project(home, old, "agent-kit")
+    return old
 
 
 def main():
@@ -114,12 +150,14 @@ def main():
     st = run(env, "task", "new", "--direction", "metis-pantheon", "--type", "story", "--done-when", "пункт", "--title", "Пачка", "--text", "тело задачи")
     check("story без --project: проект направления", st.returncode == 0 and proj(home, st.stdout.split()[0]) == "Пантеон", st.stderr)
 
+    task_set_checks(env, home, a, b, c)
+
     # --- check ---
     r = run(env, "check")
     check("check на чистых данных: про project тишина", "project" not in r.stdout, r.stdout[-300:])
     clean_code = r.returncode
     for tid, v in ((a, "agent-kit"), (b, "metis-pantheon"), (c, "proj-one")):
-        assert run(env, "task", "set", tid, f"project={v}").returncode == 0
+        break_project(home, tid, v)
     r = run(env, "check")
     check("check: ошибка на каждый неизвестный project, код не 0",
           r.returncode != 0 and all(f"ОШИБКА · {t}: project" in r.stdout for t in (a, b, c)), (r.returncode, r.stdout[-400:]))
@@ -131,12 +169,10 @@ def main():
     e = new(env, "metis-pantheon")
     g = new(env, "beta-dir")
     for tid, v in ((d, "proj-two"), (e, "pantheon 0.11.28"), (g, "beta-dir")):
-        assert run(env, "task", "set", tid, f"project={v}").returncode == 0
+        break_project(home, tid, v)
     ok_card = new(env, "metis-pantheon")
     # закрытая неделю назад карточка со старым project: перенос не должен вернуть её на доску
-    week = T0 - 8 * 86400
-    old = run(env, "task", "new", "--direction", "metis-pantheon", "--title", "Старая", "--text", "тело задачи", t=week).stdout.split()[0]
-    assert run(env, "task", "set", old, "status=done", "project=agent-kit", t=week).returncode == 0
+    old = closed_card(env, home)
     # карточка без направления в реестре: project нельзя определить
     gh = os.path.join(home, "directions", "ghost", "tasks", "ghost-0001.md")
     open(gh, "w", encoding="utf-8").write(
@@ -215,7 +251,29 @@ def pure():
           and not T.project_ok({"project": "metis-pantheon", "direction": "metis-pantheon"}, dirs, kn))
 
 
+def concurrent():
+    """project поправили между решением migrate_projects и записью — правка остаётся (metis-0453)."""
+    tmp, home, env = make()
+    tid = new(env, "metis-pantheon")
+    break_project(home, tid, "agent-kit")
+    real = T.task_set
+
+    def racing(*args, **kw):
+        break_project(home, tid, "proj-one и proj-two")
+        return real(*args, **kw)
+
+    T.task_set = racing
+    try:
+        lines, failed = T.migrate_projects(home, T0, T.load_directions(home), dry_run=False)
+    finally:
+        T.task_set = real
+    check("одновременная правка project не затёрта, перенос сообщает о пропуске и сбое",
+          proj(home, tid) == "proj-one и proj-two" and failed == 1 and "одновременно" in lines[-1], (proj(home, tid), lines))
+    shutil.rmtree(tmp, True)
+
+
 pure()
 main()
-print(f"\n{sum(results)}/{len(results)}")
+concurrent()
+print(f"\n{sum(results)}/{len(results)} прошли")
 sys.exit(0 if all(results) else 1)
