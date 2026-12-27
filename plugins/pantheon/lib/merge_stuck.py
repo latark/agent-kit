@@ -15,6 +15,8 @@ STUCK_EVERY `pantheon merge run` обходит открытые PR [merge_repos
   STUCK_TRIES неудач на head — больше никогда, одна тревога.
 - Перед записью заявки очередь, журнал и слова владельца читаются заново под замком merge-queue: снятая посреди обхода
   не возвращается. Замок merge-run обход не держит: сеть идёт минутами, а под ним ждут окна.
+- Слияние после пальца идёт вне замков: заявки уже нет, а итога в журнале ещё нет. Поэтому head со строкой согласия
+  моложе STUCK_RETRY заявки не получает (approved, metis-1574).
 - Журнал merge.jsonl или owner-log есть, но не читается — исключение: отказа не видно, заявку ставить нельзя.
 
 M — функции lib/merge.py, P — ядро pantheon: их ставит загрузчик merge.stuck_mod().
@@ -36,6 +38,7 @@ STUCK_LIST = 100                  # открытых PR в одном gh pr list
 STUCK_MAX = 20                    # PR со сверкой шлюза за обход
 STUCK_TIME = 120                  # с: после этого новых сверок в обходе нет
 FAILS = ("merge-failed", "no-window", "gate", "gate-after", "batch-broken", "batch-stopped", "error")
+APPROVE_RE = re.compile(r"(\S+) merge-approve (\S+)#(\d+) ([0-9a-f]{40})")   # строку пишет merge.approve
 FEW_RE = re.compile(r"«принять» от argus на Opus — (\d+) из \d+")
 
 M = P = None
@@ -140,6 +143,26 @@ def stuck_words():
     return {pr for pr, (_, revoke) in last.items() if revoke}
 
 
+def approved(t):
+    """{(repo, номер, head)} со строкой согласия моложе STUCK_RETRY: палец есть, слияние идёт или только что кончилось
+    (metis-1574). Файла нет — пусто; есть, но не читается или ссылка — исключение, как у журнала."""
+    try:
+        fd = os.open(P.path("owner-log", M.APPROVE_FILE), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return set()
+    with os.fdopen(fd, encoding="utf-8", errors="replace") as fh:
+        lines = fh.read().splitlines()
+    out = set()
+    for m in filter(None, map(APPROVE_RE.fullmatch, lines)):
+        try:
+            at = datetime.fromisoformat(m.group(1)).timestamp()
+        except ValueError:   # такую строку не примет и шлюз guard
+            continue
+        if abs(t - at) < STUCK_RETRY:
+            out.add((m.group(2), int(m.group(3)), m.group(4)))
+    return out
+
+
 def coordinator(repo):
     """Чья очередь: направления репозитория из [merge_repos] кроме MERGE_DIRECTION (в её списке — и чужие репозитории);
     других нет или policy.toml не читается — она."""
@@ -202,16 +225,17 @@ def stuck_one(repo, pr, sha, accepted, was):
 
 def stuck_request(rows):
     """Заявка планового прохода на готовые PR rows [(repo, номер, head, view, журнал)]: один — одиночная, несколько —
-    пачка. → сколько поставлено. Под замком merge-queue сверяет заново очередь, журнал и слова владельца: PR, который
-    за время обхода сняли, запретили или поставили без нас, выпадает."""
+    пачка. → сколько поставлено. Под замком merge-queue сверяет заново очередь, журнал, согласия и слова владельца:
+    PR, который за время обхода сняли, запретили, поставили без нас или уже сливают, выпадает."""
     with P.lock("merge-queue") as got:
         if not got:   # замок не взят — сверка не в счёт
             return 0
-        past, words = stuck_past(), stuck_words()
         t = int(P.now())   # одно на всех: created — часть ключа пачки (merge.batch_key)
+        past, words, merging = stuck_past(), stuck_words(), approved(t)
         reqs = [{"repo": repo, "pr": pr, "sha": sha, "by": "плановый проход", "created": t,
                  "summary": M.body_summary(view)} for repo, pr, sha, view, was in rows
-                if pr not in words and past.get((repo, pr, sha), {}) == was and not standing(repo, pr, sha)]
+                if pr not in words and past.get((repo, pr, sha), {}) == was and (repo, pr, sha) not in merging
+                and not standing(repo, pr, sha)]
         batch = [r["pr"] for r in reqs]
         for r in reqs:
             if len(batch) > 1:
