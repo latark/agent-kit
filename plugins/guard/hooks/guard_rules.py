@@ -52,6 +52,8 @@ PostToolUse (Bash:
   owner-path   — не отказ, а пропуск (metis-1450): Read, Grep, Glob файла, путь к которому (или к его папке) вы
                  прислали в чат окна за 24 ч (owner-log окна), — «allow» без вопроса, если ни одно правило не отказало;
                  глобальные запреты (.env*, secrets/, ключи, переписка сессий) — никогда. Шапка — hooks/owner_path.py;
+  spend        — не отказ, а вопрос (metis-1566): `vastai`, который тратит деньги или удаляет, — «ask» владельцу; где
+                 спросить нельзя (bypassPermissions, dontAsk) — отказ. Шапка — hooks/spend_gate.py; MCP — mcp_gate.py;
   hq-telegram  — окну штаба (PANTHEON_ROLE=hq) Telegram закрыт: субагент tg-reader, навык telegram-read, скрипт
                  tg-read и демон tg-readd в Bash (P0-1, metis-0060);
   hq-gh        — окну штаба gh pr — только с -R из [merge_repos], PR номером, без GH_* в команде и GH_REPO/GH_HOST/
@@ -5953,6 +5955,16 @@ def owner_consent(event, tool, tool_input):
                               private=_norm(private_conf(load_policy())["paths"]))
 
 
+def check_spend(event, tool, tool_input):
+    """spend (metis-1566): (решение, причина) для `vastai` с тратой или удалением, иначе None — шапка spend_gate.py."""
+    cmd = tool_input.get("command") or ""
+    if "vast" not in cmd.lower():
+        return None
+    import spend_gate
+    cmds = bash_analysis(cmd, os.path.realpath(event.get("cwd") or os.getcwd()))[1]
+    return spend_gate.decide(cmd, cmds, event.get("permission_mode"))
+
+
 def strict(check, event, tool, tool_input):
     """Проверка прав: сбой самой проверки — блок кодом 2 с причиной в stderr, в любой сессии, и у вас тоже (SEC-10,
     metis-0094): запись не проходит мимо карты прав."""
@@ -6084,6 +6096,9 @@ def main(raw=None):
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                               "permissionDecisionReason": f"guard owner-path: путь из вашего сообщения {said} "
                               "(owner-log окна, 24 ч) — чтение без вопроса"}}, ensure_ascii=False))
+        elif tool == "Bash" and "spend" not in OFF and (said := strict(check_spend, event, tool, tool_input)):
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": said[0],
+                                                     "permissionDecisionReason": said[1]}}, ensure_ascii=False))
         elif notes:
             # шлюз слияния пропустил, но есть красная необязательная проверка CI (metis-0633) — строка пользователю;
             # предупреждения — из возврата проверки этого события, а не из модуля (metis-0650)
