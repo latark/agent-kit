@@ -3528,7 +3528,7 @@ def autostart(agents, registry, doms, t, dry=False):
             if why.startswith(("одна сессия", "пауза между")):  # (пауза, лимит, ночь); своих нет — остановить
                 pass
             elif swap["keep"]:  # ревью argus: не гасить сессию, у которой своя задача ещё в работе
-                P.alert_once(f"goal-wait-{d}", f"{swap['a']['id']}-{why[:40]}",
+                P.alert_once(f"goal-wait-{d}", f"{swap['a']['id']}-{GW.key(why)}",
                              f"самозапуск {d}: цель окна на задачах, которые ушли: {swap['what']}; сессия ведёт свои "
                              f"{', '.join(swap['keep'])} — снимем, когда подъём откроется ({why})", "watch")
             else:
@@ -3543,7 +3543,7 @@ def autostart(agents, registry, doms, t, dry=False):
                               once=True)
             elif not (isinstance(why, GW.Held) or why.startswith(("пауза между", "одна сессия", "не главный Mac",
                                                                   "ночью идут", "поднято разовым"))):
-                P.alert_once(f"autostart-wait-{d}", f"{today(t)}-{why[:40]}", f"самозапуск {d} ждёт: {why} (задачи "
+                P.alert_once(f"autostart-wait-{d}", f"{today(t)}-{GW.key(why)}", f"самозапуск {d} ждёт: {why} (задачи "
                              f"{', '.join(tids[:3])})", "watch")
             continue
         task = (f"{SELFSTART} по задачам с вашим решением (сначала зависимости, затем приоритет, порядок пачки и ваших отметок, запас последним; "

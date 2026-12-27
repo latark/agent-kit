@@ -738,7 +738,7 @@ def inbox_wake(agents, registry, doms, t):
             why = f"pantheon start откажет: {got}" if isinstance(got, str) else None
         if why:  # файлы не отмечены: подъём — когда шлюз откроется
             if not why.startswith(INBOX_QUIET):
-                P.alert_once(f"inbox-wait-{d}", f"{datetime.fromtimestamp(t):%Y-%m-%d}-{why[:40]}",
+                P.alert_once(f"inbox-wait-{d}", f"{datetime.fromtimestamp(t):%Y-%m-%d}-{W.GW.key(why)}",
                              f"поручения во входящих: {d} ждёт подъёма — {why} (поручение {word[0][0]})", "watch")
             continue
         named = [f for f, _ in word if INBOX_SAFE.fullmatch(f)][:INBOX_NAMED]
