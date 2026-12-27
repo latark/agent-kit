@@ -1769,12 +1769,13 @@ def wt_journal(t, root, wt, branch, head, kind, saved):
     return p
 
 
+@WS.keep_on_timeout
 def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     """Одна копия <root>/.claude/worktrees/<имя> (metis-0835). block — её запись `git worktree list --porcelain`.
     → (итог, текст):
       live    — в копии живая сессия (cwd), процесс (lsof) или работающий субагент: не трогаем ни при каком условии;
       wait    — рано по возрасту (или lsof не ответил);
-      keep    — пора, но убрать нельзя: текст — причина для тревоги;
+      keep    — пора, но убрать нельзя: текст — причина для тревоги; сюда же — git не ответил в срок (metis-1649);
       plan    — убрал бы (dry: ничего не меняет);
       removed — убрана, текст — для сводки.
     Сроки по mtime папки копии: пустая чистая (HEAD в основной ветке) — LIVE_SUBAGENT_MAX (копия, в которой Claude
@@ -1879,7 +1880,8 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     if rm.returncode != 0:
         return "keep", f"git worktree remove: {(rm.stderr or rm.stdout).strip()[:160]}"
     if empty and branch:
-        _git("-C", root, "branch", "-d", branch)
+        with contextlib.suppress(subprocess.TimeoutExpired):  # копии уже нет: строка в журнале нужнее
+            _git("-C", root, "branch", "-d", branch)
     j = wt_journal(t, root, wt, branch, head, kind, saved)
     return "removed", f"{name} ({kind}" + (f", ветка {branch}" if branch else "") + \
         (", архив: " + ", ".join(os.path.basename(x) for x in saved) if saved else "") + \
@@ -2028,6 +2030,28 @@ def _in_worktrees(wt):
     return os.sep + os.path.join(".claude", "worktrees") + os.sep in wt + os.sep
 
 
+def _root_in_time(root, fn, *args):
+    """fn(*args) с git репозитория root; git не ответил в срок — тревога и None: репозиторий ждёт следующего прохода,
+    остальные идут дальше (metis-1649)."""
+    try:
+        return fn(*args)
+    except subprocess.TimeoutExpired:
+        P.alert_once(f"watch-wt-git-{root}", "timeout", f"уборка копий: git в {P.tilde(root)} не ответил в срок — "
+                     "следующий проход повторит", "watch")
+
+
+def _prune(root, live):
+    """`git worktree prune` репозитория, если пропавшие записи есть и ничего не мешает (_prune_state). → True."""
+    need_prune, blockers = _prune_state(root, live)
+    for path, ex in blockers:
+        P.alert_once(f"watch-prune-{path}", "unreadable", f"запись копии {P.tilde(path)} недоступна ({ex}) — prune отложен", "watch")
+    if need_prune and not blockers:
+        # без --expire: git worktree prune по умолчанию убирает записи без папки сразу (срок
+        # gc.worktreePruneExpire — только у gc); locked-записи git не трогает
+        _git("-C", root, "worktree", "prune")
+    return True
+
+
 def worktrees(agents, registry, doms, t):
     """Копии .claude/worktrees/* (QA-05, metis-0616, metis-0835) — решает wt_one: дежурный убирает сам пустые (почти
     сразу), слитые (через сутки), неслитые (ветка остаётся) и грязные (сначала патч и архив) — без живой сессии,
@@ -2045,19 +2069,20 @@ def worktrees(agents, registry, doms, t):
     ctx = WtCtx(agents, registry, t)
     reqs = wt_requests(doms, t)
     removed = []
-    seen = []
+    seen, mute = [], []  # mute — git репозитория не ответил: его копии ждут следующего прохода
     deferred = []
-    with P.lock("worktrees") as got:
-        if not got:  # lock не взят (подложенный файл и т. п.; причину печатает P.lock) — копий не трогаем (D5)
+    with P.lock("worktrees") as locked:
+        if not locked:  # lock не взят (подложенный файл и т. п.; причину печатает P.lock) — копий не трогаем (D5)
             return
         items = []
         for name, folders in doms.items():
             # основные копии папок направления: и worktree другого репозитория, и подпапки-репозитории (metis-1468)
             for root in P.wt_roots(folders if isinstance(folders, list) else []):
-                if root in seen:
+                if root in seen or root in mute:
                     continue
-                seen.append(root)
-                items += [(name, root, wt, block) for wt, block in _copies(root, _reg_dirs(doms))]
+                got = _root_in_time(root, _copies, root, _reg_dirs(doms))
+                (seen if got is not None else mute).append(root)
+                items += [(name, root, wt, block) for wt, block in got or ()]
         before = P.read_json(P.path(WT_DEFERRED), [])
         order = {x: n for n, x in enumerate(before if isinstance(before, list) else []) if isinstance(x, str)}
         # отложенные прошлым проходом — первыми и в своём порядке, прочие — после них в прежнем порядке (sort стабилен)
@@ -2108,14 +2133,9 @@ def worktrees(agents, registry, doms, t):
                              f"{text} — координатору: pantheon wt done {arg}", "watch")
                 _drop(req)
         for root in seen:
-            need_prune, blockers = _prune_state(root, ctx.live)
-            for path, ex in blockers:
-                P.alert_once(f"watch-prune-{path}", "unreadable", f"запись копии {P.tilde(path)} "
-                             f"недоступна ({ex}) — prune отложен", "watch")
-            if need_prune and not blockers:
-                # без --expire: git worktree prune по умолчанию убирает записи без папки сразу (срок
-                # gc.worktreePruneExpire — только у gc); locked-записи git не трогает
-                _git("-C", root, "worktree", "prune")
+            if _root_in_time(root, _prune, root, ctx.live):
+                P.clear_once(f"watch-wt-git-{root}")
+        WS.expire_told(wt_archive(), t, P)  # срок хранения архива (metis-1649)
         if deferred:
             P.write_json(P.path(WT_DEFERRED), deferred)
             print(f"уборка копий: срок {budget:g} с вышел за {time.monotonic() - start:.0f} с — отложено "
@@ -2125,7 +2145,7 @@ def worktrees(agents, registry, doms, t):
                 os.remove(P.path(WT_DEFERRED))
     wait = set(deferred)
     for wt, left in reqs.items():  # копии больше нет в списке git — заявка исполнена или не нужна; отложенная ждёт
-        if wt not in wait:
+        if wt not in wait and not any(_has_inside(root, [wt]) for root in mute):
             _drop(left)
     if removed:
         P.alert_once("watch-wt-removed", today(t), f"уборка копий: убрано {len(removed)} — " + "; ".join(removed[:3])

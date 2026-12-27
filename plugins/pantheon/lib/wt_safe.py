@@ -1,11 +1,13 @@
 """Уборка копий .claude/worktrees: что нельзя сохранить — нельзя и убирать (metis-1629). Модуль без ядра: git ему передают
 функцией (watch._git_bytes), решает и удаляет lib/watch.py (wt_one, wt_save). Любое «не знаю» — отказ с причиной. Здесь
 же тексты уборки: где в копии слишком много записей и чья заявка снята неисполненной (metis-0912); состав архива копии
-(metis-1654)."""
+(metis-1654) и срок его хранения (metis-1649)."""
+import functools
 import os
 import re
 import shlex
 import stat
+import subprocess
 from collections import Counter
 
 # --ignore-submodules=dirty: внутрь подмодуля git не заходит (его фильтры и хуки не наши), но сдвиг коммита и снятие
@@ -97,6 +99,88 @@ def untracked(git, wt, env, deps, junk, max_files):
         except OSError:
             return None
     return out
+
+
+ARCHIVE_DAYS = 90    # срок хранения архива копий; назван в README — менять вместе
+# свои имена в wt-archive и двух его папках: их пишут watch.wt_save и wt_journal, прочее не наше
+ARCHIVE_FILES = (("", re.compile(r"removed-\d{4}-\d\d-\d\d\.txt")), ("patches", re.compile(r".+\.patch", re.S)),
+                 ("untracked", re.compile(r".+\.tar\.gz", re.S)))
+
+
+def expire(base, t, days=ARCHIVE_DAYS):
+    """Удалить из архива копий base файлы старше days (metis-1649) → (сколько удалено, [что не вышло]). Удаление
+    необратимо, поэтому сомнение — оставить: только обычные файлы со своими именами в самом base, patches и untracked,
+    через fd папки без перехода по ссылке. Возраст — от позднейшего из mtime и ctime (вернули из копии с прежним mtime —
+    срок заново); время нулевое или из будущего — неясно, остаётся."""
+    gone, bad = 0, []
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        top = os.open(base, flags)
+    except FileNotFoundError:
+        return 0, []
+    except OSError as e:
+        return 0, [f"папка архива: {e.strerror}"]
+    try:
+        for sub, names in ARCHIVE_FILES:
+            try:
+                fd = os.open(sub or ".", flags, dir_fd=top)
+            except FileNotFoundError:
+                continue
+            except OSError as e:
+                bad.append(f"{sub}: {e.strerror}")
+                continue
+            try:
+                n, more = _expire_dir(fd, sub, names, t - days * 86400)
+            finally:
+                os.close(fd)
+            gone, bad = gone + n, bad + more
+    finally:
+        os.close(top)
+    return gone, bad
+
+
+def _expire_dir(fd, sub, names, limit):
+    """Одна папка архива (fd): снять свои обычные файлы не новее limit → (сколько, [что не вышло])."""
+    gone, bad = 0, []
+    try:
+        found = sorted(os.listdir(fd))
+    except OSError as e:
+        return 0, [f"{sub or 'wt-archive'}: {e.strerror}"]
+    for name in filter(names.fullmatch, found):
+        try:
+            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if stat.S_ISREG(st.st_mode) and min(st.st_mtime, st.st_ctime) > 0 and max(st.st_mtime, st.st_ctime) < limit:
+                os.unlink(name, dir_fd=fd)
+                gone += 1
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            bad.append(f"{clean(os.path.join(sub, name))}: {e.strerror}")
+    return gone, bad
+
+
+def expire_told(base, t, core):
+    """expire прохода: итог — в вывод, сбой — тревогой. core — ядро (tilde, alert_once, clear_once)."""
+    gone, bad = expire(base, t)
+    if gone:
+        print(f"архив копий: удалено файлов старше {ARCHIVE_DAYS} дн. — {gone}")
+    if bad:
+        core.alert_once("watch-wt-archive", "; ".join(bad), f"архив копий {core.tilde(base)}: старое не убрано — "
+                        + "; ".join(bad[:3]), "watch")
+    else:
+        core.clear_once("watch-wt-archive")
+
+
+def keep_on_timeout(fn):
+    """Решение о копии (watch.wt_one): git не ответил в срок — («keep», причина), а не исключение на весь проход
+    (metis-1649). Копия цела; уже собранный архив остаётся — после `worktree remove` он может быть единственным."""
+    @functools.wraps(fn)
+    def inner(*args, **kw):
+        try:
+            return fn(*args, **kw)
+        except subprocess.TimeoutExpired as e:
+            return "keep", f"git не ответил за {e.timeout:g} с"
+    return inner
 
 
 def hidden(git, wt, env):

@@ -5,16 +5,19 @@
 Запуск: python3.14 -I plugins/pantheon/tests/test_wt_archive.py  (код выхода 0 — все прошли)
 Обвязка (репозиторий, копия, возраст) — из test_wt_cleanup.py: всё во временных папках. Значения .env* — подставные.
 """
+import contextlib
 import os
 import stat
+import subprocess
 import sys
 import tarfile
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_wt_cleanup as C  # noqa: E402  — repo, copy, age, in_process; Env и check — из test_watch
 
 W, T0, check = C.W, C.T0, C.check
-H4 = 4 * 3600
+H4, DAY = 4 * 3600, 86400
 
 
 def put(base, rel, text="x\n", mode=None):
@@ -147,6 +150,141 @@ def test_ordinary_build_fits_limits_1654():
     e.run("watch", t=T0)
     check(not os.path.exists(wt), f"1654: копия со сборкой упёрлась в предел: {e.alerts()[-300:]}")
     check(sorted(archived(e, "w-built")) == ["notes/plan.txt"], f"1654: в архиве: {sorted(archived(e, 'w-built'))[:5]}")
+
+
+def aged(e, rel, days, now):
+    """Файл архива с mtime days назад от now."""
+    put(e.st("wt-archive"), rel)
+    os.utime(os.path.join(e.st("wt-archive"), rel), (now - days * DAY, now - days * DAY))
+
+
+def test_archive_expires_1649():
+    """Архив старше 90 дней удаляется обычным проходом, свежий цел; срок назван в README. ctime не подделать, поэтому
+    «сейчас» прохода — будущее, а свежесть — mtime."""
+    readme = open(os.path.join(os.path.dirname(os.path.dirname(W.ROOT)), "README.md"), encoding="utf-8").read()
+    with C.in_process(C.repo()[0]) as watch:
+        days = watch.WS.ARCHIVE_DAYS
+    check(days >= 30 and f"{days} дней (metis-1649)" in " ".join(readme.split()), f"1649: срок {days} не назван в README")
+    e, folder, g = C.repo()
+    now = time.time() + 400 * DAY
+    old = ("removed-2026-01-01.txt", "patches/w-old.patch", "untracked/w-old.tar.gz")
+    new = ("removed-2026-02-02.txt", "patches/w-new.patch", "untracked/w-new.tar.gz")
+    for rel in old:
+        aged(e, rel, days + 1, now)
+    for rel in new:
+        aged(e, rel, days - 1, now)
+    r = e.run("watch", t=now)
+    left = {rel for rel in old + new if os.path.exists(e.st("wt-archive", *rel.split("/")))}
+    check(left == set(new), f"1649: осталось {sorted(left)}: {r.stdout[-300:]} {r.stderr[-300:]}")
+    check("архив копий: удалено файлов старше" in r.stdout, f"1649: удаление не названо: {r.stdout[-300:]}")
+
+
+def test_archive_doubt_keeps_1649():
+    """Сомнение — оставить: свежий ctime при старом mtime, время из будущего и нулевое, чужое имя, папка, ссылка-файл и
+    ссылка-папка (цель цела). Нечитаемая папка — цела и названа."""
+    e, folder, g = C.repo()
+    base, now = e.st("wt-archive"), time.time() + 400 * DAY
+    outside = os.path.join(e.tmp, "outside")
+    put(outside, "victim.tar.gz")
+    os.utime(os.path.join(outside, "victim.tar.gz"), (now - 200 * DAY,) * 2)
+    with C.in_process(e) as watch:
+        expire = watch.WS.expire
+        check(expire(base, now) == (0, []), "1649: архива нет — это не сбой")
+        aged(e, "patches/w-ctime.patch", 200, time.time())
+        check(expire(base, time.time()) == (0, []), "1649: свежий ctime не удержал файл")
+        aged(e, "patches/w-future.patch", -1, now)
+        put(base, "patches/w-zero.patch")
+        os.utime(os.path.join(base, "patches", "w-zero.patch"), (0, 0))
+        aged(e, "patches/notes.txt", 200, now)
+        aged(e, "other/w.patch", 200, now)
+        aged(e, "w-root.patch", 200, now)
+        os.makedirs(os.path.join(base, "patches", "dir.patch"))
+        os.symlink(os.path.join(outside, "victim.tar.gz"), os.path.join(base, "patches", "link.patch"))
+        os.symlink(outside, os.path.join(base, "untracked"))
+        before = sorted(os.listdir(os.path.join(base, "patches")))
+        gone, bad = expire(base, now)
+        after = sorted(os.listdir(os.path.join(base, "patches")))
+        check(gone == 1 and set(before) - set(after) == {"w-ctime.patch"}, f"1649: удалено не то: {set(before) - set(after)}")
+        check(os.path.isfile(os.path.join(outside, "victim.tar.gz")), "1649: удаление ушло по ссылке")
+        check(os.path.isfile(os.path.join(base, "other", "w.patch")) and os.path.isfile(os.path.join(base, "w-root.patch")),
+              "1649: удалён файл вне своих мест")
+        check(len(bad) == 1 and bad[0].startswith("untracked"), f"1649: ссылка вместо папки не названа: {bad}")
+        os.remove(os.path.join(base, "untracked"))
+        aged(e, "patches/w-locked.patch", 200, now)
+        os.chmod(os.path.join(base, "patches"), 0o500)
+        try:
+            gone, bad = expire(base, now)
+        finally:
+            os.chmod(os.path.join(base, "patches"), 0o700)
+        check(gone == 0 and bad and "w-locked.patch" in bad[0], f"1649: сбой удаления не назван: {gone} {bad}")
+
+
+@contextlib.contextmanager
+def passing(e, reqs):
+    """Проход worktrees() в процессе: lock взят, тревоги — в список, заявки — reqs (кэши окон не читаются)."""
+    @contextlib.contextmanager
+    def lock(name, block=True):
+        yield True
+
+    said, dropped = [], []
+    with C.in_process(e) as watch:
+        P, saved = watch.P, (watch._git, watch.wt_requests, watch._drop)
+        P.lock, P.wt_roots = lock, lambda fs: [os.path.realpath(f) for f in fs]
+        P.alert_once = lambda key, value, text, who="": said.append(text)
+        P.clear_once = lambda key: None
+        watch.wt_requests, watch._drop = lambda doms, t: dict(reqs), lambda items: dropped.extend(items or ())
+        try:
+            yield watch, said, dropped
+        finally:
+            watch._git, watch.wt_requests, watch._drop = saved
+
+
+def test_git_timeout_one_copy_1649():
+    """git не ответил на одной копии (status): она цела и названа в тревоге, вторая в том же проходе убрана. Не ответил
+    `branch -d` после удаления — копия всё равно в журнале."""
+    e, folder, g = C.repo()
+    slow, good = C.copy(folder, g, "a-slow"), C.copy(folder, g, "b-good")
+    for wt in (slow, good):
+        C.age(wt, H4)
+    with passing(e, {}) as (watch, said, _):
+        real = watch._git
+
+        def git(*args, **kw):
+            if ("status" in args and slow in args) or "-d" in args:
+                raise subprocess.TimeoutExpired(["git", *args], 30)
+            return real(*args, **kw)
+
+        watch._git = git
+        watch.worktrees([], [], {"g-dir": [folder]}, T0)
+    check(os.path.isdir(slow), "1649: копия с молчащим git убрана")
+    check(any("a-slow" in x and "git не ответил за 30 с" in x for x in said), f"1649: тревоги нет: {said}")
+    check(not os.path.exists(good), "1649: таймаут одной копии остановил проход")
+    check("b-good" in C.journal(e), "1649: таймаут branch -d — убранной копии нет в журнале")
+
+
+def test_git_timeout_one_repo_1649():
+    """git не ответил на список копий одного репозитория или на prune: тревога, его копии и заявки целы, копия другого
+    репозитория убрана."""
+    e, folder, g = C.repo()
+    e2, other, g2 = C.repo()
+    slow, good = C.copy(folder, g, "w-slow"), C.copy(other, g2, "w-good")
+    for wt in (slow, good):
+        C.age(wt, H4)
+    root = os.path.realpath(folder)
+    with passing(e, {slow: [("d", "n")], good: [("d", "g")]}) as (watch, said, dropped):
+        real = watch._git
+
+        def git(*args, **kw):
+            if root in args and "list" in args or "--git-common-dir" in args:
+                raise subprocess.TimeoutExpired(["git", *args], 30)
+            return real(*args, **kw)
+
+        watch._git = git
+        watch.worktrees([], [], {"g-dir": [folder, other]}, T0)
+    check(os.path.isdir(slow) and not os.path.exists(good), "1649: репозиторий с молчащим git остановил проход")
+    check(dropped == [("d", "g")], f"1649: сняты заявки: {dropped}")
+    for r in (root, os.path.realpath(other)):
+        check(any(r in x and "не ответил в срок" in x for x in said), f"1649: нет тревоги о {r}: {said}")
 
 
 if __name__ == "__main__":
