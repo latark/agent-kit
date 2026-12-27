@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 
@@ -92,6 +93,11 @@ def python_cases(tmp):
     check("ruff: из корня, без исправлений, с --force-exclude, файл после --",
           args[:2] == [repo, "check"] and {"--no-fix", "--force-exclude"} <= set(args) and args[-2:] == ["--", bad], args)
     check("относительный путь — от cwd события", run(tmp, "bad.py", cwd=os.path.join(repo, "pkg"))[0] == 2)
+    sub = write(os.path.join(repo, "svc", ".venv", "bin", "ruff"), FAKE_LINTER, 0o755)
+    os.remove(ruff + ".args")
+    rc = run(tmp, write(os.path.join(repo, "svc", "src", "a.py"), "BAD\n"))[0]
+    check("ruff: .venv подпапки ближе корневой", rc == 2 and os.path.exists(sub + ".args")
+          and not os.path.exists(ruff + ".args"), rc)
     odd = write(os.path.join(repo, "-x y.py"), "BAD\n")
     rc, err, _ = run(tmp, "-x y.py", cwd=repo)
     check("имя с пробелом и дефисом в начале", rc == 2 and "-x y.py" in err
@@ -123,6 +129,13 @@ def python_cases(tmp):
     check("файл вне git — молча", quiet(run(tmp, outside)))
     check("репозиторий в HOME — молча", quiet(run(tmp, bad, HOME=repo)))
     check("репозиторий выше HOME — молча", quiet(run(tmp, bad, HOME=os.path.join(repo, "home"))))
+    os.mkfifo(os.path.join(repo, "pkg", "pyproject.toml"))
+    try:
+        rc = run(tmp, bad)[0]
+    except subprocess.TimeoutExpired:
+        rc = "завис"
+    check("pyproject.toml — FIFO: не открывается, линтер отработал", rc == 2, rc)
+    os.remove(os.path.join(repo, "pkg", "pyproject.toml"))
     os.remove(os.path.join(repo, "ruff.toml"))
     check("нет конфига ruff — молча", quiet(run(tmp, bad)))
     write(os.path.join(repo, "pyproject.toml"), "[tool.ruff.lint]\n")
@@ -170,6 +183,35 @@ def js_cases(tmp):
     check("нет eslint — молча", quiet(run(tmp, bad)))
 
 
+def biome_cases(tmp):
+    repo = os.path.join(tmp, "bio")
+    os.makedirs(os.path.join(repo, ".git"))
+    app = os.path.join(repo, "app")
+    bad = write(os.path.join(app, "src", "bad.ts"), "BAD\n")
+    top = write(os.path.join(repo, "node_modules", ".bin", "biome"), FAKE_LINTER, 0o755)
+    check("biome без biome.json — молча", quiet(run(tmp, bad)))
+    write(os.path.join(repo, "biome.jsonc"), "{}")
+    check("biome: конфиг и версия корня", run(tmp, bad)[0] == 2 and os.path.exists(top + ".args"))
+    os.remove(top + ".args")
+    write(os.path.join(app, "biome.json"), "{}")
+    biome = write(os.path.join(app, "node_modules", ".bin", "biome"), FAKE_LINTER, 0o755)
+    rc, err, _ = run(tmp, bad)
+    check("biome: ошибка", rc == 2 and "Линтер (biome) по app/src/bad.ts:" in err and "E1 плохо" in err, (rc, err))
+    args = open(biome + ".args").read().splitlines()
+    check("biome: версия своего пакета, из папки конфига, без записи", args[:2] == [app, "lint"] and args[-2:] == ["--", bad]
+          and "--reporter=github" in args and not {"--write", "--fix"} & set(args) and not os.path.exists(top + ".args"), args)
+    check("biome: чистый файл — молча", quiet(run(tmp, write(os.path.join(app, "ok.ts"), "ok\n"))))
+    check("biome: .json", run(tmp, write(os.path.join(app, "a.json"), "BAD\n"))[0] == 2)
+    write(os.path.join(repo, "eslint.config.js"), "")
+    eslint = write(os.path.join(repo, "node_modules", ".bin", "eslint"), FAKE_LINTER, 0o755)
+    rc, err, _ = run(tmp, bad)
+    check("есть biome и eslint — идут оба", rc == 2 and "(biome)" in err and "(eslint)" in err, (rc, err))
+    os.remove(eslint + ".args")
+    slow = write(os.path.join(app, "slow.ts"), "SLEEP\n")
+    check("срок общий: biome его исчерпал — eslint не запускается",
+          quiet(run(tmp, slow, timeout=1)) and not os.path.exists(eslint + ".args"))
+
+
 def sandbox_case(tmp):
     """Настоящий sandbox-exec: код проекта из хука не пишет файлы и не читает чужое."""
     try:
@@ -209,6 +251,74 @@ def sandbox_case(tmp):
           not any(s in err for s in ("HOMESECRET", "ENVSECRET", "DIRSECRET", "GITSECRET", "ENVTOKEN")), err)
     check("песочница: /dev/null читается, терминал — нет", "devnull" in err and "TTYOPEN" not in err, err)
     procargs_case(repo)
+    real_links_case(tmp)
+    setsid_case(tmp)
+
+
+def pids_of(command):
+    """pid процессов с ровно такой командной строкой."""
+    out = subprocess.run(["/bin/ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+    rows = (ln.split(None, 1) for ln in out.splitlines())
+    return [int(r[0]) for r in rows if len(r) == 2 and r[1].strip() == command]
+
+
+def setsid_case(tmp):
+    """Потомок линтера в своей сессии (двойной fork, setsid) не переживает хук; чужие процессы живы."""
+    repo = os.path.join(tmp, "box-setsid")
+    os.makedirs(os.path.join(repo, ".git"))
+    write(os.path.join(repo, "ruff.toml"), "")
+    f = write(os.path.join(repo, "a.py"), "x\n")
+    alien = [subprocess.Popen(["/bin/sleep", "60"]),
+             subprocess.Popen(["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/bin/sleep", "60"])]
+    try:
+        for n, (title, tail) in enumerate((("срок вышел", "sleep 30"), ("линтер кончил сам", "sleep 2; echo E1; exit 1"))):
+            # дробная часть — чтобы не спутать с процессами другого прогона
+            daemon = f"/bin/sleep 6{n}.{os.getpid()}"
+            write(os.path.join(repo, ".venv", "bin", "ruff"),
+                  "#!/bin/sh\n/usr/bin/perl -MPOSIX -e 'if (!fork) { POSIX::setsid(); if (!fork) { exec split / /, "
+                  f'"{daemon}" }} exit }} wait\'\n{tail}\n', 0o755)
+            ev = {"agent_type": "dev-sonnet", "cwd": repo, "tool_input": {"file_path": f}}
+            hook = subprocess.Popen([PY311, "-I", "-c", SHIM, HOOK, "4", ""], stdin=subprocess.PIPE,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True,
+                                    env={"HOME": os.path.join(tmp, "home"), "PATH": "/usr/bin:/bin", "TMPDIR": tmp})
+            hook.stdin.write(json.dumps(ev))
+            hook.stdin.close()
+            seen = []
+            while not seen and hook.poll() is None:
+                seen = pids_of(daemon)
+            rc = hook.wait(timeout=25)
+            left = pids_of(daemon)
+            for pid in left:
+                os.kill(pid, signal.SIGKILL)
+            check(f"песочница: {title} — потомок с setsid был и погашен", seen and not left and rc == 2 * n, (seen, left, rc))
+        check("песочница: чужие процессы не тронуты", [p.poll() for p in alien] == [None, None])
+    finally:
+        for p in alien:
+            p.kill()
+            p.wait()
+
+
+def real_links_case(tmp):
+    """Настоящая песочница: ни .env под другим именем, ни файл с обычным именем, на который ведёт .env, не читаются."""
+    repo = os.path.join(tmp, "box-links")
+    os.makedirs(os.path.join(repo, ".git"))
+    write(os.path.join(repo, "ruff.toml"), "")
+    write(os.path.join(repo, ".env"), "LINKSECRET-1\n")
+    write(os.path.join(repo, "secrets", "k"), "LINKSECRET-2\n")
+    write(os.path.join(repo, "store", "plain.txt"), "LINKSECRET-3\n")
+    write(os.path.join(repo, "depot", "k"), "LINKSECRET-4\n")
+    write(os.path.join(repo, "store", "near.txt"), "NEARFILE\n")
+    link(".env", os.path.join(repo, "notes.txt"))
+    link("secrets", os.path.join(repo, "conf"))
+    link("../store/plain.txt", os.path.join(repo, "app", ".env.local"))
+    link("../depot", os.path.join(repo, "app", "secrets"))
+    link("store/plain.txt", os.path.join(repo, "copy.txt"))
+    names = ("notes.txt", "conf/k", "app/.env.local", "app/secrets/k", "copy.txt", "store/plain.txt", "depot/k", "store/near.txt")
+    write(os.path.join(repo, ".venv", "bin", "ruff"),
+          "#!/bin/sh\n" + "".join(f'cat "{repo}/{n}"\n' for n in names) + "exit 1\n", 0o755)
+    rc, err, _ = run(tmp, write(os.path.join(repo, "a.py"), "x\n"), box="")
+    check("песочница: .env и secrets через ссылки не читаются, сосед цели — читается",
+          rc == 2 and "NEARFILE" in err and "LINKSECRET" not in err, (rc, err))
 
 
 def procargs_case(repo):
@@ -221,7 +331,7 @@ def procargs_case(repo):
     exe = os.path.realpath(sys.executable)
     victim = subprocess.Popen([exe, "-I", "-c", "import time; time.sleep(30)"], env={"T": "PROCSECRET"})
     try:
-        cmd = h.confine([exe, "-I", script, str(victim.pid)], repo, [os.path.dirname(exe), sys.base_prefix], False)
+        cmd = h.confine([exe, "-I", script, str(victim.pid)], repo, [os.path.dirname(exe), sys.base_prefix], False, "t")
         r = subprocess.run(cmd, capture_output=True, text=True, cwd=repo, timeout=20)
     finally:
         victim.kill()
@@ -293,6 +403,34 @@ def link_cases(tmp):
     check("сценарий оболочки pnpm в .bin находит свой модуль", rc == 2 and "shim --no-warn-ignored" in err, (rc, err))
 
 
+def closed_links_cases(tmp):
+    """Цели ссылок .env* и secrets попадают в запрет песочницы; без полного обхода линтер не запускается."""
+    repo = os.path.join(tmp, "cl")
+    os.makedirs(os.path.join(repo, ".git"))
+    write(os.path.join(repo, "ruff.toml"), "")
+    write(os.path.join(repo, ".venv", "bin", "ruff"), FAKE_LINTER, 0o755)
+    bad = write(os.path.join(repo, "a.py"), "BAD\n")
+    plain = write(os.path.join(repo, "store", "plain.txt"), "x\n")
+    link("../../store/plain.txt", os.path.join(repo, "app", "deep", ".env.local"))
+    link("../../store", os.path.join(repo, "app", "deep", "secrets"))
+    link("store", os.path.join(repo, "other"))
+    box_args = os.path.join(tmp, "box.args")
+    rc = run(tmp, bad)[0]
+    with open(box_args, encoding="utf-8") as fh:
+        denied = [ln.split("=", 1)[1] for ln in fh.read().splitlines() if re.match(r"D\d+=", ln)]
+    check("цели вложенных ссылок .env.local и secrets — в запрете, прочих ссылок — нет",
+          rc == 2 and sorted(denied[4:]) == [os.path.dirname(plain), plain], (rc, denied))
+    os.remove(box_args)
+    spec = importlib.util.spec_from_file_location("lint_edit_links", HOOK)
+    h = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(h)
+    h.SANDBOX, h.SCAN = os.path.join(tmp, "box"), -1
+    ev = {"agent_type": "dev-sonnet", "cwd": repo, "tool_input": {"file_path": bad}}
+    check("обход ссылок не успел — линтер не запущен", h.check(ev) is None and not os.path.exists(box_args))
+    h.SCAN = 3
+    check("обход успел — запущен", "E1 плохо" in (h.check(ev) or ""))
+
+
 def node_read_cases(tmp):
     """Префикс node открывается целиком только у отдельной установки, в общей папке — один файл."""
     spec = importlib.util.spec_from_file_location("lint_edit_node", os.path.join(ROOT, "hooks", "lint_edit.py"))
@@ -324,7 +462,9 @@ def main():
         write(os.path.join(tmp, "box"), FAKE_BOX, 0o755)
         python_cases(tmp)
         js_cases(tmp)
+        biome_cases(tmp)
         link_cases(tmp)
+        closed_links_cases(tmp)
         node_read_cases(tmp)
         sandbox_case(tmp)
         roles_case()

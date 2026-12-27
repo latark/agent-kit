@@ -3,7 +3,8 @@
 
 Подключён в ролях dev-opus, dev-sonnet, dev-haiku (поле hooks: PostToolUse, matcher Write|Edit|MultiEdit). Нашёл
 ошибки — код 2 и они в stderr: Claude Code показывает это агенту, файл уже записан. Чисто — ни слова. .py — ruff
-(при конфиге ruff в проекте), .js/.ts — eslint проекта (при eslint.config.*). Только проверка, без исправлений.
+(при конфиге ruff в проекте), .js/.ts — eslint проекта (при eslint.config.*), они же и .json/.css — biome проекта (при
+biome.json); есть оба — идут оба, срок TIMEOUT у них общий. Только проверка, без исправлений.
 
 Хуки идут вне песочницы, а `.venv/bin/ruff`, `node_modules/.bin/eslint` и eslint.config.js разработчик может поменять:
 запуск их из хука как есть был бы выходом из песочницы (как у dev-stop-verify.py, находка 15.10). Поэтому любой
@@ -11,18 +12,27 @@
 проект (кроме .env*, secrets/ и .git) и системные папки с рантаймами; окружение — без токенов. Нет sandbox-exec
 (Linux) — линтер не запускается. Единственная запись — кэш uv, и только для uvx: ruff код проекта не исполняет.
 
+Песочница сверяет настоящий путь: ссылка с любым именем на .env или secrets/ закрыта самим шаблоном. Обратный случай —
+.env или secrets сами ссылки на файл с обычным именем — закрывает closed_links: цель такой ссылки тоже в запрете. Не
+обошла проект за SCAN — линтер не запускается. Жёсткая ссылка на .env под другим именем не закрыта: у неё свой путь.
+
 Ссылки: запускается realpath линтера (resolve). Линтер из проекта обязан и после realpath лежать в проекте и чтения
 не расширяет; папку добавляет только найденный вне проекта (uvx, node) и никогда — HOME или выше.
 
-ruff — только версии проекта: `.venv` или закреплённая в `ci:` (через uvx); ruff из PATH другой версии находил бы
+ruff — только версии проекта: ближайшая к файлу `.venv` или закреплённая в `ci:` (через uvx); ruff из PATH другой версии находил бы
 ошибки там, где у проекта чисто. Линтер не уложился в TIMEOUT — в этом проекте до конца сессии он больше не
 запускается (отметка slow_mark): eslint с типами на большом проекте не успевает никогда и только задерживал бы правки.
+
+Процессы: после линтера (срок вышел или он кончил сам) гасятся все его потомки, и ушедшие из группы через setsid.
+Узнаются они не по дереву (двойной fork его рвёт), а по песочнице: её нельзя сбросить, а в профиле каждого запуска
+своя метка — разрешённое имя mach-службы, которой нет (sweep). Чужих процессов это не касается.
 
 Всё, что мешает проверить (нет линтера или конфига, таймаут TIMEOUT, код линтера не 1, пустой stdout, сбой хука), —
 молча, код 0: правке это мешать не должно. Выключатель — PANTHEON_LINT_EDIT_OFF=1.
 
 Python 3.11+: хуки запускает hooks/python.sh.
 """
+import ctypes
 import hashlib
 import json
 import os
@@ -33,15 +43,23 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 ROLES = {"dev-haiku", "dev-sonnet", "dev-opus"}
 JS_EXT = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}
-TIMEOUT = 10
+BIOME_EXT = JS_EXT | {".mts", ".cts", ".json", ".jsonc", ".css"}
+TIMEOUT = 10  # на все линтеры файла вместе
+SCAN = 3
+SWEEP = 1
+SCAN_SKIP = {".git", "node_modules", ".venv"}  # чужие пакеты: своих .env там не держат, а файлов — десятки тысяч
 MARK_DAYS = 7
 MAX_LINES = 30
 MAX_CHARS = 3000
 SANDBOX = "/usr/bin/sandbox-exec"
 ESLINT_CONFIGS = tuple(f"eslint.config.{e}" for e in ("js", "mjs", "cjs", "ts", "mts", "cts"))
+BIOME_CONFIGS = ("biome.json", "biome.jsonc", ".biome.json", ".biome.jsonc")
+# github — единственный вывод, где ошибки идут в stdout (проба на 2.4.14), а сбой и плохой конфиг оставляют его пустым
+BIOME_ARGS = ("lint", "--colors=off", "--no-errors-on-unmatched", "--files-ignore-unknown=true", "--reporter=github")
 # Два запрета в PROFILE (kern.proc* и process-info*) закрывают аргументы и переменные окружения чужих процессов
 # (KERN_PROCARGS2: там бывают токены). Держит только пара — поодиночке ни один (проба 27.12). Сведения о самом себе
 # открыты: без них uvx падает по сигналу.
@@ -58,6 +76,7 @@ PROFILE = """(version 1)
 (deny sysctl-read (sysctl-name-regex #"^kern\\.proc"))
 (deny process-info*)
 (allow process-info-pidinfo (target self))
+(allow mach-lookup (global-name "{marker}"))
 (allow file-read-metadata)
 (allow file-read* (literal "/") {dev} {read})
 (allow file-write* (literal "/dev/null") {write})
@@ -120,6 +139,8 @@ def resolve(found, root):
 
 
 def read_text(path):
+    if not os.path.isfile(path):  # открытие FIFO ждало бы пишущего до срока хука
+        return ""
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             return fh.read(200_000)
@@ -136,10 +157,17 @@ def has_ruff_config(path, root):
     return False
 
 
-def ruff_command(root):
-    """→ (начало команды, папки на чтение, это uvx) или None. Сети нет: uvx только --offline с версией из строки `ci:`."""
-    local = os.path.join(root, ".venv", "bin", "ruff")
-    if os.path.lexists(local):
+def nearest(path, root, *name):
+    """Ближайший к файлу name (части пути) в папках от него до root или None; битая ссылка тоже находка."""
+    found = (os.path.join(d, *name) for d in upwards(os.path.dirname(path), root))
+    return next((f for f in found if os.path.lexists(f)), None)
+
+
+def ruff_command(path, root):
+    """→ (начало команды, папки на чтение, это uvx) или None. Сети нет: uvx только --offline с версией из строки `ci:`.
+    .venv — ближайшая к файлу: у подпроекта своя версия ruff."""
+    local = nearest(path, root, ".venv", "bin", "ruff")
+    if local:
         got = resolve(local, root)
         return ([got[0]], got[1], False) if got else None
     pin = re.search(r"^ci:.*?\b(ruff@\d[\w.]*)", read_text(os.path.join(root, ".pantheon-verify")), re.M)
@@ -155,7 +183,7 @@ def plan_python(path, root):
     """→ (имя линтера, команда, cwd, папки на чтение, это uvx) или None."""
     if not has_ruff_config(path, root):
         return None
-    got = ruff_command(root)
+    got = ruff_command(path, root)
     if not got:
         return None
     cmd, read, uvx = got
@@ -195,15 +223,28 @@ def node_read(exe):
     return [prefix] if own else [exe]
 
 
-def plan_js(path, root):
-    dirs = list(upwards(os.path.dirname(path), root))
-    conf = next((d for d in dirs if any(os.path.isfile(os.path.join(d, n)) for n in ESLINT_CONFIGS)), None)
-    bins = (os.path.join(d, "node_modules", ".bin", "eslint") for d in dirs)
-    found = next((b for b in bins if os.path.lexists(b)), None)
+def plan_js(path, root, name, configs, args):
+    """name — eslint или biome из ближайшей node_modules, cwd — ближайшая папка с его конфигом."""
+    conf = next((d for d in upwards(os.path.dirname(path), root)
+                 if any(os.path.isfile(os.path.join(d, n)) for n in configs)), None)
+    found = nearest(path, root, "node_modules", ".bin", name)
     got = resolve(found, root) if conf and found else None
     if not got:
         return None
-    return "eslint", [got[0], "--no-warn-ignored", "--", path], conf, got[1], False
+    return name, [got[0], *args, "--", path], conf, got[1], False
+
+
+def plans_for(path, root):
+    """Линтеры файла по порядку; biome первым: он быстрый и почти не тратит общий срок."""
+    ext = os.path.splitext(path)[1].lower()
+    plans = []
+    if ext == ".py":
+        plans.append(plan_python(path, root))
+    if ext in BIOME_EXT:
+        plans.append(plan_js(path, root, "biome", BIOME_CONFIGS, BIOME_ARGS))
+    if ext in JS_EXT:
+        plans.append(plan_js(path, root, "eslint", ESLINT_CONFIGS, ("--no-warn-ignored",)))
+    return [p for p in plans if p]
 
 
 def clean_path(root):
@@ -241,8 +282,30 @@ def slow_save(mark):
             os.unlink(e.path)
 
 
-def confine(cmd, root, extra, uvx):
-    """Команда в песочнице или None, если песочницы нет: без неё линтер не запускается."""
+def closed_links(root, end):
+    """Куда ведут ссылки .env* и secrets в проекте: их цель шаблон PROFILE по имени не узнаёт. Не успели к end —
+    TimeoutExpired: запускать линтер с неполным запретом нельзя."""
+    found = []
+    stack = [root]
+    while stack:
+        if time.monotonic() > end:
+            raise subprocess.TimeoutExpired("closed_links", SCAN)
+        try:
+            entries = list(os.scandir(stack.pop()))
+        except OSError:  # не читается нам — не прочтёт и линтер
+            continue
+        for e in entries:
+            if e.is_symlink():
+                if e.name == "secrets" or e.name.startswith(".env"):
+                    found.append(os.path.realpath(e.path))
+            elif e.name not in SCAN_SKIP and e.is_dir(follow_symlinks=False):
+                stack.append(e.path)
+    return found
+
+
+def confine(cmd, root, extra, uvx, marker, links=()):
+    """Команда в песочнице или None, если песочницы нет: без неё линтер не запускается.
+    marker — метка запуска для sweep, links — closed_links."""
     if not os.access(SANDBOX, os.X_OK):
         return None
     home = os.path.expanduser("~")
@@ -264,23 +327,65 @@ def confine(cmd, root, extra, uvx):
 
     # и буквальный путь, и куда он ведёт: .git и secrets бывают ссылкой на соседнюю папку проекта
     closed = [p for n in ("secrets", ".git") for p in (os.path.join(root, n), os.path.realpath(os.path.join(root, n)))]
-    profile = PROFILE.format(dev=DEV_READ, read=subpaths(read, "R"), write=subpaths(write, "W"), deny=subpaths(closed, "D"))
+    closed += links
+    profile = PROFILE.format(marker=marker, dev=DEV_READ, read=subpaths(read, "R"), write=subpaths(write, "W"),
+                             deny=subpaths(closed, "D"))
     defines = [x for k, v in params.items() for x in ("-D", f"{k}={v}")]
     return [SANDBOX, *defines, "-p", profile, *cmd]
 
 
-def run(cmd, cwd, env):
-    """→ (код, начало stdout). Вывод — в файл: потомок линтера с открытой трубой не задержит хук дольше TIMEOUT."""
+def marked_pids(marker):
+    """Процессы пользователя в песочнице с меткой marker. Имя marker.no запрещено и ей: процесс вне песочницы или в
+    чужой, где разрешены все имена, метке не отвечает."""
+    allowed = ctypes.CDLL("/usr/lib/libsandbox.1.dylib").sandbox_check
+    allowed.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]  # дальше — переменные аргументы
+    quiet_name = 0x40000000 | 2  # SANDBOX_CHECK_NO_REPORT | SANDBOX_FILTER_GLOBAL_NAME; ответ 0 — разрешено
+
+    def lookup(pid, name):
+        return allowed(pid, b"mach-lookup", quiet_name, ctypes.c_char_p(name.encode())) == 0
+
+    pids = (ctypes.c_int * 65536)()
+    size = ctypes.CDLL("/usr/lib/libproc.dylib").proc_listpids(4, os.getuid(), pids, ctypes.sizeof(pids))  # 4 — по uid
+    return [p for p in pids[:max(0, size) // ctypes.sizeof(ctypes.c_int)]
+            if p > 0 and lookup(p, marker) and not lookup(p, marker + ".no")]
+
+
+def sweep(marker):
+    """Погасить всех, кто остался в песочнице запуска. Две пустые сверки подряд: между списком и проверкой процесс мог
+    породить нового и выйти. Не дольше SWEEP; нет этих вызовов в системе — остаётся killpg."""
+    if sys.platform != "darwin":
+        return
+    end = time.monotonic() + SWEEP
+    empty = 0
+    while empty < 2 and time.monotonic() < end:
+        try:
+            pids = marked_pids(marker)
+        except (OSError, AttributeError):
+            return
+        empty = 0 if pids else empty + 1
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        if pids:
+            time.sleep(0.01)
+
+
+def run(cmd, cwd, env, limit, marker):
+    """→ (код, начало stdout). Вывод — в файл: потомок линтера с открытой трубой не задержит хук дольше limit."""
     with tempfile.TemporaryFile() as out:
         proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out,
                                 stderr=subprocess.DEVNULL, start_new_session=True)
         try:
-            code = proc.wait(timeout=TIMEOUT)
+            code = proc.wait(timeout=limit)
         finally:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)  # по таймауту и оставшиеся потомки группы
-            except OSError:
+                proc.wait(timeout=1)  # зомби не должен попасть в сверку sweep
+            except (OSError, subprocess.TimeoutExpired):
                 pass
+            sweep(marker)
         out.seek(0)
         return code, out.read(MAX_CHARS * 4).decode("utf-8", "replace").strip()
 
@@ -300,42 +405,43 @@ def target(ev):
     return path if os.path.isfile(path) else None
 
 
+def run_plan(ev, root, plan, end):
+    """Один линтер до срока end (time.monotonic) → его ошибки или None."""
+    name, cmd, cwd, read, uvx = plan
+    node = ("", []) if name == "ruff" else find_node(root)
+    mark = slow_mark(ev, root, name)
+    if not node or end <= time.monotonic() or (mark and os.path.exists(mark)):
+        return None
+    try:
+        links = closed_links(root, min(end, time.monotonic() + SCAN))
+        marker = "pantheon.lint." + uuid.uuid4().hex
+        boxed = confine(cmd, root, read + node[1], uvx, marker, links)
+        if not boxed:
+            return None
+        code, out = run(boxed, cwd, child_env(node[0], root), max(0, end - time.monotonic()), marker)
+    except subprocess.TimeoutExpired:
+        if mark:
+            slow_save(mark)
+        return None
+    # 1 — найдены ошибки; сбой самого линтера — не 1 или пустой stdout
+    return out if code == 1 and out else None
+
+
 def check(ev):
     """→ текст для агента или None."""
+    end = time.monotonic() + TIMEOUT
     if str(ev.get("agent_type") or "") not in ROLES:
         return None
     path = target(ev)
     root = git_root(path) if path else None
     if not root:
         return None
-    ext = os.path.splitext(path)[1].lower()
-    if ext == ".py":
-        plan = plan_python(path, root)
-    else:
-        plan = plan_js(path, root) if ext in JS_EXT else None
-    if not plan:
+    found = [(plan[0], run_plan(ev, root, plan, end)) for plan in plans_for(path, root)]
+    parts = [f"Линтер ({name}) по {os.path.relpath(path, root)}:\n{clip(out)}\n" for name, out in found if out]
+    if not parts:
         return None
-    name, cmd, cwd, read, uvx = plan
-    node = find_node(root) if name == "eslint" else ("", [])
-    if not node:
-        return None
-    boxed = confine(cmd, root, read + node[1], uvx)
-    if not boxed:
-        return None
-    mark = slow_mark(ev, root, name)
-    if mark and os.path.exists(mark):
-        return None
-    try:
-        code, out = run(boxed, cwd, child_env(node[0], root))
-    except subprocess.TimeoutExpired:
-        if mark:
-            slow_save(mark)
-        return None
-    if code != 1 or not out:  # 1 — найдены ошибки; сбой самого линтера — не 1 или пустой stdout
-        return None
-    return (f"Линтер ({name}) по {os.path.relpath(path, root)}:\n{clip(out)}\n"
-            "Проверен весь файл: часть ошибок могла быть и до правки, чужие не чини. Правка не закончена — продолжай, "
-            "это не запрет.")
+    return ("".join(parts) + "Проверен весь файл: часть ошибок могла быть и до правки, чужие не чини. "
+            "Правка не закончена — продолжай, это не запрет.")
 
 
 def main():

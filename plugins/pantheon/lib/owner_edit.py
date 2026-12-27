@@ -60,7 +60,7 @@ autoMode.environment (metis-1135, [auto-1135-consent] «А+Б везде»: ст
      показать — ждёт «да».
   4. Применить: заявка забирается переименованием, под замком файл перечитан — sha256 тот же, что в заявке (иначе
      отказ без записи), журнал открывается на дописывание (не открыть — файл не трогается), новый текст — атомарно
-     (временный файл рядом, права прежние, os.replace), записанное перечитано. Журнал STATE/logs/owner-edit.jsonl
+     (временный файл рядом, права прежние, os.replace; папки ещё нет — заводится, 0700), записанное перечитано. Журнал STATE/logs/owner-edit.jsonl
      (пишется первым): id, файл, sha до и после, sha диффа, как согласовано (consent | touchid), итог. Итог роли —
      <id>.result.json рядом с заявкой; не записать — тревога, журнал уже есть.
 """
@@ -1346,6 +1346,7 @@ def apply(dfd, name, req, how, evidence):
                 approve_line(req)
             p = target(req["file"])
             mode = stat.S_IMODE(os.lstat(p).st_mode) if os.path.lexists(p) else 0o644   # grants.toml — первой заявкой
+            os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)   # новый Mac: ~/.claude/pantheon ещё нет
             tmp = os.path.join(os.path.dirname(p), f".{os.path.basename(p)}.owner-edit.{os.getpid()}")
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             with os.fdopen(fd, "wb") as fh:

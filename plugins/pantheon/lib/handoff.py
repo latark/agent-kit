@@ -275,9 +275,17 @@ def finance_here(window=None, cwd=None):
     return path == root or path.startswith(root + os.sep)
 
 
+# имя команды, которой нет, — из строки оболочки (zsh: «command not found: X», bash: «X: command not found»)
+MISSING_RX = re.compile(r"command not found: ([^\s'\"]+)|(?:^|: )([^\s:'\"]+): command not found(?!: )", re.I | re.M)
+
+
 def ordinary(text, source):
-    """Сбой обычной команды, а не отказ браузера: команды нет, а о браузере говорят лишь слова в тексте вызова."""
-    return source == "nocmd" and route(text)[0] == "browser"
+    """Сбой обычной команды, а не отказ браузера: оболочка назвала команду, которой нет, она не браузерная, а о
+    браузере говорят лишь прочие слова. Одних слов в тексте ошибки без такой строки мало (metis-1567)."""
+    if source != "nocmd" or route(text)[0] != "browser":
+        return False
+    missing = [a or b for a, b in MISSING_RX.findall(str(text))]
+    return bool(missing) and all(route(m)[0] != "browser" for m in missing)
 
 
 def hint(text, source="role", own=False):
@@ -1072,7 +1080,11 @@ def cmd_route(args):
         return 0
     key, _, outcome, _ = route(text)
     win, role = who()
-    own = finance_here(win, os.getcwd())
+    try:
+        cwd = os.getcwd()
+    except OSError:   # рабочую папку удалили (убранная копия) — совет всё равно нужен (metis-1567)
+        cwd = None
+    own = finance_here(win, cwd)
     if not (own and key == "browser"):   # снимает сама — никому не передано
         log(src, key, outcome, local=bool(os.environ.get("PANTHEON_TMP")), window=win, role=role,
             task=kv.get("--task"))

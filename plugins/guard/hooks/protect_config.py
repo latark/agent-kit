@@ -74,6 +74,23 @@ def _readonly_tools(value):
     return bool(m) and all(t.strip() in READONLY_TOOLS for t in m.group(2).split(","))
 
 
+# Ключи прав роли — только это написание (metis-1531): «Tools» и «allowed-tools» Claude Code не поймёт, а одобрение
+# (agent_ok.parse) не примет — значит, и guard его для такого текста не советует
+RIGHTS = ("name", "tools", "disallowedTools", "permissionMode", "mcpServers", "hooks")
+SPELLED = {**{k.lower(): k for k in RIGHTS}, "allowedtools": "tools"}   # без регистра, «-» и «_» → верное написание
+SPELLED_TEXT = "ключ прав написан неверно, такой текст одобрение не примет: исправь написание ключа"
+NO_TOOLS = "во frontmatter нет строки tools — роль берёт все инструменты сессии"
+
+
+def _norm(key):
+    return re.sub(r"[-_]", "", key.lower())
+
+
+def right_key(key):
+    """Верное написание ключа прав; ключ не из них — None."""
+    return SPELLED.get(_norm(key))
+
+
 # Одобренные агенты проектов (решение владельца 27.12): роль с другим `tools`, permissionMode… guard
 # пропускает, если владелец одобрил ровно эти байты: запись [[agent]] с направлением, путём от HOME (часть
 # .claude/worktrees/<имя> снята — файл один во всех worktree) и sha256 всего файла. Файл пишет только плановый проход
@@ -100,10 +117,18 @@ def _tilde(p):
     return next(("~" + p[len(h):] for h in (G.HOME, os.path.realpath(G.HOME)) if p.startswith(h + "/")), p)
 
 
-def _not_granted(text):
-    """Во frontmatter есть ключ, который одобрением не выдаётся."""
-    keys = (FM_LINE.fullmatch(ln) for lines in _frontmatters(text) for ln in lines)
-    return any(m and re.sub(r"[-_]", "", m.group(1).lower()) in NOT_GRANTED for m in keys)
+def _keys(lines):
+    """Ключи у левого края строк frontmatter."""
+    return [m.group(1) for m in map(FM_LINE.fullmatch, lines) if m]
+
+
+def _agent_state(text):
+    """Можно ли одобрить текст роли, который guard не пропускает: refused — в нём hooks или mcpServers, spelled — ключ
+    прав написан неверно, ask — можно."""
+    keys = [k for lines in _frontmatters(text) for k in _keys(lines)]
+    if any(_norm(k) in NOT_GRANTED for k in keys):
+        return "refused"
+    return "spelled" if any(right_key(k) not in (None, k) for k in keys) else "ask"
 
 
 def _sha(data):
@@ -373,10 +398,17 @@ def _frontmatters(text):
 
 QUOTED = {'"': re.compile(r'"(?:[^"\\]|\\.)*"', re.DOTALL), "'": re.compile(r"'(?:[^']|'')*'")}
 FLOW_PAIR = {"[": "]", "{": "}"}
-NODE_TAG = re.compile(r"[&!][^\s,\[\]{}]*[ \t]+")   # якорь или тег перед значением
+# якорь или тег перед значением; в «!<…>» запятая и скобки — часть тега
+NODE_TAG = re.compile(r"(?:!<[^>\s]*>|[&!][^\s,\[\]{}]*)[ \t]+")
 VALUE_TAIL = re.compile(r"[ \t]*(?:\n|\Z)|[ \t]+#[^\n]*(?:\n|\Z)")   # после значения — пробелы и комментарий
 NESTED_PREFIX = re.compile(r"[ \t]*(?:[-?][ \t]+)*")
 PLAIN_KEY = re.compile(r"""[^\s"'\[{#|>&!][^\n]*?:(?:[ \t]+|(?=\n|\Z))""")
+# чем плохо значение ключа (metis-1531): отказ называет тот случай, что сработал
+UNCLOSED = "кавычка или скобка не закрыта в его строках"
+UNCLOSED_NESTED = "кавычка или скобка не закрыта в своей строке"
+EXTRA_TEXT = "после закрытой кавычки или скобки — лишний текст"
+CUT_BY_HASH = "посреди значения строка «#» у левого края"
+SPLIT_PAIR = "«? » или «: » отдельной строкой"
 
 
 def quoted_end(s, i):
@@ -385,37 +417,43 @@ def quoted_end(s, i):
     return m and m.end()
 
 
+def after_node(s, i):
+    """i — сразу за «]», «}» или кавычкой внутри вложения → (откуда читать дальше, начинается ли там узел): такой узел
+    бывает ключом, и его значение начинается за «:» и без пробела («[[x]:&a y]», «{"k":"v"}»)."""
+    m = re.compile(r"\s*:").match(s, i)
+    return (m.end(), True) if m else (i, False)
+
+
 def _flow_end(s, i):
-    """Позиция за скобкой, закрывающей вложение YAML из s[i] («[» или «{»); не закрыто, скобки не парные или после строки
-    в кавычках лишнее — None."""
+    """(позиция за скобкой, закрывающей вложение YAML из s[i] («[» или «{»), None) или (None, причина): не закрыто, скобки
+    не парные или после строки в кавычках лишнее."""
     stack, start = [], True   # start — здесь начинается узел: кавычка в середине слова («don't») строку не открывает
     while i < len(s):
         c, nxt = s[i], s[i + 1:i + 2]
         if c == "#" and s[i - 1:i].isspace():
             i = s.find("\n", i)
             if i < 0:
-                return None
+                return None, UNCLOSED
         elif c in FLOW_PAIR and start:
             stack.append(FLOW_PAIR[c])
-        elif c in "[{":
-            return None
+        elif c in "[{" or c in "]}" and c != stack.pop():
+            return None, UNCLOSED
         elif c in "]}":
-            if c != stack.pop():
-                return None
             if not stack:
-                return i + 1
-            start = False
+                return i + 1, None
+            i, start = after_node(s, i + 1)
+            continue
         elif c == ",":
             start = True
         elif c == ":" and (not nxt or nxt.isspace() or nxt in ",[]{}"):
             start = True
         elif start and c in QUOTED:
             i = quoted_end(s, i)
-            m = i and re.compile(r"\s*([,\]}:]|#)").match(s, i)
-            if not m:
-                return None
-            start = s[i:i + 1] == ":"   # ключ в кавычках: значение — и без пробела после «:»
-            i += start
+            if not i:
+                return None, UNCLOSED
+            if not re.compile(r"\s*([,\]}:]|#|\Z)").match(s, i):
+                return None, EXTRA_TEXT
+            i, start = after_node(s, i)
             continue
         elif start and (m := NODE_TAG.match(s, i)):
             i = m.end()
@@ -423,23 +461,26 @@ def _flow_end(s, i):
         elif not c.isspace():
             start = start and c in "-?" and (not nxt or nxt.isspace())
         i += 1
-    return None
+    return None, UNCLOSED
 
 
 def _value_end(s, i):
-    """Значение с кавычки или скобки в s[i] → начало строки за ним; не закрыто или после него не комментарий — None."""
-    end = quoted_end(s, i) if s[i] in QUOTED else _flow_end(s, i)
-    m = VALUE_TAIL.match(s, end) if end else None
-    return m and m.end()
+    """Значение с кавычки или скобки в s[i] → (начало строки за ним, None); не закрыто или после него не комментарий —
+    (None, причина)."""
+    end, why = (quoted_end(s, i), UNCLOSED) if s[i] in QUOTED else _flow_end(s, i)
+    if not end:
+        return None, why
+    m = VALUE_TAIL.match(s, end)
+    return (m.end(), None) if m else (None, EXTRA_TEXT)
 
 
 def _next_line(s, i):
     return (s.find("\n", i) + 1) or len(s)
 
 
-def _nested_closed(s):
-    """Все вложенные значения строк под ключом с пустым значением закрыты, и каждое — в своей строке: продолжение простого
-    текста, похожее на кавычку, иначе скрыло бы настоящую кавычку ниже."""
+def _nested_why(s):
+    """Чем плохи вложенные значения строк под ключом с пустым значением; все закрыты, и каждое — в своей строке — None:
+    продолжение простого текста, похожее на кавычку, иначе скрыло бы настоящую кавычку ниже."""
     i = 0
     while i < len(s):
         at = NESTED_PREFIX.match(s, i).end()   # отступ, «- » и «? »
@@ -448,11 +489,11 @@ def _nested_closed(s):
         while m := NODE_TAG.match(s, at):
             at = m.end()
         if "?" in dash or re.compile(r"[?:](?:\s|\Z)").match(s, at):
-            return False   # ключ и значение отдельными «? » и «: » — не простая форма, узел за ними не разбираем
+            return SPLIT_PAIR   # ключ и значение отдельными «? » и «: » — не простая форма, узел за ними не разбираем
         if s[at:at + 1] in QUOTED:
             end = quoted_end(s, at)
             if not end or end > _next_line(s, i):
-                return False
+                return UNCLOSED_NESTED
             key = re.compile(r"[ \t]*:(?:[ \t]+|(?=\n|\Z))").match(s, end)
         else:
             key = PLAIN_KEY.match(s, at)
@@ -464,9 +505,11 @@ def _nested_closed(s):
             at = m.end()
         c = s[at:at + 1]
         if c and (c in QUOTED or c in FLOW_PAIR):
-            end = _value_end(s, at)
+            end, why = _value_end(s, at)
+            if why == EXTRA_TEXT:
+                return why
             if end is None or end > _next_line(s, i):
-                return False
+                return UNCLOSED_NESTED
             i = end
             continue
         i = _next_line(s, i)
@@ -475,12 +518,12 @@ def _nested_closed(s):
             if line.strip() and len(line) - len(line.lstrip(" ")) <= parent:
                 break
             i += len(line)
-    return True
+    return None
 
 
-def unclosed_key(lines):
-    """Первый ключ frontmatter, у которого значение (или вложенное в него) начинается с кавычки или скобки и не закрыто в
-    строках этого ключа, либо после него не только комментарий; иначе None. Сюда же — «#» у левого края посреди значения:
+def unclosed_why(lines):
+    """(ключ, причина) первого ключа frontmatter, у которого значение (или вложенное в него) начинается с кавычки или скобки
+    и не закрыто в строках этого ключа, либо после него не только комментарий; иначе None. Сюда же — «#» у левого края посреди значения:
     внутри кавычек это текст, а не комментарий, — и «? », «: » отдельной строкой. Незакрытая кавычка прячет от YAML следующие
     строки: «tools: Read» внутри неё — текст, и роль берёт все инструменты."""
     rows, cut = [], False   # cut — под этим ключом уже была строка «#» у левого края
@@ -491,21 +534,23 @@ def unclosed_key(lines):
             cut = False
         elif rows and line.startswith(" "):
             if cut and line.strip():
-                return rows[-1][0]
+                return rows[-1][0], CUT_BY_HASH
             rows[-1][1].append(line)
         elif rows:
             # строка у левого края — комментарий (остальное отказало выше): закрыть значение она не может
             rows[-1][1].append("")
             cut = cut or bool(line.strip())
     for key, value in rows:
-        first = value[0]
+        first, why = value[0], None
         if first[:1] in ('"', "'", "[", "{"):
             s = "\n".join(value)
-            end = _value_end(s, 0)
-            if end is None or any(x.strip() and not x.lstrip().startswith("#") for x in s[end:].split("\n")):
-                return key
-        elif (not first or first.startswith("#")) and not _nested_closed("\n".join(value[1:])):
-            return key
+            end, why = _value_end(s, 0)
+            if not why and any(x.strip() and not x.lstrip().startswith("#") for x in s[end:].split("\n")):
+                why = EXTRA_TEXT
+        elif not first or first.startswith("#"):
+            why = _nested_why("\n".join(value[1:]))
+        if why:
+            return key, why
     return None
 
 
@@ -513,7 +558,7 @@ def _text_risk(text, kinds, path="", approved=False):
     """Что в тексте даёт права, запускает код или подменяет роль Пантеона; иначе None.
     Динамическая команда (DYN_COMMAND) — в любом месте текста. Frontmatter — см. _frontmatters; каждая его строка —
     по классу SAFE_KEYS (см. выше). У роли (agents) имя файла и name — не роль Пантеона. approved — что останется
-    отказом и после одобрения владельцем (agent_approved): всё, кроме ключей вне списка."""
+    отказом и после одобрения владельцем (agent_approved): всё, кроме ключей вне списка и роли без tools."""
     if DYN_COMMAND.search(text):
         return "динамическая команда !`…` или блок ```! (их выполняют при загрузке навыка)"
     agent = "agents" in kinds
@@ -526,6 +571,10 @@ def _text_risk(text, kinds, path="", approved=False):
         why = _lines_risk(lines, safe, agent, approved)
         if why:
             return why
+        # metis-1531: без tools роль берёт все инструменты — это шире любого списка, который guard отдаёт на одобрение
+        keys = _keys(lines)
+        if kinds == {"agents"} and not approved and keys and "tools" not in keys:
+            return NO_TOOLS
     return None
 
 
@@ -550,9 +599,11 @@ def _lines_risk(lines, safe, agent, approved=False):
         if not m:
             return f"строка frontmatter «{shown}» — не «ключ: значение» (форма YAML не из простых)"
         key, value = m.group(1), (m.group(2) or "").strip()
-        norm = re.sub(r"[-_]", "", key.lower())
-        tools = agent and norm == "tools" and _readonly_tools(value)
+        norm = _norm(key)
+        tools = agent and key == "tools" and _readonly_tools(value)
         if norm not in safe and not tools and not approved:
+            if agent and right_key(key) not in (None, key):
+                return f"во frontmatter ключ «{key}» написан неверно, верное написание — «{right_key(key)}»"
             return f"во frontmatter ключ «{key}» не из разрешённых (права или запуск кода без вопроса)"
         if value[:1] in VALUE_BAD_START:
             return f"во frontmatter значение «{shown}» начинается с {value[:1]} (тег, якорь, алиас или вложение YAML)"
@@ -563,11 +614,17 @@ def _lines_risk(lines, safe, agent, approved=False):
             if _pantheon_role(m.group(2)):
                 return f"name роли «{m.group(2)}» — роль Пантеона: роль проекта подменила бы её"
         top = value
-    key = unclosed_key(lines) if agent else None   # у навыков и команд «[файл] [текст]» — обычная подсказка
-    if key:
-        return (f"во frontmatter у ключа «{key}» кавычка или скобка не закрыта в его строках, после неё лишний текст, "
-                "посреди значения «#» у левого края или «? » и «: » отдельной строкой: YAML прочтёт ключи иначе")
-    return None
+    bad = unclosed_why(lines) if agent else None   # у навыков и команд «[файл] [текст]» — обычная подсказка
+    return bad and f"во frontmatter у ключа «{bad[0]}» {bad[1]}: YAML прочтёт ключи иначе"
+
+
+def _agent_advice(p, state):
+    """Что делать с ролью проекта, которую guard не пропустил: state — _agent_state её текста."""
+    if state != "ask":
+        return NOT_GRANTED_TEXT if state == "refused" else SPELLED_TEXT
+    return ("Такого агента одобряет владелец, один раз на текст: положи текст черновиком и запусти "
+            f"`pantheon packs approve-agent {_tilde(p)} --from <черновик>`, черновик не удаляй до ответа владельца; "
+            "после «да» запись того же текста пройдёт")
 
 
 def own_text_problem(event, tool, tool_input, paths, own):
@@ -588,13 +645,10 @@ def own_text_problem(event, tool, tool_input, paths, own):
         kinds = _own_kinds(p, own) or OWN_ITEMS
         why = text is not None and _text_risk(text, kinds, p)
         if why and kinds == {"agents"} and not _text_risk(text, kinds, p, approved=True):
-            granted = not _not_granted(text)
-            if granted and agent_approved(p, text.encode("utf-8", "replace"), direction):
+            state = _agent_state(text)
+            if state == "ask" and agent_approved(p, text.encode("utf-8", "replace"), direction):
                 continue
-            why += ". " + NOT_GRANTED_TEXT if not granted else (
-                    ". Такого агента одобряет владелец, один раз на текст: положи текст черновиком и запусти "
-                    f"`pantheon packs approve-agent {_tilde(p)} --from <черновик>`, после «да» запись "
-                    "того же текста пройдёт")
+            why += ". " + _agent_advice(p, state)
         if why:
             return p, why
     return None
@@ -1022,7 +1076,8 @@ def check_protect_config(event, tool, tool_input):
                     f"{problem[0].replace(G.HOME, '~')} — {problem[1]}. Во frontmatter навыка и команды можно только "
                     "name, description, argument-hint, when_to_use, disable-model-invocation, user-invocable, version, "
                     "license, compatibility, metadata, у роли — name, description, model, color, effort, maxTurns, простыми строками «ключ: "
-                    "значение». Остальное (allowed-tools, hooks, tools, permissionMode…), строки !`…` и ```!, роль с "
+                    "значение», и у роли — строка tools из Read, Grep, Glob (без неё роль берёт все инструменты). Остальное "
+                    "(allowed-tools, hooks, другой tools, permissionMode…), строки !`…` и ```!, роль с "
                     "именем роли Пантеона правит только metis-pantheon после «да» владельца — "
                     + ("убери это из навыка, а нужную правку опиши лиду в отчёте." if dev else
                        "опиши правку файлом в ~/ai/pantheon/directions/metis-pantheon/inbox/."))
@@ -1056,7 +1111,9 @@ def check_protect_config(event, tool, tool_input):
 # годный к одобрению текст называется агенту один раз за сессию (все новые находки команды — сразу), в журнал и
 # alerts.md — один раз на (путь, sha256), STATE/guard-agents/seen. Что одобрить нельзя (имя роли Пантеона, форма YAML), — отказ после каждой команды, пока
 # не исправлено, но запись и тревога — тоже одна. Файл, байт в байт равный тому же пути в слитой ветке origin (_as_merged, metis-1444), —
-# не правка: так приходят роли из git в новую worktree. Это защита от ошибки, а не от намеренного обхода (README guard).
+# не правка: так приходят роли из git в новую worktree. Но гаснет так только то, что можно одобрить или исправить
+# написанием: ссылку refs/remotes/origin/* команда может подменить, поэтому hard и hooks с mcpServers (refused)
+# называются и при равенстве (metis-1555). Это защита от ошибки, а не от намеренного обхода (README guard).
 AFTER_FIRST = 600  # с: окно первой проверки сессии, когда метки ещё нет
 AFTER_LIMIT = 2000  # файлов за одну проверку; дальше не судятся
 AFTER_SID = re.compile(r"[0-9A-Za-z][0-9A-Za-z_-]{7,127}")
@@ -1185,6 +1242,7 @@ def _agent_alert(p, direction, state):
     path, key = _tilde(p), re.sub(r"[^\w.~/ -]", "?", agent_key(p) or p)
     text = ("одобрить такой нельзя, причина — в logs/guard-agents.log" if state == "hard" else
             NOT_GRANTED_TEXT if state == "refused" else
+            SPELLED_TEXT if state == "spelled" else
             f"владелец одобряет один раз: pantheon packs approve-agent {path}" if re.fullmatch(r"[\w.~/-]+", path) else
             "владелец одобряет один раз: pantheon packs approve-agent <файл>, путь — в logs/guard-agents.log")
     try:
@@ -1201,7 +1259,8 @@ def _agent_alert(p, direction, state):
 
 def _agent_problems(own, since, direction):
     """[(путь, причина, вид, sha256)] изменённых файлов ролей проекта, которые _text_risk не пропускает, а владелец не
-    одобрял. Вид: hard — одобрить нельзя, исправить сейчас; refused — hooks или mcpServers; ask — можно одобрить."""
+    одобрял. Вид: hard — одобрить нельзя, исправить сейчас; refused, spelled, ask — см. _agent_state. Равенство слитой
+    ветке (_as_merged) гасит только spelled и ask: ссылку origin можно подменить (metis-1555)."""
     bad = []
     for p in _changed_agents(own, since):
         data = _read_bytes(p)
@@ -1213,8 +1272,8 @@ def _agent_problems(own, since, direction):
         if text is None or os.path.islink(p) or _text_risk(text, {"agents"}, p, approved=True):
             state = "hard"
         else:
-            state = "refused" if _not_granted(text) else "ask"
-        if (state == "ask" and agent_approved(p, data, direction)) or _as_merged(p):
+            state = _agent_state(text)
+        if (state == "ask" and agent_approved(p, data, direction)) or (state in ("ask", "spelled") and _as_merged(p)):
             continue
         bad.append((p, why, state, _sha(data) if data is not None else "-"))
     return bad
@@ -1289,6 +1348,7 @@ def agents_after_reason(found):
     if soft:
         out.append("Агент проекта не одобрен владельцем: " + "; ".join(
             f"{_tilde(p)} — {why}, " + (NOT_GRANTED_TEXT if state == "refused" else
+                                        SPELLED_TEXT if state == "spelled" else
                                         f"команда одобрения — `pantheon packs approve-agent {_tilde(p)}`")
             for p, why, state, _ in soft) + ".")
         out.append("Команда выполнена, результат верный; об этом тексте в этой сессии больше не напомню. Файл пришёл из "

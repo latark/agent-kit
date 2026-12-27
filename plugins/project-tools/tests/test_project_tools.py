@@ -696,12 +696,15 @@ check("1409 install: claude plugin install упал → код 1, «не уст�
       r.returncode == 1 and r.stderr.strip().splitlines()[-1].endswith(f"не установлено: {MWG}"), (r.stdout, r.stderr))
 wtmp = os.path.join(home, "Library", "Caches", "pantheon-sandbox", "metis-pantheon", "tmp")
 os.makedirs(wtmp)
-r, calls = install("--dir", ext2, extra={"PANTHEON_ROLE": "metis-pantheon", "PANTHEON_TMP": wtmp})
+r, calls = install("--dir", ext2, extra={"PANTHEON_ROLE": "metis-pantheon", "PANTHEON_TMP": wtmp,
+                                                 "PANTHEON_SESSION": "daedalus-task-a"})
 reqs = _glob.glob(os.path.join(os.path.dirname(wtmp), "project-tools", "install-*.req"))
 req = json.load(open(reqs[0])) if len(reqs) == 1 else {}
 check("1409 install в окне роли: claude не зовётся, заявка в кэше окна с папкой проекта, код 0",
       r.returncode == 0 and calls == [] and req.get("dir") == ext2 and req.get("plugins") == [MWG]
       and "Заявка принята" in r.stdout, (r.stdout, r.stderr, calls, reqs))
+check("1427 install в окне роли: в заявке — имя сессии окна (по нему проход узнаёт свою задачу мастерской)",
+      req.get("session") == "daedalus-task-a", req)
 
 shutil.rmtree(home)
 print(f"\n{sum(results)}/{len(results)}")
