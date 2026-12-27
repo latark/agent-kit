@@ -260,6 +260,12 @@ def test_cap_bad_record_alert_once():
             e.watch(T + 60 * k)
         al = e.alerts()
         check(al.count("потолок владельца не действует") == 1 and word in al, f"{word}: {al!r}")
+        # metis-0446: запись исправили и сломали так же — тревога снова, а не молчание по старой отметке
+        for k, cur in ((3, CAP50), (4, sec)):
+            with open(os.path.join(e.pantheon, "schedule.toml"), "w") as fh:
+                fh.write('primary_host = "mac-a"\n' + cur)
+            e.watch(T + 60 * k)
+        check(e.alerts().count("потолок владельца не действует") == 2, f"{word}, снова: {e.alerts()!r}")
 
 
 def test_cap_broken_records():
