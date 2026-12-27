@@ -428,7 +428,9 @@ def eval_bad(expr):
 
 
 class Refuse(Exception):
-    """Отказ по правилам (код 1, состояние refused)."""
+    """Отказ по правилам (код 1, состояние refused). data — слова страницы или скрипта: идут в text итога (show печатает
+    их в метках данных), а не в причину и журнал."""
+    data = ""
 
 
 class Blocked(Refuse):
@@ -481,7 +483,8 @@ def owner_card(card, win):
 
 
 class Fail(Exception):
-    """Сбой: демон, браузер, журнал (код 1, состояние failed)."""
+    """Сбой: демон, браузер, журнал (код 1, состояние failed). data — как у Refuse."""
+    data = ""
 
 
 class Unsent(str):
@@ -2807,11 +2810,11 @@ def handle(text, win, cfg):
         state, out, why = execute(req, win, domains, eval_on)
         res.update(state=state, code=0, text=out[:TEXT_MAX + 20000], why=why)
     except Blocked as e:
-        res.update(state="refused", code=1, why=f"{e}; {owner_card(e.card, win)}")
+        res.update(state="refused", code=1, why=f"{e}; {owner_card(e.card, win)}", **({"text": e.data} if e.data else {}))
     except Refuse as e:
-        res.update(state="refused", code=1, why=str(e))
+        res.update(state="refused", code=1, why=str(e), **({"text": e.data} if e.data else {}))
     except Fail as e:
-        res.update(state="failed", code=1, why=str(e))
+        res.update(state="failed", code=1, why=str(e), **({"text": e.data} if e.data else {}))
     except Exception as e:  # сбой прохода — итог, а не тишина
         res.update(state="failed", code=1, why=f"сбой прохода: {type(e).__name__}: {e}")
     log_event(id=rid, window=win, op=res.get("op"), browser=(req or {}).get("browser") if isinstance(req, dict) else None,
