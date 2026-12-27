@@ -40,7 +40,8 @@ allowLocalBinding не открываем (отказ 15.10). Поэтому о�
   блоков (registry_read), любая другая форма там — важная (metis-1268). Нажатие — вид только по тегу, без интерактивных
   предков (click_kind); раскрытие блока (expand_click, metis-1268) — только по признаку: aria-expanded/aria-controls,
   role=tab, summary или надпись EXPAND_WORDS (на REGISTRY_HOSTS — признак и надпись вместе), без формы-владельца,
-  ссылки, label и form= в цепочке; глаголы действия (участвовать, отозвать, запросить, заявка…) — не раскрытие; без согласия —
+  ссылки, label и form= в цепочке; глаголы действия (участвовать, отозвать, запросить, заявка…), слова
+  оплаты, важной формы и удаления в полной надписи любой длины (metis-1551) — не раскрытие; без согласия —
   только обычный класс, удаляющее нажатие — как delete; прокрутка мгновенная, точка сверяется перед нажатием (point_js). Форма уходит на другой сайт или в
   другое окно (formtarget, target, <base target>), <base href> страницы другого origin — отказ.
 
@@ -1093,6 +1094,9 @@ const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.hei
 const p = document.elementFromPoint(x, y), hit = !!p && (p === e || e.contains(p));
 const at = (n, k) => (n.getAttribute(k) || '');
 const lab = n => String(n.innerText || n.value || at(n, 'aria-label') || at(n, 'title') || '').trim().slice(0, 200);
+// Полная надпись для поиска опасных слов (metis-1551): label режется до 200 знаков, слово дальше было бы не видно
+const full = n => [n.innerText, /^(submit|button|reset)$/.test(n.type) ? n.value : '', at(n, 'aria-label'), at(n, 'title')]
+  .map(v => String(v || '').trim()).filter(Boolean).join(' ').slice(0, 20001);
 const inter = n => /^(A|BUTTON|INPUT|SELECT|OPTION|TEXTAREA|LABEL|SUMMARY)$/.test(n.tagName) || n.hasAttribute('role')
   || n.hasAttribute('onclick') || n.hasAttribute('contenteditable');
 const info = n => { const c = n.tagName === 'LABEL' ? n.control : null; return { tag: n.tagName.toLowerCase(),
@@ -1100,7 +1104,7 @@ const info = n => { const c = n.tagName === 'LABEL' ? n.control : null; return {
   type: at(n, 'type').toLowerCase(), role: at(n, 'role').toLowerCase(),
   href: n.tagName === 'A' && n.hasAttribute('href') ? n.href : '', onclick: n.hasAttribute('onclick'),
   target: at(n, 'target').toLowerCase(), download: n.hasAttribute('download'), ce: n.hasAttribute('contenteditable'),
-  ctag: c ? c.tagName.toLowerCase() : '', ctype: c ? at(c, 'type').toLowerCase() : '', label: inter(n) ? lab(n) : '',
+  ctag: c ? c.tagName.toLowerCase() : '', ctype: c ? at(c, 'type').toLowerCase() : '', label: inter(n) ? lab(n) : '', full: inter(n) || n === e ? full(n) : '',
   attrs: [at(n, 'aria-label'), at(n, 'title'), at(n, 'value'), at(n, 'id'), at(n, 'name'), at(n, 'class')]
     .join(' ').slice(0, 300) }; };
 const chain = []; for (let n = hit ? p : e; n && n.nodeType === 1 && chain.length < 40; n = n.parentElement) chain.push(info(n));
@@ -1255,16 +1259,24 @@ def _path_query(u):
 
 
 OWN_TEXT_MAX = 80
+FULL_MAX = 20000          # полная надпись из FACTS_JS; длиннее — проверена не вся, раскрытия нет (metis-1551)
 
 
-def own_label(btn):
+def full_label(n):
+    """Надпись узла целиком (full из FACTS_JS, до FULL_MAX знаков) — для поиска опасных слов (metis-1551)."""
+    return " ".join(f"{n.get('label') or ''} {n.get('full') or ''}".split())
+
+
+def own_label(btn, here=""):
     """Собственная подпись элемента для ключевых слов важной формы и оплаты (metis-1447): короткий текст, до 80 знаков.
-    У нажимаемого элемента (a, button, input, select, onclick, роль виджета) — надпись целиком. У простого блока длинный
+    У нажимаемого элемента (a, button, input, select, onclick, роль виджета) — надпись целиком (full_label); у ссылки-
+    перехода (nav_link от here) — первые 200 знаков: она только открывает страницу. У простого блока длинный
     текст — его содержимое (решение суда внутри заголовка записи), слов в нём не ищем; aria-label, title и value идут
     отдельно, в attrs; важную форму по полям, адресу и надписям формы classify видит и так."""
     t = " ".join(str(btn.get("label") or "").split())
     if btn.get("tag") in ("a", "button", "input", "select") or btn.get("onclick") or btn.get("role") in WIDGET_ROLES:
-        return t          # у нажимаемого элемента надпись — его собственная, целиком (проверка безопасности)
+        # у нажимаемого элемента надпись — его собственная, целиком (проверка безопасности)
+        return t if btn.get("tag") == "a" and nav_link(btn, here) else full_label(btn)
     return t if len(t) <= OWN_TEXT_MAX else ""
 
 
@@ -1277,7 +1289,7 @@ def classify(facts, op):
     fields = [f for f in facts.get("fields") or [] if isinstance(f, dict)]
     form = facts.get("form") if isinstance(facts.get("form"), dict) else None
     _, btn = target_of(facts)
-    own = " ".join([own_label(btn), str(btn.get("attrs") or "")])
+    own = " ".join([own_label(btn, facts.get("url")), str(btn.get("attrs") or "")])
     texts = [own]
     if form:
         texts += [str(x) for x in (facts.get("buttons") or []) + (facts.get("heads") or [])] + [str(form.get("label") or "")]
@@ -1658,8 +1670,9 @@ def expand_click(facts):
     из EXPAND_WORDS; на REGISTRY_HOSTS — признак (кроме надписи) И надпись EXPAND_WORDS или REGISTRY_TAB_WORDS вместе;
     пустая надпись — нет. Ни цель, ни узел цепочки над точкой нажатия не опасен (_expand_unsafe:
     ссылка, поле, label, форма, form=; кнопка submit или без type — только без формы-владельца); формы у цели нет (FACTS_JS берёт и форму-владельца
-    предка button/input и label.control); надпись цели и интерактивных предков без слов действия (EXPAND_DENY,
-    LINK_ACT_WORDS), атрибуты — без LINK_ACT_WORDS. Поэтому раскрытие перекрывает отказ click_kind «вложен в
+    предка button/input и label.control); полная надпись цели и интерактивных предков (full_label, metis-1551: classify
+    в простом блоке длиннее 80 знаков слов не ищет) без слов действия (EXPAND_DENY, LINK_ACT_WORDS), оплаты, важной
+    формы и удаления (PAY_WORDS, IMPORTANT_WORDS, DELETE_WORDS), атрибуты — без LINK_ACT_WORDS. Поэтому раскрытие перекрывает отказ click_kind «вложен в
     интерактивный предок» только при безопасных предках. Классификатор (оплата, вход, удаление) — до этого; после
     нажатия адрес сверяется (after_click)."""
     if facts.get("form") is not None:
@@ -1671,9 +1684,11 @@ def expand_click(facts):
     label = _label(facts)
     if not label:
         return None
-    labels = [label] + [str(a.get("label") or "") for a in chain[(i or 0) + 1:] if interactive(a)]
+    labels = [label, full_label(n)] + [full_label(a) for a in chain[(i or 0) + 1:] if interactive(a)]
     text = " | ".join(labels)
-    if EXPAND_DENY.search(text) or LINK_ACT_WORDS.search(text) or LINK_ACT_WORDS.search(str(n.get("attrs") or "")):
+    if (any(len(x) > FULL_MAX for x in labels) or any(w.search(text) for w in (
+            EXPAND_DENY, LINK_ACT_WORDS, PAY_WORDS, IMPORTANT_WORDS, DELETE_WORDS))
+            or LINK_ACT_WORDS.search(str(n.get("attrs") or ""))):
         return None
     sign = bool(n.get("ax") or n.get("role") == "tab" or n.get("tag") == "summary")
     if _host_hit(str(facts.get("url") or ""), REGISTRY_HOSTS, NO_PREFIX):

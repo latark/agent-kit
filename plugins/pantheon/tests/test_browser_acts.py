@@ -1515,5 +1515,43 @@ got = B.classify(dict(facts(node("div", "", label=LONG), fields=[field("pwd", ty
                                 form=FORM), url=K), "click")[0]
 check("[F3][metis-1447] форма с полем пароля остаётся важной при длинном тексте цели", got == "important", got)
 
+# metis-1551: слова оплаты, важной формы и удаления в длинной надписи раскрытия — и за 80, и за 200 знаками
+LB = "https://example-reads.ru/long"
+CALM = "Подробнее о доме: кирпичный, двор закрытый, рядом парк и школа, окна на юг. "
+
+
+def long_div(text, tag="div", role="", chain=None, x=0.0):
+    """Блок, как его отдаёт FACTS_JS: label — первые 200 знаков (у div без роли — пустой), full — надпись целиком."""
+    el = dict(node(tag, role=role, label=text[:200] if role else ""), full=text)
+    return dict(facts(el, chain=chain and [el, *chain]), elabel=text[:200], x=x)
+
+
+HIDDEN = ("Купить", "Удалить", "Перевести")
+LONGS = {"#l-calm1": long_div(CALM + "Этаж пятый", x=101.0), "#l-calm3": long_div(CALM * 3 + "Этаж пятый", x=102.0),
+         "#l-role": long_div(CALM * 3 + "Этаж пятый", role="button", x=103.0),
+         "#l-max": long_div(CALM * 300, x=104.0)}
+for k, word in enumerate(HIDDEN):
+    LONGS[f"#l-80-{k}"] = long_div(CALM + word, x=110.0 + k)
+    LONGS[f"#l-200-{k}"] = long_div(CALM * 3 + word, x=120.0 + k)
+    LONGS[f"#l-up-{k}"] = long_div("Подробнее", role="button", x=130.0 + k, chain=[   # слово — у предка с onclick
+        dict(node("div", onclick=True, label=CALM), full=CALM * 3 + word)])
+D.page(LB, LONGS)
+for sel in ("#l-calm1", "#l-calm3", "#l-role"):
+    res = act("click", sel, LB)
+    check(f"[K8][metis-1551] длинный блок без опасных слов {sel} — раскрытие, как раньше: нажато без поручения",
+          res["state"] == "done" and "раскрытие" in res["text"] and len(D.clicked()) == 1 and not mandates(), res)
+for sel in [s for s in LONGS if s[:5] in ("#l-80", "#l-20", "#l-up")] + ["#l-max"]:
+    res = act("click", sel, LB)
+    check(f"[K8][metis-1551] {sel}: «{HIDDEN[int(sel[-1])] if sel[-1].isdigit() else 'надпись длиннее предела'}» в "
+          "длинной надписи — не раскрытие: отказ, нажатия нет", res["state"] == "refused" and not D.clicked(), res)
+for word, want in (("Купить", "pay"), ("Перевести", "important"), ("Удалить", "delete")):
+    got = B.classify(dict(long_div(CALM * 3 + word, tag="button"), url=LB), "submit")[0]
+    check(f"[K8][metis-1551] кнопка: «{word}» за 200-м знаком — {want}", got.startswith(want), got)
+nav = dict(node("a", href="https://example-reads.ru/other", label=CALM), full=CALM * 3 + "Купить")
+check("[K8][metis-1551] ссылка-переход: слово за 200-м знаком вид не меняет — как раньше",
+      B.classify(dict(facts(nav), url=LB), "click")[0] == "ordinary")
+check("[K8][metis-1551] FACTS_JS отдаёт полную надпись цели и интерактивных узлов, предел больше FULL_MAX",
+      "full: inter(n) || n === e ? full(n)" in B.FACTS_JS and f"slice(0, {B.FULL_MAX + 1})" in B.FACTS_JS)
+
 print(f"\n{sum(results)}/{len(results)} прошли")
 sys.exit(0 if all(results) else 1)
