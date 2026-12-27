@@ -42,6 +42,7 @@
   pantheon outside run [--quick|--serve] проход по заявкам — только плановый проход (из окна Claude Code — отказ):
                                          без флага — тесты дорожки полного набора, --quick — быстрая дорожка тестов
                                          (metis-1081), --serve — серверы и сторож
+  pantheon outside run --env ИМЯ [--pr N] [--approve] [-- арг…] | run-allow   скрипт с ключом из списка владельца (lib/outside_run.py)
   pantheon outside key OWNER/REPO ИМЯ    ключ тестов проекта (metis-1016) — только владелец в своём терминале: значение
                                          скрытым вводом, пусто — убрать; из окна Claude Code — отказ (ниже, «исключение»)
   pantheon outside login ID | auth URL   вход тестовой учётной записью (lib/outside_login.py, metis-1134); ссылка
@@ -317,7 +318,7 @@ def split_env_args(args):
 
 # --app: имя пакета (@scope/имя) или папки приложения монорепо; «.» — корневой скрипт; не монорепо — папка внутри корня
 APP_RE = re.compile(r"\.|@?[A-Za-z0-9][A-Za-z0-9._-]{0,80}(/[A-Za-z0-9][A-Za-z0-9._-]{0,80})?")
-KINDS = ("test", "serve", "claude-sync")   # claude-sync — lib/claude_sync.py (metis-1327), проход серверов
+KINDS = ("test", "serve", "claude-sync", "run-env")   # claude-sync — lib/claude_sync.py (metis-1327), проход серверов; run-env — outside_run.py
 FINAL = ("done", "failed", "serving", "stopped")
 DENY_PORTS = (9222,) + tuple(range(9333, 9340)) + (6152, 6153)   # браузеры с входами и местный прокси
 # порты владельца: 3000 (next по умолчанию), 3100–3199 (разработчики в своих worktree), 3200–3299 (показ владельцу)
@@ -389,7 +390,7 @@ LIBPQ_BINS = ("/opt/homebrew/opt/libpq/bin", "/usr/local/opt/libpq/bin")
 USAGE = ("pantheon outside test [--sha SHA] [--script ИМЯ [--app ИМЯ]] [--affected [--base REF]] [--wait С] | "
          "serve [--sha SHA] [--app ИМЯ] [--script ИМЯ] [--minutes N] [--env ИМЯ=значение]... [--wait С] | "
          "status [ID] | stop ID [--wait С] | run [--quick|--serve] | key OWNER/REPO ИМЯ | "
-         "login ID [--app ИМЯ] [--wait С] | auth URL [--wait С] | claude-sync [--merge] [--wait С]")
+         "login ID [--app ИМЯ] [--wait С] | auth URL [--wait С] | claude-sync [--merge] [--wait С] | run --env ИМЯ [--pr N] [-- арг…] | run-allow")
 
 
 def set_core(mod):
@@ -404,7 +405,7 @@ def sub_mod(name):
     """lib/outside_<name>.py: login — вход тестовой учётной записью без показа пароля роли (metis-1134), auth — ссылка
     входа MCP из окна роли в браузер владельца (metis-1127), secret — ключ проекта направления скрытым вводом владельца
     (`pantheon secret put`, metis-1135), data — копии данных проекта серверу (metis-1443), env — разбор и проверка пар
-    ИМЯ=значение `outside serve --env` (metis-1489), watchdog — сторож заявок test (metis-1504); claude-sync — lib/claude_sync.py (metis-1327). Грузит только pantheon.outside_mod (не в sys.modules)."""
+    ИМЯ=значение `outside serve --env` (metis-1489), watchdog — сторож заявок test (metis-1504), run — скрипты с ключами из списка владельца (metis-1287); claude-sync — lib/claude_sync.py (metis-1327). Грузит только pantheon.outside_mod (не в sys.modules)."""
     if name not in _SUBS:
         import importlib.util
         spec = importlib.util.spec_from_file_location(
@@ -3244,8 +3245,9 @@ def prune(t=None):
 # --- заявки -------------------------------------------------------------------------------------------------------
 
 def _req_kind(req):
-    """Чей проход берёт заявку: serve и claude-sync — проход серверов, всё прочее (test, битые) — проход тестов."""
-    return "serve" if isinstance(req, dict) and req.get("kind") in ("serve", "claude-sync") else "test"
+    """Чей проход берёт заявку: serve и claude-sync — проход серверов, run-env — свой, прочее (test, битые) — тестов."""
+    k = req.get("kind") if isinstance(req, dict) else None
+    return "serve" if k in ("serve", "claude-sync") else "run-env" if k == "run-env" else "test"
 
 
 def _parse(text):
@@ -3396,7 +3398,9 @@ def check_request(req, rid):
     if not isinstance(req, dict) or req.get("v") != 1 or req.get("id") != rid:
         return "заявка не в формате (v1, id = имя файла)"
     if req.get("kind") not in KINDS:
-        return f"вид заявки «{req.get('kind')}» — только test, serve или claude-sync"
+        return f"вид заявки «{req.get('kind')}» — только test, serve, claude-sync или run-env"
+    if req["kind"] == "run-env":
+        return sub_mod("run").check(req)
     if not isinstance(req.get("dir"), str) or not os.path.isabs(req["dir"]):
         return "в заявке нет папки"
     s = req.get("script")
@@ -3916,6 +3920,11 @@ def pending_quick():
 def pending_serve():
     """Тику: дело проходу серверов — заявки serve, живые серверы (сторож), «стоп» или ссылки входа MCP (metis-1127)."""
     return bool(_queued_ids(("serve",))) or bool(servers()) or bool(stop_requests()) or sub_mod("auth").pending()
+
+
+def pending_env():
+    """Тику: есть заявки `run --env` (metis-1287)."""
+    return bool(_queued_ids(("run-env",)))
 
 
 def pending():
@@ -4666,17 +4675,15 @@ def main(rest):
         return cmd_key(rest[1:])
     if sub in ("login", "auth", "secret", "claude-sync"):
         return getattr(sub_mod(sub), "cmd_" + sub.replace("-", "_"))(rest[1:])
-    if sub in KINDS:
+    if sub in ("test", "serve"):
         return cmd_request(sub, rest[1:])
-    if sub == "status":
-        return cmd_status(rest[1:])
-    if sub == "stop":
-        return cmd_stop(rest[1:])
-    if sub == "run" and len(rest) == 1:
-        return cmd_run()
-    if sub == "run" and rest[1:] == ["--quick"]:
-        return cmd_run("quick")
-    if sub == "run" and rest[1:] == ["--serve"]:
+    if sub in ("status", "stop"):
+        return (cmd_status if sub == "status" else cmd_stop)(rest[1:])
+    if sub == "run-allow" or rest[:2] == ["run", "--env"] or rest == ["run", "--env-pass"]:
+        return sub_mod("run").main(rest)
+    if rest in (["run"], ["run", "--quick"]):
+        return cmd_run("quick") if rest[1:] else cmd_run()
+    if rest == ["run", "--serve"]:
         return cmd_run_serve()
     err(f"pantheon outside: {USAGE}")
     return 2

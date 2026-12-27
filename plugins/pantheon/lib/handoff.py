@@ -21,7 +21,7 @@
   правка защит          → только PR и шлюз слияния (`pantheon merge request`); Touch ID вне шлюза её не разрешает
   удаление пачки        → только «да» владельца словами (вопрос через Зевса)
   белый список Touch ID → `pantheon handoff touch` (удалить worktree без своего, deploy.sh слитого коммита,
-                          перезапуск демона CDP)
+                          перезапуск демона CDP; service-restart — перезапуск службы своего направления)
   браузер владельца     → Харон: карточка Зевсу «Харону: …», Зевс зовёт charon
   Telegram              → `pantheon read request`
   тесты и серверы       → `pantheon outside test|serve`
@@ -59,6 +59,10 @@
      (checkout -f, reset --hard, clean -ffdx; status с игнорируемыми пуст), зависимости ставит она сама, ключи — только
      STATE/outside/env (dev_keys outside), и исполняются байты deploy.sh этого коммита (хеш показан) через bash -s с
      cwd = своя копия. Дерево, индекс и node_modules роли в выкладке не участвуют.
+     service-restart <имя> (metis-1563): служба — только из реестра [services.<направление>] в policy.toml
+     (имя = "метка launchd"). Файл правит лишь владелец (`pantheon policy set`), окну он на запись закрыт: в
+     directions.toml, который пишет окно Зевса, окно вписало бы службу само. Окно перезапускает только службы раздела
+     со своим именем; метка — из реестра, не из заявки, и показана в окне Touch ID: сменилась — палец не засчитан.
   2. Проход (тик, вне окна): заявка старше REQ_TTL — снята. Текст собирается заново; не равен тексту заявки — снята
      («изменилось с заявки — новая заявка»). Владелец не у Mac (простой больше PRESENT_SEC) — ждёт.
   3. Окно Touch ID — помощник слияния (merge.ask, lib/touchid.swift; merge.py не правится). Текст окна — ровно этот
@@ -180,7 +184,7 @@ ROUTES = (
      "Копию .claude/worktrees/<имя> после отчёта субагента или слияния PR убирает без Touch ID `pantheon wt done <путь>` "
      "(metis-0835). Остальное — из белого списка Touch ID: `pantheon handoff touch <вид> <цель> --task <id> --why \"зачем\"` — плановый "
      "проход покажет владельцу окно Touch ID с этим действием и исполнит его один раз. Виды: worktree-remove <путь>, "
-     "deploy <папка репозитория>, cdp-restart comet|chrome."),
+     "deploy <папка репозитория>, cdp-restart comet|chrome, service-restart <имя службы своего направления>."),
     ("browser", "Харон", re.compile(
         r"comet|chrome|cdp|devtoolsactiveport|(?<!\d)(?:9222|933[3-9])(?!\d)|браузер|avito|доступ ограничен"
         r"|chrome-devtools|claude-in-chrome", re.I), "handed",
@@ -198,7 +202,8 @@ ROUTES = (
     ("hestia", "Гестия", re.compile(
         r"launchctl|osascript|(?<![\w-])p?kill(?:all)?\b|процесс|окн[оа]\b|tmux|iterm|claude\s+plugin|pantheon\s+"
         r"(?:restart|domains\s+build|plugins\s+update)|перезапуст", re.I), "handed",
-     "Окна, процессы, перезапуск и выпуски — Гестия. Поручение — карточкой Зевсу: `pantheon task new " + _DIR +
+     "Служба своего направления из реестра — `pantheon handoff touch service-restart <имя> --task <id>`. Остальные "
+     "окна, процессы, перезапуск и выпуски — Гестия. Поручение — карточкой Зевсу: `pantheon task new " + _DIR +
      " --owner zeus --title \"Гестии: <что сделать>\" --text \"…\"`; Зевс поднимет её `pantheon wake hestia --task "
      "<id>`."),
 )
@@ -384,7 +389,7 @@ def read_log(path=None, since=None):
 
 # --- где Touch ID не действует ---------------------------------------------------------------------------------------
 
-TOUCH_KINDS = ("worktree-remove", "deploy", "cdp-restart")
+TOUCH_KINDS = ("worktree-remove", "deploy", "cdp-restart", "service-restart")
 # вид или признак → (канал, почему): owner — только руками владельца; yes — только «да» словами; merge — только шлюз
 NO_TOUCH = {
     "payment": ("owner", "оплата — только владелец руками: ни «да», ни Touch ID"),
@@ -746,7 +751,32 @@ def facts_cdp(target):
             "desc": f"перезапустить демон CDP {target} (порт {CDP_PORTS[target]}); {target} спросит «Разрешить»"}
 
 
-FACTS = {"worktree-remove": facts_worktree, "deploy": facts_deploy, "cdp-restart": facts_cdp}
+LAUNCHCTL = "/bin/launchctl"
+LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}")   # метка launchd: без «/» — цель gui/<uid>/<метка> не уведёт
+SERVICES_HOW = "`pantheon policy set services.<направление> <имя> <метка launchd> --task <id>`"
+
+
+def facts_service(name, win):
+    """Служба по имени из [services.<win>] policy.toml. win — окно по месту папки заявки, None — не окно роли. Нет
+    реестра, имени или годной метки, служба чужого направления — отказ (fail-closed)."""
+    if not win:
+        raise Refuse("bad", "service-restart — только из окна направления: по окну видно, чья служба")
+    reg = P.merge_mod().policy_doc().get("services") if P is not None else None
+    reg = {w: s for w, s in reg.items() if isinstance(s, dict)} if isinstance(reg, dict) else {}
+    if name not in reg.get(win, {}):
+        other = sorted(w for w, s in reg.items() if name in s)
+        if other:
+            raise Refuse("bad", f"«{name}» — служба направления {', '.join(other)}, а не {win}")
+        raise Refuse("bad", f"службы «{name}» нет в реестре [services.{win}] policy.toml; вносит владелец: {SERVICES_HOW}")
+    label = reg[win][name]
+    if not isinstance(label, str) or not LABEL_RE.fullmatch(label):
+        raise Refuse("bad", f"в реестре [services.{win}] у «{name}» не метка launchd")
+    return {"name": name, "label": label,
+            "desc": f"перезапустить службу {name} (launchd {label}) направления {win}"}
+
+
+FACTS = {"worktree-remove": facts_worktree, "deploy": facts_deploy, "cdp-restart": facts_cdp,
+         "service-restart": facts_service}
 
 
 def describe(req):
@@ -755,7 +785,7 @@ def describe(req):
     bad = touch_refusal(kind, target, req.get("why") or "")
     if bad:
         raise bad
-    facts = FACTS[kind](target)
+    facts = facts_service(target, req.get("window")) if kind == "service-restart" else FACTS[kind](target)
     who = req.get("window") or "сессия владельца"
     role = f" ({req['role']} со слов заявки)" if req.get("role") else ""
     why = f" Зачем: {req['why']}." if req.get("why") else ""
@@ -968,7 +998,22 @@ def exec_cdp(req, facts):
     return f"демон {browser} перезапущен"
 
 
-EXEC = {"worktree-remove": exec_worktree, "deploy": exec_deploy, "cdp-restart": exec_cdp}
+def exec_service(req, facts):
+    """`launchctl kickstart -k` службы сессии владельца. Метка — из реестра, прочитанного после пальца."""
+    try:
+        r = subprocess.run([LAUNCHCTL, "kickstart", "-k", f"gui/{os.getuid()}/{facts['label']}"], capture_output=True,
+                           text=True, timeout=60, stdin=subprocess.DEVNULL, env={"HOME": home(), "PATH": SAFE_PATH})
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Refuse("bad", f"launchctl не отработал ({type(e).__name__}) — перезапуск {facts['name']} не "
+                            "подтверждён") from None
+    if r.returncode != 0:
+        why = (r.stderr.strip() or r.stdout.strip() or "без текста").splitlines()[-1][:200]
+        raise Refuse("bad", f"служба {facts['name']} не перезапущена: launchctl, код {r.returncode} — {why}")
+    return f"служба {facts['name']} ({facts['label']}) перезапущена"
+
+
+EXEC = {"worktree-remove": exec_worktree, "deploy": exec_deploy, "cdp-restart": exec_cdp,
+        "service-restart": exec_service}
 
 
 # --- заявки ----------------------------------------------------------------------------------------------------------
