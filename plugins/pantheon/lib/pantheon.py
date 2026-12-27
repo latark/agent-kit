@@ -279,11 +279,11 @@ hosts = "primary" идут только на главном Mac (primary_host).
                                         --apply гасит только брошенное (worktree удалён, задача закрыта, сирота в
                                         папках Пантеона) и печатает вопрос «[id] …» об остальном своём; --pid — после
                                         «да» владельца, только процессы Пантеона (у Гестии — по `pantheon consent`)
-  pantheon reap --auto                  плановый проход раз в 30 мин (metis-0617): гасит только брошенное старше
-                                        30 мин — сироты multiprocessing и сироты в песочнице окна, процессы удалённых
-                                        worktree и закрытых задач, language server без живого claude (прямо под
-                                        launchd, ppid 1, — только в удалённой копии или копии закрытой задачи; в
-                                        живой копии не гасит); строка «погашено: …» в alerts.md
+  pantheon reap --auto                  плановый проход раз в 30 мин (metis-0617): гасит только брошенное старше 30 мин —
+                                        сироты multiprocessing и сироты в песочнице окна, процессы удалённых worktree и
+                                        закрытых задач, language server без живого claude (прямо под launchd, ppid 1, — только
+                                        в копии удалённой или с закрытой задачей; в живой копии не гасит); в alerts.md «погашено: …»
+  pantheon ps [--all]                   снимок процессов и очередей heavy/outside (lib/procsnap.py), только чтение
   pantheon usage [дней]                 отчёт расхода в ~/ai/pantheon/metrics/usage/ (плановый проход раз в неделю);
                                         запись закрыта (окно роли) — отчёт в stdout, причина в stderr, код 1
   pantheon metrics sync|summary|run     учёт по задачам: строки закрытых задач в ~/ai/pantheon/metrics/tasks.jsonl
@@ -1028,7 +1028,7 @@ JOB_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 # Подкоманды pantheon, которые может запускать тик. Пульт (install, uninstall, jobs, run-job, tick, archive) — нет.
 TICK_SUBCOMMANDS = {"view", "commit", "domains", "watch", "revisits", "scout", "board", "sync-answers", "check",
                     "instructions", "agents", "usage", "qmd", "plugins", "reboot-reminder", "read", "autoclose",
-                    "archive", "batch-suggest", "reap"}
+                    "archive", "batch-suggest", "reap", "ps"}
 CLAUDE_VALUE_FLAGS = {"--agent", "--model", "--max-turns", "--name"}
 # Окна задач расписания (P0-3, metis-0063): `claude -p --agent <роль>` из schedule.toml идёт с песочницей
 # settings/job-<роль>.json (собирает sandbox_build), а не без неё. Роль вне таблицы тик не запускает. write — куда
@@ -1682,7 +1682,8 @@ def release_ticks(t):
                            ("map-tick-crash", "карта тестов", map_tick_mod),
                            ("nightly-tick-crash", "ночной полный набор", nightly_tick_mod),
                            ("mcp-report-crash", "итог проверки MCP координаторам", mcp_report_mod),
-                           ("denials-tick-crash", "отчёт отказов", denials_mod)):
+                           ("denials-tick-crash", "отчёт отказов", denials_mod),
+                           ("private-extract-crash", "копия личной выжимки", private_extract_mod)):
         try:
             mod().tick(t)
         except Exception as e:
@@ -8517,6 +8518,16 @@ def nightly_tick_mod():
     return _NIGHTLY_TICK
 
 
+def private_extract_mod():
+    """lib/private_extract.py — копия личной выжимки по policy.toml и покрытие личных папок (metis-0889, metis-0894)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("pantheon_private_extract", os.path.join(LIB, "private_extract.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.configure(HOME, AI_HOME, STATE, alert_once, clear_once, stamp)
+    return mod
+
+
 def mcp_report_mod():
     """lib/mcp_report.py — итог проверки серверов MCP во входящие координатора (metis-1047, часть 4)."""
     import importlib.util
@@ -9613,39 +9624,12 @@ def check_coordinators(quiet):
 
 
 def check_private_cover(quiet):
-    """metis-0894: личная папка ~/ai/knowledge/<x> из PERSONAL (lib/moved.py) есть на диске, а [private] paths
-    policy.toml её не покрывает — сведения владельца открыты окнам ролей. Предупреждение (тик — тревога один раз на
-    набор), код выхода check не меняет. Имя папки берём из списка ~/ai/knowledge: в окне роли сама папка под denyRead.
-    → список непокрытых папок."""
-    try:
-        with open(os.path.join(HOME, ".claude", "pantheon", "policy.toml"), "rb") as fh:
-            policy = tomllib.load(fh)
-    except (OSError, ValueError):
-        policy = {}
-    covered = [os.path.realpath(os.path.join(HOME, p[2:]) if p.startswith("~/") else p)
-               for p in private_conf(policy)["paths"]]
-    kn = os.path.join(AI_HOME, "knowledge")
-    try:
-        names = set(os.listdir(kn))
-    except OSError:
-        return []
-    bare = []
-    for x in moved_mod().PERSONAL:
-        if x not in names:
-            continue
-        d = os.path.realpath(os.path.join(kn, x))
-        if not any(d == c or d.startswith(c + os.sep) for c in covered):
-            bare.append(x)
-    text = (f"личное ~/ai/knowledge/{{{','.join(bare)}}} не покрыто [private] paths policy.toml — окна ролей его "
-            "читают; добавить пути в [private] paths (или убрать строку paths: умолчание закрывает все)")
+    """Личное: расхождение копий [private_extract] (metis-0889) и непокрытые личные папки (metis-0894),
+    lib/private_extract.py. Тревоги о копиях ставит тик, здесь — только печать. → список непокрытых папок."""
+    m = private_extract_mod()
     if not quiet:
-        if bare:
-            print(f"предупреждение · {text}")
-    elif bare:
-        alert_once("check-private-cover", ",".join(bare), text, "check")
-    else:
-        clear_once("check-private-cover")
-    return bare
+        m.check()
+    return m.cover(private_conf(m.load_policy()[0])["paths"], moved_mod().PERSONAL, quiet)
 
 
 SKILL_DIRS = [d for d in (os.environ.get("PANTHEON_SKILL_DIRS") or "").split(os.pathsep) if d] or [
@@ -10682,8 +10666,8 @@ def main(argv):
         return consent(rest)
     if cmd == "perm":
         return perm_cmd(rest)
-    if cmd == "reap":
-        return culprits_mod().reap(rest)
+    if cmd in ("reap", "ps"):
+        return culprits_mod().reap(rest) if cmd == "reap" else _plugin_map_mod("procsnap").main(rest, culprits_mod(), STATE, HOME)
     if cmd in WATCH_CMDS:
         return watch_cmd(cmd, rest)
     if cmd == "roster":
