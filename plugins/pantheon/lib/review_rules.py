@@ -120,7 +120,10 @@ ID_RE = re.compile(r"(?<![\w-])[a-z][a-z0-9]{1,11}-\d{3,}(?![\w])")
 # фразе («личная часть карты», #441) PR частичным не делает.
 _PART_GAP = r"[\s*_`(\[#№:—–-]*"
 _PART_NUM = r"(?:[#№]|задачи" + _PART_GAP + r")\s*\d{3,}(?!\w)"
-_PART_MID = (r"(?:(?:пункт[а-яё]*|\d{1,3}\s+из|пачки)" + _PART_GAP + r"(?:\d{1,3}(?!\d)" + _PART_GAP + r")?"
+# номера пунктов списком и диапазоном («часть пунктов 1 и 2 …», «1–2»): между числами — разметка и тире из _PART_GAP,
+# «,» или «и»; каждое повторение начинается с числа, поэтому разбор не ветвится
+_PART_LIST = (r"\d{1,3}(?!\d)(?:" + _PART_GAP + r"(?:(?:,|и(?![^\W_]))" + _PART_GAP + r")*\d{1,3}(?!\d))*")
+_PART_MID = (r"(?:(?:пункт[а-яё]*|\d{1,3}\s+из|пачки)" + _PART_GAP + r"(?:" + _PART_LIST + _PART_GAP + r")?"
              r"|[^\W\d_]+" + _PART_GAP + r")?(?:batch/)?")
 PART_RE = re.compile(r"(?<![^\W_])часть(?![^\W_])" + _PART_GAP + r"(?:" + _PART_MID + ID_RE.pattern + r"|" + _PART_NUM
                      + r")", re.I)
@@ -202,7 +205,8 @@ def closing_ids(branch, body):
 
 
 # «…это только часть\n\nCloses metis-1050»: «часть» кончает строку, а следующая начинает «Closes» с заглавной — это не
-# «часть <id>» (metis-1202; то же правило новой строки, что у отрицания, _negated)
+# «часть <id>» (metis-1202; то же правило новой строки, что у отрицания, _negated). «Часть:\nCloses <id>» — двоеточие
+# ведёт к следующей строке, PR частичный; через пустую строку — уже нет.
 _PART_THEN_CLOSE = re.compile(r"\n\s*(?:[-*]\s+)?(?=[A-ZА-ЯЁ])")
 
 
@@ -210,7 +214,8 @@ def part_matches(body):
     """Совпадения PART_RE в теле PR, кроме «часть» перед строкой «Closes <id>»."""
     for m in PART_RE.finditer(_squeeze(body)):
         got = m.group(0)
-        if not any(CLOSE_RE.match(got, n.end()) for n in _PART_THEN_CLOSE.finditer(got)):
+        if not any(CLOSE_RE.match(got, n.end()) and ("\n\n" in n.group(0) or ":" not in got[:n.start()])
+                   for n in _PART_THEN_CLOSE.finditer(got)):
             yield m
 
 
@@ -222,7 +227,7 @@ def is_part(body):
 # следующем PR), argus принимает тем же --criteria на этом PR, а тело PR называет его: «пункт 3 metis-1050», «пункты
 # 1, 2 и 4 metis-1117», «пункты 1, 2, и 4 metis-1117», «пункт 3 задачи metis-1050», «пункт №3 metis-1050», «пункт 3 в
 # metis-1050», «пункты 1–3 metis-1050» (metis-1202). Не «часть metis-X»: «часть» в теле оставляет открытыми и задачи из Closes (is_part).
-_ITEM_NUM = r"№?\s*\d{1,3}(?:\s*[-–—]\s*\d{1,3})?"
+_ITEM_NUM = r"(?:№\s*)?\d{1,3}(?:\s*[-–—]\s*\d{1,3})?"
 ITEM_RE = re.compile(r"(?<!\w)пункт(?:ы|ов|ах)?\s+(" + _ITEM_NUM + r"(?:\s*(?:,\s*и|,|и)\s*" + _ITEM_NUM
                      + r")*)\s+(?:(?:задачи|в)\s+)?(" + ID_RE.pattern + r")", re.I)
 

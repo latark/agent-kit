@@ -186,6 +186,19 @@ def test_unit():
     for form in ("остальное — часть\n\nCloses metis-1050", "личная часть\n- Closes metis-1050"):
         check(f"is_part (metis-1202): «часть» перед строкой Closes — не «часть <id>»: {form!r}",
               not A.is_part(form) and A.closing_ids("x", form) == ["metis-1050"])
+    for form in ("Часть:\nCloses metis-1050", "**Часть:**\n- Closes metis-1050", "часть пунктов 1 и 2 metis-1050",
+                 "часть пунктов 1–2 metis-1050", "часть пунктов №1, № 2 и 3 metis-1050", "часть пунктов 1, 2, и 4 metis-1050"):
+        check(f"is_part (metis-1202): PR частичный — {form!r}", A.is_part(form))
+    check("is_part: «Часть:», пустая строка, Closes — не частичный", not A.is_part("Часть:\n\nCloses metis-1050"))
+    nums = ", ".join(["1"] * 40)
+    t0 = time.monotonic()
+    got = A._rules.named_items("пункты " + nums + " готово")
+    for body in ("пункты " + nums + " карточки", "часть пунктов " + nums + " готово", "часть " * 10000,
+                 "часть пунктов " + "1, " * 20000, "часть " + "1 и " * 15000, "часть задачи " + "* " * 30000):
+        A._rules.named_items(body), A.is_part(body)
+    took = time.monotonic() - t0
+    check("список из 40 номеров и повторы «часть» разбираются быстро", got == {} and took < 20, took)
+    check("named_items: «пункты №1, № 2»", A._rules.named_items("пункты №1, № 2 metis-1050") == {"metis-1050": {1, 2}})
     for body, want in (("пункты 1–3 metis-1050", {1, 2, 3}), ("пункты 1-3 и 5 metis-1050", {1, 2, 3, 5}),
                        ("пункт №3 metis-1050", {3}), ("пункт 3 в metis-1050", {3}),
                        ("пункты №1, №2 задачи metis-1050", {1, 2})):
