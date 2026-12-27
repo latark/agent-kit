@@ -18,6 +18,8 @@ PermissionRequest окна (hooks.json: `pantheon perm ask`, только при
      «Разрешить» даёт allow, только если показанная команда — вся команда дословно (exact): Bash с известными полями,
      одна строка: ASCII, кириллица — только в кавычках (shown), не длиннее CMD_MAX, scrub ничего не скрыл. Иначе (Write, Edit, длинная или
      многострочная команда, секрет) вопрос говорит об этом, «Разрешить» → отказ с просьбой разбить команду, «Отказать» работает.
+     Кроме Bash так разрешают только MCP Upstash и Vast (metis-1566): о трате и удалении там спрашивает guard
+     (mcp_gate.py --spend); в вопросе — имя инструмента и весь вход дословно (cloud_call), проверки показа те же.
   4. Хук ждёт до WAIT с (по умолчанию 600; PANTHEON_PERM_WAIT, не больше WAIT_MAX — тайм-аут хука в hooks.json 900 с)
      и каждые POLL с читает журнал ваших слов owner-log/zeus.md (consent_found, как `pantheon consent`). Засчитывается
      только запись хука окна вопросов или ответа в чате Зевса (пометку ставит хук ввода, роли туда не пишут) не раньше
@@ -168,11 +170,27 @@ def input_sha(ti):
     return hashlib.sha256(json.dumps(ti, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
+# MCP Upstash и Vast — те же имена серверов, что в SPEND_SERVER guard (hooks/mcp_gate.py): связей между плагинами нет
+CLOUD = re.compile(r"(?:^|[_-])(?:upstash|vast)(?:ai)?(?=[_-]|$)", re.I)
+CLOUD_CMD = re.compile(r"(?<![\w.-])(?:vastai|vast\.py)(?![\w-])", re.I)
+
+
+def cloud_call(tool, ti):
+    """Весь вход вызова MCP Upstash или Vast одной строкой JSON; другой инструмент — "" (metis-1566)."""
+    part = str(tool or "").split("__")
+    if part[0] != "mcp" or len(part) < 3 or not CLOUD.search(part[1]):
+        return ""
+    return json.dumps(ti, ensure_ascii=False, sort_keys=True)
+
+
 def exact(tool, ti):
-    """Показанная команда — вся команда дословно: только Bash, только известные поля, команда-строка без переводов
-    строк, только видимое и без двойников (shown), не длиннее CMD_MAX, scrub и замена кавычек
+    """Показанная команда — вся команда дословно: только Bash (или весь вход MCP Upstash и Vast, cloud_call),
+    только известные поля, команда-строка без переводов строк, только видимое и без двойников (shown), не длиннее CMD_MAX, scrub и замена кавычек
     ничего не меняют. Иначе allow не бывает:
     владелец одобрил бы не то, что выполнится (Write и Edit — содержимое не показано; проверка безопасности 15.11)."""
+    call = cloud_call(tool, ti)
+    if call:   # имя уже показано целиком: question сверил его с NAME
+        return len(call) <= CMD_MAX and shown(call) and _text(call, len(call)) == call
     cmd = ti.get("command")
     return (tool == "Bash" and set(ti) <= BASH_KEYS and isinstance(cmd, str) and cmd.strip() != ""
             and len(cmd) <= CMD_MAX and shown(cmd) and _text(cmd, len(cmd)) == cmd)
@@ -183,7 +201,7 @@ def question(rid, name, ev):
     tool = ev.get("tool_name") if NAME.fullmatch(str(ev.get("tool_name") or "")) else "инструмент"
     ti = ev.get("tool_input") if isinstance(ev.get("tool_input"), dict) else {}
     ok, sha = exact(tool, ti), input_sha(ti)
-    raw = ti.get("command") or ti.get("file_path") or ti.get("path") or ti.get("url")
+    raw = cloud_call(tool, ti) or ti.get("command") or ti.get("file_path") or ti.get("path") or ti.get("url")
     keys = sorted(k for k in map(str, ti) if re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", k))
     what = _text(raw, CMD_MAX) if raw else "поля: " + (", ".join(keys)[:CMD_MAX] or "нет")
     why = _text(ti.get("description") or ti.get("prompt"), WHY_MAX) or "окно не сказало"
@@ -201,7 +219,9 @@ def question(rid, name, ev):
 def advice(tool, raw):
     """Совет владельцу в вопросе (metis-0874 п. 1): у действия свой исполнитель (маршруты handoff.route) — отказать и
     передать ему; иначе — разрешить, если действие в пределах worktree роли. Текст совета — наш, не текст роли; сбой
-    разбора — общий совет, вопрос не ломается."""
+    разбора — общий совет, вопрос не ломается. Облако (metis-1566): решение только за владельцем."""
+    if cloud_call(tool, {}) or (CLOUD_CMD.search(str(raw or "")) and tool == "Bash"):
+        return "облако Upstash или Vast, действие тратит деньги или удаляет — разрешить, если согласны"
     try:
         key, who, _, _ = P.handoff_mod().route(f"{tool} {raw or ''}")
     except Exception:  # noqa: BLE001 — любой сбой разбора даёт общий совет
