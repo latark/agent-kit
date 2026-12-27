@@ -238,7 +238,21 @@ def main():
         print("нет /bin/zsh и /bin/bash — пропуск")
         return
     all_cases = cases()
-    results = run_all(all_cases)
+    # свой корень временных папок на прогон: guard-inproc-* воркеров пула убираются вместе с ним (metis-1166);
+    # воркеры forkserver берут его из окружения, fork — из tempfile.tempdir
+    root = tempfile.mkdtemp(prefix="guard-diff-root-")
+    old = tempfile.tempdir, os.environ.get("TMPDIR")
+    tempfile.tempdir = os.environ["TMPDIR"] = root
+    try:
+        results = run_all(all_cases)
+        control = check("true")[2]
+    finally:
+        tempfile.tempdir = old[0]
+        os.environ.pop("TMPDIR") if old[1] is None else os.environ.update(TMPDIR=old[1])
+        shutil.rmtree(root, ignore_errors=True)
+    broken = [r for r in ROLES if control[r] != "allow"]
+    if broken:  # хук отказывает на всё (код 2) — «обходов 0» ничего бы не значило
+        print(f"FAIL на команду `true` guard отвечает не allow: {', '.join(broken)}")
     bypass = [(r, c, ch[r]) for c, ch, v in results for r in ROLES if ch[r] and v[r] == "allow"]
     extra = [(r, c) for c, ch, v in results for r in ROLES if not ch[r] and v[r] == "deny"]
     if verbose:
@@ -247,8 +261,8 @@ def main():
     for r, cmd, shells in bypass:
         print("ОБХОД", r, ",".join(os.path.basename(s) for s in shells), repr(cmd))
     print(f"\n{len(results)} команд × {len(ROLES)} роли, оболочки: {', '.join(SHELLS)}; обходов: {len(bypass)}; "
-          f"отказов с запасом: {len(extra)}")
-    sys.exit(1 if bypass else 0)
+          f"отказов с запасом: {len(extra)}; раздача: {'потоки' if _THREADS else 'пул процессов'}")
+    sys.exit(1 if bypass or broken else 0)
 
 
 if __name__ == "__main__":

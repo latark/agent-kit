@@ -88,7 +88,19 @@ if [ -n "$svc" ]; then
             echo "hookd-build: сборка pantheon-hookd уже идёт (pid ${owner:-не записан}, замок $lock)" >&2
             exit 1
         fi
-        /bin/rm -rf "$lock" 2>/dev/null
+        # снимается через mv в своё имя (metis-1608): две сборки, разом увидевшие брошенный, не удалят свежий друг друга
+        moved=$lock.stale.$$
+        if /bin/mv "$lock" "$moved" 2>/dev/null; then
+            now=$(/usr/bin/head -n 1 "$moved/pid" 2>/dev/null)
+            case "$now" in *[!0-9]*) now= ;; esac
+            if [ "$now" != "$owner" ] \
+                || { [ -z "$owner" ] && [ -z "$(/usr/bin/find "$moved" -maxdepth 0 -mmin +10 2>/dev/null)" ]; }; then
+                [ -e "$lock" ] || /bin/mv "$moved" "$lock"  # унесли уже чужой свежий — вернуть
+                echo "hookd-build: сборка pantheon-hookd уже идёт (блокировку $lock взяла другая сборка)" >&2
+                exit 1
+            fi
+            /bin/rm -rf "$moved" 2>/dev/null
+        fi
         /bin/mkdir "$lock" 2>/dev/null || { echo "hookd-build: замок $lock не снимается или его взяла другая сборка" >&2; exit 1; }
     fi
     echo $$ >"$lock/pid" || { /bin/rm -rf "$lock"; echo "hookd-build: не записать $lock/pid" >&2; exit 1; }
@@ -121,7 +133,15 @@ fi
 lock=$bin.lock
 if ! /bin/mkdir "$lock" 2>/dev/null; then
     if [ -n "$(/usr/bin/find "$lock" -maxdepth 0 -mmin +2 2>/dev/null)" ]; then
-        /bin/rm -rf "$lock" 2>/dev/null
+        moved=$lock.stale.$$  # mv в своё имя, как у --svc: чужая свежая блокировка возвращается
+        if /bin/mv "$lock" "$moved" 2>/dev/null; then
+            if [ -z "$(/usr/bin/find "$moved" -maxdepth 0 -mmin +2 2>/dev/null)" ]; then
+                [ -e "$lock" ] || /bin/mv "$moved" "$lock"
+                echo "hookd-build: сборка уже идёт" >&2
+                exit 1
+            fi
+            /bin/rm -rf "$moved" 2>/dev/null
+        fi
         /bin/mkdir "$lock" 2>/dev/null || { echo "hookd-build: сборка уже идёт" >&2; exit 1; }
     else
         echo "hookd-build: сборка уже идёт" >&2

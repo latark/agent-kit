@@ -663,6 +663,9 @@ def _wf_tests(wfdir):
                         r"  workflow_dispatch:\n\npermissions:", text, re.M)
           and re.search(CRON_DAILY, text, re.M)
           and text.count('python-version: "3.14"') == 4 and text.count("persist-credentials: false") == 4, text)
+    check("tests.yml: новый head PR отменяет прежний прогон, прогоны не из PR друг друга не отменяют",
+          "  group: tests-${{ github.event.pull_request.number || github.run_id }}\n  cancel-in-progress: true\n"
+          in text, "concurrency")
     # metis-0597 (долг argus B #198): ключи, if, ref, uses — из разбора YAML (wf_parse), а не регуляркой: экранированный
     # ("\x65nv"), flow ({env: x}), кавычки и merge-ключ дают тот же ключ после разбора. Все уровни, все mapping.
     keys = tst["keys"] if tst else None
@@ -973,8 +976,28 @@ def t_workflows_on_bad_copies():
 
 
 
+def t_ruff_scope():
+    """metis-0636: опечатка в lib — F821, имя загрузчика в guard — F821, новое замыкание в release.py — B023."""
+    ruff = shutil.which("ruff")
+    if not ruff:
+        print("     пропущено: нет ruff — границы F821 и B023")
+        return
+
+    def codes(path, text):
+        r = subprocess.run([ruff, "check", "--no-cache", "--output-format", "concise", "--stdin-filename", path, "-"],
+                           input=text, capture_output=True, text=True, cwd=REPO, timeout=60)
+        return set(re.findall(r": (F821|B023) ", r.stdout))
+
+    check("ruff: опечатка в имени в lib — F821, имя загрузчика — нет",
+          codes("plugins/pantheon/lib/x.py", "P.x(archiev)\n") == {"F821"} and not codes("plugins/pantheon/lib/x.py", "P.x(archive)\n"),
+          "lib")
+    check("ruff: имя загрузчика в guard — F821", codes("plugins/guard/hooks/x.py", "archive()\n") == {"F821"}, "guard")
+    check("ruff: новое замыкание в цикле в release.py — B023",
+          codes(".github/scripts/release.py", "for n in (1, 2):\n    def f():\n        return n\n") == {"B023"}, "release")
+
+
 for t in (t_first_and_bump, t_dry_run, t_rules, t_refuse, t_push_race, t_push_detach, t_push_from_main, t_self_from_main, t_reconcile, t_first_parent, t_tree_hash_matches_pantheon,
-          t_wf_parse_selftest, t_workflows, t_workflows_on_bad_copies):
+          t_wf_parse_selftest, t_workflows, t_workflows_on_bad_copies, t_ruff_scope):
     try:
         t()
     except Exception as e:  # noqa: BLE001 — падение случая — провал, остальные идут
