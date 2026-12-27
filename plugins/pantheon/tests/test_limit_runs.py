@@ -155,6 +155,42 @@ def test_failed_start_returns_run():
         check(spent() == left and not R._RIDE, f"{type(exc).__name__}: списано {spent()}, ждали {left}")
 
 
+def test_nonzero_exit_but_window_up_1603():
+    """claude вышел не 0: новая живая сессия имени — запуск остаётся взятым; прежняя, чужая и пропуск — вернулся."""
+    old = {"id": "a1", "sessionId": "s1", "name": "dir-alpha", "state": "working"}
+    new = {"id": "a2", "sessionId": "s2", "name": "dir-alpha", "state": "working"}
+    other = {**new, "name": "dir-beta"}
+    real = P.agents_all
+    cases = ((1, [new], 1), ((1, None), [old, new], 1), (1, [old], 0), (1, [other], 0),
+             (1, [{**new, "state": "failed"}], 0), (P.SKIPPED, [new], 0), ((P.SKIPPED, None), [new], 0),
+             (OSError("x"), [new], 1))
+    try:
+        for got, after, left in cases:
+            fresh(95.0, CAP90 + allow())
+            now = [old]
+            P.agents_all = lambda: list(now)  # noqa: B023
+
+            def start():
+                now[:] = after  # noqa: B023
+                if isinstance(got, OSError):  # noqa: B023
+                    raise got  # noqa: B023
+                return got  # noqa: B023
+            check(gate("dir-alpha"), "шлюз закрыт")
+            with contextlib.suppress(OSError):
+                run("dir-alpha", start)
+            check(spent() == left, f"старт → {got!r}, потом {after}: списано {spent()}, ждали {left}")
+
+        def boom():
+            raise OSError("claude agents")
+        fresh(95.0, CAP90 + allow())
+        P.agents_all = lambda: []
+        check(gate("dir-alpha"), "шлюз закрыт")
+        P.agents_all = boom
+        check(run("dir-alpha", lambda: 1) == 1 and spent() == 0, f"claude agents не ответил: списано {spent()}, ждали 0")
+    finally:
+        P.agents_all = real
+
+
 def test_unwritable_and_not_needed():
     """Списать нельзя — старт, которому нужно разрешение, не идёт; неделя ниже потолка — старт идёт и без запуска."""
     fresh(95.0, CAP90 + allow())
