@@ -180,7 +180,9 @@ NotebookEdit, Read, Grep, Glob, WebFetch, Agent, Task, Skill, EnterWorktree) и 
   (`[private] paths`) и всё под `.git` любой копии — ключ git-crypt, `config` (metis-0596: в окне mnemo-brain своя
   копия — `~/ai/knowledge` с `me/`, а главную сессию check_private не судит); шаблон оболочки в имени файла — отказ.
   Там же мимо песочницы `pantheon merge request|cancel` (PANTHEON_MERGE_OUT, metis-1197): в песочнице gh изнутри
-  pantheon падает (TLS Go), и очередь заявок в STATE окну закрыта на запись. Кто подаёт — правило pantheon-acl, на
+  pantheon падает (TLS Go), и очередь заявок в STATE окну закрыта на запись. pantheon-acl пускает `merge
+  request|status|cancel` всем ролям, и `cancel` не сверяет подавшего: снять заявку может любая роль (metis-1206; вред
+  мал — слияние всё равно по Touch ID и шлюзу). На
   какой repo — `[merge_repos]` metis-pantheon в самом `pantheon merge request`; сбой gh pr view заявка называет кодом
   и последней строкой stderr gh.
   Относительный путь файла — только когда в строке одна команда, сам gh: в строке из нескольких команд (`cd docs &&`,
@@ -1141,18 +1143,26 @@ SDK (`sdk`) флаг не снимают — так же журнал owner-log 
 (`MIN_ACCEPTS` шлюза владельца). Одного хватает, если шлюз по диффу видит лёгкий PR и это «принять» — от argus на Opus
 с effort high. Лёгкость судит `light_pr` механически, по записям REST `pulls/N/files`, а не по тексту PR. Каждый файл
 — либо тест: `plugins/<плагин>/tests/…`, status `added` или `modified`, ноль удалённых строк, без
-`previous_filename`; либо документ из белого списка: `README*.md` в любом регистре или `drafts/<имя>.md`.
+`previous_filename`, с непустым `patch` (кроме пустого добавленного файла) и без добавленных строк, которые могут
+выключать проверки (`light_weak`: выход из процесса, любое `skip` (и в имени или комментарии), сообщение о пропуске, `xfail`, `return`
+без значения или с `None`/`True`/`False`/`0` где угодно в строке, `assert True`, широкий `except`, одиночный CR;
+не в счёт только выход с итогом проверок последней строкой нового файла, видного целиком (`sys.exit(main())`); список `LIGHT_WEAK_RE` неполный, остальное ловит argus);
+либо документ из белого списка: `README*.md` в любом регистре или `drafts/<имя>.md`.
 Инструкции агентам и пропуски раннера — всегда не лёгкий: папки `roles`, `skills`, `agents`, `commands`, `hooks`,
 `template`, `packs`, `*prompts`, `output-styles`, `monitors`, `themes`, `workflows`, `bin` и любая с точкой в начале,
-а также `AGENTS.md`, `CLAUDE.md`, `SKILL.md`, `*.tmpl`, `run-tests.py` и помощники тестов `plugins/*/tests/_*.py`.
+а также `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `SKILL.md` и их варианты (`CLAUDE.local.md`, `AGENTS.override.md`),
+`*.tmpl`, `run-tests.py`; в `plugins/*/tests/` — любой импортируемый файл (`.py`, `.pyc`, `.so`, `.pth`), кроме
+`test_*.py`: помощники `_*.py`, `json.py` и прочие тени модулей, `conftest.py` (metis-1164, 1165); и тесты, которые
+импортируют другие тесты (список в `LIGHT_NOT_RE`, его полноту сверяет test_light_pr, metis-1073).
 Правка (`modified`) лёгкая, только если в записи есть непустой `patch`: у двоичного файла GitHub отдаёт
 `deletions` 0 без patch, и удалённые строки не видны. Удаление, переименование, копирование, пустой или неполный список файлов — тоже не лёгкий.
 Effort хук guard берёт из транскрипта argus: поле `efforts` записи вердикта — значения
 `message.output_config.effort` записей `api-request-blob`. Нет поля, список пуст или в нём не только `high` — «принять»
 для лёгкого пути не в счёт. Список файлов не получен — заявка ждёт, а не проходит. REST `pulls/N/files` не называет
 коммит, поэтому после списка файлов шлюз ещё раз спрашивает `gh pr view` (`light_same_head`). Если head или
-`changedFiles` сменились, значит, push пришёл между запросами: PR не лёгкий, нужно два «принять». Если gh не ответил —
-заявка ждёт. Текст `light_pr`, `light_accept`, `light_same_head` и `LIGHT_*` в `merge.py` и `merge_gate.py` один, его сверяет test_merge_light. Правило push в принятый PR считает так же.
+base или `changedFiles` сменились, значит, push пришёл между запросами: PR не лёгкий, нужно два «принять». Если gh не ответил —
+заявка ждёт. Смену head туда и обратно между двумя `gh pr view` это не ловит, поэтому те же правила шлюз применяет ещё
+и к файлам `compare base...head` — они привязаны к коммиту (не получены — заявка ждёт, metis-1073). Текст `light_pr`, `light_accept`, `light_same_head` и `LIGHT_*` в `merge.py` и `merge_gate.py` один, его сверяет test_merge_light. Правило push в принятый PR считает так же.
 Единственный argus лёгкого PR проверяет прежде всего ослабление тестов: строки, которые выключают проверки.
 
 **Без Touch ID — фразой «слей #N <hex>» (metis-0959, слово владельца 07.11), только вне ядра (metis-1026).** PR ядра
