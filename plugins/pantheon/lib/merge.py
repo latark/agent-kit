@@ -512,12 +512,17 @@ def criteria_api():
                                  window_core=window_core, repo_dirs=repo_dirs)
 
 
-def policy_doc():
-    """policy.toml целиком; не читается или не TOML — {} (тогда нет ни [merge_repos], ни переключателя metis-1445)."""
+def policy_doc(strict=False):
+    """policy.toml целиком; не читается или не TOML — {} (тогда нет ни [merge_repos], ни переключателя metis-1445).
+    strict — битый или недоступный файл — исключение (нет файла — всё равно {})."""
     try:
         with open(os.path.join(P.HOME, ".claude", "pantheon", "policy.toml"), "rb") as fh:
             return tomllib.load(fh)
+    except FileNotFoundError:
+        return {}
     except (OSError, ValueError):
+        if strict:
+            raise
         return {}
 
 
