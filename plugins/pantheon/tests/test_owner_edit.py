@@ -1114,7 +1114,7 @@ for item in ('  "a}]",\n', "  {k = 1},\n", '  ["a"],\n', '  """a]""",  # ]\n'):
     big = ["repos = [\n", *[item] * 100, "]\n", "x = 1\n"]
     loads = []
     OE.tomllib = type("T", (), {"TOMLDecodeError": real.TOMLDecodeError,
-                                "loads": staticmethod(lambda s: (loads.append(1), real.loads(s))[1])})
+                                "loads": staticmethod(lambda s, n=loads: (n.append(1), real.loads(s))[1])})
     try:
         keys = OE.array_keys(big)
     finally:
