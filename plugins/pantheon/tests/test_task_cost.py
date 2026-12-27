@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.path.dirname(HERE)
@@ -192,7 +193,7 @@ def note(p, *lines):
 
 note(task("demo-0011"), jr(20, "плановый проход: PR #1 (o/r) открыт → review"),
      jr(500, "плановый проход: закрыта по слиянию PR #1 (o/r) → abc, closed"))
-note(task("demo-0012"), jr(40, "агент: статус: doing → waiting"))
+note(task("demo-0012"), jr(40, "плановый проход: статус: doing → waiting"))
 note(task("demo-0013"), jr(12, "плановый проход: worktree на ветке → doing"))
 put("s11.jsonl", [*cmd(10, "pantheon task set demo-0011 status=doing"), msg(15, 100000),       # 2 $
                   msg(25, 5000000),                                                              # после review — не в счёт
@@ -200,7 +201,7 @@ put("s11.jsonl", [*cmd(10, "pantheon task set demo-0011 status=doing"), msg(15, 
                   *cmd(45, "pantheon task set demo-0013 status=doing"), msg(50, 100000)])      # 0012 уже ждёт: 0013 — 2 $
 tasks = T.load_tasks(PAN, T.WORK_TYPES)
 seen = []
-real, C.read = C.read, lambda f, p: seen.append(p) or real(f, p)
+real, C.read = C.read, lambda f, p, last: seen.append(p) or real(f, p, last)
 res = C.task_costs(ctx, tasks, ["demo-0011", "demo-0012", "demo-0013"])
 C.read = real
 check("«→ review» планового прохода закрывает интервал", abs(res["demo-0011"]["sum"].dollars() - 2) < 1e-6,
@@ -210,6 +211,121 @@ check("то же у соседней задачи: сообщения не де�
       and not res["demo-0013"]["shared"], [res[i]["sum"].usd for i in ("demo-0012", "demo-0013")])
 check("пачка задач: каждый транскрипт читается один раз", seen and len(seen) == len(set(seen)), seen)
 check("«→ doing» в журнале интервал не закрывает", C.journal_events(tasks, "demo-0013") == [])
+
+# --- расход сообщения — по последней записи message.id (metis-0325) ---------------------------------------------------
+task("demo-0014")
+put("s14.jsonl", [msg(20, 1000, branch="demo-0014", mid="grow"), msg(20, 100000, branch="demo-0014", mid="grow")])
+put("s14b.jsonl", [msg(20, 200000, branch="demo-0014", mid="grow")])  # копия в продолженной сессии — самая полная
+os.utime(os.path.join(PROJ, "s14.jsonl"), (time.time() - 60,) * 2)
+tasks = T.load_tasks(PAN, T.WORK_TYPES)
+r = C.task_cost(ctx, tasks, "demo-0014")
+check("message.id: расход по последней записи, один раз", r["sum"].total() == 200000, r["sum"].total())
+WEEK = os.path.join(ROOT, "week-home")
+grow = os.path.join(WEEK, ".claude", "projects", "-w", "s.jsonl")
+os.makedirs(os.path.dirname(grow))
+note(grow, *(json.dumps(msg(20, n, mid="grow"), separators=(",", ":")) + "\n" for n in (1000, 100000)))
+week_sum = sum(x.total() for x in C.week_cost(C.M.Ctx(PAN, STATE, WEEK, NOW.timestamp()), tasks, [])[0].values())
+check("неделя: тоже по последней записи", week_sum == 100000, week_sum)
+
+# --- чужой статус в тексте журнала интервал не закрывает (metis-1529) -------------------------------------------------
+note(task("demo-0015"), jr(12, "агент: inbox 1248 → done"), jr(13, "владелец: статус: done"),
+     jr(40, "плановый проход: PR #2 (o/r) открыт → review"))
+tasks = T.load_tasks(PAN, T.WORK_TYPES)
+check("журнал: берутся только смены статуса планового прохода",
+      [s for _, _, s in C.journal_events(tasks, "demo-0015")] == ["review"], C.journal_events(tasks, "demo-0015"))
+
+# --- запись «сессия → задача» (metis-0325, metis-1529) ----------------------------------------------------------------
+LOG = os.path.join(STATE, C.SESSIONS)
+
+
+def logged(minute, sid, tid, status, path=LOG):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    note(path, json.dumps({"t": (DAY0 + timedelta(minutes=minute)).timestamp(), "session": sid, "task": tid,
+                           "status": status}) + "\n")
+
+
+for i in ("demo-0021", "demo-0022", "demo-0023", "demo-0024"):
+    task(i)
+put("s20.jsonl", [*cmd(10, 'for i in $LIST; do pantheon task set "$i" \\\n status=doing; done'),  # id в тексте нет
+                  msg(15, 100000), msg(35, 5000000)])
+logged(10, "s20", "demo-0021", "doing")
+logged(30, "s20", "demo-0021", "review")  # как из субагента: в транскрипте окна команды нет
+put("s22.jsonl", [*cmd(10, "pantheon task set demo-0022 status=doing"), msg(11, 100000), msg(15, 100000)])
+logged(12, "s22", "demo-0022", "doing")   # запись той же команды: событие одно, интервал — с записи, а не с вызова
+logged(20, "s22", "demo-0022", "review")
+note(LOG, "не json\n", '{"t": 1, "session": "../x", "task": "demo-0021", "status": "doing"}\n')
+WINLOG = os.path.join(HOME, *C.CACHES, "demo", C.SESSIONS)  # окно роли: STATE ему закрыт
+logged(10, "s23", "demo-0023", "doing", WINLOG)
+logged(20, "s23", "demo-0023", "done", WINLOG)
+put("s23.jsonl", [msg(15, 100000), msg(25, 5000000)])
+tasks = T.load_tasks(PAN, T.WORK_TYPES)
+res = C.task_costs(ctx, tasks, ["demo-0021", "demo-0022", "demo-0023"])
+check("запись сессии: цикл, перенос строки, смена из субагента — интервал из записи",
+      abs(res["demo-0021"]["sum"].dollars() - 2) < 1e-6, res["demo-0021"]["sum"].usd)
+check("команда с записью второй раз не считается", abs(res["demo-0022"]["sum"].dollars() - 2) < 1e-6,
+      res["demo-0022"]["sum"].usd)
+check("запись из кэша окна роли читается", abs(res["demo-0023"]["sum"].dollars() - 2) < 1e-6,
+      res["demo-0023"]["sum"].usd)
+
+# --- worktree чужой задачи (metis-1529) -------------------------------------------------------------------------------
+task("demo-0025")
+task("demo-0026")
+put("s25.jsonl", [*cmd(10, "pantheon task set demo-0025 status=doing"),
+                  msg(15, 100000, branch="worktree-demo-0026-x"),       # окно вело 0025 — не точная связь 0026
+                  *cmd(20, "pantheon task set demo-0025 status=review"),
+                  msg(25, 100000, branch="worktree-demo-0026-x")])      # окно уже ничего не вело — точная
+tasks = T.load_tasks(PAN, T.WORK_TYPES)
+r = C.task_cost(ctx, tasks, "demo-0026")
+check("worktree чужой задачи: пока окно вело другую — связь не точная", abs(r["sum"].dollars() - 2) < 1e-6,
+      r["sum"].usd)
+
+# --- cost_pass: вторая попытка, не бесконечные (metis-1529) -----------------------------------------------------------
+K = load("taskcli_under_test", os.path.join(PLUGIN, "lib", "taskcli.py"))
+TRIED = os.path.join(ROOT, "cost-tried.json")
+
+
+def read_json(p, d):
+    try:
+        with open(p, encoding="utf-8") as fh:
+            return json.load(fh)
+    except OSError:
+        return d
+
+
+def write_json(p, v):
+    with open(p, "w", encoding="utf-8") as fh:
+        json.dump(v, fh)
+
+
+K.P = SimpleNamespace(PANTHEON=PAN, metrics_ctx=lambda: ctx, path=lambda n: os.path.join(ROOT, n), read_json=read_json,
+                      write_json=write_json)
+calls = []
+
+
+def broken(error):
+    def f(*a):
+        calls.append(sorted(a[2]))
+        raise error
+    return f
+
+
+for name, error in (("TooLate", C.TooLate()), ("сбой расчёта", RuntimeError("x"))):
+    calls.clear()
+    if os.path.exists(TRIED):
+        os.remove(TRIED)
+    K._COST = SimpleNamespace(TooLate=C.TooLate, task_costs=broken(error), journal_line=C.journal_line)
+    for _ in range(4):
+        try:
+            K.cost_pass(T)
+        except RuntimeError:
+            pass
+    check(f"cost_pass, {name}: ровно две попытки на закрытие", len(calls) == 2 and "demo-0001" in calls[1], len(calls))
+os.remove(TRIED)
+calls.clear()
+K._COST = SimpleNamespace(TooLate=C.TooLate, task_costs=lambda *a: calls.append(1) or {}, journal_line=C.journal_line)
+K.cost_pass(T)
+K.cost_pass(T)
+check("cost_pass: после удачного расчёта повтора нет", len(calls) == 1, len(calls))
 
 # --- закрытый транскрипт (песочница роли) ----------------------------------------------------------------------------
 shut = put("shut.jsonl", [msg(20, 1)])
@@ -262,6 +378,35 @@ week = next(x for x in os.listdir(os.path.join(PAN, "metrics")) if x.startswith(
 week = open(os.path.join(PAN, "metrics", week), encoding="utf-8").read()
 check("недельная сводка: строка расхода по направлениям", "Расход закрытых задач недели по направлениям: demo — " in week,
       week[:1500])
+
+# --- запись пишут сами команды (metis-0325) ---------------------------------------------------------------------------
+def rows(path=LOG):
+    return [(d["session"], d["task"], d["status"]) for d in map(json.loads, open(path, encoding="utf-8"))]
+
+
+os.remove(LOG)
+os.remove(WINLOG)
+task("demo-0031", status="todo")
+task("demo-0032", status="todo")
+p = pan("task", "set", "demo-0031", "status=doing")
+check("без CLAUDE_CODE_SESSION_ID записи нет", p.returncode == 0 and not os.path.exists(LOG), p.stderr)
+p = pan("task", "set", "demo-0031", "status=review", CLAUDE_CODE_SESSION_ID="sess-1")
+q = pan("task", "claim", "demo-0032", "--by", "demo", CLAUDE_CODE_SESSION_ID="sess-1")
+pan("task", "set", "demo-0031", "next=ещё", CLAUDE_CODE_SESSION_ID="sess-1")
+check("set status и claim пишут запись, правка без статуса — нет", p.returncode == 0 and q.returncode == 0
+      and rows() == [("sess-1", "demo-0031", "review"), ("sess-1", "demo-0032", "doing")], p.stderr + q.stderr)
+os.remove(LOG)
+os.mkdir(LOG)  # записать некуда
+p = pan("task", "set", "demo-0031", "status=doing", CLAUDE_CODE_SESSION_ID="sess-2")
+check("сбой записи команду не роняет и виден в stderr", p.returncode == 0 and "не сделана" in p.stderr
+      and "demo-0031: doing" in p.stdout, (p.returncode, p.stderr))
+cache = os.path.dirname(WINLOG)
+os.makedirs(os.path.join(cache, "tmp"), exist_ok=True)
+p = pan("task", "set", "demo-0031", "status=todo", CLAUDE_CODE_SESSION_ID="sess-3",
+        PANTHEON_TMP=os.path.join(cache, "tmp"))
+check("окно роли без STATE пишет в свой кэш", p.returncode == 0 and os.path.exists(WINLOG)
+      and rows(WINLOG) == [("sess-3", "demo-0031", "todo")], p.stderr)
+os.rmdir(LOG)
 
 # --- цель «было → стало» ----------------------------------------------------------------------------------------------
 GOAL = "время разбора: 40 мин → 10 мин"
