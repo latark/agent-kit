@@ -152,6 +152,9 @@ p = mkplugin({"test_exit.py": "import os\nprint('ok a')\nos._exit(3)\n",
 r = run([p])
 check("os._exit(3) и SIGKILL файла — раннер не 0", r.returncode != 0 and "код 3" in r.stdout and "сигнал 9" in r.stdout,
       r.stdout)
+last = r.stdout.strip().splitlines()[-1]
+check("двое упавших: последняя строка — первый файл с причиной и «и ещё 1» (metis-1616)",
+      re.fullmatch(r"run-tests: красный: \S+/test_(exit|kill)\.py — (код 3|сигнал 9); и ещё 1", last) is not None, last)
 
 # --- код 0 без строки итога и итог без проверок ---
 p = mkplugin({"test_bare.py": "print('ok   раз')\nprint('ok   два')\n"})
@@ -197,8 +200,14 @@ check("шапка называет предел: внук в своей груп
 p3 = mkplugin({"test_cut.py": "import os\nprint('ok y')\nprint('3/3', flush=True)\nos._exit(0)\n"})
 r = run([p3])
 check("«3/3» при одной строке ok — раннер не 0", r.returncode == 1 and "строк ok только 1" in r.stdout, r.stdout)
-check("«N/M» при N строках ok и больше — зелёный; без строк ok правило не трогает",
-      [R.checks(o)[2] for o in ("ok a\nok b\n2/2\n", "ok a\nok b\nok c\n2/2\n", "2/2\n")] == [None] * 3)
+check("«N/M» при N строках ok и больше — зелёный",
+      [R.checks(o)[2] for o in ("ok a\nok b\n2/2\n", "ok a\nok b\nok c\n2/2\n")] == [None] * 2)
+p4 = mkplugin({"test_bare.py": "print('3/3')\n"})
+r = run([p4])
+last = r.stdout.strip().splitlines()
+check("«3/3» без единой строки ok — раннер не 0, причина в итоге (metis-1616)",
+      r.returncode == 1 and last[-1].startswith("run-tests: красный: ")
+      and last[-1].endswith("/test_bare.py — итог «3/3» — строк ok только 0"), r.stdout)
 
 # --- таймаут: файл висит, его внук тоже; оба погашены, раннер не 0 ---
 gp = os.path.join(_ROOT, "gpid-timeout")
@@ -1320,7 +1329,10 @@ pl = R.window_plan("/r", WL, probe=okp, bind=lambda: None)
 check("window_plan вне окна: корень прежний, пропускаемых нет, причины и строки нет — набор идёт как раньше",
       pl == ("/r", set(), "", None), pl)
 check("WINDOW_NOT_TMP и WINDOW_BIND — подмножества существующих файлов",
-      R.WINDOW_NOT_TMP <= R.WINDOW_FS and R.WINDOW_BIND and R.WINDOW_BIND <= R.WINDOW_FS | {"pantheon/test_outside.py"})
+      R.WINDOW_NOT_TMP <= R.WINDOW_FS and R.WINDOW_TMP and R.WINDOW_BIND
+      and all(os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(R.__file__)))),
+                                          lb.split("/")[0], "tests", lb.split("/")[1]))
+              for lb in R.WINDOW_FS | R.WINDOW_BIND | R.WINDOW_TMP))
 pl = R.window_plan("/r", WL, probe=okp, bind=no_bind)
 check("window_plan: bind закрыт — пропущен только WINDOW_BIND, корень прежний",
       pl[0] == "/r" and pl[1] == R.WINDOW_BIND and "EPERM bind" in pl[2], pl)
@@ -1419,6 +1431,39 @@ check("main: запись закрыта везде — WINDOW_FS пропуще
       rc == 4 and "skip pantheon/test_roles.py" in out and "ok   pantheon/test_board.py" in out
       and "файлов 1, ok 1, FAIL 0, пропущено 1;" in out, (rc, out))
 
+# metis-1517: пять файлов, падавших в окне роли, — в окне строка skip с причиной, вне окна (CI) идут как раньше
+HOOKD = sorted(R.WINDOW_TMP)
+check("WINDOW_TMP, WINDOW_BIND, WINDOW_FS: пять файлов metis-1517 на месте",
+      HOOKD == ["guard/test_hookd.py", "guard/test_hookd_svc.py"] and "pantheon/test_qmd.py" in R.WINDOW_BIND
+      and {"pantheon/test_outside_stop.py", "pantheon/test_outside_replace.py"} <= R.WINDOW_FS, HOOKD)
+five = [*HOOKD, "pantheon/test_qmd.py", "pantheon/test_outside_stop.py", "pantheon/test_outside_replace.py"]
+pl = R.window_plan("/r", five, probe=lambda b: "EPERM git", bind=lambda: "EPERM bind", tmp=lambda: "EPERM tmp")
+check("window_plan: окно — все пять файлов пропущены, причины названы",
+      set(five) <= pl[1] and all(w in pl[2] for w in ("EPERM git", "EPERM bind", "EPERM tmp")), pl)
+pl = R.window_plan("/r", five, probe=okp, bind=lambda: None, tmp=lambda: None)
+check("window_plan: вне окна — пять файлов идут, пропусков нет", pl == ("/r", set(), "", None), pl)
+real_mkdtemp = tempfile.mkdtemp
+def deny_tmp(*a, **k):
+    raise PermissionError(1, "Operation not permitted")
+try:
+    tempfile.mkdtemp = deny_tmp
+    got = R.tmp_probe()
+finally:
+    tempfile.mkdtemp = real_mkdtemp
+check("tmp_probe: /tmp закрыт — причина названа", "Operation not permitted" in (got or ""), got)
+real_tmp = R.tmp_probe
+try:
+    R.tmp_probe = lambda: "EPERM tmp"
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = R.main([mkplugin({"test_hookd.py": OKF, "test_board.py": OKF}, "guard"), "-j", "2"])
+    out = buf.getvalue()
+finally:
+    R.tmp_probe = real_tmp
+check("main: /tmp закрыт — test_hookd строкой skip с причиной, board идёт, код 4",
+      rc == 4 and re.search(r"^skip guard/test_hookd\.py · пропущено: .*EPERM tmp", out, re.M)
+      and "ok   guard/test_board.py" in out, (rc, out))
+
 sd = tempfile.mkdtemp(prefix="stubs-")
 check("make_stubs: на macOS заглушек нет", R.make_stubs(sd, "darwin", which=lambda c: None) == (None, []))
 check("make_stubs: на Linux все команды есть — заглушек нет", R.make_stubs(sd, "linux", which=lambda c: "/x") == (None, []))
@@ -1515,7 +1560,7 @@ for wf in ("tests.yml", "release.yml", "check-traces.yml"):
 _cp = tempfile.mkdtemp(prefix="tmp-pyc-")
 for _f in ("run-tests.py", "quarantine_ttl.py"):
     shutil.copy(os.path.join(PLUGIN, "scripts", _f), os.path.join(_cp, _f))
-_pl = mkplugin({"test_p.py": "print('1/1')\n"}, "pyc")
+_pl = mkplugin({"test_p.py": "print('ok p')\nprint('1/1')\n"}, "pyc")
 subprocess.run([sys.executable, "-I", os.path.join(_cp, "run-tests.py"), _pl], stdin=subprocess.DEVNULL,
                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120, text=True)
 check("раннер не оставляет __pycache__ рядом с quarantine_ttl.py", not os.path.exists(os.path.join(_cp, "__pycache__")),
