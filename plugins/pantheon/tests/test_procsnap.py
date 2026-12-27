@@ -186,12 +186,31 @@ for path in many:
     put(path, json.dumps({"kind": "test"}))
 code, out = run("--snapshot")
 q = json.loads(open(SNAP, encoding="utf-8").read())["queues"]
+ids = {r["id"] for r in q["outside"]}
+newest = {os.path.basename(path)[:-len(".req.json")] for path in many[-20:]}
+check(newest <= ids and RID_REQ not in ids, f"в снимке новые заявки, а не старые: {sorted(ids)}")
 listed = [r for r in q["outside"] if r["state"] == "заявка"]
 check(code == 0 and len(listed) == 20 and q["more"] == {"metis-pantheon": 6}, f"предел заявок: {len(listed)} {q['more']}")
 code, out = run(in_window=True)
 check("очередь outside: 27" in out and "ещё 6 заявок metis-pantheon" in out, f"остаток назван числом: {out}")
 for path in many:
     os.remove(path)
+
+# kind и qdir не строкой (metis-1620): список — «?», вложенность 90 000 снимок не роняет
+odd_req = os.path.join(window, "outside", "20261227-120000-eeeeee.req.json")
+odd_run = os.path.join(state, "outside", "runs", "20261227-120100-ffffff.json")
+nest = "[" * 90_000 + "]" * 90_000
+for kind, qdir in (('["x"]', '["/a/b/c"]'), (nest, nest)):
+    put(odd_req, '{"kind": %s}' % kind)
+    put(odd_run, '{"state": "running", "kind": %s, "qdir": %s}' % (kind, qdir))
+    code, out = run("--snapshot")
+    check(code == 0 and "Traceback" not in out, f"вложенный kind не роняет снимок: {code} {out[-300:]}")
+    got = {r["id"]: (r["kind"], r["window"]) for r in
+           json.loads(open(SNAP, encoding="utf-8").read())["queues"]["outside"]}
+    check(got.get("20261227-120000-eeeeee", ("?",))[0] == "?"
+          and got.get("20261227-120100-ffffff", ("?", "")) == ("?", ""), f"kind только строкой: {got}")
+os.remove(odd_req)
+os.remove(odd_run)
 
 # окна hq и hestia без PANTHEON_TMP: state/logs закрыт (здесь — папка на месте журнала), журнал — в кэше окна
 os.remove(OUT_LOG)
