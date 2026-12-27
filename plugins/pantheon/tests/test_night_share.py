@@ -22,7 +22,7 @@ ROOT = os.path.realpath(tempfile.mkdtemp(prefix="night-share-"))
 LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib")
 T = datetime(2026, 10, 15, 23, 30).timestamp()  # ночь на 16.10
 RESETS = T + 3 * 86400
-CORE, PROJ = "metis-pantheon", "themis-sources"
+CORE, PROJ = "metis-pantheon", "demo-one"  # второе имя вымышленное
 os.environ.update({"PANTHEON_HOST": "mac-a", "HOME": ROOT, "PANTHEON_HOME": os.path.join(ROOT, "ai", "pantheon"),
                    "PANTHEON_STATE": os.path.join(ROOT, "state"), "PANTHEON_SCHEDULE_DEFAULTS": os.devnull,
                    "PANTHEON_NOTIFY_LOG": os.path.join(ROOT, "notify.log")})
@@ -45,8 +45,8 @@ def row(tid, direction, usd, ago_h=10.0, **kw):
 
 
 # Пантеон 90 $, проекты 10 $: при неделе 60 % — 54 и 6 %
-ROWS = [row("m-1", CORE, 60.0), row("m-2", CORE, 30.0), row("t-1", PROJ, 8.0), row("a-1", "athena-x", 2.0)]
-SPLIT = "Пантеон 54 % · проекты 6 % (themis-sources 4,8 %, athena-x 1,2 %)"
+ROWS = [row("m-1", CORE, 60.0), row("m-2", CORE, 30.0), row("t-1", PROJ, 8.0), row("a-1", "demo-two", 2.0)]
+SPLIT = "Пантеон 54 % · проекты 6 % (demo-one 4,8 %, demo-two 1,2 %)"
 
 
 def setup(rows, policy=None, used=60.0):
@@ -157,6 +157,18 @@ def test_cap_no_data():
     check("битый файл с разделом — отказ", not gate(CORE)[0] and "не разобран" in "\n".join(N.status_lines(T)))
     setup(ROWS, "[week_share]\npanteon = 50\n")
     check("опечатка в ключе видна в status", "неизвестный ключ" in "\n".join(N.status_lines(T)))
+    check("и в сводке", "неизвестный ключ" in "\n".join(N.report_lines(T)))
+
+
+def test_unreadable():
+    """policy.toml есть, но не читается (здесь на его месте папка): ночь как раньше, но не молча."""
+    setup(ROWS)
+    check("порядок — в сводке ни строки", not [x for x in N.report_lines(T) if "Потолок по доле" in x])
+    os.makedirs(os.path.join(P.HOME, ".claude", "pantheon", "policy.toml"))
+    check("ночь идёт", gate(CORE) == (True, ""), gate(CORE))
+    for name, fn in (("status", N.status_lines), ("сводка", N.report_lines)):
+        text = "\n".join(fn(T))
+        check(f"{name}: файл не читается", "Потолок по доле: policy.toml не читается" in text, text)
 
 
 if __name__ == "__main__":
@@ -166,5 +178,5 @@ if __name__ == "__main__":
         except Exception as ex:  # noqa: BLE001 — упавший тест не прячет остальные
             check(f"{fn.__name__}: {type(ex).__name__}: {ex}", False)
     shutil.rmtree(ROOT, True)
-    print(f"проверок: {len(results)}, не прошло: {results.count(False)}")
+    print(f"{results.count(True)}/{len(results)}")  # итог в виде, который знает run-tests.py (TEST_SUMMARY)
     sys.exit(0 if results and all(results) else 1)
