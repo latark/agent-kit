@@ -155,9 +155,9 @@ try:
     m = load(fn_replace(src, "check_worktree_cmd", fl, "        failed = False\n"))
     check("мутант: без отказа при сбое разбора — `echo $(pantheon worktree add x` проходит",
           run("echo $(pantheon worktree add x", m) is None)
-    same = "words = WORKTREE_WORDS.search(norm) and "
+    same = "failed and WORKTREE_WORDS.search(norm) and "
     check("самопроверка мутантов: слова где угодно в тексте — одно место", fn_count(src, "check_worktree_cmd", same) == 1)
-    m = load(fn_replace(src, "check_worktree_cmd", same, "words = 'pantheon worktree' in norm and "))
+    m = load(fn_replace(src, "check_worktree_cmd", same, "failed and 'pantheon worktree' in norm and "))
     check("мутант: слова только рядом — вызов через переменную проходит",
           run("w=worktree\npantheon $w add /tmp/x\necho (x", m) is None)
     m = load(src.replace("|--detach)){0,4})", "|--detach)){0,5})"))

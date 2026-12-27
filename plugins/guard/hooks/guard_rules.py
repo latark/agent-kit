@@ -5118,8 +5118,8 @@ def check_worktree_cmd(event, tool, tool_input):
         failed = not cmds and targets == [UNRESOLVED]
         # слова — где угодно в тексте: bash выполнит строки до ошибки разбора, и имя пульта из «безвредной» строки
         # (heredoc, массив, basename пути) дошло бы до вызова через переменную — исключений здесь нет (metis-1608)
-        words = WORKTREE_WORDS.search(norm) and re.search(r"(?<![\w-])worktree(?![\w-])", norm)
-        if not (failed and words) and not any(_wt_named(n, t) for n, t in cmds):
+        if not (failed and WORKTREE_WORDS.search(norm) and re.search(r"(?<![\w-])worktree(?![\w-])", norm)) \
+                and not any(_wt_named(n, t) for n, t in cmds):
             return None
     if WORKTREE_LINE.match(cmd) and ".." not in cmd:
         return None
