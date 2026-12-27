@@ -94,11 +94,13 @@ def test_criterion_cap50_week50():
           and "[zeus-limit-budget]" in body, f"карточка: {h}")
     check(cap_alerts(e) == 1, f"тревога потолка должна быть одна: {e.alerts()!r}")
     st = json.load(open(os.path.join(e.state, "owner-cap.json")))
-    check(st.get("card_id") in cards, f"owner-cap.json: {st}")
+    check([c.get("card_id") for c in st["cards"].values()] == list(cards), f"owner-cap.json: {st}")
     # новая неделя (другой сброс) — новый вопрос; та же неделя, другой pct — тоже
     e.snap(T + WEEK, 50.0, e.resets + WEEK)
     N.gate("wake", T + WEEK, heavy=0)
     check(len(e.cards()) == 2 and cap_alerts(e) == 2, f"новая неделя без нового вопроса: {len(e.cards())}")
+    st = json.load(open(os.path.join(e.state, "owner-cap.json")))
+    check(len(st["cards"]) == 1, f"запись прошлой недели не убрана: {st}")
 
 
 def test_watch_alone_notices():
@@ -260,6 +262,12 @@ def test_cap_bad_record_alert_once():
             e.watch(T + 60 * k)
         al = e.alerts()
         check(al.count("потолок владельца не действует") == 1 and word in al, f"{word}: {al!r}")
+        # metis-0446: запись исправили и сломали так же — тревога снова, а не молчание по старой отметке
+        for k, cur in ((3, CAP50), (4, sec)):
+            with open(os.path.join(e.pantheon, "schedule.toml"), "w") as fh:
+                fh.write('primary_host = "mac-a"\n' + cur)
+            e.watch(T + 60 * k)
+        check(e.alerts().count("потолок владельца не действует") == 2, f"{word}, снова: {e.alerts()!r}")
 
 
 def test_cap_broken_records():

@@ -102,7 +102,8 @@ FIELDS и image (хеш снимка; сам снимок — рядом, <rid>.
      и без хеша (metis-1135, hermes-0069): тогда хеш сверяет проход сам по своему вопросу в state.json — в нём тот же
      хеш, что сейчас, а ответ не раньше этого вопроса. Хеш в вопросе есть, но не тот, — ответ не в счёт. Метка
      варианта («А — Да») снимается. Последний такой ответ решает: «Да…» — выгрузка, «Нет…» — заявка удаляется.
-     Ответа нет за REQUEST_TTL — заявка удаляется.
+     Ответа нет за REQUEST_TTL — заявка удаляется. Ответ, срок и cancel закрывают карточку вопроса (metis-1588):
+     через очередь STATE/read-close/<id карточки>; не вышло — повторит следующий проход.
   2. Выгрузка: по чату K — `export … -o <папка>/raw-K.md -- <id>`, argv из заявки и chats.json. Пределы под папку:
      больше MAX_MESSAGES сообщений или MAX_DUMP_BYTES байт во всех выгрузках вместе — отказ с числами (refused
      too-big), выгрузки удаляются, читателя нет: молча ничего не обрезается. Ни одного сообщения — отказ empty.
@@ -374,7 +375,9 @@ def remove_request(rid):
     if os.path.islink(d):
         os.remove(d)
     elif _real_dir(d):
-        PICK.close_card(read_json(os.path.join(d, "state.json")), "заявка удалена: выбор чата больше не нужен")
+        st = read_json(os.path.join(d, "state.json"))
+        PICK.close_card(st, "заявка удалена: выбор чата больше не нужен")
+        PICK.close_card(st, "заявка удалена: согласие больше не нужно", "ask_card")
         shutil.rmtree(d)
 
 
@@ -1737,7 +1740,9 @@ def process(rid):
             remove_request(rid)
             log(rid, "declined")
             return "владелец отказал — заявка удалена"
+        PICK.close_card(st, "владелец разрешил выгрузку", "ask_card")
         st.update(consent_seen=int(t), req_hash=consent_hash(req, chats))
+        write_state(d, st)   # без ask_card: ждущая выгрузки заявка не закрывает карточку каждый проход
         return summarize(rid, req, chats, st)
     if phase == "reading":
         if t - int(st.get("reading_at") or 0) > READING_TTL:
@@ -1795,6 +1800,7 @@ def cmd_run():
             took = take_queues()   # заявки окон ролей — до разбора: им STATE закрыт (metis-0508)
             if took:
                 print(f"pantheon read run: из очередей окон заведено заявок {took}")
+            PICK.close_cards()   # не закрытые прошлыми проходами
             r = root()
             if not _real_dir(r):
                 return 0

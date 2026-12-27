@@ -25,6 +25,7 @@
   pantheon outside serve [--sha SHA] [--app ИМЯ] [--script ИМЯ] [--minutes N] [--env ИМЯ=значение]... [--wait С]
                                          dev-сервер на коммите SHA (по умолчанию HEAD этой папки) из своей копии →
                                          адрес http://127.0.0.1:<порт 4300–4399>; гаснет сам через N минут (30, ≤120);
+                                         порт ждём max(90, С из --wait) с, пока процесс жив и память в лимите (metis-1604);
                                          --app ИМЯ — приложение монорепо, --app ПАПКА — папка внутри корня без монорепо (metis-0790);
                                          --env ИМЯ=значение (можно несколько, ≤ 20) — флаг в окружение сервера (metis-1277): имя
                                          NEXT_PUBLIC_[A-Z0-9_]+, значение — печатный ASCII до 200 знаков без секретов; либо
@@ -340,7 +341,7 @@ HEAVY_WAIT_MAX = 3600               # с: сколько ожидания мес
 IDLE_TIMEOUT = 900                  # с: лог прогона не растёт, а дерево процессов почти не тратит CPU — завис, гасим (metis-0770)
 IDLE_CPU = 0.01                     # доля ядра: прирост user+sys дерева за окно меньше этого — «почти не тратит»
 INSTALL_TIMEOUT = 900               # с: установка зависимостей копии сервера
-READY_SEC = 90                      # сервер должен открыть порт за это время
+READY_SEC = 90                      # порт сервера ждём столько; --wait заявки больше — столько, сколько он (metis-1604)
 KILL_WAIT = 5
 SWEEP_EVERY = 2                     # с: так часто сторож смотрит «стоп» и срок серверов (metis-0606, 0614)
 REQ_TTL = 15 * 60                   # с: заявка serve, пролежавшая дольше, не запускается
@@ -2944,6 +2945,25 @@ def busy_why(live):
     return None
 
 
+def wait_port(proc, port, secs, tick):
+    """Ждать порт сервера secs с; не открылся — RuntimeError с причиной, «стоп» (tick) — Cancelled. В servers() сервера
+    ещё нет, поэтому лимит памяти дерева проверяется здесь (metis-1604): сборка перед стартом бывает долгой."""
+    last = time.monotonic()
+    deadline = last + secs
+    while time.monotonic() < deadline and proc.poll() is None and not port_open(port):
+        time.sleep(0.5)
+        if time.monotonic() - last >= SWEEP_EVERY:
+            last = time.monotonic()
+            if tick():
+                raise Cancelled
+            mb = tree_mb(proc.pid, ps_table())
+            if mb > SERVER_MEM_MB:
+                raise RuntimeError(f"память: {mb} МБ — больше лимита {SERVER_MEM_MB} МБ на сервер")
+    if proc.poll() is not None or not port_open(port):
+        raise RuntimeError(f"сервер вышел с кодом {proc.returncode}" if proc.poll() is not None
+                           else f"порт {port} не открылся за {secs} с")
+
+
 def run_serve(rid, d, req, window, qdir):
     """Сервер заявки rid из папки заявки d: своя копия на коммите, зависимости, порт из ряда → итог."""
     script, app, minutes = req.get("script"), req.get("app"), req.get("minutes", SERVE_MIN)
@@ -3030,17 +3050,7 @@ def run_serve(rid, d, req, window, qdir):
                                     stderr=fd, start_new_session=True)
         except OSError as e:
             raise RuntimeError(f"сервер не запустился: {e}") from e
-        last = deadline = time.monotonic()
-        deadline += READY_SEC
-        while time.monotonic() < deadline and proc.poll() is None and not port_open(port):
-            time.sleep(0.5)
-            if time.monotonic() - last >= SWEEP_EVERY:
-                last = time.monotonic()
-                if tick():
-                    raise Cancelled
-        if proc.poll() is not None or not port_open(port):
-            raise RuntimeError(f"сервер вышел с кодом {proc.returncode}" if proc.poll() is not None
-                               else f"порт {port} не открылся за {READY_SEC} с")
+        wait_port(proc, port, max(READY_SEC, req.get("wait", 0)), tick)
     except Cancelled:
         cancelled = True
     except RuntimeError as e:
