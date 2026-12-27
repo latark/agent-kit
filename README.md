@@ -1255,6 +1255,11 @@
   (metis-0905: роли запускают долгие команды с `run_in_background`, их не обрывает /clear у запустившего) хук судит
   по уведомлению о конце команды — только из записей самого Claude Code (`type=user` со строкой или вложение
   `queued_command` с `commandMode: task-notification`, если агент был занят), первому на tool-use-id: зелёный — только `completed`; без уведомления прогон ещё идёт — возврат «дождись итога» в общем счёте.
+- `plugins/pantheon/hooks/codex-stop-verify.py` — сдача codex-dev (metis-1471; Stop и PreToolUse на SubagentHandback в
+  шапке роли): отчёт принимается только с «сессия Codex: <id>», где id есть в журнале запусков
+  `~/.local/state/pantheon/codex-dev/runs.jsonl` (его пишет `pantheon exec codex`) и в выводе команд этого агента.
+  «Готово» и «частично» без запуска не отпускаются; «заблокировано» — сразу, если обёртку звали, иначе после трёх
+  возвратов. Выключатель — `PANTHEON_CODEX_STOP_OFF=1`.
 - `plugins/pantheon/hooks/text-stop-verify.py` — Stop исполнителя без кода palamedes (metis-0224): в отчёте строка
   «Итог: <путь>», файл есть, таблица «утверждение → источник» заполнена, заглушек нет; не больше трёх возвратов. У palamedes список `tools:` — чтение, запись своего файла и MCP qmd;
   Skill, Bash, веб и другие MCP закрыты. В шаблонах hephaestus и apollo `isolation` нет: координатор передаёт
