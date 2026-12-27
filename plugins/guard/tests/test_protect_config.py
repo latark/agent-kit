@@ -528,6 +528,19 @@ def main():
              {"command": f"pushd -q {H(APP)} && cp a.json .claude/skills/out{MOD}"}, "src"),
             ("cd в другой проект, обычный файл навыка", False, "Bash",
              {"command": f"cd {H(APP)} && cp a.md .claude/skills/out/notes.md"}, "src"),
+            # папку окна cd && не снимает там, где команда может пойти и из неё, и не открывает защиты новой папки
+            ("cd через ;", True, "Bash", {"command": f"cd {H(APP)} ; cp a.md .claude/skills/out/notes.md"}, "src"),
+            ("cd && … ; cp", True, "Bash",
+             {"command": f"cd {H(APP)} && ls ; cp a.md .claude/skills/out/notes.md"}, "src"),
+            ("cd || cp", True, "Bash", {"command": f"cd {H(APP)} || cp a.md .claude/skills/out/notes.md"}, "src"),
+            ("cd && cp в $OLDPWD", True, "Bash",
+             {"command": f"cd {H(APP)} && cp a.md $OLDPWD/.claude/skills/out/notes.md"}, "src"),
+            ("cd && cp в ~-", True, "Bash",
+             {"command": f"cd {H(APP)} && cp a.md ~-/.claude/skills/out/notes.md"}, "src"),
+            ("cd && cp в чужой навык новой папки", True, "Bash",
+             {"command": f"cd {H(SITE)} && cp a.md .claude/skills/x/notes.md"}, "src"),
+            ("cd && cp settings новой папки", True, "Bash",
+             {"command": f"cd {H(SITE)} && cp a.json .claude/settings.json"}, "src"),
             ("cd в другой проект, плагин вне навыков", False, "Bash",
              {"command": f"cd {H(APP)} && cp a.json {H('p')}{MOD}"}, "src")):
         got = judged(tool, ti, cwd)

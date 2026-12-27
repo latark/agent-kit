@@ -678,6 +678,22 @@ def _moved_dirs(tool, tool_input, cwd):
     return out
 
 
+# `cd /папка && одна команда` из простых слов: не выполнился cd — не выполнится и команда, значит писать она может только
+# из новой папки. Кавычек, `$` (в том числе $OLDPWD), `~-`, `;`, `|`, `&`, `>`, шаблонов и второго && здесь нет
+CD_THEN = re.compile(r"[ \t]*cd[ \t]+(/[\w./@%+-]*)[ \t]*&&((?:[\w./@%+,:= \t-]|~/)+)\Z")
+
+
+def _cd_then(event, tool, tool_input, targets):
+    """Цели команды без тех, что возможны только из старой папки. Разбор Bash держит надмножество: cd добавляет папку, а
+    не заменяет, и `cd /p && cp a .claude/skills/x/y.md` судился ещё и как запись в навыки папки окна (metis-1530).
+    Только убирает: остаётся то, что есть и у той же команды, запущенной прямо из новой папки. Другая форма — как было."""
+    m = CD_THEN.match(tool_input.get("command") or "") if tool == "Bash" else None
+    if not m:
+        return targets
+    there = G.write_targets({**event, "cwd": m[1]}, tool, {**tool_input, "command": m[2]})[1]
+    return targets if G.UNRESOLVED in there else [p for p in targets if p in there]
+
+
 def _skill_roots(dirs=(), text=""):
     """Настоящие папки навыков, до которых путь после realpath уже не назовёт .claude/skills: сами папки skills и
     цели ссылок в них. Смотрим ~/.claude/skills, <папка>/.claude/skills для dirs (окно, проект, цель, папки cd —
@@ -1061,7 +1077,7 @@ def check_protect_config(event, tool, tool_input):
     named = os.path.join(cwd, tool_input.get("file_path") or tool_input.get("notebook_path") or "")
     roots = _skill_roots([cwd, pdir, os.path.normpath(named), *_moved_dirs(tool, tool_input, cwd)], tool_input.get("command") or "")
     mk = tool == "Bash" and bool(MKDIR_ONLY.match(tool_input.get("command") or ""))
-    bad = [p for p in targets
+    bad = [p for p in _cd_then(event, tool, tool_input, targets)
            if G._inside(p, prot) or _settings_file(p, mk, roots=roots) or any(G._inside(x, [p]) for x in prot)]
     # metis-0841: навыки, команды и роли проекта в папках своего направления — координатору и лиду, если текст
     # не даёт прав и не запускает код (own_text_problem). Копии дерева, распаковка, git checkout и clone ниже судят
