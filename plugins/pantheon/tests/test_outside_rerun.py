@@ -467,6 +467,8 @@ GOOD = ("run-tests: 2 файлов\nok   kit/test_a.py · 0.1 с · провер
 check("run_failed: строки ok/FAIL из хвоста упавшего не в счёт", O.run_failed(GOOD) == (["kit/test_a.py"],
                                                                                       ["kit/test_b.py"], []),
       O.run_failed(GOOD))
+check("run_failed: причина раннера после итога не мешает разбору (metis-1616)",
+      O.run_failed(GOOD + "run-tests: красный: kit/test_b.py — код 1\n") == O.run_failed(GOOD) is not None)
 check("run_failed: нет итога (прерван) — None", O.run_failed(GOOD.rsplit("итого", 1)[0]) is None)
 check("run_failed: итог не последней строкой — None", O.run_failed(GOOD + "heavy: ещё строка\n") is None)
 check("run_failed: числа итога не сошлись со строками — None",
