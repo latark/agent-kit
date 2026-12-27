@@ -12,7 +12,8 @@ Codex-dev — обёртка на Haiku: 30.11 она дважды сделал�
   3. id встречался в выводе инструментов этого агента: чужой запуск из журнала не годится.
 Не так — выход 2 и что сделать. Отчёт «готово» и «частично» без запуска не отпускается никогда. Без id принимается
 только «Статус: заблокировано»: сразу, если `pantheon exec codex` вызывали (Codex недоступен, занят, отказ guard), иначе
-после трёх возвратов. Ход «жду итога …» без «Статус:» — не отчёт, его хук не держит.
+после трёх возвратов. Статус — первая строка «Статус: …»: слова ниже по тексту и в цитате не в счёт.
+Ход «жду итога …» без «Статус:» — не отчёт, его хук не держит.
 
 Границы: защита от ошибки модели, а не от подделки журнала. Транскрипта нет — пункт 3 и вызов обёртки проверить нечем,
 остаётся журнал. Нет и текста отчёта — хук отпускает. Python 3.11+: хуки запускает hooks/python.sh (metis-0571).
@@ -29,7 +30,8 @@ RUNS = os.path.join(STATE, "codex-dev", "runs.jsonl")
 MAX_RETURNS = 3
 HANDBACK = "SubagentHandback"
 SESSION = re.compile(r"сессия\s+Codex\W{0,4}:\W{0,4}([A-Za-z0-9][A-Za-z0-9_-]{5,})", re.I)
-BLOCKED = re.compile(r"Статус\W{0,8}заблокировано", re.I)
+# строка статуса; жирный шрифт допустим, цитата «> Статус: …» и упоминание внутри строки — не статус
+STATUS = re.compile(r"^[ \t*]*Статус[ \t*]*:[ \t*]*(\w*)", re.I | re.M)
 WAITING = re.compile(r"\W*жду итога\b", re.I)
 CALL = re.compile(r"\bpantheon\s+exec\s+codex\b")
 
@@ -127,6 +129,12 @@ def problem(report, tr):
     return None
 
 
+def is_blocked(report):
+    """Статус отчёта — первая строка «Статус: …»; «заблокировано» ниже по тексту его не меняет."""
+    m = STATUS.search(report)
+    return m is not None and m.group(1).casefold() == "заблокировано"
+
+
 def counter(agent_id, value=None):
     d = os.path.join(STATE, "ctx", "codex-stop")
     p = os.path.join(d, re.sub(r"[^\w-]", "_", agent_id or "none"))
@@ -159,7 +167,7 @@ def main():
         if WAITING.match(report) and "Статус:" not in report:
             return 0
     agent = str(ev.get("agent_id") or ev.get("session_id") or "")
-    blocked = BLOCKED.search(report) is not None
+    blocked = is_blocked(report)
     why = problem(report, tr)
     if why is None or (blocked and not SESSION.search(report) and (tr is None or tr.called)):
         counter(agent, 0)

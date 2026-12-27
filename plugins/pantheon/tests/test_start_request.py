@@ -631,7 +631,8 @@ try:
               len(got) == 1 and got[0][0] is None and "не настоящая копия" in got[0][1] and not called, got)
         check("1426 git worktree list не ответил → причина, а не приём",
               P.wt_copy_problem(other, os.path.join(other, "x")) is not None)
-        # metis-1427: мастерская — папка <мастерская>/<задача>, и только её окну; вложенный проект без git — отказ
+        # metis-1427: мастерская — папка <мастерская>/<задача> любой задачи (свою от чужой не отличить),
+        # и только её окну; вложенный проект без git — отказ
         shop = os.path.join(_ROOT, "shop")
         task, inner = os.path.join(shop, "task-a"), os.path.join(shop, "task-a", "deep")
         os.makedirs(inner)

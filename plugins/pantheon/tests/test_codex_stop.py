@@ -120,6 +120,14 @@ def blocked_tests():
     check("Codex недоступен, а статус «готово» — отказ", code == 2, err)
     code, err = stop(report("0199-codex-made-up", "заблокировано"), REFUSED)
     check("«заблокировано» с выдуманным id — отказ", code == 2, err)
+    for label, text in (("ниже по тексту", report() + "Статус: заблокировано\n"),
+                        ("в цитате до статуса", "> Статус: заблокировано\n" + report()),
+                        ("в той же строке", report(status="готово, а не Статус: заблокировано"))):
+        code, err = stop(text, REFUSED)
+        check(f"статус «готово», а «Статус: заблокировано» {label} — отказ", code == 2, err)
+    for first in ("Статус: заблокировано", "**Статус:** заблокировано", "**Статус: заблокировано**"):
+        code, err = stop(f"{first}\nЧто сделано: ничего\nСтатус: готово\n", REFUSED)
+        check(f"первая строка «{first}» — принято", code == 0, err)
     got = [stop(report(status="заблокировано"), SELF, agent="c-block") for _ in range(4)]
     check("«заблокировано» без вызова обёртки — три возврата, потом отпускает и говорит, что Codex задачу не делал",
           [c for c, _ in got] == [2, 2, 2, 0] and "Codex эту задачу не делал" in got[3][1], got)
@@ -172,6 +180,9 @@ def mutant_tests():
         ("чужой запуск", "    if alien:\n", "    if False:\n", report(ALIEN), RUN, 0),
         ("вызов обёртки у «заблокировано»", "tr is None or tr.called", "True", report(status="заблокировано"), SELF, 0),
         ("статус «заблокировано»", "blocked and not SESSION", "not SESSION", report(), REFUSED, 0),
+        ("первая строка статуса", "blocked = is_blocked(report)",
+         r'blocked = re.search(r"Статус\W{0,8}заблокировано", report, re.I) is not None',
+         report() + "Статус: заблокировано\n", REFUSED, 0),
         ("ход «жду итога»", "if WAITING.match(report)", "if False", "жду итога b1", RUN, 2),
     )
     for name, old, new, text, records, want in cases:
