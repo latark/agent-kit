@@ -120,6 +120,8 @@ NotebookEdit, Read, Grep, Glob, WebFetch, Agent, Task, Skill, EnterWorktree) и 
   `app/.git`. Запрет без шаблона sandbox-runtime закрывает вместе с переименованием, удалением и созданием каждого
   предка. Поэтому корень своих и выданных папок держит, и регистр тоже (`.CLAUDE/settings.json`, `.claude/SETTINGS.json`).
   На первом уровне литералы ставит `nested_pins` для подпапок с `.claude`, с `.git` и для вложенных проектов (metis-1221).
+  Предел — 200 таких подпапок на папку окна или выданной ему записи (`NESTED_PINS_MAX`, metis-1224): сверх него окно не
+  пересобирается, остаётся прежний файл, тревога `nested-pins-<окно>`.
   Глубже (`<папка>/a/b/.git/hooks`, `.claude/worktrees/<x>/.claude/hooks`) переименование звена не закрыто.
   `pantheon supabase migrate` этот остаток не задевает: origin он берёт из списка сборки окна, а git его `.git` окна не
   читает вовсе — ни конфиг, ни refs, ни объекты (свой bare под STATE, metis-1295-class).
@@ -792,8 +794,9 @@ answer и плановый проход, это скрипты, guard их не 
   Terminal). Файлом (`WINDOW_SECRET_FILES`): `~/.netrc`, `~/.git-credentials`, `~/.config/git/credentials`, `~/.npmrc`,
   `~/.zsh_history`, `~/.bash_history`, `STATE/outside/run-allow.toml` (metis-1287). Оба списка — в `denyRead` песочницы и в правилах Read; у файла правило своей
   формы `Read(~/.npmrc)`: `Read(~/x/**)` одиночный файл не ловит (`secret_read_rules`). `~/.zshrc` и `~/.claude.json`
-  закрыты только правилом Read (`WINDOW_READ_TOOL_FILES`): из Bash их читают оболочка и `claude`, закрыть песочницей —
-  после живой пробы. В `env` окна `CONTEXT7_API_KEY` и `SSH_AUTH_SOCK` пусты (`WINDOW_SECRET_ENV`),
+  (`WINDOW_READ_TOOL_FILES`) и копии с тем же ключом (`WINDOW_KEY_COPIES`: `.zshrc*`, `.claude.json*`,
+  `.claude/backups/.claude.json*`) закрыты и правилом Read, и `denyRead` песочницы, то есть и Bash окна (metis-1340;
+  живая проба 27.12: снимок оболочки, `zsh -ic`, `claude` из песочницы работают как без запрета). В `env` окна `CONTEXT7_API_KEY` и `SSH_AUTH_SOCK` пусты (`WINDOW_SECRET_ENV`),
   `npm_config_userconfig` — файл в кэше окна.
 - **Ключи проектов установки закрыты без имён проектов в коде (metis-1333, ревью; `window_secret_extra`).** Правило по
   форме: каждая папка `~/.config/*-dev` (ключи dev-стендов), найденная при сборке окон; новая закрывается ближайшей
