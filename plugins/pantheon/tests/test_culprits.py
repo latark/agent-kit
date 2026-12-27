@@ -637,6 +637,25 @@ def test_kind_parse():
     check(got == want, f"виды и разбор полей ps/top: {got}")
 
 
+def test_askpass_re_path_with_dash_1619():
+    """metis-1619 (долг #697): ASKPASS_RE узнаёт askpass в папке с « - » (Obsidian - work), но не принимает
+    `vim …askpass.sh`, `grep askpass`, `ls -l - /a/askpass.sh` и `/usr/bin/vim /tmp/askpass.sh`."""
+    code = ("import importlib.util, json, sys\n"
+            "spec = importlib.util.spec_from_file_location('culprits_t', sys.argv[1])\n"
+            "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+            "cases = json.loads(sys.argv[2])\n"
+            "print(json.dumps([bool(m.ASKPASS_RE.match(a)) for a in cases]))\n")
+    accept = ["/Users/a/Library/Obsidian - work/askpass.sh",
+              "sh /Users/a/Library/Obsidian - work/askpass.sh Password for x",
+              "/bin/sh -c /tmp/askpass.sh"]
+    reject = ["vim /tmp/askpass.sh", "grep askpass x", "ls -l - /a/askpass.sh", "/usr/bin/vim /tmp/askpass.sh"]
+    r = subprocess.run([PY311, "-I", "-c", code, os.path.join(ROOT, "lib", "culprits.py"), json.dumps(accept + reject)],
+                       capture_output=True, text=True, timeout=30)
+    got = json.loads(r.stdout or "null")
+    want = [True] * len(accept) + [False] * len(reject)
+    check(got == want, f"ASKPASS_RE (metis-1619): {got} вместо {want}; {r.stderr[-300:]}")
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in tests:

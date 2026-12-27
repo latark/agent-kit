@@ -497,8 +497,9 @@ def watch_check(agents, t):
 # --- демон Claude и askpass -------------------------------------------------------------
 
 DAEMON_RE = re.compile(r"(?:^|/)claude(?:/versions/[\w.-]+)?\s+daemon\s+run(?:\s|$)")
-# программа (путь бывает с пробелами: папка Obsidian) или sh со скриптом; `vim …askpass.sh` и `grep askpass` — не она
-ASKPASS_RE = re.compile(r"(?:\S*sh\s+(?:-\S+\s+)*)?(?:/(?:(?! [/-]).)*/)?[\w.-]*askpass[\w.-]*(?:\s|$)")
+# программа (путь бывает с пробелами и « - », папка Obsidian) или sh со скриптом; `vim …askpass.sh` и `grep askpass` — не она.
+# В пути запрещён только пробел перед «/» (граница аргумента: `/usr/bin/vim /tmp/askpass.sh` — не askpass)
+ASKPASS_RE = re.compile(r"(?:\S*sh\s+(?:-\S+\s+)*)?(?:/(?:(?! /).)*/)?[\w.-]*askpass[\w.-]*(?:\s|$)")
 ASKPASS_MINUTES = 10
 
 

@@ -2110,7 +2110,7 @@ def main_copy(t):
     gd = os.path.join(root, ".git")
     if not os.path.lexists(gd):
         return
-    short = root.replace(P.HOME, "~")
+    short = P.tilde(root)
     key = "watch-main-copy"
     if os.path.islink(gd) or not os.path.isdir(gd) or os.path.lexists(os.path.join(gd, "commondir")):
         P.alert_once(key, "gitdir", f"основная копия {short}: .git не каталог репозитория (файл, ссылка или "
@@ -2162,11 +2162,11 @@ def _find_copy(path, roots):
     if os.path.basename(parent) != "worktrees" or os.path.basename(os.path.dirname(parent)) != ".claude":
         return None, f"{path}: не копия .claude/worktrees/<имя> — такие эта команда не трогает"
     if root not in roots:
-        return None, f"{path}: репозиторий {root.replace(P.HOME, '~')} не из папок реестра (directions.toml)"
+        return None, f"{path}: репозиторий {P.tilde(root)} не из папок реестра (directions.toml)"
     for w, block in _copies(root):
         if w == wt:
             return (root, wt, block), None
-    return None, f"{path}: такой копии нет в `git worktree list` репозитория {root.replace(P.HOME, '~')}"
+    return None, f"{path}: такой копии нет в `git worktree list` репозитория {P.tilde(root)}"
 
 
 def wt_cmd(rest):
@@ -2207,7 +2207,7 @@ def wt_cmd(rest):
         except OSError as e:
             print(f"заявка не записана: {e.strerror or e}", file=sys.stderr)
             return 1
-        print(f"заявка принята: плановый проход (раз в 5 мин) уберёт {wt.replace(P.HOME, '~')}, когда в ней нет живой "
+        print(f"заявка принята: плановый проход (раз в 5 мин) уберёт {P.tilde(wt)}, когда в ней нет живой "
               "сессии, субагента и правок моложе 10 мин; грязную — сначала в патч и архив. Итог — "
               "STATE/wt-archive/removed-<день>.txt, отказ — строкой в alerts.md")
         return 0
@@ -2226,7 +2226,7 @@ def wt_cmd(rest):
             print("lock уборки копий (STATE/locks/worktrees.lock) не взят — копию не трогаю", file=sys.stderr)
             return 1
         verdict, text = wt_one(root, wt, block, WtCtx(agents, P.sessions_registry(), t), requested=True, dry=dry_run)
-    short = wt.replace(P.HOME, "~")
+    short = P.tilde(wt)
     if verdict == "removed":
         print(f"убрана: {text}")
         P.clear_once(f"watch-wt-{wt}")
@@ -2270,7 +2270,7 @@ def wt_plan(folders):
             if not _in_worktrees(wt) or not os.path.lexists(wt):
                 continue
             verdict, text = wt_one(root, wt, block, ctx, dry=True)
-            print(f"{verdict}\t{wt.replace(P.HOME, '~')}\t{text}")
+            print(f"{verdict}\t{P.tilde(wt)}\t{text}")
     return 0
 
 
