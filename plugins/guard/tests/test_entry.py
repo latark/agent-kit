@@ -108,6 +108,15 @@ try:
                                                                        R.DEADLINE))
     check("WINDOW_ONLY_TOOLS входа — как у guard_rules.py", set(E.WINDOW_ONLY_TOOLS) == set(R.WINDOW_ONLY_TOOLS),
           (E.WINDOW_ONLY_TOOLS, R.WINDOW_ONLY_TOOLS))
+    check("BROWSER_TOOL входа — как у guard_rules.py", E.BROWSER_TOOL.pattern == R.BROWSER_TOOL.pattern)
+    with open(os.path.join(os.path.dirname(GUARD), "hooks.json"), encoding="utf-8") as fh:
+        groups = json.load(fh)["hooks"]["PreToolUse"]
+    check("hooks.json: chrome-devtools — отдельной записью guard, образец тот же, что BROWSER_TOOL",
+          any(x["matcher"] == R.BROWSER_TOOL.pattern and "guard" in x["hooks"][0]["command"] for x in groups), groups)
+    check("BROWSER_TOOL: сервер роли и сервер плагина — да, чужой сервер — нет",
+          all(R.BROWSER_TOOL.match(x) for x in ("mcp__chrome-devtools__new_page",
+                                                "mcp__plugin_chrome-devtools-mcp_chrome-devtools__new_page"))
+          and not any(R.BROWSER_TOOL.match(x) for x in ("mcp__qmd__query", "mcp__my-chrome-devtools__x", "Read")))
     mf = os.path.join(root, "managed.json")
     market = os.path.join(root, "market-guard.py")
     open(market, "w").write("# guard\n")

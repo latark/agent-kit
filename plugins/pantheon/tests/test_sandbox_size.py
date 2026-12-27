@@ -243,7 +243,8 @@ def main():
     check("окно направления: сырые выгрузки штабу закрыты, координатору — нет",
           not any(raw in x for x in sa["sandbox"]["filesystem"]["denyRead"]))
     gm = [g["matcher"] for w in (hq2, sa) for g in w["hooks"]["PreToolUse"]
-          if any("guard.py" in h.get("command", "") for h in g.get("hooks") or [])]  # без хука agents.py (P0-6)
+          if any("guard.py" in h.get("command", "") for h in g.get("hooks") or [])
+          and "chrome-devtools" not in g["matcher"]]  # без хука agents.py (P0-6)
     check("строгий guard окон штаба и направления: matcher с Agent|Task|Skill (hq-telegram, chiron)",
           len(gm) == 2 and all({"Agent", "Task", "Skill", "Bash", "Read"} <= set(m.split("|")) for m in gm))
     # metis-0894: личные папки — me, Self, Areas, People (PERSONAL), два ключа git-crypt и owner-log: 7 путей, каждый

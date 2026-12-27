@@ -387,7 +387,8 @@ def _guard_check(event):
               "cwd": event.get("cwd") or g.HOME, "session_id": event.get("session_id") or "",
               "agent_type": event.get("agent_type")}
         try:
-            why = g.check_roles(ev, "Read", {"file_path": p})
+            # web-private не судит: файл назвал владелец этим сообщением, а в журнале его может ещё не быть (metis-1450)
+            why = g.check_roles(ev, "Read", {"file_path": p}, skip=("web-private",))
         except Exception as e:
             return f"сбой проверки guard ({type(e).__name__})"
         return why if isinstance(why, str) else None

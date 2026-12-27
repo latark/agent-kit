@@ -80,6 +80,7 @@ STRICT_FRESH = 600  # с: метка глушит хук плагина, тол�
 # те же, что в guard_rules.py (тест test_entry сверяет): управляемые настройки, клон маркетплейса, инструменты окна
 MANAGED_FILE = "/Library/Application Support/ClaudeCode/managed-settings.json"  # MARKET_GUARD — в configure()
 WINDOW_ONLY_TOOLS = frozenset({"Agent", "Task", "Skill", "EnterWorktree"})
+BROWSER_TOOL = re.compile(r"^mcp__(?:plugin_[\w-]+_)?chrome-devtools__.*$")  # их управляемые настройки тоже не зовут
 DEADLINE = 8  # с, как в guard_rules.py: таймаут хука — 10 с, а таймаут Claude Code пропускает вызов
 SESSION_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z_-]{7,127}")
 NAME_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]{0,127}")
@@ -185,7 +186,8 @@ def quiet(event, mode):
         return False
     name = event.get("hook_event_name")
     tool = event.get("tool_name") if name == "PreToolUse" else None
-    if name != "PostToolUse" and tool not in WINDOW_ONLY_TOOLS and managed_guard_active():
+    browser = isinstance(tool, str) and BROWSER_TOOL.match(tool)
+    if name != "PostToolUse" and tool not in WINDOW_ONLY_TOOLS and not browser and managed_guard_active():
         return True  # условие то же, что в guard_rules.main; PostToolUse — журнал запора слияния, его пишет плагин
     return name == "PreToolUse" and strict_covers(event)
 

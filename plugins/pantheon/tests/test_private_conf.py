@@ -6,12 +6,15 @@
   (strip, пустые убраны); roles и coordinators: пустой список — никого; paths: пустой список или без строк — умолчание;
 - окно (`pantheon domains build` на временном HOME): [private] coordinators = [] — окно mnemo-brain личное не открывает,
   умолчание — открывает; paths из policy.toml попадают в denyRead остальных окон, мусор в paths — умолчание;
+- web_paths (metis-1450): личное закрыто Bash окон с вебом (мастерская, окна задач), остальным — как было; grant read
+  открывает ровно названную папку;
 - DEFAULT_PRIVATE сверяется с guard_rules.py рядом; в копии одного плагина (проверка установки) его нет — skip.
 """
 import ast
 import atexit
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -91,6 +94,9 @@ def main():
           c[5]["roles"] == ["x", "y"] and c[5]["coordinators"] == ["a-b", "c-d"]
           and c[5]["paths"] == ["~/p/one", "~/p/two"])
     check("paths без единой строки — умолчание", c[6]["paths"] == default["paths"] and c[6]["roles"] == default["roles"])
+    check("web_paths: ключа нет, пустой список — умолчание (metis-1450)",
+          c[4]["web_paths"] == default["web_paths"] and c[5]["web_paths"] == default["web_paths"]
+          and "~/ai/life" in default["web_paths"])
     check("coordinators списком без строк — никого, а не умолчание", c[7]["coordinators"] == [])
 
     # --- окна на временном HOME ---------------------------------------------------------------------------------------
@@ -107,7 +113,7 @@ def main():
         with open(os.path.join(tmp, ".claude", "pantheon", "policy.toml"), "w") as fh:
             fh.write(private_toml)
         env = {"PATH": os.environ["PATH"], "HOME": tmp, "PANTHEON_HOME": home, "PANTHEON_STATE": state,
-               "PANTHEON_NO_NOTIFY": "1"}
+               "PANTHEON_CLAUDE_TMP": os.path.join(tmp, "claude-tmp"), "PANTHEON_NO_NOTIFY": "1"}
         r = subprocess.run([py311(), "-I", RUN_PY, "domains", "build"], env=env, capture_output=True, text=True,
                            timeout=120)
         win = lambda n: json.load(open(os.path.join(state, "settings", n + ".json")))  # noqa: E731
@@ -135,6 +141,36 @@ def main():
     check("свои coordinators и paths: athena-shop читает, mnemo-brain и мастерская — нет; путь без ~/ пропущен",
           "~/projects/lone" not in reads(win("athena-shop")) and "~/projects/lone" in reads(win("mnemo-brain"))
           and "~/projects/lone" in reads(win("workshop")) and "no-tilde" not in json.dumps(win("workshop")))
+
+    # --- metis-1450: личное web_paths закрыто Bash окон с вебом, окна без веба не меняются; grant read открывает путь ---
+    r, win, tmp = build("web", "")
+    life = "~/ai/life"
+    check("web_paths: ~/ai/life закрыт мастерской, окну направления и Пританею — нет",
+          r.returncode == 0 and life in reads(win("workshop")) and os.path.join(tmp, "ai/life") in reads(win("workshop"))
+          and life not in reads(win("athena-shop")) and life not in reads(win("hq")))
+    check("web_paths: ~/ai/life закрыт окнам задач", all(life in reads(win("job-" + x)) for x in
+                                                         ("clio", "prometheus", "iris")))
+    check("web_paths: Documents и почту закрывает белый список дома — отдельной записи нет",
+          not any("Documents/Private" in x or "Library/Mail" in x for x in reads(win("workshop"))))
+    for d in ("ai/life/finances", "ai/life/health/lab", "ai/life/health/food", "ai/life/career", "Documents/Private/x"):
+        os.makedirs(os.path.join(tmp, d), exist_ok=True)
+    with open(os.path.join(tmp, ".claude", "pantheon", "grants.toml"), "w") as fh:
+        fh.write('[[grant]]\nwindow = "workshop"\nuntil = "2099-01-01"\nread = ["~/ai/life/health/lab"]\n')
+    os.makedirs(os.path.join(tmp, ".claude", "agents"), exist_ok=True)
+    with open(os.path.join(tmp, ".claude", "agents", "clio.md"), "w") as fh:
+        fh.write("---\nname: clio\ndisallowedTools: WebFetch, WebSearch\n---\n")
+    env = {"PATH": os.environ["PATH"], "HOME": tmp, "PANTHEON_HOME": os.path.join(tmp, "pantheon"),
+           "PANTHEON_STATE": os.path.join(tmp, "state"), "PANTHEON_NO_NOTIFY": "1",
+           "PANTHEON_CLAUDE_TMP": os.path.join(tmp, "claude-tmp")}  # своя: HOME теста бывает внутри общей
+    r = subprocess.run([py311(), "-I", RUN_PY, "domains", "build"], env=env, capture_output=True, text=True, timeout=120)
+    ws = reads(win("workshop"))
+    shut = lambda p: any(re.fullmatch(re.escape(x).replace(r"\*", "[^/]*") + "(/.*)?", p, re.I) for x in ws)  # noqa: E731
+    check("grant read внутри ~/ai/life: названная папка открыта Bash, соседние закрыты",
+          r.returncode == 0 and not shut("~/ai/life/health/lab") and not shut(os.path.join(tmp, "ai/life/health/lab"))
+          and all(shut("~/ai/life/" + x) and shut(os.path.join(tmp, "ai/life", x))
+                  for x in ("finances", "career", "health/food")))
+    check("grant read мастерской другим окнам не открывает", life in reads(win("job-iris")))
+    check("роль без веба (disallowedTools) — окну задачи ~/ai/life не закрыт", life not in reads(win("job-clio")))
 
     # --- metis-0894: check — личная папка есть, а [private] paths её не покрывают -------------------------------------
     def cover(tag, private_toml, quiet=False):
@@ -180,12 +216,33 @@ def main():
     if not os.environ.get("GUARD_PY") and not os.path.isfile(guard_py):
         print("skip DEFAULT_PRIVATE: guard_rules.py рядом нет (копия одного плагина)")
     else:
-        gdef = None
+        gdef, heads = None, []
+        for path in (LIB, guard_py):  # metis-1450: шапку роли guard и сборка окон читают одной функцией
+            with open(path, encoding="utf-8") as fh:
+                src = fh.read()
+            heads += [ast.get_source_segment(src, n) for n in ast.parse(src).body
+                      if isinstance(n, ast.FunctionDef) and n.name == "head_has_web"]
+        check("head_has_web в pantheon.py и guard_rules.py — одна и та же", len(heads) == 2 and heads[0] == heads[1])
+        ns = {"re": re}
+        exec(heads[0], ns)
+        web = {"": True, "tools: Read, Grep": False, "tools: [Read, Grep]": False, "tools:\n  - Read\n- Grep": False,
+               "tools: Bash(git *), Read": False, "tools: Read, WebFetch(domain:x)": True, "tools: \"*\"": True,
+               "tools: Read,\n  WebFetch": True, "tools: [Read,\n  Grep]": True, "tools: >\n  Read": True,
+               "tools: Read, Web*": True, "tools: Read\ntools: Grep": True, "tools:": True, "tools: Read # x": True,
+               "disallowedTools: WebFetch, WebSearch": False, "disallowedTools: 'WebFetch', \"WebSearch\"": False,
+               "disallowedTools: WebFetch": True, "disallowedTools: WebFetch(domain:x), WebSearch": True,
+               "disallowedTools: Agent(WebFetch, WebSearch)": True, "disallowedTools: webfetch, websearch": True,
+               "disallowedTools: Agent(a, b), WebFetch, WebSearch": False,
+               "tools: Read, WebSearch\ndisallowedTools: WebSearch": False,
+               "mcpServers:\n  - x:\n      tools: Read": True}
+        bad = {k for k, v in web.items() if ns["head_has_web"](f"---\nname: x\n{k}\n---\nтекст") != v}
+        check(f"head_has_web: понятные записи — по делу, остальные — «веб есть» {sorted(bad)}", not bad)
+        check("head_has_web: шапки нет — веб есть", ns["head_has_web"]("tools: Read\n"))
         with open(guard_py, encoding="utf-8") as fh:
             for node in ast.parse(fh.read()).body:
                 if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "DEFAULT_PRIVATE" for t in node.targets):
                     gdef = ast.literal_eval(node.value)
-        check("DEFAULT_PRIVATE pantheon.py равен DEFAULT_PRIVATE guard_rules.py (roles, coordinators, paths)",
+        check("DEFAULT_PRIVATE pantheon.py равен DEFAULT_PRIVATE guard_rules.py (roles, coordinators, paths, web_paths)",
               gdef is not None and default == gdef)
 
     print(f"{sum(results)} из {len(results)} прошли")

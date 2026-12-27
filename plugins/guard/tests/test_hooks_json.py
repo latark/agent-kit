@@ -66,11 +66,12 @@ for plugin in ("guard", "pantheon"):
     if plugin == "guard":
         # metis-0330: guard на PreToolUse — через оболочку демона хуков (без PANTHEON_HOOKD=1 — тот же python.sh)
         g = [h for h in pre if "hookd.sh" in h["command"]]
+        # два вызова: инструменты Claude Code и браузер chrome-devtools (metis-1450), команда одна
         check("guard: PreToolUse guard — /bin/sh hookd.sh guard, onFailure=block, timeout 10",
-              len(g) == 1 and g[0]["command"] == HOOKD and g[0].get("onFailure") == "block" and g[0].get("timeout") == 10,
+              len(g) == 2 and g[0] == g[1] and g[0]["command"] == HOOKD and g[0].get("onFailure") == "block" and g[0].get("timeout") == 10,
               [(h["command"], h.get("timeout")) for h in pre])
         check("guard: hookd.sh — только на PreToolUse",
-              [c for c in cmds if "hookd.sh" in c] == [HOOKD], [c for c in cmds if "hookd.sh" in c])
+              [c for c in cmds if "hookd.sh" in c] == [HOOKD] * 2, [c for c in cmds if "hookd.sh" in c])
 
 other = os.path.join(ROOT, "pantheon", "hooks", "python.sh")
 if os.path.exists(other):

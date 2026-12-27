@@ -20,6 +20,9 @@ clio = ["~/ai/knowledge"]
 roles = ["hq", "chiron"]
 coordinators = ["mnemo-brain"]
 paths = ["~/ai/knowledge/me", "~/ai/knowledge/Self", "~/ai/knowledge/Areas", "~/ai/knowledge/People", "~/ai/knowledge/.git/git-crypt", "~/ai/pantheon/.git/git-crypt", "~/.local/state/pantheon/owner-log/zeus.md"]
+# Закрыто только ролям с вебом (правило web-private и песочница мастерской и окон задач, metis-1450). Ключа нет или
+# список пуст — умолчание, то же, что здесь.
+web_paths = ["~/ai/life", "~/Documents/Private", "~/Library/Mail", "~/Library/Messages", "~/Library/Containers/com.apple.mail", "~/Library/Containers/com.apple.MobileSMS", "~/Library/Group Containers/group.com.apple.mail"]
 
 # Куда ещё пишут команды в песочнице окна направления (SEC-19): только кэши своих инструментов внутри
 # ~/.cache или ~/Library/Caches. Папки направления берутся из реестра, остальное закрыто.
