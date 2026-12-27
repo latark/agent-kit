@@ -9,6 +9,7 @@ import re
 from datetime import datetime
 
 DAYS = 30
+EPOCH = (946684800, 4102444800)  # 2000–2100 годы: число вне их — не время в секундах
 ENTRY_HEAD = re.compile(r"^## (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(.*)$")
 
 
@@ -36,11 +37,18 @@ def json_lines(text):
 
 
 def json_time(line):
-    """Время строки .jsonl видом «ГГГГ-ММ-ДД ЧЧ:ММ:СС»; поля нет — "", строка не разбирается — None."""
+    """Время строки .jsonl видом «ГГГГ-ММ-ДД ЧЧ:ММ:СС»; поля нет — "", строка или число не разбирается — None.
+
+    Число — секунды эпохи (deploy-pins.jsonl): переводится в местное время. None уборка не трогает."""
     try:
-        return str(json.loads(line).get("time", ""))[:19].replace("T", " ")
+        ts = json.loads(line).get("time", "")
     except (ValueError, AttributeError):
         return None
+    if isinstance(ts, (int, float)):
+        if isinstance(ts, bool) or not EPOCH[0] <= ts < EPOCH[1]:  # NaN и бесконечность — тоже мимо
+            return None
+        return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+    return str(ts)[:19].replace("T", " ")
 
 
 def stamps(raw, name):

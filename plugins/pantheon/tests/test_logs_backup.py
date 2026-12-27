@@ -248,10 +248,18 @@ def clean(box):
     return W.P.alerts
 
 
+def pin(days, frac=0):
+    """Закрепление выкладки: time — число секунд, как пишет handoff.py."""
+    return json.dumps({"op": "pin", "time": T0 - days * DAY + frac}).encode() + b"\n"
+
+
 OLD, PINS = "owner-log/athena.md", "owner-log/deploy-pins.jsonl"
+# несуразное время: уборка не падает и строку не трогает
+ODD = b"".join(b'{"op": "pin", "time": %s}\n' % x for x in (b"NaN", b"Infinity", b"-Infinity", b"1e300", b"9" * 400, b"-5", b"0",
+                                                          b"1800000000000", b"true"))
 AGED = {ZEUS: said(40, "давнее") + said(31, "старое") + said(29.5, "почти старое") + said(1, "свежее"),
         BOARD: answer(40, "x-1") + answer(2, "x-2"), OLD: said(35, "только старое"),
-        PINS: b'{"op": "pin", "time": 1799000000}\n', "owner-log/merge-approve.log": b"sha\n", REC: FIRST[REC]}
+        PINS: pin(40) + pin(31, 0.5) + ODD + pin(29) + pin(2, 0.5), "owner-log/merge-approve.log": b"sha\n", REC: FIRST[REC]}
 u = Box("cleanup", AGED)
 os.chmod(u.path("owner-log"), 0o700)
 u.tick()
@@ -259,22 +267,24 @@ check("уборка: первый снимок держит все журнал�
 got = clean(u)
 check("уборка: старое ушло, свежее осталось, журнал без свежих записей удалён", not got
       and u.get(ZEUS) == said(29.5, "почти старое") + said(1, "свежее") and u.get(BOARD) == answer(2, "x-2")
-      and not os.path.exists(u.path(OLD)) and not os.path.exists(u.path(PINS)), got)
+      and not os.path.exists(u.path(OLD)), got)
+check("уборка: закрепления с time-числом — свежие остались, старше срока убраны, несуразные целы",
+      os.path.exists(u.path(PINS)) and u.get(PINS) == ODD + pin(29) + pin(2, 0.5))
 rc, out, err = u.cli("restore")
 check("уборка: restore возвращать нечего", rc == 0 and "возвращать нечего" in out and "старше срока" in out, out + err)
 u.put(ZEUS, said(0, "новое"), "ab")
 u.put(BOARD, answer(0, "x-3"), "ab")
+u.put(PINS, pin(0), "ab")
 check("уборка: тревоги нет", not u.tick(), u.alerts)
 check("уборка: новая запись в снимке, удалённого журнала в нём нет", u.copy(ZEUS).endswith(said(0, "новое"))
       and u.copy(BOARD) == answer(2, "x-2") + answer(0, "x-3")
-      and not os.path.exists(os.path.join(M.root(u.state), u.snaps()[0], OLD)))
+      and u.copy(PINS) == ODD + pin(29) + pin(2, 0.5) + pin(0) and not os.path.exists(os.path.join(M.root(u.state), u.snaps()[0], OLD)))
 rc, out, err = u.cli("restore", u.snaps()[-1], "--apply")
 check("уборка: --apply старого снимка журналы не откатывает", rc == 0 and "возвращать нечего" in out
       and u.get(ZEUS).endswith(said(0, "новое")) and not os.path.exists(u.path(OLD)), out + err)
 rc, out, err = u.cli("status")
 check("уборка: status — код 0", rc == 0, out + err)
 u.put(OLD, said(0, "снова пишет"))
-u.put(PINS, b'{"op": "pin", "time": 1800000001}\n')
 check("уборка: журнал начат заново — тревоги нет, он в снимке", not u.tick() and u.copy(OLD) == said(0, "снова пишет"), u.alerts)
 
 TAIL = said(29.5, "почти старое") + said(1, "свежее")
@@ -289,6 +299,8 @@ for case, name, data in (
         ("пустой файл вместо устаревшего журнала", OLD, b""),
         ("мусор вместо устаревшего журнала", OLD, b"\0" * 99),
         ("пропала свежая строка доски", BOARD, answer(0, "x-3")),
+        ("пропало свежее закрепление", PINS, ODD + pin(2, 0.5)),
+        ("удалены свежие закрепления", PINS, None),
         ("удалён журнал .log", "owner-log/merge-approve.log", None),
         ("удалён журнал шлюза", REC, None)):
     v = Box("aged-" + str(TOTAL[0]), AGED)
