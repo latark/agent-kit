@@ -12,7 +12,8 @@ affected-map.json и пушит коммит «карта: …» в main.
   [история]   слияние ждёт выпуска, карта уже была после слияния → ничего; выпуск после слияния → обновляет;
               цикл «карта → выпуск → карта» не идёт;
   [сбой]      --check код 2, --update код 1, --update тронул лишний файл → тревога, коммита нет;
-              main ушёл вперёд — push отклонён без тревоги;
+              main ушёл вперёд — карта ложится поверх, а после выпуска собирается снова (metis-1541); карту в main
+              поменял другой — push отклонён без тревоги;
               карта с broken (упали при сборке) → коммитится без тревоги, итог называет файлы, хвост каждого (до 40
               строк) — в map-tick.json broken_tails (metis-1169); broken из одного test_run_tests — без пометки;
   [частота]   повтор раньше 10 мин и живой работник — без проверки; PANTHEON_DRYRUN — ничего.
@@ -80,8 +81,9 @@ if "--check" in sys.argv:
 if "--update" in sys.argv:
     import json
     broken = {"broken": ["pantheon/test_watch.py", "guard/test_refspec.py"], "broken-self": ["pantheon/test_run_tests.py"]}
+    was = os.path.getsize(os.path.join(here, "affected-map.json"))  # каждая сборка меняет карту
     with open(os.path.join(here, "affected-map.json"), "w") as fh:
-        json.dump({"note": "обновлено", "broken": broken.get(mode[1], [])}, fh, ensure_ascii=False)
+        json.dump({"note": "обновлено", "was": was, "broken": broken.get(mode[1], [])}, fh, ensure_ascii=False)
     if mode[1] == "broken":  # как печатает affected-map: FAIL файла и хвост «     | …» под ним
         print("ok   guard/test_ok.py · 1.0 с · файлов задето 3")
         print("FAIL pantheon/test_watch.py · 2.0 с · файлов задето 5 · код 1")
@@ -123,6 +125,7 @@ class World:
         for i, subj in enumerate(commits):
             open(os.path.join(self.work, f"f{i}.txt"), "w").write(str(i))
             git(self.work, "add", "-A")
+            subj = subj.replace("abc1234", git(self.work, "rev-parse", "HEAD")[:7])  # карта названа по своему дереву
             git(self.work, "commit", "-q", "-m", subj, author=MT.MAP_AUTHOR if subj.startswith("карта: affected-map на") else "t")
         git(self.work, "remote", "add", "origin", self.origin)
         git(self.work, "push", "-q", "origin", "main")
@@ -278,6 +281,16 @@ MT.tick(T + MT.CHECK_EVERY + 1)
 check("1541: main ушёл вперёд → готовая карта ложится поверх нового main, чужой коммит цел",
       not w.alerts and w.origin_log()[0].startswith("карта:") and w.origin_log()[1] == "Merge pull request #9",
       (w.alerts, w.origin_log(), w.tick_log()))
+git(w.work, "pull", "-q", "--ff-only", "origin", "main")
+git(w.work, "commit", "-q", "--allow-empty", "-m", "выпуск: pantheon 0.1.4")
+git(w.work, "push", "-q", "origin", "main")
+rebuilt = []
+MT.spawn = lambda job: (rebuilt.append(job["sha"]), MT.work(job))
+for i in range(2, 6):
+    MT.tick(T + i * (MT.CHECK_EVERY + 1))
+check("1541: слияние пришло во время сборки → после выпуска карта собрана снова, ровно один раз",
+      len(rebuilt) == 1 and [s.startswith("карта:") for s in w.origin_log()[:3]] == [True, False, True],
+      (rebuilt, w.origin_log(), w.tick_log()))
 w = World("race-map")
 
 
