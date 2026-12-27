@@ -139,6 +139,21 @@ rc, out, _ = run([REF, "fail"], {"tool_name": "Bash", "tool_input": {"command": 
                  PANTHEON_STATE=bad)
 check("fail: журнал не пишется (STATE — файл) → код 0", rc == 0, (rc, out))
 
+# metis-1158: модуля отказов нет или он падает при загрузке — подсказка handoff и код 0 всё равно
+for label, body in (("нет lib/denials.py", None), ("lib/denials.py падает при загрузке", "raise RuntimeError('boom')\n")):
+    copy = os.path.join(ROOT, "plug-" + ("none" if body is None else "broken"))
+    shutil.copytree(os.path.join(PLUGIN, "lib"), os.path.join(copy, "lib"), ignore=shutil.ignore_patterns("__pycache__"))
+    os.makedirs(os.path.join(copy, "hooks"))
+    shutil.copy(REF, os.path.join(copy, "hooks", "refusal.py"))
+    broken = os.path.join(copy, "lib", "denials.py")
+    os.unlink(broken)
+    if body is not None:
+        with open(broken, "w", encoding="utf-8") as fh:
+            fh.write(body)
+    rc, out, er = run([os.path.join(copy, "hooks", "refusal.py"), "fail"],
+                      {"tool_name": "Bash", "tool_input": {"command": "curl x"}, "error": "curl: Operation not permitted"})
+    check(f"fail: {label} → подсказка handoff, код 0", rc == 0 and "Пантеон (metis-0832)" in out, (rc, out, er))
+
 # --- hooks.json ------------------------------------------------------------------------------------------------------
 with open(os.path.join(PLUGIN, "hooks", "hooks.json"), encoding="utf-8") as fh:
     HJ = json.load(fh)["hooks"]
