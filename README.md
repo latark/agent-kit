@@ -586,6 +586,11 @@
   каталога (кроме `*@agent-kit` и `*@builtin`) — тревога `plugin-map-unknown`; `~/.claude/settings.json` отслеживает
   и `domains build --if-changed`, так что тревога приходит на ближайшем плановом проходе, а не только при ручной сборке. Тест — `tests/test_plugin_map.py`.
   Карта и `plugin_map.py` — ядро защит (metis-0598, решение владельца 30.10): PR, который их меняет, сливает владелец.
+- Аддоны направления — поле `addons` в `directions.toml`: сторонние проекты из `folders`, чьи правила нужны не в каждой
+  задаче. Их `CLAUDE.md`, `.claude/rules` и `AGENTS.md` не грузятся в старт окна и субагентов (`claudeMdExcludes`), а
+  права и `--add-dir` прежние. Хук `ctx.py addons` (SessionStart, SubagentStart) говорит, где правила лежат; блокирующий
+  хук `ctx.py addon-gate` (PreToolUse на Edit и Write) отклоняет правку в аддоне, пока агент не прочитал эти файлы
+  инструментом Read. Запись командой Bash он не ловит.
 - Пакеты окон направлений (схема А, metis-0933) — личные настройки пользователя, в плагине их нет (решение владельца
   12.11): `~/.claude/pantheon/packs/<направление>/` с файлами `window.json` (только сужает окно: ask, deny, плагины из
   карты, env из белого списка, `sandbox.denyRead`, `deniedDomains`; `seen` — опись для `pantheon check`), `mcp.json`

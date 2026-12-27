@@ -216,6 +216,15 @@
             "timeout": 60
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$PANTHEON_ADDONS\" ] || exit 0; exec /bin/sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/ctx.py\" addons",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PostToolUseFailure": [

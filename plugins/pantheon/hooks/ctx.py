@@ -73,7 +73,7 @@
                      Пантеона (hq, domain-coordinator, workshop; не субагентам и не вне окон ролей). Модель
                      оценивает время на глаз и ошибается на час; PANTHEON_NOW подменяет часы для тестов. Перед
                      часами — отложенная вставка после сжатия, если она дождалась границы (metis-0788).
-  ctx.py addons      SubagentStart: где прочитать правила аддонов направления (PANTHEON_ADDONS окна).
+  ctx.py addons      SessionStart, SubagentStart: где прочитать правила аддонов направления (PANTHEON_ADDONS окна).
   ctx.py addon-gate  PreToolUse Edit|Write, PostToolUse Read: правка в аддоне — после чтения его правил.
   ctx.py dir-added   DirectoryAdded: штабу открыли папку через /add-dir — строка в alerts.md (SEC-26).
   ctx.py state-len   PostToolUse Write|Edit|MultiEdit по ~/ai/pantheon/** (metis-0274): правленый файл состояния
@@ -2432,10 +2432,12 @@ def cmd_addon_gate(ev):
 
 
 def cmd_addons(ev):
-    """SubagentStart: правила аддонов направления (addons реестра) в старт не загружены — строка, где их прочитать."""
+    """SessionStart и SubagentStart: правила аддонов направления (addons реестра) в старт не загружены — строка, где их
+    прочитать."""
     dirs = [tilde(d) for d in addon_dirs()]
     if dirs:
-        emit("SubagentStart", ["[Пантеон: аддоны] Правила этих проектов в контекст не загружены: " + ", ".join(dirs)
+        event = "SubagentStart" if ev.get("hook_event_name") == "SubagentStart" else "SessionStart"
+        emit(event, ["[Пантеон: аддоны] Правила этих проектов в контекст не загружены: " + ", ".join(dirs)
                                + ". Если работаешь в одном из них — сначала прочитай его CLAUDE.md и AGENTS.md (какие "
                                "есть) и следуй им."])
     return 0

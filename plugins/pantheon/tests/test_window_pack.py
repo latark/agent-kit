@@ -238,13 +238,15 @@ def main():
           "claudeMdExcludes" not in win and "PANTHEON_ADDONS" not in win["env"], win.get("claudeMdExcludes"))
     reg = os.path.join(home, "directions.toml")
     before = open(reg, encoding="utf-8").read()
+    put(os.path.join(side, "sub/CLAUDE.md"), "SUB-RULES\n")
     put(reg, before.replace('"~/projects/side"]\n', '"~/projects/side"]\naddons = ["~/projects/side", "~/projects/ms", '
                                                     '"~/projects/solo"]\n', 1))
     run("domains", "build")
     w = json.load(open(os.path.join(state, "settings", "proteus-ms.json")))
     ex = w.get("claudeMdExcludes") or []
     check("addons: CLAUDE.md и .claude/rules аддона исключены, app/ и worktree аддона — нет",
-          {real("projects/side/CLAUDE.md"), real("projects/side") + "/.claude/rules/**"} <= set(ex)
+          {real("projects/side/CLAUDE.md"), real("projects/side") + "/.claude/rules/**",
+           real("projects/side/sub/CLAUDE.md")} <= set(ex)
           and all(x.startswith(real("projects/side") + "/") and "worktrees" not in x and not x.endswith("side/**")
                   for x in ex), ex)
     check("addons: папка осталась рабочей, PANTHEON_ADDONS — только она",
@@ -254,10 +256,33 @@ def main():
     check("addons: папка запуска и чужая папка — не взяты, тревога", "addons направления proteus-ms не взяты" in al, al[-500:])
     r = run("start", "proteus-ms", "x", "--from", "zeus", "--dry-run")
     text = open(os.path.join(state, "settings", "run", "proteus-ms.agents.md"), encoding="utf-8").read()
-    check("addons: AGENTS.md аддона нет, есть указатель на него; app/ — как был; --add-dir аддона на месте",
-          "SIDE-RULES" not in text and "APP-RULES" in text and "# Аддоны направления" in text and "projects/side" in text
-          and "--add-dir " + real("projects/side") in r.stdout, (text, r.stdout))
+    check("addons: AGENTS.md аддона не вклеен; app/ — как был; --add-dir аддона на месте",
+          "SIDE-RULES" not in text and "APP-RULES" in text and "--add-dir " + real("projects/side") in r.stdout,
+          (text, r.stdout))
+    hooks = json.load(open(os.path.join(os.path.dirname(HERE), "hooks", "hooks.json")))["hooks"]
+    for event in ("SessionStart", "SubagentStart"):
+        cmd = [h["command"] for g in hooks[event] for h in g["hooks"] if h["command"].endswith("ctx.py\" addons")]
+
+        def go(cmd=cmd, event=event, **e):
+            return subprocess.run(["/bin/sh", "-c", cmd[0]], env={**env, "CLAUDE_PLUGIN_ROOT": os.path.dirname(HERE), **e},
+                                  input=json.dumps({"hook_event_name": event}), capture_output=True, text=True, timeout=60)
+
+        r = go(PANTHEON_ADDONS=w["env"]["PANTHEON_ADDONS"])
+        out = (json.loads(r.stdout or "{}").get("hookSpecificOutput") or {})
+        check(f"addons: команда {event} из hooks.json даёт указатель, без аддонов молчит", len(cmd) == 1
+              and out.get("hookEventName") == event and "projects/side" in out.get("additionalContext", "")
+              and not go().stdout, (cmd, r.stdout, r.stderr))
+    # своя папка направления внутри аддона — не аддон; папка с ~/.claude или папкой запуска внутри аддоном не станет
+    put(reg, before.replace('"~/projects/side"]\n', '"~/projects/side", "~/projects/side/sub", "~", "~/projects"]\n'
+                                                    'addons = ["~/projects/side", "~", "~/projects"]\n', 1))
+    run("domains", "build")
+    w = json.load(open(os.path.join(state, "settings", "proteus-ms.json")))
+    ex = w.get("claudeMdExcludes") or []
+    check("addons: своя папка внутри аддона правил не теряет; ~ и папка с папкой запуска не взяты",
+          real("projects/side/CLAUDE.md") in ex and real("projects/side/sub/CLAUDE.md") not in ex
+          and w["env"].get("PANTHEON_ADDONS") == real("projects/side"), (ex, w["env"].get("PANTHEON_ADDONS")))
     put(reg, before)
+    shutil.rmtree(os.path.join(side, "sub"))
     run("domains", "build")
 
     # --- правка пакета в данных пользователя → пересборка окна по --if-changed (плановый проход) ---
