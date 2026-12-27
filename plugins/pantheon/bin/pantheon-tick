@@ -1,5 +1,7 @@
-#!/bin/sh
+#!/bin/sh -p
 # Задача launchd pantheon.tick (раз в 60 с): один проход планировщика Пантеона.
+# -p: sh не берёт функции из окружения (BASH_FUNC_dirname%% из launchd исполнилась бы вместо dirname, metis-0344);
+# launchd запускает этот файл напрямую, поэтому ключ в первой строке действует. Дочерним процессам они остаются.
 # Python 3.11+ ищет сам (lib/find-python.sh); не нашёл — строка в alerts.md не чаще раза в сутки и код 1.
 here=$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")")" && pwd)
 . "$here/../lib/find-python.sh"
