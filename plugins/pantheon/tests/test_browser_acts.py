@@ -619,6 +619,13 @@ D.on_facts = None
 check("[T2][C12] палец, но форма изменилась, пока окно ждало, — отказ без нажатия",
       res["state"] == "refused" and "Touch ID" in res["why"] and not D.clicked(), res)
 D.els[NEW]["#send"]["fields"][0]["value"] = "Диван"
+finger(0)
+D.on_facts = lambda n: D.els[NEW]["#send"].update(captcha="hcaptcha") if n == 2 else None
+res = act("submit", "#send", NEW)
+D.on_facts = None
+check("[metis-0077] капча появилась, пока ждало окно Touch ID, — отказ без нажатия",
+      res["state"] == "refused" and "капча" in res["why"] and not D.clicked(), res)
+D.els[NEW]["#send"].pop("captcha", None)
 finger(3)
 os.environ["PANTHEON_FAKE_IDLE"] = "900"
 
@@ -732,7 +739,7 @@ for form, what in ((tform(own=SITE + "/checkout"), "собственный actio
                    (tform(action="https://yoomoney.ru/quickpay"), "formaction кнопки — yoomoney.ru")):
     got = B.classify(facts(SEND, fields=[TITLE], form=form), "submit")[0]
     check(f"[B2] classify: {what} — оплата", got == "pay", got)
-js = B.facts_js("#a")
+js = B.FACTS_JS   # без обёртки facts_js: в признаках капчи есть свой new URL (адрес фрейма, metis-0077)
 check("[B2][B4] FACTS_JS: адрес, метод и окно отправки — разобранные браузером formAction, formMethod, formTarget "
       "кнопки, свойства формы геттерами прототипа, <base target>, document.baseURI; не new URL от location.href",
       all(x in js for x in ("sp('formAction')", "sp('formMethod')", "sp('formTarget')", "fp('target')",
