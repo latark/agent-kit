@@ -632,6 +632,27 @@ def test_phrase_core_touchid_only():
               and (b.req() is None) is want, (r.stdout, r.stderr))
 
 
+def test_migration_window():
+    """metis-1438: окно Touch ID называет, что миграция удаляет данные; фраза такой PR не сливает."""
+    mig = {"filename": "supabase/migrations/1_x.sql", "status": "added", "additions": 1, "deletions": 0,
+           "patch": "@@ -0,0 +1 @@\n+drop table a;"}
+    b = Box()
+    b.view(SHA, files=[mig])
+    b.request()
+    say(b, f"слей #{PR} {SHA[:7]}", T0 + 60)
+    b.run(t=T0 + 120, extra=AWAY)
+    check("1438: миграция с DROP TABLE + фраза → не слито, заявка ждёт, тревога говорит почему",
+          untouched(b) and "удаляет данные" in b.alerts() and "DROP TABLE" in b.alerts(), (b.outs[-1], b.alerts()))
+    b.run(t=T0 + 180)
+    check("1438: окно называет, что удаляется, и палец сливает", merged_once(b) and len(b.windows()) == 1
+          and "Миграция удаляет данные: DROP TABLE" in b.windows()[0][0], (b.outs[-1], b.windows()))
+    b = Box()
+    b.view(SHA, files=[CORE_FILE, dict(mig, patch="@@ -0,0 +1 @@\n+create table a (id int);")])
+    b.request()
+    b.run()
+    check("1438: обычная миграция — окно как прежде", merged_once(b) and "Миграция" not in b.windows()[0][0], b.windows())
+
+
 def test_phrase_not_owner_hook():
     """Сквозная: фразу в owner-log пишет только настоящий хук ctx.py owner-log и только из вашего ввода; сообщение
     другой сессии, отчёт субагента, уведомление задачи, «[Пантеон: …]», ввод не владельца и ввод без пометки

@@ -57,7 +57,7 @@ ec, lw = "projects/lecture-notes", "projects/law-feed"
 # имена корпуса для corpus-role — только из [corpus] policy.toml (metis-0182); здесь выдуманный корпус lecture-notes
 CORPUS_SECTION = (
     '[corpus]\ncommands = ["corpus"]\nmodules = ["lecture_notes"]\n'
-    'write_subcommands = ["add", "krisp", "channel", "stage"]\n'
+    'write_subcommands = ["add", "channel"]\n'
     'scripts = ["krisp_trash.py", "krisp_words.py", "ydapi.py", "ycheck.py", "restructure_apply.py", '
     '"web_upload.py", "ydisk_inventory.py"]\n'
     'keychain_prefixes = ["lecture-notes-krisp", "lecture-notes-yadisk"]\n')

@@ -137,8 +137,9 @@ def failure_checks(home, env, cases):
           and "Traceback" not in r.stderr and '"block"' not in r.stdout, r)
     # сбой загрузки самого guard (рядом нет merge_gate.py; нет модуля правил guard_rules.py у входа guard.py,
     # metis-0148) — тоже код 2 с причиной, на Stop — 0; запуск как у хука
-    pc = os.path.join(os.path.dirname(RULES), "protect_config.py")
-    for what, files in (("нет merge_gate.py", (GUARD, RULES, pc)), ("нет protect_config.py", (GUARD, RULES)),
+    pc, tg = (os.path.join(os.path.dirname(RULES), f) for f in ("protect_config.py", "tg_secret.py"))
+    for what, files in (("нет merge_gate.py", (GUARD, RULES, pc, tg)), ("нет protect_config.py", (GUARD, RULES, tg)),
+                        ("нет tg_secret.py", (GUARD, RULES, pc)),
                         ("нет guard_rules.py", (GUARD,))):
         lone = tempfile.mkdtemp(prefix="guard-lone-")
         for f in files:

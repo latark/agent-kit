@@ -11,7 +11,7 @@ metis-1480: tg-secret блокирует, только когда Связка �
 python/perl, find -exec или /dev/stdin где угодно в команде — прежний широкий блок), а в файле — в пределах ±3 строк.
 `<<` где угодно в команде (heredoc, here-string, в кавычках и комментарии) — тоже широкий блок: тела heredoc не
 разбираем, ложный блок `grep '<<' f` принят (argus круг 3). Случаи «блок» и
-«пропуск» и мутанты правила (подмена исходника guard_rules.py) — tg_secret_cases и tg_secret_mutants.
+«пропуск» и мутанты правила (подмена исходника tg_secret.py, metis-1490) — tg_secret_cases и tg_secret_mutants.
 metis-1606: текст самого скрипта, поданный в Python (cat, sed, <), — отказ; его тест test_<скрипт> — нет.
 
 Запуск: python3 -I plugins/guard/tests/test_tg_self.py
@@ -22,9 +22,11 @@ import os
 import shutil
 import sys
 import tempfile
+import types
 
 GUARD = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks", "guard.py")
 RULES = os.path.join(os.path.dirname(GUARD), "guard_rules.py")  # правила; guard.py — короткий вход (metis-0148)
+TEXT = os.path.join(os.path.dirname(GUARD), "tg_secret.py")  # разбор текста tg-secret (metis-1490)
 IMPORT = "import tg_" + "read"  # так этот файл не задевает правило живого хука
 results = []
 quiet = []  # непусто — прогон мутанта: итоги случаев не печатаем
@@ -171,8 +173,10 @@ def tg_secret_cases(mod, path):
 
 def tg_secret_mutants(path):
     """Мутанты правила: подмена исходника, хоть один случай выше должен покраснеть."""
-    with open(RULES, encoding="utf-8") as fh:
+    with open(TEXT, encoding="utf-8") as fh:
         src = fh.read()
+    with open(RULES, encoding="utf-8") as fh:
+        rules = compile(fh.read(), RULES, "exec")
     rule = "(exp or wide or TG_DUMP.search(text) or TG_SERVICE.search(text))"
     for old, new in ((rule, "(exp or wide or TG_DUMP.search(text))"),
                      (rule, "(wide or TG_DUMP.search(text) or TG_SERVICE.search(text))"),
@@ -198,15 +202,20 @@ def tg_secret_mutants(path):
                      (" and tg_secret_in_segment(cmd)", ""),
                      (r"\S*)(?<![\w-])tg_" + r"read\.py", r"\S*)tg_" + r"read\.py"),  # откат metis-1606
                      (r"|<\s*['\"]?\S*)(?<!", ")(?<!"),  # без ветки «< скрипт»
-                     ("if any(tg_secret_near(p) for p in", "if any(TG_SERVICE.search(p) and KEYCHAIN_CODE.search(p) for p in"),
+                     ("any(abs(k - t) <= TG_NEAR_LINES for k in keys)", "keys"),
                      ):
         if src.count(old) != 1:
             check(f"мутант: образец найден ровно один раз: {old[:50]}", False, src.count(old))
             continue
-        spec = importlib.util.spec_from_loader("guard_mutant", loader=None)
-        mod = importlib.util.module_from_spec(spec)
+        text = types.ModuleType("tg_secret")
+        exec(compile(src.replace(old, new), TEXT, "exec"), text.__dict__)
+        mod = types.ModuleType("guard_mutant")
         mod.__file__ = RULES
-        exec(compile(src.replace(old, new), RULES, "exec"), mod.__dict__)
+        real, sys.modules["tg_secret"] = sys.modules["tg_secret"], text  # правила с этим разбором
+        try:
+            exec(rules, mod.__dict__)
+        finally:
+            sys.modules["tg_secret"] = real
         before = len(results)
         quiet.append(1)
         try:

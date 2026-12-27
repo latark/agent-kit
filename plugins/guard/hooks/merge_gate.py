@@ -66,7 +66,8 @@ guard_rules._mg() присваивает его при первом обраще
    не разобрать, plugin.json — не
    файл, сбой или таймаут git; git replace не действует. Тесты и talos не
    переносятся; каждый перенос — строка в STATE_DIR/merge-gate/carry.jsonl, не записалась — отказ; продукт — ещё запись talos и строка в ~/ai/pantheon/alerts.md со ссылкой
-   owner/repo#N и словом «откат»; защиты — ещё Д3: PR не задевает ядро (CORE_DIR и CORE_FILES, сборка окон в pantheon.py и запуск окон в sessions.py по AST — metis-0404, 0552), casefold;
+   owner/repo#N и словом «откат»; миграция, которая удаляет данные, — ещё «да» владельца (migration_gate.py,
+   metis-1438), в любом репозитории; защиты — ещё Д3: PR не задевает ядро (CORE_DIR и CORE_FILES, сборка окон в pantheon.py и запуск окон в sessions.py по AST — metis-0404, 0552), casefold;
    файлы из pulls/N/files с previous_filename; PR, задевающий ядро, проходит только со строкой
    `<время> merge-approve <owner/repo>#<N> <sha>` для того же репозитория, PR и SHA в owner-log/merge-approve.log —
    её пишет тик после Touch ID владельца (metis-0285, `pantheon merge`) или проход по фразе владельца «слей #N <hex>»
@@ -837,7 +838,22 @@ def _bg_id(resp):
 
 # `pantheon review <вид с записью>` на месте команды в непростой строке (цепочка, конвейер, `cd …&&`) — запись по ней не
 # делается, и хук это говорит (metis-0682)
+REVIEW_WRITE_KINDS = ("test", "accept", "reject", "talos")
 REVIEW_WRITE = re.compile(r"(?:^|[;&|\n(])[ \t]*(?:\S*/)?pantheon[ \t]+review[ \t]+(test|accept|reject|talos)(?![\w-])")
+
+
+def _review_write(cmd, cwd):
+    """Вид `pantheon review <вид с записью>`, который строка выполняет, или None. Смотрим команды разбора
+    (G.bash_analysis: и внутри sh -c, eval, heredoc оболочки), а не текст: в кавычках, комментарии и heredoc файла это
+    слова. Строка не разобрана, а команд нет или среди них оболочка — по тексту, REVIEW_WRITE."""
+    targets, cmds = G.bash_analysis(cmd, cwd)
+    for name, words in cmds:
+        if _is_pantheon(name) and len(words) > 1 and words[0] == "review" and words[1] in REVIEW_WRITE_KINDS:
+            return words[1]
+    if any(t.startswith("\0") for t in targets) and (not cmds or any(n in EMPTY_SHELLS for n, _ in cmds)):
+        m = REVIEW_WRITE.search(cmd)
+        return m.group(1) if m else None
+    return None
 
 
 def _not_recorded(kind, why, notes):
@@ -857,10 +873,10 @@ def record(event, notes=None):
     cmd = (tool_input.get("command") or "") if isinstance(tool_input, dict) else ""
     words = simple_review(cmd)
     if not words:
-        m = REVIEW_WRITE.search(cmd)
-        return _not_recorded(m.group(1), "команда не простая (есть ; | & < > ` $( или перевод строки, в том числе внутри "
+        kind = "pantheon" in cmd and "review" in cmd and _review_write(cmd, event.get("cwd") or "/")
+        return _not_recorded(kind, "команда не простая (есть ; | & < > ` $( или перевод строки, в том числе внутри "
                                          "кавычек): повтори `pantheon review …` отдельным вызовом Bash, без `cd`, цепочек "
-                                         "и перенаправлений", notes) if m else None
+                                         "и перенаправлений", notes) if kind else None
     kind, args = words[1], words[2:]
     if kind != "test" and kind not in REVIEW_KINDS:
         return None
@@ -1675,7 +1691,7 @@ LIGHT_WEAK_RE = re.compile(
     r"^\+(?:.*(?:\b_exit\b|\bsys\.exit\b|\bSystemExit\b|\b(?:exit|quit)\s*\("
     r"|skip|\bprint\s*\(.*(?:пропуск|пропущен)|xfail|expectedFailure"
     r"|\bassert(?:True)?\s*\(?\s*(?:True|1)\s*(?:[),#;]|$)"
-    r"|\bexcept\s*:|\bexcept\b[^:#]*\b(?:Base)?Exception\b"
+    r"|\bexcept\s*:|(?:\bexcept\b[^:#]*|\bsuppress\s*\([^)#]*)\b(?:(?:Base)?Exception|AssertionError)\b"
     r"|[:;]\s*return(?:\s+(?:None|True|False|0))?\s*(?:[#;].*)?$)"
     r"|\s+return(?:\s+(?:None|True|False|0))?\s*(?:[#;].*)?$)", re.I | re.M)
 # Безобидная форма из LIGHT_WEAK_RE — только в новом файле, видном целиком (light_weak).
@@ -3714,6 +3730,12 @@ def gate_problem(event, policy, repo_name, cmd_repos, numbers, auto, heads, advi
             return f"{no_tests} ({why}). {advice}"
     # узкая запись тестов на запасном пути — в защитах, у PR ядра и пачки тоже (metis-0734, 1050)
     why, notes = _ci_problem(repo, pr, sha, view, narrow=cwd, no_tests=no_tests)
+    if why:
+        return f"{why}. {advice}"
+    import migration_gate   # metis-1438; по первому обращению, как hashlib в _fingerprint
+    why = migration_gate.problem(repo, pr, sha, pr_files(), view.get("changedFiles"),
+                                 lambda: owner_approved(repo, pr, sha)
+                                 or migration_gate.owner_said_yes(G.STATE_DIR, repo, pr, sha))
     if why:
         return f"{why}. {advice}"
     if carried:
