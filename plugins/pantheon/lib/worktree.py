@@ -1,6 +1,6 @@
 """Пантеон: worktree окна направления (metis-1225, вариант Б владельца 15.11).
 
-`pantheon worktree add <имя> [--branch B | --detach] [--base REF]`, `pantheon worktree remove <имя> [--force]`,
+`pantheon worktree add <имя> [--branch B | --detach] [--base REF] [--repo ПУТЬ]`, `pantheon worktree remove <имя> [--force]`,
 `pantheon worktree list`.
 Claude Code (2.1.325) в песочнице закрывает запись в .git/worktrees, кроме worktree своей сессии, а EnterWorktree
 с name окнам направлений закрыт (guard worktree-own) — `git worktree add|remove` из Bash окна падает EPERM на полпути.
@@ -9,7 +9,9 @@ Claude Code (2.1.325) в песочнице закрывает запись в .
 песочницы окна идут только add и remove этой команды (WORKTREE_OUT в pantheon.py), поэтому всё, что они могут,
 ограничивает сама команда, а форму строки — guard (правило worktree-cmd, одна команда в строке):
 
-- репозиторий — только тот, где стоит Bash (основная копия или его worktree; cwd — внутри основной копии), и в окне
+- репозиторий — тот, где стоит Bash (основная копия или его worktree; cwd — внутри основной копии), а у add с
+  --repo — названный (metis-1572: папка оболочки субагента сбрасывается): абсолютный путь или ~/…, ровно корень
+  основной копии. Строку с --repo guard worktree-cmd пока не пропускает. В окне
   направления (PANTHEON_WINDOW из domains.json) — только папка своего направления: самая глубокая папка направлений
   над репозиторием — его;
 - путь — строго `<репозиторий>/.claude/worktrees/<имя>`; имя, ветка и база — по белому шаблону WT_NAME (буквы,
@@ -68,9 +70,9 @@ SAFE_KEYS = ("$schema", "model", "includeCoAuthoredBy", "attribution", "cleanupP
 SAFE_PERMISSIONS = ("deny", "ask")
 SAFE_SANDBOX = ("autoAllowBashIfSandboxed", "failIfUnavailable", "enabled")
 SETTINGS = ("settings.json", "settings.local.json")
-USAGE = ("pantheon worktree add <имя> [--branch B | --detach] [--base REF] | remove <имя> [--force] | list — "
+USAGE = ("pantheon worktree add <имя> [--branch B | --detach] [--base REF] [--repo ПУТЬ] | remove <имя> [--force] | list — "
          "worktree репозитория "
-         "текущей папки в <репозиторий>/.claude/worktrees/<имя>")
+         "из --repo или текущей папки в <репозиторий>/.claude/worktrees/<имя>")
 
 
 class Refuse(Exception):
@@ -95,7 +97,7 @@ def _under(p, top):
     return p == top or p.startswith(top.rstrip("/") + "/")
 
 
-def _repo(cwd):
+def _repo(cwd, what="текущая папка"):
     """Настоящий путь основной копии репозитория текущей папки; cwd — внутри неё (и её .claude/worktrees).
     Ищется по папкам вверх до настоящей папки .git, а git зовётся только в найденной основной копии: в копии
     (.git — файл) его файлы и gitdir пишет окно (вариант А), её конфиг мимо песочницы не читается."""
@@ -107,8 +109,8 @@ def _repo(cwd):
         seen_file = seen_file or os.path.lexists(dotgit)
         up = os.path.dirname(d)
         if up == d:
-            raise Refuse("текущая папка вне основной копии (worktree или подмодуль снаружи) — сначала cd в репозиторий"
-                         if seen_file else "текущая папка не в git-репозитории")
+            raise Refuse(f"{what} вне основной копии (worktree или подмодуль снаружи) — сначала cd в репозиторий"
+                         if seen_file else f"{what} не в git-репозитории")
         d = up
     r = _git(["rev-parse", "--path-format=absolute", "--git-common-dir"], d)
     common = os.path.realpath(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else ""
@@ -116,6 +118,18 @@ def _repo(cwd):
         raise Refuse(f"{P.tilde(dotgit)}: git видит другой common ({P.tilde(common) if common else 'нет'}) — "
                      "не папка .git основной копии")
     return d
+
+
+def _named_repo(path):
+    """Репозиторий из --repo (metis-1572): абсолютный путь (или ~/…) ровно на корень основной копии. Относительный путь
+    зависел бы от папки оболочки, а подпапка или опечатка увела бы поиск по папкам вверх, в другой репозиторий."""
+    p = os.path.expanduser(path)
+    if not os.path.isabs(p):
+        raise Refuse(f"--repo «{path}» — нужен абсолютный путь или ~/…")
+    repo = _repo(p, f"--repo «{path}»")
+    if repo != os.path.realpath(p):
+        raise Refuse(f"--repo «{path}» — не корень основной копии: ближайший репозиторий {P.tilde(repo)}")
+    return repo
 
 
 def _own(repo):
@@ -179,7 +193,7 @@ def _add(repo, name, branch, base):
             return 1
         with open(os.path.join(gd, DETACH_MARK), "w", encoding="utf-8") as fh:
             fh.write("pantheon worktree add --detach\n")
-        print(f"worktree {P.tilde(target)} — без ветки, от {base or 'HEAD'}")
+        print(f"worktree {P.tilde(target)} — без ветки, от {base or 'HEAD'}; репозиторий {P.tilde(repo)}")
         return 0
     if _git(["check-ref-format", "--branch", branch], repo).returncode != 0:
         raise Refuse(f"ветка «{branch}» — не имя ветки git")
@@ -195,7 +209,8 @@ def _add(repo, name, branch, base):
     if r.returncode != 0:
         print(f"pantheon worktree add: git worktree add не прошёл: {r.stderr.strip()[-400:]}", file=sys.stderr)
         return 1
-    print(f"worktree {P.tilde(target)} — ветка {branch}" + ("" if have else f" от {base or 'HEAD'}"))
+    print(f"worktree {P.tilde(target)} — ветка {branch}" + ("" if have else f" от {base or 'HEAD'}")
+          + f"; репозиторий {P.tilde(repo)}")
     return 0
 
 
@@ -445,19 +460,19 @@ def _parse_add(rest):
         raise Refuse("нужно имя worktree")
     name, opts, it = _ok_name(rest[0], "имя"), {}, iter(rest[1:])
     for a in it:
-        if a not in ("--branch", "--base", "--detach") or a in opts:
-            raise Refuse(f"лишнее слово «{a}» — только --branch B или --detach и --base REF, по разу")
+        if a not in ("--branch", "--base", "--detach", "--repo") or a in opts:
+            raise Refuse(f"лишнее слово «{a}» — только --branch B или --detach, --base REF и --repo ПУТЬ, по разу")
         if a == "--detach":
             opts[a] = True
             continue
         v = next(it, None)
         if v is None:
             raise Refuse(f"после {a} нужно значение")
-        opts[a] = _ok_name(v, "ветка" if a == "--branch" else "база")
+        opts[a] = v if a == "--repo" else _ok_name(v, "ветка" if a == "--branch" else "база")
     if "--detach" in opts and "--branch" in opts:
         raise Refuse("--detach и --branch вместе нельзя: копия либо без ветки, либо на ветке")
     branch = None if "--detach" in opts else (opts.get("--branch") or name)
-    return name, branch, opts.get("--base")
+    return name, branch, opts.get("--base"), opts.get("--repo")
 
 
 def worktree_cmd(rest, cwd=None):
@@ -465,8 +480,8 @@ def worktree_cmd(rest, cwd=None):
     try:
         cwd = cwd or os.getcwd()
         if sub == "add":
-            name, branch, base = _parse_add(rest)
-            repo = _repo(cwd)
+            name, branch, base, path = _parse_add(rest)
+            repo = _repo(cwd) if path is None else _named_repo(path)
             _own(repo)
             return _add(repo, name, branch, base)
         if sub == "remove" and (len(rest) == 1 or (len(rest) == 2 and rest[1] == "--force")):
