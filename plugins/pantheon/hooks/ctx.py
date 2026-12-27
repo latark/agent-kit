@@ -427,10 +427,10 @@ def queued_mark(sid, key):
         if key in keys:
             return False
         keys.append(key)
+        data.pop(sid, None)  # сессия — в конец: вытесняем самую давнюю отметку, не первую по алфавиту (metis-0263)
         data[sid] = keys
-        if len(data) > 50:
-            for k in sorted(data)[:len(data) - 50]:
-                data.pop(k, None)
+        for k in list(data)[:-50]:
+            data.pop(k, None)
         save_json(p, data)
     return True
 
