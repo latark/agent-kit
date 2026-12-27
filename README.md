@@ -1579,6 +1579,25 @@
   «Ночной полный набор: <файл> красный на main» и тревога, падения из карантина раннера называются, но задач не дают.
   Прогона нет или он идёт — ждёт; нового итога дольше 48 ч или части не стартовали — тревога. Итог — строка
   `nightly-tick:` в `logs/tick.log`.
+- `plugins/pantheon/lib/logs_backup.py` — местные копии журналов владельца и шлюза (metis-1028).
+  - Что: `~/.local/state/pantheon/owner-log/*.md`, `*.jsonl`, `*.log` (без `unconfirmed/`: это не ваши слова) и
+    `~/.local/state/pantheon/merge-gate/records.jsonl`, `carry.jsonl`.
+  - Где: `~/.local/state/pantheon-backup/<ГГГГММДД-ЧЧММСС>/` с описью `manifest.json` (sha256 и размер). Папка рядом со
+    STATE, а не внутри: потеря STATE копий не забирает. Папки 0700, файлы 0600 или уже. В git и наружу копии не уходят,
+    поэтому от потери диска они не спасают; `pantheon-setup --add backup` (GitHub) копирует `~/ai/pantheon`, не журналы.
+  - Как часто: плановый проход каждого Mac раз в час, если что-то изменилось; хранятся последние 12 снимков.
+    Планировщик на паузе — копий нет.
+  - Порча: журналы только дописываются, поэтому файл, который пропал, стал короче, не читается или начинается иначе, чем
+    копия, — повреждён. Встаёт тревога, а прежняя целая копия переходит в новые снимки, и ротация её не вытесняет.
+    Мусор, дописанный в конец, так не виден. Журнал изменили намеренно — `pantheon logs-backup run --fresh`.
+  - Восстановление — только руками. `pantheon logs-backup status` — что цело; `pantheon logs-backup restore [снимок]
+    [журнал…]` — проба: имена, размеры и sha, ничего не меняется; та же команда с `--apply` в вашем терминале (из окна
+    Claude Code — отказ) возвращает журнал. Копия с чужим sha — отказ до первой записи. Журнал, который продолжает
+    копию, не трогается; повреждённый файл целиком уходит в `pantheon-backup/replaced/<время>/`: записи новее копии
+    остаются только там.
+  - Копия — не источник согласия: шлюз, `consent` и слияние читают только журналы в STATE. Окнам папка закрыта белым
+    списком чтения со следующей сборки (`pantheon domains build`) после первого снимка — это Bash; отдельного правила
+    для Read и записи из сессий без роли у guard пока нет.
 - `plugins/pantheon/lib/private_extract.py` — выжимка из личного для другого направления (metis-0889): пары «источник →
   копия» — в policy.toml `[private_extract]` `pairs = [["~/ai/…", "~/ai/…"]]`, без раздела ничего не делается. Плановый
   проход пишет копию с sha256 источника в шапке (0600, атомарно), когда источник изменился. Копию, правленую руками, не
@@ -1758,6 +1777,7 @@
     python3 -I .github/scripts/test_release.py    # выпуск Action: номер от прошлого выпуска, releases.json, гонка push, права
     python3 -I plugins/pantheon/tests/test_baseline.py   # замер «как сейчас»: задачи по git commit, сообщения, возвраты, цена
     python3 -I plugins/pantheon/tests/test_hooks.py   # хуки контекста и owner-log
+    python3 -I plugins/pantheon/tests/test_logs_backup.py   # копии owner-log и записей шлюза: снимок, порча, ротация, восстановление
     python3 -I plugins/project-tools/tests/test_project_tools.py   # карта стеков, apply, одобрения, Codex, подсказка
     claude plugin validate .  &&  claude plugin validate plugins/guard  &&  claude plugin validate plugins/pantheon  &&  claude plugin validate plugins/project-tools
 

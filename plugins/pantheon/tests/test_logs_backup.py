@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""Местные копии owner-log и записей шлюза (metis-1028, lib/logs_backup.py): снимок, порча и пропажа журнала, ротация,
+проба восстановления и само восстановление, отказ в окне Claude Code.
+
+Запуск: python3 -I plugins/pantheon/tests/test_logs_backup.py  (код выхода 0 — все прошли)
+Всё во временной папке; настоящие ~/.local/state/pantheon и ~/.claude не читаются и не пишутся.
+"""
+import atexit
+import contextlib
+import fcntl
+import importlib.util
+import io
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LIB = os.path.join(os.path.dirname(HERE), "lib")
+sys.path.insert(0, HERE)
+from _py311 import PY311, mkroot  # noqa: E402
+
+ROOT = os.path.realpath(mkroot("logs-backup-"))
+atexit.register(shutil.rmtree, ROOT, True)
+for var in ("PANTHEON_DRYRUN", "PANTHEON_ROLE", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
+    os.environ.pop(var, None)
+
+FAILS, TOTAL = [], [0]
+
+
+def check(name, cond, extra=""):
+    TOTAL[0] += 1
+    if not cond:
+        FAILS.append(name)
+        print(f"FAIL {name} [{str(extra)[-600:]}]")
+
+
+spec = importlib.util.spec_from_file_location("logs_backup_under_test", os.path.join(LIB, "logs_backup.py"))
+M = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(M)
+
+T0 = 1_800_000_000
+SECRET = "СЛОВА-ВЛАДЕЛЬЦА-777"
+ZEUS, REC, CARRY = "owner-log/zeus.md", "merge-gate/records.jsonl", "merge-gate/carry.jsonl"
+FIRST = {ZEUS: f"## 2026-12-27 10:00:00\n{SECRET}\n\n".encode(), "owner-log/board.jsonl": b'{"a":1}\n',
+         "owner-log/merge-approve.log": b"sha\n", REC: b'{"v":1}\n{"v":2}\n', CARRY: b'{"kind":"carry"}\n'}
+
+
+class Box:
+    """Своя STATE с журналами и перехваченными тревогами."""
+
+    def __init__(self, name, files=FIRST):
+        self.state = os.path.join(ROOT, name, "pantheon")
+        self.alerts, self.t = {}, T0
+        os.makedirs(self.state)
+        for n, data in files.items():
+            self.put(n, data)
+
+    def path(self, name):
+        return os.path.join(self.state, name)
+
+    def put(self, name, data, how="wb"):
+        os.makedirs(os.path.dirname(self.path(name)), exist_ok=True)
+        with open(self.path(name), how) as fh:
+            fh.write(data)
+        os.chmod(self.path(name), 0o600)
+
+    def get(self, name):
+        with open(self.path(name), "rb") as fh:
+            return fh.read()
+
+    def tick(self, step=M.EVERY):
+        self.t += step
+        M.tick(self.t, self.state, lambda key, value, text, who: self.alerts.__setitem__(key, text),
+               lambda key: self.alerts.pop(key, None))
+        return self.alerts
+
+    def snaps(self):
+        return M.snapshots(self.state)
+
+    def copy(self, name, snap=None):
+        with open(os.path.join(M.root(self.state), snap or self.snaps()[0], name), "rb") as fh:
+            return fh.read()
+
+    def cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = M.main(list(args), self.state, self.t)
+        return rc, out.getvalue(), err.getvalue()
+
+    def tree(self):
+        """Всё под STATE и папкой копий: путь → байты (кроме файла блокировки)."""
+        got = {}
+        for base in (self.state, M.root(self.state)):
+            for d, _, files in os.walk(base):
+                for f in files:
+                    if f != ".lock":
+                        with open(os.path.join(d, f), "rb") as fh:
+                            got[os.path.join(d, f)] = fh.read()
+        return got
+
+
+@contextlib.contextmanager
+def env(**kw):
+    os.environ.update(kw)
+    try:
+        yield
+    finally:
+        for k in kw:
+            os.environ.pop(k, None)
+
+
+# --- снимок -------------------------------------------------------------------
+b = Box("snap")
+b.put("owner-log/unconfirmed/x.md", b"not owner")
+b.put("owner-log/.hidden.md", b"x")
+os.chmod(b.path(CARRY), 0o400)
+os.umask(0)  # права копий не зависят от umask прохода
+b.tick()
+os.umask(0o022)
+check("снимок один, журналы байт в байт", len(b.snaps()) == 1 and all(b.copy(n) == d for n, d in FIRST.items()), b.snaps())
+check("тревоги нет", not b.alerts, b.alerts)
+check("папка копий — рядом со STATE, а не внутри", os.path.dirname(M.root(b.state)) == os.path.dirname(b.state))
+SNAP = os.path.join(M.root(b.state), b.snaps()[0])
+check("unconfirmed и скрытые файлы не копируются",
+      sorted(json.load(open(os.path.join(SNAP, "manifest.json")))["files"]) == sorted(FIRST), os.listdir(SNAP))
+MODES = {os.path.relpath(p, SNAP): stat.S_IMODE(os.stat(p).st_mode)
+         for d, ds, fs in os.walk(SNAP) for p in [os.path.join(d, x) for x in ds + fs]}
+check("права: папки 0700, файлы 0600, у исходного 0400 — 0400",
+      stat.S_IMODE(os.stat(M.root(b.state)).st_mode) == 0o700 and stat.S_IMODE(os.stat(SNAP).st_mode) == 0o700
+      and all(m == (0o400 if n == CARRY else 0o700 if n in ("owner-log", "merge-gate") else 0o600)
+              for n, m in MODES.items()), MODES)
+b.tick()
+check("без изменений нового снимка нет", len(b.snaps()) == 1)
+b.put(ZEUS, b"more\n", "ab")
+b.tick(step=60)
+check("раньше часа прохода нет", len(b.snaps()) == 1)
+b.tick()
+check("дописанный журнал — новый снимок без тревоги", len(b.snaps()) == 2 and b.copy(ZEUS).endswith(b"more\n") and not b.alerts)
+
+e = Box("empty", {})
+e.tick()
+check("журналов нет — папка копий не заводится", not os.path.exists(M.root(e.state)) and not e.alerts)
+with env(PANTHEON_DRYRUN="1"):
+    d = Box("dry")
+    d.tick()
+check("PANTHEON_DRYRUN=1 — ничего", not os.path.exists(M.root(d.state)))
+
+# --- порча --------------------------------------------------------------------
+for case, spoil, word in (
+        ("gone", lambda x: os.remove(x.path(REC)), "файла нет"),
+        ("cut", lambda x: x.put(REC, FIRST[REC][:5]), "стал короче"),
+        ("zero", lambda x: x.put(REC, b""), "стал короче"),
+        ("other", lambda x: x.put(REC, b"\0" * 99), "начало не совпадает"),
+        ("link", lambda x: (os.rename(x.path(REC), x.path("moved")), os.symlink(x.path("moved"), x.path(REC))), "не прочитать"),
+        ("dir", lambda x: (os.remove(x.path(REC)), os.mkdir(x.path(REC))), "не обычный файл")):
+    c = Box("bad-" + case)
+    c.tick()
+    spoil(c)
+    text = c.tick().get(M.ALERT_KEY, "")
+    check(f"{case}: тревога с именем и причиной, без текста журнала", REC in text and word in text and SECRET not in text, text)
+    for i in range(M.KEEP + 3):  # другой журнал растёт, ротация идёт
+        c.put(ZEUS, b"line %d\n" % i, "ab")
+        c.tick()
+    check(f"{case}: ротация оставила {M.KEEP} снимков, целая копия — в последнем",
+          len(c.snaps()) == M.KEEP and c.copy(REC) == FIRST[REC], c.snaps())
+    rc, out, err = c.cli("status")
+    check(f"{case}: status — код 1, причина последней строкой", rc == 1 and "расхождением 1" in err.splitlines()[-1], out + err)
+    before = c.tree()
+    rc, out, err = c.cli("restore")
+    check(f"{case}: проба — код 0, ничего не изменено", rc == 0 and c.tree() == before and "ничего не изменено" in out, out + err)
+    zeus = c.get(ZEUS)
+    rc, out, err = c.cli("restore", "--apply")
+    check(f"{case}: --apply возвращает журнал байт в байт, 0600, обычный файл",
+          rc == 0 and not os.path.islink(c.path(REC)) and c.get(REC) == FIRST[REC]
+          and stat.S_IMODE(os.lstat(c.path(REC)).st_mode) == 0o600, out + err)
+    aside = os.path.join(M.root(c.state), "replaced")
+    kept = [os.path.join(d, n) for d, ds, fs in os.walk(aside) for n in ds + fs if n == "records.jsonl"]
+    check(f"{case}: прежний файл отложен", len(kept) == (0 if case == "gone" else 1), kept)
+    check(f"{case}: целый журнал не тронут, текст не печатается", c.get(ZEUS) == zeus and SECRET not in out + err)
+    check(f"{case}: следующий проход снимает тревогу", not c.tick(step=60), c.alerts)
+
+w = Box("whole")
+w.tick()
+shutil.rmtree(w.state)
+os.makedirs(w.state)
+check("пропала вся STATE: тревога по всем журналам", all(n in w.tick()[M.ALERT_KEY] for n in FIRST), w.alerts)
+rc, out, err = w.cli("restore", "--apply")
+check("пропала вся STATE: возвращены все журналы", rc == 0 and all(w.get(n) == x for n, x in FIRST.items()), out + err)
+check("папки журналов — 0700", stat.S_IMODE(os.stat(w.path("owner-log")).st_mode) == 0o700)
+
+# --- отказы -------------------------------------------------------------------
+r = Box("refuse")
+r.tick()
+old = r.snaps()[0]
+r.put(ZEUS, b"new words\n", "ab")
+grown = r.get(ZEUS)
+rc, out, err = r.cli("restore", old, "--apply")
+check("журнал новее копии не откатывается", rc == 0 and r.get(ZEUS) == grown and "возвращать нечего" in out, out + err)
+os.remove(r.path(REC))
+os.remove(r.path(CARRY))
+for var in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "PANTHEON_ROLE"):
+    with env(**{var: ""}):
+        a, f = r.cli("restore", "--apply"), r.cli("run", "--fresh")
+    check(f"{var}: --apply и --fresh — код 2, журнала нет", a[0] == f[0] == 2 and "терминал" in a[2]
+          and not os.path.exists(r.path(REC)) and len(r.snaps()) == 1, a + f)
+rc, out, err = r.cli("restore", CARRY, "--apply")
+check("restore <журнал> — только он", rc == 0 and r.get(CARRY) == FIRST[CARRY] and not os.path.exists(r.path(REC)), out + err)
+with open(os.path.join(M.root(r.state), old, REC), "ab") as fh:
+    fh.write(b"forged\n")
+os.remove(r.path(CARRY))
+rc, out, err = r.cli("restore", "--apply")
+check("копия с чужим sha: код 1 до первой записи", rc == 1 and "испорчена" in err.splitlines()[-1]
+      and not os.path.exists(r.path(CARRY)) and not os.path.exists(r.path(REC)), out + err)
+check("целых копий нет — тревога об этом", "целых копий нет" in r.tick().get(M.ALERT_KEY, ""), r.alerts)
+for args, code in ((["restore", "20200101-000000"], 1), (["restore", "owner-log/../x.md"], 1), (["restore", "--force"], 2),
+                   (["run", "x"], 2), ([], 2), (["nope"], 2)):
+    rc, out, err = r.cli(*args)
+    check(f"{args}: код {code}, причина в stderr", rc == code and err.strip(), out + err)
+
+g = Box("manifest")
+g.tick()
+MAN = os.path.join(M.root(g.state), g.snaps()[0], "manifest.json")
+with open(MAN, "w") as fh:
+    json.dump({"files": {"../../evil.md": {"sha256": "0", "size": 1}}}, fh)
+rc, out, err = g.cli("restore", "--apply")
+check("имя вне списка журналов в описи — отказ", rc == 1 and "опись" in err, out + err)
+g.tick()
+check("испорченный снимок — следующий проход пишет новый", len(g.snaps()) == 2 and g.copy(REC) == FIRST[REC])
+
+n = Box("newfile")
+n.tick()
+os.remove(n.path(REC))
+real_link = os.link
+
+
+def racing(src, dst, **kw):
+    n.put(REC, b"fresh\n")
+    return real_link(src, dst, **kw)
+
+
+os.link = racing
+rc, out, err = n.cli("restore", "--apply")
+os.link = real_link
+check("журнал появился во время восстановления — отказ, поверх не пишет", rc == 1 and n.get(REC) == b"fresh\n"
+      and "появился" in err, out + err)
+
+f = Box("fresh")
+f.tick()
+f.put(REC, b"trimmed\n")
+os.remove(f.path(CARRY))
+f.tick()
+rc, out, err = f.cli("run", "--fresh")
+check("run --fresh: новый снимок без пропавшего журнала", rc == 0 and f.copy(REC) == b"trimmed\n"
+      and not os.path.exists(os.path.join(M.root(f.state), f.snaps()[0], CARRY)), out + err)
+rc, out, err = f.cli("run", "--fresh")
+check("снимок с этим временем уже есть — код 1, прежний цел", rc == 1 and "уже есть" in err and f.copy(REC) == b"trimmed\n", out + err)
+check("после --fresh тревоги нет: старые копии больше не образец", not f.tick(), f.alerts)
+
+k = Box("lock")
+k.tick()
+fd = os.open(os.path.join(M.root(k.state), ".lock"), os.O_RDWR)
+fcntl.flock(fd, fcntl.LOCK_EX)
+rc, out, err = k.cli("run")
+check("идёт другой проход — код 1", rc == 1 and "другой проход" in err, out + err)
+os.close(fd)
+s = Box("rootlink")
+os.makedirs(os.path.join(ROOT, "elsewhere"))
+os.symlink(os.path.join(ROOT, "elsewhere"), M.root(s.state))
+check("папка копий — ссылка: тревога, по ссылке не пишет", M.CRASH_KEY in s.tick() and not os.listdir(os.path.join(ROOT, "elsewhere")))
+
+# --- проводка в pantheon.py ------------------------------------------------------
+p = Box("cli")
+ENV = {"HOME": os.path.join(ROOT, "cli"), "PATH": "/usr/bin:/bin", "PANTHEON_STATE": p.state, "PANTHEON_TEST": "1",
+       "PANTHEON_NOW": str(T0), "PANTHEON_HOME": os.path.join(ROOT, "cli", "ai")}
+got = subprocess.run([PY311, "-I", os.path.join(LIB, "pantheon.py"), "logs-backup", "run"], env=ENV, capture_output=True, text=True)
+check("pantheon logs-backup run — снимок", got.returncode == 0 and len(p.snaps()) == 1, got.stdout + got.stderr)
+with open(os.path.join(LIB, "pantheon.py"), encoding="utf-8") as fh:
+    SRC = fh.read()
+TICK = SRC.split("\ndef tick():", 1)[1].split("\ndef ", 1)[0]
+check("tick() зовёт копии до условия главного Mac: журналы у каждого Mac свои",
+      0 < TICK.find('_plugin_map_mod("logs_backup").tick(t, STATE, alert_once, clear_once)') < TICK.find("me == primary:"))
+READERS = [os.path.join(os.path.dirname(LIB), "hooks", "ctx.py")] + [
+    os.path.join(d, x) for d in (LIB, os.path.join(HERE, "..", "..", "guard", "hooks")) for x in os.listdir(d) if x.endswith(".py")]
+check("копии читает только logs_backup.py: ни согласие, ни шлюз их не знают", not [
+    x for x in READERS if os.path.basename(x) != "logs_backup.py" and "pantheon-backup" in open(x, encoding="utf-8").read()])
+
+print(f"всего {TOTAL[0]}, FAIL {len(FAILS)}")
+sys.exit(1 if FAILS else 0)
