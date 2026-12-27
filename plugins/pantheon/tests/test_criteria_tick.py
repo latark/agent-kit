@@ -195,7 +195,8 @@ def test_review_cli():
         put(home, "metis-0001")
         # metis-0669: «принять» — только на head с записью тестов шлюза или зелёным CI; запись tests на H1 есть
         write_records(state, [dict(verdict("tests", H1, cl=None, base=None), by={"agent_type": "pantheon-outside"},
-                                   cmd="x")])
+                                   cmd="heavy python3.14 -I plugins/pantheon/scripts/run-tests.py -j 3 plugins/guard "
+                                       "plugins/pantheon plugins/project-tools")])
         base = ["review", "accept", "latark/agent-kit", "7", H1, "--opened", "a", "--ran", "b", "--unchecked", "c"]
         ok1, ok2 = crit("metis-0001", 1, A1), crit("metis-0001", 2, A2, basis="t_two")
         calls = os.path.join(gh, "calls.log")
