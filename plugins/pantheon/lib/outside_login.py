@@ -98,10 +98,17 @@ def ssl_context():
     ctx = ssl.create_default_context()
     if not ctx.get_ca_certs():
         vp = ssl.get_default_verify_paths()
-        if not (vp.cafile and os.path.exists(vp.cafile)) and not (vp.capath and os.path.isdir(vp.capath)) \
-                and os.path.isfile(SYSTEM_CA):
+        if not (vp.cafile and os.path.exists(vp.cafile)) and not _has_files(vp.capath) and os.path.isfile(SYSTEM_CA):
             ctx.load_verify_locations(cafile=SYSTEM_CA)
     return ctx
+
+
+def _has_files(folder):
+    """Папка capath с чем-нибудь внутри: пустая (так у python.org Python) доверия не даёт (metis-1160)."""
+    try:
+        return bool(folder) and bool(os.listdir(folder))
+    except OSError:
+        return False
 
 
 def post_json(url, body, headers, timeout=HTTP_TIMEOUT):
