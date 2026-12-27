@@ -95,6 +95,36 @@ def snapshot(home):
     return out
 
 
+def task_set_checks(env, home, a, b, c):
+    """task set и split не принимают чужой project (metis-0453)."""
+    before = snapshot(home)
+    for bad in ("мусор", "входящие"):
+        r = run(env, "task", "set", a, f"project={bad}")
+        check(f"task set project={bad}: отказ, код 1, ничего не записано",
+              r.returncode == 1 and bad in r.stderr and snapshot(home) == before, (r.returncode, r.stderr[-200:]))
+    r = run(env, "task", "new", "--direction", "beta-dir", "--title", "X", "--text", "тело задачи", "--project", "входящие")
+    check("task new --project входящие вне inbox: отказ", r.returncode == 1 and snapshot(home) == before, r.stderr[-200:])
+    r = run(env, "task", "set", c, "project=proj-one и proj-two")
+    check("task set project из реестра принят", r.returncode == 0 and proj(home, c) == "proj-one и proj-two", r.stderr[-200:])
+    break_project(home, b, "входящие")
+    r = run(env, "task", "split", b, "--title", "Остаток", "--done-when", "пункт")
+    rid = r.stdout.split()[0] if r.returncode == 0 else None
+    check("split карточки с project «входящие» вне inbox: остаток получает проект направления",
+          rid and proj(home, rid) == "plain-dir", (r.returncode, r.stderr[-200:]))
+    if rid:
+        os.remove(T.load_tasks(home, T.WORK_TYPES)[rid][0])
+    break_project(home, b, "plain-dir")
+
+
+def closed_card(env, home):
+    """Закрытая 8 дней назад карточка со старым project → id."""
+    week = T0 - 8 * 86400
+    old = run(env, "task", "new", "--direction", "metis-pantheon", "--title", "Старая", "--text", "тело задачи", t=week).stdout.split()[0]
+    assert run(env, "task", "set", old, "status=done", t=week).returncode == 0
+    break_project(home, old, "agent-kit")
+    return old
+
+
 def main():
     tmp, home, env = make()
     # --- источник: task new ---
@@ -120,24 +150,7 @@ def main():
     st = run(env, "task", "new", "--direction", "metis-pantheon", "--type", "story", "--done-when", "пункт", "--title", "Пачка", "--text", "тело задачи")
     check("story без --project: проект направления", st.returncode == 0 and proj(home, st.stdout.split()[0]) == "Пантеон", st.stderr)
 
-    # --- task set (metis-0453) ---
-    before = snapshot(home)
-    for bad in ("мусор", "входящие"):
-        r = run(env, "task", "set", a, f"project={bad}")
-        check(f"task set project={bad}: отказ, код 1, ничего не записано",
-              r.returncode == 1 and bad in r.stderr and snapshot(home) == before, (r.returncode, r.stderr[-200:]))
-    r = run(env, "task", "new", "--direction", "beta-dir", "--title", "X", "--text", "тело задачи", "--project", "входящие")
-    check("task new --project входящие вне inbox: отказ", r.returncode == 1 and snapshot(home) == before, r.stderr[-200:])
-    r = run(env, "task", "set", c, "project=proj-one и proj-two")
-    check("task set project из реестра принят", r.returncode == 0 and proj(home, c) == "proj-one и proj-two", r.stderr[-200:])
-    break_project(home, b, "входящие")
-    r = run(env, "task", "split", b, "--title", "Остаток", "--done-when", "пункт")
-    rid = r.stdout.split()[0] if r.returncode == 0 else None
-    check("split карточки с project «входящие» вне inbox: остаток получает проект направления",
-          rid and proj(home, rid) == "plain-dir", (r.returncode, r.stderr[-200:]))
-    if rid:
-        os.remove(T.load_tasks(home, T.WORK_TYPES)[rid][0])
-    break_project(home, b, "plain-dir")
+    task_set_checks(env, home, a, b, c)
 
     # --- check ---
     r = run(env, "check")
@@ -159,10 +172,7 @@ def main():
         break_project(home, tid, v)
     ok_card = new(env, "metis-pantheon")
     # закрытая неделю назад карточка со старым project: перенос не должен вернуть её на доску
-    week = T0 - 8 * 86400
-    old = run(env, "task", "new", "--direction", "metis-pantheon", "--title", "Старая", "--text", "тело задачи", t=week).stdout.split()[0]
-    assert run(env, "task", "set", old, "status=done", t=week).returncode == 0
-    break_project(home, old, "agent-kit")
+    old = closed_card(env, home)
     # карточка без направления в реестре: project нельзя определить
     gh = os.path.join(home, "directions", "ghost", "tasks", "ghost-0001.md")
     open(gh, "w", encoding="utf-8").write(
