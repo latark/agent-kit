@@ -42,9 +42,9 @@ with open(FAKE, "w", encoding="utf-8") as fh:
              f"if [ -f '{FAIL}' ]; then echo 'Could not find service' >&2; exit 113; fi\nexit 0\n")
 os.chmod(FAKE, 0o755)
 
-WIN, OTHER = "calliope-content", "morph-win"
-LABEL = "com.example.content-bot"
-GOOD = f'[services.{WIN}]\nbot = "{LABEL}"\n\n[services.{OTHER}]\nmorph = "com.example.morph"\n'
+WIN, OTHER = "win-a", "win-b"
+LABEL = "com.example.bot"
+GOOD = f'[services.{WIN}]\nbot = "{LABEL}"\n\n[services.{OTHER}]\nother = "com.example.other"\n'
 KICK = f"kickstart -k gui/{os.getuid()}/{LABEL}"
 ASKED, ANSWER = [], {"code": 0, "during": None}
 IDLE = [0.0]
@@ -178,7 +178,7 @@ def suite(H):
         not ASKED and not calls() and len(queued(WIN)) == 1, (ASKED, calls()))
 
     for name, arg, need, win, pol in (
-            ("чужая служба", "morph", f"служба направления {OTHER}", WIN, GOOD),
+            ("чужая служба", "other", f"служба направления {OTHER}", WIN, GOOD),
             ("служба вне реестра", "nope", "нет в реестре", WIN, GOOD),
             ("метка вместо имени", LABEL, "нет в реестре", WIN, GOOD),
             ("не из окна роли", "bot", "только из окна направления", None, GOOD),
@@ -207,8 +207,8 @@ def suite(H):
             len(ASKED) == 1 and not calls() and result(rid).get("state") == "dropped", (ASKED, calls(), result(rid)))
 
     fresh()
-    text = H.describe({"kind": "service-restart", "target": "morph", "window": OTHER, "task": "metis-1563"})[0]
-    rid = plant(H, WIN, "morph", text, window=OTHER)
+    text = H.describe({"kind": "service-restart", "target": "other", "window": OTHER, "task": "metis-1563"})[0]
+    rid = plant(H, WIN, "other", text, window=OTHER)
     tick(H)
     R["вписанная руками заявка с полем window чужого окна → отказ"] = (
         not ASKED and not calls() and result(rid).get("state") == "refused", (ASKED, calls(), result(rid)))
