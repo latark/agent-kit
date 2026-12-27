@@ -255,8 +255,9 @@ write(STUCK, json.dumps({"t": NOW - 9 * 3600}))
 r = run("archive")
 check("2б. archive при свободном замке убирает отметку первого отказа",
       r.returncode == 0 and not os.path.exists(STUCK), (r.returncode, r.stderr[-300:]))
+write(BM, "# Доска\n")  # HEAD отличается от SRC: проверке 2 есть что коммитить
 git("add", "-A")
-git("commit", "-q", "--allow-empty", "-m", "после archive")
+git("commit", "-q", "-m", "после archive")
 write(BM, SRC)
 n0 = commits()
 
