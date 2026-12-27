@@ -6,6 +6,7 @@
 Обвязка (репозиторий, копия, возраст) — из test_wt_cleanup.py: всё во временных папках. Значения .env* — подставные.
 """
 import contextlib
+import json
 import os
 import stat
 import subprocess
@@ -113,7 +114,10 @@ def test_build_names_need_sign_1654():
         os.symlink(os.path.join(wt, f"app-{n}", signs[n]), os.path.join(wt, f"link-{n}", signs[n]))
         put(wt, f"plain-{n}/{n}")
     with C.in_process(e) as watch:
-        got = {n for _, n in watch._untracked(wt, watch.wt_env(os.path.realpath(folder), wt))}
+        rows = [n for _, n in watch._untracked(wt, watch.wt_env(os.path.realpath(folder), wt))]
+    got = set(rows)
+    # app-out/sub/ git выдаёт и целиком, и как app-out/sub/out/
+    check(len(rows) == len(got), f"1654: файлы в списке повторяются: {sorted(rows)}")
     for n in names:
         check(f"{n}/work.txt" in got, f"1654: {n}/ без признака сборки не в архиве")
         check(f"app-{n}/{n}/made.txt" not in got, f"1654: {n}/ рядом с {signs[n]} в архиве")
@@ -158,6 +162,12 @@ def aged(e, rel, days, now):
     os.utime(os.path.join(e.st("wt-archive"), rel), (now - days * DAY, now - days * DAY))
 
 
+def steady(e, now):
+    """Часы идут ровно давно: прошлый проход — 5 минут назад."""
+    with open(e.st("wt-archive-clock.json"), "w") as fh:
+        json.dump({"last": now - 300, "since": now - 30 * DAY}, fh)
+
+
 def test_archive_expires_1649():
     """Архив старше 90 дней удаляется обычным проходом, свежий цел; срок назван в README. ctime не подделать, поэтому
     «сейчас» прохода — будущее, а свежесть — mtime."""
@@ -173,10 +183,55 @@ def test_archive_expires_1649():
         aged(e, rel, days + 1, now)
     for rel in new:
         aged(e, rel, days - 1, now)
+    steady(e, now)
     r = e.run("watch", t=now)
     left = {rel for rel in old + new if os.path.exists(e.st("wt-archive", *rel.split("/")))}
     check(left == set(new), f"1649: осталось {sorted(left)}: {r.stdout[-300:]} {r.stderr[-300:]}")
     check("архив копий: удалено файлов старше" in r.stdout, f"1649: удаление не названо: {r.stdout[-300:]}")
+
+
+def test_clock_jump_keeps_archive_1649():
+    """Часы прыгнули вперёд на 400 дней — архив цел, и на следующих проходах тоже; ровный ход 3 дня — старое удаляется.
+    Нет записи о прошлом проходе, она битая, из будущего или после простоя — цел. Запись не вышла — цел, тревога."""
+    e, _folder, _g = C.repo()
+    base, now, said = e.st("wt-archive"), time.time() + 400 * DAY, []
+    old = os.path.join(base, "patches", "w-old.patch")
+    aged(e, "patches/w-old.patch", 200, now)
+
+    def write_json(p, data):
+        with open(p, "w") as fh:
+            json.dump(data, fh)
+
+    def broken(p, data):
+        raise PermissionError(13, "нет прав")
+
+    with C.in_process(e) as watch:
+        P, WS = watch.P, watch.WS
+        P.write_json, P.clear_once = write_json, lambda key: None
+        P.alert_once = lambda key, value, text, who="": said.append(text)
+        clock = e.st("wt-archive-clock.json")
+        steady(e, now - 400 * DAY)
+        for shift in (0, 300, 2 * DAY):
+            WS.expire_told(base, now + shift, P)
+            check(os.path.exists(old), f"1649: часы прыгнули вперёд, через {shift} с архив стёрт")
+        for bad in (None, [], {"last": "x", "since": 1}, {"last": now + DAY, "since": now - 30 * DAY},
+                    {"last": now - 4 * DAY, "since": now - 30 * DAY}, {"last": now - 300, "since": now}):
+            if bad is None:
+                os.remove(clock)
+            else:
+                write_json(clock, bad)
+            WS.expire_told(base, now, P)
+            check(os.path.exists(old), f"1649: запись о проходе {bad} — архив стёрт")
+        steady(e, now)
+        P.write_json = broken
+        WS.expire_told(base, now, P)
+        check(os.path.exists(old) and any("wt-archive-clock.json" in x for x in said), f"1649: запись не вышла: {said}")
+        P.write_json = write_json
+        os.remove(clock)
+        for day in range(4):
+            check(os.path.exists(old), f"1649: удалено раньше трёх дней ровного хода: день {day}")
+            WS.expire_told(base, now + day * DAY, P)
+        check(not os.path.exists(old), "1649: часы идут ровно три дня, а старое не удалено")
 
 
 def test_archive_doubt_keeps_1649():
@@ -231,7 +286,7 @@ def passing(e, reqs):
         P, saved = watch.P, (watch._git, watch.wt_requests, watch._drop)
         P.lock, P.wt_roots = lock, lambda fs: [os.path.realpath(f) for f in fs]
         P.alert_once = lambda key, value, text, who="": said.append(text)
-        P.clear_once = lambda key: None
+        P.clear_once, P.write_json = lambda key: None, lambda p, data: None
         watch.wt_requests, watch._drop = lambda doms, t: dict(reqs), lambda items: dropped.extend(items or ())
         try:
             yield watch, said, dropped

@@ -2227,6 +2227,7 @@ def _find_copy(path, roots):
     return None, f"{path}: такой копии нет в `git worktree list` репозитория {P.tilde(root)}"
 
 
+@WS.fail_on_timeout
 def wt_cmd(rest):
     """pantheon wt done <путь> [--dry-run] | pantheon wt plan [<папка> …] (metis-0835).
     done — убрать копию .claude/worktrees/<имя> сразу после отчёта субагента или слияния PR, без вопроса и без сырого

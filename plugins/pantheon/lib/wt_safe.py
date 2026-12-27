@@ -8,6 +8,7 @@ import re
 import shlex
 import stat
 import subprocess
+import sys
 from collections import Counter
 
 # --ignore-submodules=dirty: внутрь подмодуля git не заходит (его фильтры и хуки не наши), но сдвиг коммита и снятие
@@ -84,8 +85,9 @@ def untracked(git, wt, env, deps, junk, max_files):
     прочиталась — тогда копия остаётся. Неотслеживаемое — без папок deps, игнорируемое (.gitignore) — без junk
     (metis-0835 D2). Имя папки не решает само (metis-1654): .env* берём и из пропускаемых (.vercel/.env.development.local
     — единственная копия), кроме NEVER, а out, build, dist и target пропускаем только с признаком сборки рядом (BUILT).
+    Папку, где игнорируется всё, git выдаёт дважды — «x/» и «x/файл»: каждый файл берём один раз.
     Список длиннее max_files обрывается: вызывающий видит превышение и копию не трогает."""
-    out = []
+    out, seen = [], set()
     for extra, skip in (((), deps), (("--ignored", "--directory"), junk)):
         r = git("-C", wt, "ls-files", "-o", *extra, "--exclude-standard", "-z", env=env)
         if r.returncode != 0:
@@ -93,6 +95,9 @@ def untracked(git, wt, env, deps, junk, max_files):
         try:
             for raw in filter(None, r.stdout.split(b"\0")):
                 for name in _collect(wt, os.fsdecode(raw), skip):
+                    if name in seen:
+                        continue
+                    seen.add(name)
                     out.append((os.path.join(wt, name), name))
                     if len(out) > max_files:
                         return out
@@ -101,6 +106,8 @@ def untracked(git, wt, env, deps, junk, max_files):
     return out
 
 
+CLOCK_FILE = "wt-archive-clock.json"   # STATE: {last — прошлый проход, since — с какого времени часы идут ровно}
+CLOCK_WAIT = 3 * 86400   # с: столько ровного хода часов нужно до удаления; прыжок дольше — отсчёт заново
 ARCHIVE_DAYS = 90    # срок хранения архива копий; назван в README — менять вместе
 # свои имена в wt-archive и двух его папках: их пишут watch.wt_save и wt_journal, прочее не наше
 ARCHIVE_FILES = (("", re.compile(r"removed-\d{4}-\d\d-\d\d\.txt")), ("patches", re.compile(r".+\.patch", re.S)),
@@ -159,9 +166,27 @@ def _expire_dir(fd, sub, names, limit):
     return gone, bad
 
 
+def clock_steady(t, core):
+    """Часам можно верить: проходы идут без перерыва и прыжка дольше CLOCK_WAIT, и так не меньше CLOCK_WAIT подряд
+    (metis-1649). Прошлый проход и начало ровного хода — STATE/CLOCK_FILE. Часы, ушедшие вперёд, стёрли бы весь архив;
+    первый проход, прыжок в любую сторону и долгий простой Mac начинают отсчёт заново."""
+    was = core.read_json(core.path(CLOCK_FILE), {})
+    last, since = (was.get("last"), was.get("since")) if isinstance(was, dict) else (None, None)
+    good = all(isinstance(x, (int, float)) for x in (last, since)) and 0 <= t - last <= CLOCK_WAIT and since <= last
+    since = since if good else t
+    core.write_json(core.path(CLOCK_FILE), {"last": t, "since": since})
+    return t - since >= CLOCK_WAIT
+
+
 def expire_told(base, t, core):
-    """expire прохода: итог — в вывод, сбой — тревогой. core — ядро (tilde, alert_once, clear_once)."""
-    gone, bad = expire(base, t)
+    """expire прохода, если часам можно верить (clock_steady): итог — в вывод, сбой — тревогой. core — ядро (path,
+    read_json, write_json, tilde, alert_once, clear_once)."""
+    try:
+        if not clock_steady(t, core):
+            return
+        gone, bad = expire(base, t)
+    except OSError as e:   # время прохода не записалось: сверить часы нечем
+        gone, bad = 0, [f"{CLOCK_FILE}: {e.strerror}"]
     if gone:
         print(f"архив копий: удалено файлов старше {ARCHIVE_DAYS} дн. — {gone}")
     if bad:
@@ -180,6 +205,19 @@ def keep_on_timeout(fn):
             return fn(*args, **kw)
         except subprocess.TimeoutExpired as e:
             return "keep", f"git не ответил за {e.timeout:g} с"
+    return inner
+
+
+def fail_on_timeout(fn):
+    """Команда (watch.wt_cmd): git не ответил в срок — причина последней строкой и код 1, а не трассировка
+    (metis-1649)."""
+    @functools.wraps(fn)
+    def inner(*args, **kw):
+        try:
+            return fn(*args, **kw)
+        except subprocess.TimeoutExpired as e:
+            print(f"git не ответил за {e.timeout:g} с — ничего не убрано, повторите позже", file=sys.stderr)
+            return 1
     return inner
 
 
