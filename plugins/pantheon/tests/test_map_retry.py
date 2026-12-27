@@ -87,7 +87,7 @@ again = [i for i, ln in enumerate(lines) if ln.endswith(" · повтор")]
 once = [i for i, ln in enumerate(lines) if ln.startswith("сбой ") or (ln.startswith("ok  ") and i not in again)]
 check("повторы — после всех прогонов, ровно три; в итоге «повторено 3» и «упало в копии 1»",
       len(again) == 3 and len(once) == 4 and max(once) < min(again)
-      and "повторено 3), упало в копии 1 (alpha/test_fail.py)" in r.stdout, r.stdout)
+      and "повторено 3, упало в копии 1 (alpha/test_fail.py)" in r.stdout, r.stdout)
 check("прошедший на повторе — без строки FAIL и без хвоста; упавший дважды — один FAIL и один хвост",
       "хвост flaky" not in r.stdout and "хвост late" not in r.stdout
       and [ln.split(" · ")[0] for ln in lines if ln.startswith("FAIL ")] == ["FAIL alpha/test_fail.py"]

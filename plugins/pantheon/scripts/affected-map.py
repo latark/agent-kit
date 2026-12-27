@@ -581,7 +581,7 @@ def main(argv):
         readers += [lb for lb in old["readers"] if lb in keep]
     fmap = write_map(opts["out"], head, items, hits, broken, readers, files, sums)
     untouched = sum(1 for v in fmap.values() if not v)
-    print(f"affected-map: записано {opts['out']} — тестов {len(hits)} (прогнано {len(ran)}, повторено {retried}), упало в копии {len(broken)}"
+    print(f"affected-map: записано {opts['out']} — тестов {len(hits)} (прогнано {len(ran)}), повторено {retried}, упало в копии {len(broken)}"
           f"{' (' + ', '.join(sorted(broken)) + ')' if broken else ''}, читают дерево {len(readers)}"
           f"{' (' + ', '.join(sorted(readers)) + ')' if readers else ''}, файлов {len(fmap)}, ни одним не задето {untouched}; "
           f"{time.monotonic() - t0:.0f} с", flush=True)
