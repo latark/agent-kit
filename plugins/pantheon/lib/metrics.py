@@ -33,6 +33,11 @@ review-*.md направления с id в заголовке (строка «�
 
 Свод — по исполнителю×модели×effort и по направлениям, за неделю и с начала: metrics/week-<ГГГГ-Wнн>.md и заметки
 Доска/Учёт/*.md для видов «Учёт недели» и «Учёт с начала» на Пульте.
+
+Свод недели несёт ещё «Скорость конвейера» (metis-1610): что и откуда — metrics_speed.py;
+«Нагрузку Mac» (metis-1611) — metrics_load.py; «Петли и ошибки инструментов» по ролям (metis-1612) — metrics_tools.py;
+«Исходы задач» и «Ревью argus» (metis-0112) — metrics_outcome.py и metrics_gate.py;
+«Цена обвязки» и «Расход простоя» — metrics_spend.py.
 """
 import fcntl
 import glob
@@ -41,6 +46,7 @@ import json
 import os
 import re
 import time
+import types
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
@@ -102,6 +108,41 @@ def owner_mod():
         _OWNER = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(_OWNER)
     return _OWNER
+
+
+def lib_mod(name):
+    """Часть свода из соседнего файла lib/<name>."""
+    spec = importlib.util.spec_from_file_location("pantheon_" + name[:-len(".py")], os.path.join(PLUGIN, "lib", name))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def speed_mod():
+    """Скорость конвейера (metis-1610)."""
+    return lib_mod("metrics_speed.py")
+
+
+def outcome_mod():
+    """Исходы задач недели (metis-0112)."""
+    return lib_mod("metrics_outcome.py")
+
+
+def gate_mod():
+    """Ревью argus: «подозрительно чисто» и снятые «вернуть» (metis-0112)."""
+    return lib_mod("metrics_gate.py")
+
+
+def spend(ctx, tasks):
+    """Цена обвязки и расход простоя (metis-0112) — читает транскрипты, минуты: только для `pantheon metrics summary`."""
+    return lib_mod("metrics_spend.py").collect(cost_mod(), ctx, tasks, week_start(ctx.t), CORE_DIRECTION)
+
+
+def cost_mod():
+    """taskcost.py; учёт, на котором он стоит, — этот модуль."""
+    mod = lib_mod("taskcost.py")
+    mod.M = types.SimpleNamespace(**globals())
+    return mod
 
 
 def usage_mod():
@@ -693,8 +734,9 @@ def latest(rows):
     return list(by.values())
 
 
+# «#N влит main» — main влит в ветку PR #N, а не слияние (metis-1624)
 MERGED_RE = re.compile(r"\bPR\b.*\bслит[аоы]?\b|\bслит[аоы]?\b.*\bPR\b|\bPR\b.*\bmerged\b"
-                       r"|#\d+\s+(?:уже\s+)?(?:слит|влит)[аоы]?\b|\b(?:слит|влит)[аоы]?\s+(?:через\s+)?#\d+", re.I)
+                       r"|#\d+\s+(?:уже\s+)?(?:слит|влит)[аоы]?\b(?!\s+(?:origin/)?main\b)|\b(?:слит|влит)[аоы]?\s+(?:через\s+)?#\d+", re.I)
 NOT_MERGED_RE = re.compile(r"\bне\s+(?:слит|влит)|\bnot\s+merged", re.I)
 FEW = 20  # меньше принятых задач в ячейке — «мало данных» (решение владельца [metis-0389] «А», 23.10)
 
@@ -855,6 +897,17 @@ def week_md(s, t):
               "(notify-log), «работа» — остальное.", "",
               O.time_table(s.get("accepted_rows", {}), s.get("waits"), FEW), ""]
     parts += O.owner_section(s.get("owner"))
+    if "owner_known" in s:
+        parts += outcome_mod().section(s["accepted_rows"].get(s["week_name"], []), s["owner_known"], s["owner"], FEW)
+    parts += s.get("gate", [])
+    if "spend" in s:
+        parts += lib_mod("metrics_spend.py").section(cost_mod(), s["spend"], CORE_DIRECTION)
+    if "speed" in s:
+        parts += speed_mod().section(s["speed"])
+    if "load" in s:
+        parts += lib_mod("metrics_load.py").section(s["load"])
+    if "tools" in s:
+        parts += lib_mod("metrics_tools.py").section(s["tools"])
     if s.get("misses"):
         parts += ["## Пропуски argus: доля по классам (metis-0401)", "",
                   "Пропуск — ошибка в PR, который argus принял; пометка — `pantheon review miss`. «Принято PR» — PR с "
@@ -949,15 +1002,25 @@ def owner_week(ctx, tasks):
         {tid: str(h.get("title") or "") for tid, (_, h, _) in tasks.items()}, ctx.to_owner, week_start(ctx.t), ctx.t)
 
 
-def weekly(ctx, tasks):
-    """Свод по записанным строкам со всем, что берётся из журналов: пропуски, ожидания, действия владельца."""
-    return summary(read_rows(ctx.rows_path), ctx.t, post_merge_index(tasks), merged_index(tasks), miss_stats(ctx),
+def weekly(ctx, tasks, transcripts=True):
+    """Свод по записанным строкам со всем, что берётся из журналов: пропуски, ожидания, действия владельца, скорость,
+    исходы, ревью. transcripts=False — без чтения транскриптов: их гигабайты, а плановый проход идёт раз в полчаса."""
+    s = summary(read_rows(ctx.rows_path), ctx.t, post_merge_index(tasks), merged_index(tasks), miss_stats(ctx),
                    owner_mod().waits(os.path.join(ctx.state, "notify-log.jsonl")), owner_week(ctx, tasks))
+    s["owner_known"] = outcome_mod().owner_known(ctx.state)
+    s["gate"] = gate_mod().section(_jsonl(os.path.join(ctx.state, "merge-gate", "records.jsonl")), epoch,
+                                   week_start(ctx.t), ctx.t)
+    s["spend"] = spend(ctx, tasks) if transcripts else None
+    s["speed"] = speed_mod().speed(ctx.state, week_start(ctx.t), ctx.t)
+    s["load"] = lib_mod("metrics_load.py").levels(ctx.state, week_start(ctx.t), ctx.t)
+    s["tools"] = lib_mod("metrics_tools.py").week(ctx.projects, week_start(ctx.t), ctx.t, usage_mod()) \
+        if transcripts else None
+    return s
 
 
 def publish(ctx, tasks):
     """Свод → metrics/week-<неделя>.md и заметки Пульта (если задана доска). → свод."""
-    s = weekly(ctx, tasks)
+    s = weekly(ctx, tasks, transcripts=False)
     write_if_changed(os.path.join(ctx.pantheon, "metrics", f"week-{s['week_name']}.md"), week_md(s, ctx.t))
     if ctx.board and os.path.isdir(ctx.board):
         sync_pult(ctx.board, pult_notes(s, ctx.t))

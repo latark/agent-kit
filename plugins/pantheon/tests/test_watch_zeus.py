@@ -202,7 +202,7 @@ def test_zeus_clean_0136():
 
     def held(e):
         os.makedirs(os.path.join(e.home, ".claude"), exist_ok=True)
-        open(os.path.join(e.home, ".claude", ".sync-held"), "w").write("task=x\n")
+        open(os.path.join(e.home, ".claude", ".sync-held"), "w").write("hash=a\n")
     for what, setup in [("остановлен вами", stopped), ("техперезапуск", maint), ("карантин", held)]:
         e = zeus_env()
         setup(e)
@@ -567,7 +567,7 @@ def test_zeus_clean_trace_0207():
              ("(3) фоновые задачи: toolu_bg1", dict(extra_entries=bash_bg), None),
              ("(4) открыт вопрос AskUserQuestion", dict(extra_entries=ask), None),
              ("(5) не сохранено после последнего хода", dict(saved=False), None),
-             ("(0) карантин правок ~/.claude ждёт ответа на metis-0187", {}, held("hash=a\ntask=metis-0187\nfiles=1\n")),
+             ("(0) карантин правок ~/.claude ждёт ответа", {}, held("hash=a\ntask=\nfiles=1\n")),
              ("(0) остановлен вами", {}, stopped)]
     for why, kw, setup in cases:
         e = zeus_env(**kw)
@@ -595,6 +595,29 @@ def test_zeus_clean_trace_0207():
     e.run("watch", t=T0, extra=ZEUS_RUN)
     check(len([c for c in zeus_actions(e) if c[:1] == ["--bg"]]) == 1 and "\tfresh-start\tzeus\t" in _start_log(e),
           f"держание без вопроса блокирует очистку: {e.calls()} {_start_log(e)!r}")
+
+
+def test_zeus_clean_with_open_quarantine_0235():
+    """metis-0235 (вариант А): карантин ~/.claude, чей вопрос уже открыт задачей на доске, очистку Зевса не держит, а сама
+    метка и задача-вопрос после неё целы побайтно. Карантин без вопроса держит, как раньше."""
+    for name in (".sync-held", ".sync-incoming"):
+        for task in ("metis-0187", ""):
+            e = zeus_env()
+            card = os.path.join(e.pantheon, "directions", "metis-pantheon", "tasks", "metis-0187.md")
+            os.makedirs(os.path.dirname(card), exist_ok=True)   # без e.direction: самозапуск направления тут ни при чём
+            e.task("metis-0187", "metis-pantheon", "todo")
+            mark = os.path.join(e.home, ".claude", name)
+            os.makedirs(os.path.dirname(mark), exist_ok=True)
+            open(mark, "w").write(f"hash=a\ntask={task}\nfiles=1\n")
+            was = [open(p, "rb").read() for p in (mark, card)]
+            e.run("watch", t=T0, extra=ZEUS_RUN)
+            started = len([c for c in zeus_actions(e) if c[:1] == ["--bg"]])
+            what = f"{name}, task={task!r}"
+            check(started == (1 if task else 0), f"{what}: подъёмов Зевса {started}: {e.calls()} {_start_log(e)!r}")
+            if not task:
+                check("карантин правок" in _start_log(e), f"{what}: причина не названа: {_start_log(e)!r}")
+            check(os.path.exists(mark) and os.path.exists(card)
+                  and [open(p, "rb").read() for p in (mark, card)] == was, f"{what}: карантин или его вопрос потерян")
 
 
 def test_fresh_on_all_resume_paths_0207():
@@ -824,6 +847,11 @@ def test_restart_only_one_window_1122():
     _owner_said(e3, "restart-1311", "Перезапустить окна: mt-dir, ot-dir?", "Нет", T0 - 10)
     r = e3.run("restart", "--only", "mt-dir", "--owner", "restart-1311", t=T0, extra=go)
     check(r.returncode == 1 and "[resume]" not in r.stdout, f"«нет» после «да» не отменило: {r.stdout!r}")
+    # metis-1162: id другим регистром — тот же вопрос, позднее «нет» отменяет «да»
+    _owner_said(e3, "CASE-1162", "Перезапустить окно: mt-dir?", "Да", T0 - 30)
+    _owner_said(e3, "case-1162", "Перезапустить окно: mt-dir?", "Нет", T0 - 10)
+    r = e3.run("restart", "--only", "mt-dir", "--owner", "case-1162", t=T0, extra=go)
+    check(r.returncode == 1 and "[resume]" not in r.stdout, f"регистр id: «нет» после «да» не отменило: {r.stdout!r}")
     # имя-префикс: «да» на «Перезапустить окно: mt-dir2?» — не про mt-dir
     e4 = Env()
     e4.direction("mt-dir")

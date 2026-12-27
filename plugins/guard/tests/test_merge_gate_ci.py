@@ -22,7 +22,9 @@ def t_ci(h):
     log = open(h.j("gh.log")).read() if os.path.exists(h.j("gh.log")) else ""
     check("CI: gh pr view зовётся с -R, номером и statusCheckRollup",
           "pr view 3 -R latark/tg-read --json headRefOid,baseRefOid,baseRefName,changedFiles,statusCheckRollup" in log, log)
-    check("CI: зелёные — один вызов gh, workflows не спрашивает", log.count("\n") == 1, log)
+    # второй вызов — список файлов PR: удаляет ли миграция данные (metis-1438)
+    check("CI: зелёные — gh pr view и список файлов, workflows не спрашивает",
+          log.count("\n") == 2 and "api repos/latark/tg-read/pulls/3/files" in log, log)
     red = dict(RUN_OK, conclusion="FAILURE")
     h.ci([GREEN[1], red])
     merge_case("CI: красная CheckRun — отказ с именем проверки", h.pre(cmd), False, "check-traces красная: FAILURE")
@@ -819,6 +821,9 @@ def t_ci_full_tests(h):
     для base PR — отказ, как раньше. agent-kit в таблице нет: без записи — отказ «нет записи тестов» и при зелёном CI.
     Проект — вымышленный owner-x/proj, подменой таблиц модуля (как t_ci_hashed)."""
     import hashlib
+    hooks = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks")
+    if hooks not in sys.path:   # migration_gate — соседний модуль: в работе папку hooks в sys.path кладёт guard_rules
+        sys.path.append(hooks)
     mg = _load_merge_gate("merge_gate_ci_full")
     key = "sha256:" + hashlib.sha256(b"owner-x/proj").hexdigest()
     mg.REQUIRED_CHECKS = dict(mg.REQUIRED_CHECKS, **{key: (("tests", "checks", "develop"), ("tests", "checks", "main"))})
@@ -961,6 +966,28 @@ def t_ci_full_tests(h):
     check("gate_problem: проект, CI зелёный, записи нет, файлы PR не получены — отказ «не получен»",
           isinstance(got, str) and got.startswith(f"нет записи тестов на owner-x/proj@{sha[:12]}")
           and "не получен" in got, got)
+
+    # metis-1312: список файлов PR неполный (changedFiles больше) и переименование из scripts/ — CI вместо записи не в счёт
+    def listed(files, count):
+        mg._pr_files = lambda *a, **k: files
+        mg._ci_runs = lambda *a, **k: [ok]
+        mg._pr_view = lambda *a, **k: {"headRefOid": sha, "baseRefOid": BASE, "baseRefName": "develop",
+                                       "statusCheckRollup": [{k: v for k, v in ok.items() if k != "event"}],
+                                       "changedFiles": count}
+        mg.read_records = lambda: [rec("accept", "owner-x/proj", 7, sha, base="develop")]
+        return mg.gate_problem({"session_id": "s-merge", "agent_id": "m1"}, policy, "metis-pantheon",
+                               ["owner-x/proj"], [7], False, [sha], "СОВЕТ", False)
+
+    one = [{"filename": "src/a.ts"}]
+    got = listed(one, 1)
+    check("1312: список файлов полный — пропуск «засчитан CI»",
+          isinstance(got, tuple) and any("засчитан зелёный обязательный CI" in n for n in got[1]), got)
+    got = listed(one, 2)
+    check("1312: changedFiles больше списка — отказ «не получен»",
+          isinstance(got, str) and got.startswith("нет записи тестов") and "не получен" in got, got)
+    got = listed([{"filename": "tools/x.ts", "status": "renamed", "previous_filename": "scripts/run-checks.ts"}], 1)
+    check("1312: переименование из scripts/ — CI не засчитан",
+          isinstance(got, str) and "PR меняет scripts/run-checks.ts — CI не засчитан" in got, got)
 
     # шлюз целиком: agent-kit, CI зелёный, «принять» есть, записи tests нет — отказ, как раньше
     kit = "projects/agent-kit"

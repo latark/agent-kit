@@ -448,28 +448,20 @@ def resolve_all(rid, req, st):
 
 
 def ask_consent(rid, req, st, chats):
-    """Чаты найдены: пределы, chats.json, list.md и вопрос «[read-<rid>]» карточкой. → событие."""
+    """Чаты найдены (сколько бы их ни было, metis-1284): chats.json, list.md и вопрос «[read-<rid>]» карточкой. → событие."""
     d = R.folder(rid)
-    known = sum(c["messages"] for c in chats if c["messages"] is not None)
-    if len(chats) > R.MAX_CHATS:
-        return R.refuse(rid, req, st, "too-many-chats", f"чатов {len(chats)} — больше предела {R.MAX_CHATS} на заявку: "
-                        f"разделите папку на несколько заявок", chats=len(chats))
-    if known > R.MAX_MESSAGES:
-        return R.refuse(rid, req, st, "too-big", f"сообщений за период {known} в {len(chats)} чатах — больше предела "
-                        f"{R.MAX_MESSAGES} на заявку: сузьте период или число чатов",
-                        chats=len(chats), messages=known)
+    known, _ = R.ASK.total(chats, "messages")
     p = os.path.join(d, R.CHATS_JSON)
     R.remove_file(p)
     R.write_new(p, json.dumps(chats, ensure_ascii=False, indent=1))
     R.write_names(d, R.LIST_MD, f"Заявка read-{rid}: чаты к выгрузке, {req['since']} — {req['until']}",
-                  [f"{c['id']} «{c['title']}» ({c['kind']}), сообщений за период: "
-                   f"{c['messages'] if c.get('messages') is not None else 'неизвестно'}" for c in chats])
-    q = R.question(req, chats, R.consent_hash(req, chats))
-    st.update(phase="requested", attempts=0, resolved_at=int(R.P.now()), chats=len(chats), messages_known=known,
-              question=q)
-    st["ask_card"] = R.ask_card(rid, req, chats, q)
+                  [R.ASK.list_row(c) for c in chats])
+    q = R.ASK.question(req, chats)
+    st.update(phase="requested", attempts=0, resolved_at=int(R.P.now()), chats=len(chats), question=q,
+              ask_hash=R.consent_hash(req, chats), **({} if known is None else {"messages_known": known}))
+    st["ask_card"] = R.ASK.ask_card(rid, req, chats, q)
     R.write_state(d, st)
-    R.log(rid, "resolved", chats=len(chats), messages=known)
+    R.log(rid, "resolved", chats=len(chats), **({} if known is None else {"messages": known}))
     with contextlib.suppress(Exception):
         R.P.notify("Заявка на чтение переписки ждёт вашего «да» — карточка во входящих Зевса", group=f"read-{rid}")
     return f"чатов найдено {len(chats)} — вопрос владельцу во входящих Зевса"
@@ -533,15 +525,54 @@ def close_card(st, result, key="pick_card"):
 
 
 def close_cards():
-    """Закрыть карточки из очереди. Не вышло — файл остаётся, следующий проход повторит; заявку это не роняет."""
+    """Закрыть карточки из очереди. Не вышло — файл остаётся, следующий проход повторит, а сбой виден тревогой
+    (metis-1629, п. 17); заявку это не роняет."""
     d = R.P.path(CLOSE_DIR)
     for tid in sorted(os.listdir(d)) if os.path.isdir(d) else ():
-        with contextlib.suppress(Exception):
+        try:
             with open(os.path.join(d, tid), encoding="utf-8") as fh:
                 result = fh.read()
-            R.P.tasks_mod().task_set(R.P.PANTHEON, R.P.now(), tid, {"status": "done", "result": result},
-                                     note=result, actor="плановый проход")
+            finish_card(tid, result, result)
             os.remove(os.path.join(d, tid))
+        except Exception as e:  # noqa: BLE001 — любой сбой одной карточки: остальные и заявка идут дальше
+            close_failed(tid, e, "следующий проход повторит")
+        else:
+            with contextlib.suppress(OSError):
+                R.P.clear_once(f"read-close-{tid}")
+
+
+def close_failed(tid, e, then):
+    """Тревога «карточка не закрыта», одна на вид сбоя. Текст исключения не выводим — только его вид."""
+    with contextlib.suppress(Exception):   # не записалась и тревога — проход всё равно идёт дальше
+        R.P.alert_once(f"read-close-{tid}", type(e).__name__,
+                       f"чтение переписки: карточка {tid} не закрыта ({type(e).__name__}) — {then}", "read")
+
+
+def close_delivered(tid, n):
+    """Карточка разбора после доставки n пунктов → done; закрытую Зевсом (dropped) finish_card не трогает
+    (metis-1629, п. 17). → "" или хвост к итогу доставки: карточка не закрыта. Доставку сбой не роняет."""
+    if not tid:
+        return ""
+    try:
+        close_card({"card": tid}, f"Передано пунктов: {n}", "card")
+    except OSError as e:   # очередь не записалась — повторить некому
+        close_failed(tid, e, "закройте её сами")
+        return f"; карточка {tid} не закрыта — закройте её сами"
+    if os.path.lexists(os.path.join(R.P.path(CLOSE_DIR), tid)):
+        return f"; карточка {tid} не закрыта — следующий проход повторит"
+    return ""
+
+
+def finish_card(tid, result, note):
+    """Карточка → done. Её уже нет или её закрыли (Зевс: done или dropped) — не трогать: итог и статус чужие.
+    Файл есть, а шапка не читается — ValueError из task_set, повторит следующий проход."""
+    T = R.P.tasks_mod()
+    got = T.load_tasks(R.P.PANTHEON, T.WORK_TYPES).get(tid)
+    if got is None and not any(os.path.basename(f) == tid + ".md" for f in T.task_files(R.P.PANTHEON)):
+        return
+    if got is not None and got[1].get("status") in ("done", "dropped"):
+        return
+    T.task_set(R.P.PANTHEON, R.P.now(), tid, {"status": "done", "result": result}, note=note, actor="плановый проход")
 
 
 def parse_pick(a, n):
@@ -558,7 +589,7 @@ def pick_answer(rid, st, n):
     """Последний ответ владельца на вопрос о чате после самого вопроса: номер, 0 или None."""
     last = None
     for t, q, a in R.owner_answers(f"read-{rid}-chat"):
-        if t > int(st.get("pick_at") or 0) and (R._has_hash(q, st["pick_hash"]) or not R.HASH_TOKEN.search(q)):
+        if t > int(st.get("pick_at") or 0) and (R._has_hash(q, st["pick_hash"]) or not R.ASK.HASH_TOKEN.search(q)):
             last = parse_pick(a, n)
     return last
 

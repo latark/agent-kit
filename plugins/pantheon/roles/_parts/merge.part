@@ -11,8 +11,10 @@ PR в основную ветку сливают только через шлю�
    (metis-0734), если проверка в `.pantheon-verify` — `run-tests.py`; полный набор — для PR ядра и пачек.
 2. «Принять» от argus с перечнем «открыл / запустил / не проверял» — запись `pantheon review accept …` он делает сам.
    Шлюз считает последний вердикт каждого argus на head (metis-0158): второго не зови, пока первый не ответил;
-   «вернуть» снимает только тот же argus или новый коммит. Новый коммит — заново тесты, argus и для продукта talos.
-3. Продукт для клиентов — ещё проверка talos (запись `pantheon review talos …` делает он) и строка в сводке:
+   «вернуть» снимает «принять» того же argus или другого на другом коде (в повторном круге — только взявшего отчёт
+   вернувшего); новый коммит сам не снимает. Новый коммит — заново тесты, argus и для продукта talos.
+3. Продукт для клиентов — ещё проверка talos (запись `pantheon review talos …` делает он; экраны за входом — тоже
+   ему, входит сам через `pantheon outside login`) и строка в сводке:
    `pantheon alert "<owner/repo>#<N>: что ушло; откат: gh pr revert <N> -R <owner/repo>"`.
 4. Слияние — `gh pr merge <N> -R <owner/repo> --match-head-commit <sha> --merge` отдельным вызовом Bash, из папки
    своего направления, без `cd`, `--auto` и `--admin`. sha — полный head:
@@ -26,15 +28,15 @@ Closes — у каждой задачи PR и в любом репозитори
 Одна задача — один PR (владелец 02.11); задачи на одни файлы — одной веткой или в очередь за открытым PR, ядро —
 пачкой до ~400 строк диффа.
 
-Ядро защит в agent-kit — любой путь под `plugins/guard/` (там же шлюз слияния и protect-config) и
+Ядро защит в agent-kit — всё под `plugins/guard/` (там же шлюз слияния и protect-config) и
 `plugins/pantheon/roles/`, `.github/` (workflow release с правом записи в main), правила autoMode и
-permissions окон `plugins/pantheon/lib/window_rules.py`, `.claude-plugin/marketplace.json`, журнал ваших слов и хуки
+permissions окон `plugins/pantheon/lib/window_rules.py`, `.claude-plugin/marketplace.json`, журнал ваших слов, хуки
 `plugins/pantheon/hooks/ctx.py`, `plugins/pantheon/hooks/hooks.json`, слияние по Touch ID
 `plugins/pantheon/lib/merge.py`, `plugins/pantheon/lib/merge_stuck.py`, карта плагинов
 `plugins/pantheon/lib/plugin_map.py`, `plugins/pantheon/plugins-by-role.toml`, правила ревью
-`plugins/pantheon/lib/review_rules.py`, ответы окна вопросов `plugins/pantheon/lib/answers.py`, миграции Supabase
-`plugins/pantheon/lib/supabase_migrate.py`, код пакетов окон `plugins/pantheon/packs/` (их хуки идут вне песочницы):
-такой PR шлюз не сливает.
+`plugins/pantheon/lib/review_rules.py`, ответы `plugins/pantheon/lib/answers.py`, миграции
+`plugins/pantheon/lib/supabase_migrate.py` и `plugins/pantheon/lib/outside_migrate.py`, пакеты окон
+`plugins/pantheon/packs/` (хуки вне песочницы): такой PR шлюз не сливает.
 PR в agent-kit не трогает `version` в `plugin.json` и `.claude-plugin/releases.json`: номер поднимает workflow release
 на main после слияния (metis-0512), PR с номером шлюз не сольёт. Так же веди правку их сборки в
 `plugins/pantheon/lib/pantheon.py` (`sandbox_build` и всё, что он записывает, запуск окна `window_launch`). PR ядра сливает только владелец: в
@@ -55,14 +57,12 @@ PR в agent-kit не трогает `version` в `plugin.json` и `.claude-plugi
 - Второй argus (только ядро) ищет только обходы и отчёта первого не видит. Принято, когда последний вердикт каждого
   позванного argus — «принять». Строка первого «Второй argus: нужен — ядро» — зови второго.
 - Повторный и узкий круг argus, «вернуть» без бага (вне ядра), сортировка находок Б/Д/С и сужение PR с круга 3 — в
-  файле `~/.claude/plugins/marketplaces/agent-kit/plugins/pantheon/roles/_ref/merge-rounds.md` (Read). Открой его перед
+  файле `~/.local/share/pantheon/current/roles/_ref/merge-rounds.md` (Read). Открой его перед
   вторым вызовом argus, решением после возврата или Долгом. Главное: повтор — только при новом диффе; перед повторным
   кругом — `pantheon review delta <owner/repo> <N>`: «дельта» — argus смотрит только правку, и в ядре, «полный» — весь
-  дифф на свежем base; «вернуть» снимает тот же argus или новый коммит. Поручение повторного
+  дифф на свежем base; кто снимает «вернуть» — пункт 2 выше. Поручение повторного
   круга называет прошлый и новый head и «вернули: <agent8>/<сессия8>, …» — всех argus, вернувших на прошлом head. Со
   второго круга новые Д и С PR не возвращают (Р1): «принять» с Д — сливай, Д — в задачи.
 
 Субагенты (metis-0653): получил отчёт — сразу `TaskStop` его id, иначе агент висит в панели часами (кроме случая, когда
 продолжишь его через SendMessage). В передаче дел — список живых субагентов, остальные остановлены.
-Уведомление «is waiting on its own background work» (в нём «may be interim») — не отчёт (metis-0905): субагент ждёт
-свой фоновый прогон. `TaskStop` ему не делай и работу не перепоручай: отчёт придёт тем же task-id.

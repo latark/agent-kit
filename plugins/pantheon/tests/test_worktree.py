@@ -408,6 +408,28 @@ r = cli(mine, "remove", "set-7", lib=mutant('    if (os.path.lexists(os.path.joi
                                             '    if False and (os.path.lexists(os.path.join(gd, "modules"))'))
 check("мутант: без проверки подмодулей — копия set-7 убрана вместе с коммитом подмодуля (мутант убит тестом выше)",
       r.returncode == 0 and not os.path.exists(t), r.stderr)
+# metis-1353: каждый признак подмодуля по отдельности — set-8 только .gitmodules, set-9 только gitlink в индексе
+for case, only, cond in (
+        ("set-8", ".gitmodules", 'or os.path.lexists(os.path.join(target, ".gitmodules"))'),
+        ("set-9", "gitlink 160000", 'or any(e.startswith("160000 ") for e in stage.stdout.split("\\0"))')):
+    t = settled_copy(case)
+    git(t, "reset", "-q", "--hard", "HEAD")
+    if case == "set-8":
+        open(os.path.join(t, ".gitmodules"), "w").write('[submodule "sm"]\n\tpath = sm\n\turl = ../subrepo\n')
+        git(t, "add", ".gitmodules")
+    else:
+        os.mkdir(os.path.join(t, "sm"))
+        git(t, "update-index", "--add", "--cacheinfo", f"160000,{git(mine, 'rev-parse', 'main')},sm")
+    git(t, "commit", "-q", "-m", only)
+    git(mine, "update-ref", "refs/remotes/origin/main", git(t, "rev-parse", "HEAD"))
+    stage_revert(t)
+    check(f"самопроверка {case}: в gitdir копии нет modules", not os.path.exists(os.path.join(gitdir(t), "modules")))
+    r = cli(mine, "remove", case)
+    check(f"remove копии, где только {only}, — код 1 «подмодули», копия цела", r.returncode == 1
+          and "без --force не убрана: подмодули" in r.stderr and os.path.isdir(t), r.stderr)
+    r = cli(mine, "remove", case, lib=mutant(cond, ""))
+    check(f"мутант: без проверки «{only}» — копия {case} убрана (мутант убит тестом выше)",
+          r.returncode == 0 and not os.path.exists(t), r.stderr)
 git(mine, "update-ref", "-d", "refs/remotes/origin/main")
 
 

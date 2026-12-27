@@ -99,7 +99,8 @@ argus и сам ставит обычную заявку или тревогу; 
      merge-queue: заявка в очереди та же (не снята и не заменена), репозиторий в [merge_repos], шлюз заново — только
      тогда строка `<время> merge-approve <owner/repo>#<N> <sha>` в owner-log/merge-approve.log (её сверяет шлюз guard:
      PR ядра проходит только с ней, не старше суток), заявка снята, `gh pr merge <N> -R <repo> --match-head-commit
-     <sha> --merge`. «Не сливать» — снята. Окно закрыто без ответа — ждёт RETRY_SEC. Окно не показать (код 2: процесс
+     <sha> --merge`. «Не сливать» — снята. Окно закрыто без ответа — ждёт RETRY_SEC. Окно SYS_CANCEL_ALERT раз
+     подряд сразу закрыла система (LAError −4) — тревога (metis-1321). Окно не показать (код 2: процесс
      launchd не в сессии владельца) — запасной путь: уведомление один раз, щелчок по нему запускает
      `pantheon merge run --click` от имени владельца, и окно Touch ID показывается уже оттуда. Заявку сняли или
      заменили, пока окно открыто, — проход её не трогает: ни согласия, ни слияния, ни записи обратно.
@@ -111,7 +112,7 @@ argus и сам ставит обычную заявку или тревогу; 
      после пальца, без окна и без проверки «у Mac»: под замком фраза и шлюз заново, фраза отмечена использованной,
      та же строка merge-approve, `gh pr merge --match-head-commit`. Способ — в merge.jsonl: событие phrase (файл
      owner-log, строка, время записи) и how у merged; в уведомлении о слиянии — «фразой из owner-log/<файл>». Пачку
-     фраза не сливает: только окно Touch ID. Отозвать словами (metis-0970): «не сливай #N» или «стоп, не сливай #N»
+     фраза не сливает: только окно Touch ID; так же PR с миграцией, которая удаляет данные (metis-1438). Отозвать словами (metis-0970): «не сливай #N» или «стоп, не сливай #N»
      первой строкой — если это последняя запись на номер, фраза не в силе (заявка остаётся, ждёт окна Touch ID;
      снять её — `pantheon merge cancel`). Тревога снятой заявки называет путь: «по фразе» или «по Touch ID»
      (metis-0980). Время заголовка записи owner-log — без пояса, проход читает его в нынешнем поясе Mac: сменили пояс
@@ -188,6 +189,7 @@ FILE_RE = re.compile(r"([a-z0-9_.-]+)__([a-z0-9_.-]+)__([1-9][0-9]{0,8})\.json")
 MERGE_DIRECTION = "metis-pantheon"   # чьи [merge_repos] — репозитории защит
 REQUEST_TTL = 24 * 3600
 RETRY_SEC = 600                      # окно закрыто без ответа — следующее не раньше
+SYS_CANCEL_ALERT = 3                 # столько мгновенных systemCancel подряд — тревога (metis-1321)
 PRESENT_SEC = 300                    # владелец у Mac: простой меньше 5 минут
 WINDOW_WAIT = 120                    # сколько окно ждёт пальца
 MIN_ACCEPTS = 2
@@ -204,10 +206,10 @@ TEST = None
 CORE_FILES = ("plugins/guard/hooks/merge_gate.py", "plugins/guard/hooks/protect_config.py",
               "plugins/guard/managed-settings.json", "plugins/pantheon/lib/window_rules.py",
               "plugins/pantheon/hooks/ctx.py", "plugins/pantheon/hooks/hooks.json", "plugins/pantheon/lib/merge.py",
-              "plugins/pantheon/lib/merge_stuck.py",
-              "plugins/pantheon/lib/plugin_map.py", "plugins/pantheon/plugins-by-role.toml",
-              "plugins/pantheon/lib/review_rules.py", "plugins/pantheon/lib/answers.py",
-              "plugins/pantheon/lib/supabase_migrate.py", ".claude-plugin/marketplace.json")
+              "plugins/pantheon/lib/merge_stuck.py", "plugins/pantheon/lib/plugin_map.py",
+              "plugins/pantheon/plugins-by-role.toml", "plugins/pantheon/lib/review_rules.py",
+              "plugins/pantheon/lib/answers.py", "plugins/pantheon/lib/supabase_migrate.py",
+              "plugins/pantheon/lib/outside_migrate.py", ".claude-plugin/marketplace.json")
 CORE_DIR = ("plugins/guard", "plugins/pantheon/roles", ".github", "plugins/pantheon/packs")
 # файлы, где ядро — сборка и запуск окон по AST (BUILD_ROOTS шлюза, metis-0404, 0552): окно Touch ID называет их
 # среди ядра, как только PR их правит, — шлюз уже счёл PR ядром или не смог проверить (metis-0551); совпадение
@@ -677,7 +679,7 @@ def pr_files(repo, pr, view, raw=None):
     try:
         r = subprocess.run([gh_path(), "api", f"repos/{repo}/pulls/{pr}/files?per_page=100", "--paginate", "--jq",
                             ".[]"], capture_output=True, text=True, timeout=GH_TIMEOUT, env=gh_env())
-        files = [json.loads(ln) for ln in r.stdout.splitlines() if ln.strip()] if r.returncode == 0 else None
+        files = [json.loads(ln) for ln in r.stdout.split("\n") if ln.strip()] if r.returncode == 0 else None
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
     if not isinstance(files, list) or len(files) != count or not all(isinstance(f, dict) for f in files):
@@ -695,22 +697,64 @@ def pr_files(repo, pr, view, raw=None):
 
 
 # лёгкий PR ядра (metis-1065, решение владельца 12.11, Р2): хватает одного «принять» argus на Opus с effort high вместо
-# двух, если по записям REST pulls/N/files (status, deletions, filename, previous_filename — не по тексту PR) в нём
-# только добавленные строки тестов и документы, которые не инструкции агентам. Список белый: тест — файл в
+# двух, если по записям REST pulls/N/files (status, deletions, filename, previous_filename, patch — не по тексту PR) в
+# нём только добавленные строки тестов и документы, которые не инструкции агентам. Список белый: тест — файл в
 # plugins/<плагин>/tests/, добавлен или правлен без удалённых строк; документ — README*.md (любой регистр) или
 # drafts/<имя>.md. Инструкции агентам и пропуски раннера (LIGHT_NOT_RE: папки roles, skills, agents, commands, hooks,
-# output-styles, monitors, themes, workflows, bin, помощники tests/_*.py,
-# template, packs, *prompts и любая с точкой в начале, AGENTS.md, CLAUDE.md, SKILL.md, *.tmpl, run-tests.py) — не
-# лёгкий при любом пути, как и удаление, переименование, копирование, пустой или неполный список. Текст LIGHT_*,
-# light_pr и light_accept в merge.py и merge_gate.py совпадает дословно — сверяет test_merge_light (AST)
+# output-styles, monitors, themes, workflows, bin, template, packs, *prompts и любая с точкой в начале, AGENTS.md,
+# CLAUDE.md, GEMINI.md, SKILL.md и их варианты *.local.md, *.override.md, *.tmpl, run-tests.py; в tests/ — любой
+# импортируемый файл не test_*.py (помощники _*.py, json.py и прочие тени модулей, conftest, .pyc, .so, .pth,
+# metis-1164, 1165) и тесты, которые импортируют другие тесты, metis-1073) — не лёгкий при любом пути, как и удаление,
+# переименование, копирование, пустой или неполный список. Не лёгкий и тест с добавленной строкой, выключающей проверки
+# (light_weak: выход из процесса, любое skip, return, assert True, широкий except, одиночный CR).
+# Файлы сверяются дважды: pulls/N/files и compare base...head — второй привязан к коммиту (push A→B→A между
+# запросами, metis-1073). Текст LIGHT_*, light_pr, light_end, light_weak, light_accept и light_same_head в merge.py
+# и merge_gate.py совпадает дословно — сверяет test_merge_light (AST)
 LIGHT_EFFORT = "high"
 LIGHT_TEST_RE = re.compile(r"plugins/[a-z0-9_-]+/tests/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*")
 LIGHT_DOC_RE = re.compile(r"(?:(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*readme[A-Za-z0-9_.-]*|drafts/[A-Za-z0-9_-]"
                           r"[A-Za-z0-9_.-]*)\.md", re.I)
 LIGHT_NOT_RE = re.compile(r"(?:^|/)(?:\.|(?:roles|skills|agents|commands|hooks|templates?|packs|[a-z_-]*prompts?"
                           r"|output-styles|monitors|themes|workflows|bin)/)"
-                          r"|(?:^|/)(?:agents|claude|skill)\.md$|\.tmpl(?:\.|$)|(?:^|/)run-tests\.py$"
-                          r"|plugins/[a-z0-9_-]+/tests/(?:[^/]+/)*_[^/]*\.py$", re.I)
+                          r"|(?:^|/)(?:agents|claude|gemini|skill)(?:\.[a-z0-9_-]+)*\.md$|\.tmpl(?:\.|$)|(?:^|/)run-tests\.py$"
+                          r"|plugins/[a-z0-9_-]+/tests/(?:[^/]+/)*(?!test_[^/]*\.py$)[^/]*\.(?:py[cdowx]?|so|pth)$"
+                          r"|plugins/[a-z0-9_-]+/tests/(?:[^/]+/)*test_(?:context|criteria_tick|hookd|merge|night"
+                          r"|owner_cap|push_accepted|read|read_pick|shell_diff|watch|watch_infra|wt_cleanup)\.py$", re.I)
+LIGHT_WEAK_RE = re.compile(
+    r"^\+(?:.*(?:\b_exit\b|\bsys\.exit\b|\bSystemExit\b|\b(?:exit|quit)\s*\("
+    r"|skip|\bprint\s*\(.*(?:пропуск|пропущен)|xfail|expectedFailure"
+    r"|\bassert(?:True)?\s*\(?\s*(?:True|1)\s*(?:[),#;]|$)"
+    r"|\bexcept\s*:|(?:\bexcept\b[^:#]*|\bsuppress\s*\([^)#]*)\b(?:(?:Base)?Exception|AssertionError)\b"
+    r"|[:;]\s*return(?:\s+(?:None|True|False|0))?\s*(?:[#;].*)?$)"
+    r"|\s+return(?:\s+(?:None|True|False|0))?\s*(?:[#;].*)?$)", re.I | re.M)
+# Безобидная форма из LIGHT_WEAK_RE — только в новом файле, видном целиком (light_weak).
+LIGHT_EXIT_RE = re.compile(r"(?:    )?(?:sys\.exit|os\._exit|raise SystemExit)\((?:main\((?:CASES)?\)|0 if ok else 1"
+                           r"|1 if [\w.]*(?:FAIL|fail|bad)\w*(?: or not \w+)? else 0"
+                           r"|0 if (?:\w+ and )?all\(\w+\) else 1)\)")
+
+
+def light_end(body, n):
+    """Строка n — выход с итогом проверок последней строкой файла (`sys.exit(main())`): с нулевым отступом или прямо
+    под `if __name__ == "__main__":`."""
+    line = body[n].rstrip()
+    if any(x.strip() for x in body[n + 1:]) or not LIGHT_EXIT_RE.fullmatch(line):
+        return False
+    head = next((x for x in reversed(body[:n]) if x.strip() and not x.startswith("    ")), "")
+    return not line.startswith(" ") or head.rstrip() == 'if __name__ == "__main__":'
+
+
+def light_weak(patch, status, additions):
+    """Может ли патч теста выключать проверки: добавленная строка из LIGHT_WEAK_RE или одиночный CR (для Python это
+    конец строки, а строки здесь делятся по LF). Выход с итогом в конце файла прощается только новому файлу, чей
+    patch — весь файл: у правки окружения строки не видно."""
+    if re.search(r"\r(?!\n|$)", patch):
+        return True
+    lines = patch.split("\n")
+    body = [x[1:] for x in lines if x.startswith("+")]
+    whole = (status == "added" and lines[0].startswith("@@ -0,0 ") and len(body) == additions
+             and sum(x.startswith("@@") for x in lines) == 1)
+    return any(LIGHT_WEAK_RE.search("+" + x) and not (whole and light_end(body, n))
+               for n, x in enumerate(body))
 
 
 def light_pr(files, count):
@@ -731,6 +775,12 @@ def light_pr(files, count):
         if status == "modified" and not (isinstance(f.get("patch"), str) and f["patch"]):
             return False, f"{name} — правка без patch (двоичный файл или большой дифф): удалённые строки не видны"
         if LIGHT_TEST_RE.fullmatch(name) and isinstance(cut, int) and not isinstance(cut, bool) and cut == 0:
+            patch = f.get("patch")
+            if not isinstance(patch, str) or not patch:
+                if status != "added" or f.get("additions") != 0:
+                    return False, f"{name} — тест без patch (двоичный файл или большой дифф): строки не видны"
+            elif light_weak(patch, status, f.get("additions")):
+                return False, f"{name} — добавлена строка, которая может выключать проверки (выход, skip, return, except)"
             tests += 1
         elif LIGHT_DOC_RE.fullmatch(name):
             docs += 1
@@ -753,11 +803,12 @@ def light_accept(r):
 
 def light_same_head(view, again, sha):
     """Список файлов PR — того же head (metis-1065, TOCTOU): REST pulls/N/files не называет коммит, поэтому после него
-    gh pr view ещё раз (again) — head тот же sha и changedFiles те же, что в view до запроса файлов. Иначе push в PR
-    пришёл между запросами: лёгким PR не считается."""
+    gh pr view ещё раз (again) — head тот же sha, base и changedFiles те же, что в view до запроса файлов. Иначе push в
+    PR или смена base пришли между запросами: лёгким PR не считается."""
     count = again.get("changedFiles") if isinstance(again, dict) else None
     return (isinstance(again, dict) and str(again.get("headRefOid") or "").lower() == sha
-            and isinstance(count, int) and not isinstance(count, bool) and count == view.get("changedFiles"))
+            and isinstance(count, int) and not isinstance(count, bool) and count == view.get("changedFiles")
+            and again.get("baseRefName") == view.get("baseRefName"))
 
 
 # номер версии поднимает workflow release на main после слияния (metis-0512) — как _version_problem шлюза guard:
@@ -1482,7 +1533,9 @@ def held_rejects(verdicts, sha, differs=frozenset(), same=frozenset()):
     2) другого argus на sha, если «вернуть» на head с другим кодом — head из differs решения шлюза guard (code_facts,
     metis-0966), — и у «принять» с полем «вернули» — только взявшего отчёт вернувшего (returned_lifts, metis-0497).
     Решения нет или код head «вернуть» не посчитан — второй argus «вернуть» не снимает: rebase с тем же кодом — не новый код. Третий head
-    (правило 3 шлюза guard) «вернуть» не снимает: строже, на sha нужны свои «принять»."""
+    (правило 3 шлюза guard) «вернуть» не снимает: строже, на sha нужны свои «принять».
+    Расхождение с guard (metis-1206): случай 1 по same здесь не требует одной merge-base head «вернуть» и «принять», а
+    _lifts на третьем head (правило 4) сверяет код — где guard «вернуть» держит, слияние всё равно не пройдёт у него."""
     def lifts(a, r):
         return a["kind"] == "accept" and (_reviewer(a) == _reviewer(r)
                                           and (a["sha"] in (r["sha"], sha) or a["sha"] in same)
@@ -1542,14 +1595,14 @@ def delta_rule(prev="прошлый head", head="этом head"):
             f"вернувшего не продолжили — переноса нет, нужны {MIN_ACCEPTS} новых «принять» на {head}")
 
 
-def _view_problem(view, sha):
+def _view_problem(view, sha, ref="<N>"):
     """Первые проверки gate по ответу gh pr view: (wait|fail, текст) или None — PR открыт, не черновик, на sha."""
     if not isinstance(view, dict):
         return "wait", "gh pr view не ответил"
     if str(view.get("state") or "").upper() != "OPEN":
         return "fail", f"PR не открыт ({view.get('state')})"
     if view.get("isDraft"):
-        return "fail", "PR — черновик"
+        return "fail", f"PR — черновик: сначала gh pr ready {ref}"
     if not view.get("baseRefName") or not isinstance(view.get("baseRefName"), str):
         return "wait", "gh pr view не дал base PR (baseRefName) — «принять» с base не сверить (metis-0965)"
     head = str(view.get("headRefOid") or "").lower()
@@ -1558,9 +1611,23 @@ def _view_problem(view, sha):
     return None
 
 
+def compare_files(repo, base, sha):
+    """Файлы REST compare base...sha — привязаны к коммиту sha, а не к текущему head PR (metis-1073). Список или None —
+    нет base, gh не ответил или ответ не тот. GitHub отдаёт не больше 300 файлов: больше — не совпадёт с changedFiles."""
+    if not isinstance(base, str) or not base:
+        return None
+    try:
+        r = gh_run(["api", f"repos/{repo}/compare/{urllib.parse.quote(base, safe='/')}...{sha}"])
+        data = json.loads(r.stdout) if r.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    files = data.get("files") if isinstance(data, dict) else None
+    return files if isinstance(files, list) else None
+
+
 def gate(repo, pr, sha, view):
     """Шлюз на этот head заново: (ok|wait|fail, текст). Записи шлюза пишет только хук guard (роли их не подделают)."""
-    why = _view_problem(view, sha)
+    why = _view_problem(view, sha, f"{pr} -R {repo}")
     if why:
         return why
     recs = P.review_records(repo)
@@ -1614,8 +1681,8 @@ def gate(repo, pr, sha, view):
     # добавленные тесты и документы (light_pr по REST pulls/N/files). Файлы не получены — ждём, а не пропуск
     need, light = MIN_ACCEPTS, ""
     if 0 < len(counted) < MIN_ACCEPTS:
-        light = ("; одного хватает лёгкому PR ядра (только добавленные тесты и документы), но лишь от argus Opus с "
-                 "effort high по транскрипту (поле efforts) — такого нет")
+        light = ("; одного хватает лишь лёгкому PR ядра (только добавленные тесты и документы) с «принять» argus Opus "
+                 "effort high по транскрипту (поле efforts) — такого «принять» нет, лёгкость PR не проверялась")
         if any(light_accept(r) for r in counted):
             raw = []
             if pr_files(repo, pr, view, raw) is None:
@@ -1628,8 +1695,15 @@ def gate(repo, pr, sha, view):
                     return "wait", (f"«принять» от argus на Opus — {len(counted)} из {MIN_ACCEPTS}: gh pr view не "
                                     "ответил при сверке head после списка файлов — лёгкий ли PR ядра, не проверить")
                 ok = light_same_head(view, again, sha)
-                what = what if ok else ("head или число файлов PR сменились, пока шлюз читал список файлов, — "
+                what = what if ok else ("head, base или число файлов PR сменились, пока шлюз читал список файлов, — "
                                         "файлы могли быть другого коммита")
+            if ok:   # и по compare base...sha: A→B→A между двумя view список pulls/N/files не выдаёт (metis-1073)
+                pinned = compare_files(repo, view.get("baseRefName"), sha)
+                if pinned is None:
+                    return "wait", (f"«принять» от argus на Opus — {len(counted)} из {MIN_ACCEPTS}: compare base...head "
+                                    "не получен — лёгкий ли PR ядра, не проверить")
+                ok, got = light_pr(pinned, view.get("changedFiles"))
+                what = what if ok else f"по compare base...head: {got}"
             need, light = (1, f" (лёгкий PR ядра: только добавленные тесты/документы, {what} — 1 argus Opus high)") \
                 if ok else (MIN_ACCEPTS, f"; PR ядра не лёгкий: {what}")
     # metis-1445: ревью ядра отложено владельцем — «принять» не хватает, а PR (в ядре и вне) идёт без них; «вернуть» выше в силе
@@ -1834,9 +1908,9 @@ AREA_FILES = {
     "plugins/pantheon/hooks/ctx.py": "хуки Пантеона", "plugins/pantheon/hooks/hooks.json": "хуки Пантеона",
     "plugins/pantheon/lib/plugin_map.py": "плагины ролей", "plugins/pantheon/plugins-by-role.toml": "плагины ролей",
     "plugins/pantheon/lib/review_rules.py": "правила ревью", "plugins/pantheon/lib/answers.py": "ответы владельца",
-    "plugins/pantheon/lib/supabase_migrate.py": "миграции Supabase", ".claude-plugin/marketplace.json":
-    "список плагинов", "plugins/pantheon/lib/pantheon.py": "сборка окон", "plugins/pantheon/lib/sessions.py":
-    "сборка окон"}
+    "plugins/pantheon/lib/supabase_migrate.py": "миграции Supabase", "plugins/pantheon/lib/outside_migrate.py":
+    "миграции Supabase", ".claude-plugin/marketplace.json": "список плагинов",
+    "plugins/pantheon/lib/pantheon.py": "сборка окон", "plugins/pantheon/lib/sessions.py": "сборка окон"}
 AREA_DIRS = (("plugins/guard", "guard (защиты)"), ("plugins/pantheon/roles", "правила ролей"),
              (".github", "CI GitHub"), ("plugins/pantheon/packs", "пакеты окон"))
 TASK_RE = re.compile(r"(?<![a-z0-9-])([a-z]{2,12}-\d{3,5})(?![0-9])")   # номер задачи: не длиннее 18 знаков
@@ -1945,6 +2019,13 @@ def short_why(why, room=400):
     return re.sub(r" \(лёгкий PR ядра:[^)]*\)", " (лёгкий)", t)[:max(room, 0)]
 
 
+def migration_text(view):
+    """«. Миграция удаляет данные: DROP TABLE, DELETE» для окна (metis-1438) или пусто; view — после check_all."""
+    loss = view.get("migration") if isinstance(view, dict) else None
+    what = dict.fromkeys(x for ln in loss or [] for x in ln.rsplit(": ", 1)[-1].split(", "))
+    return f". Миграция удаляет данные: {', '.join(what)[:60]}" if what else ""
+
+
 def window_text(req, view, why, paths):
     """Текст окна одного PR (metis-1281, [metis-1281-view] владельца 20.11): «#N · задача, со слов автора: «что
     меняет». По файлам PR задевает: области ядра словами. Проверки: вердикт шлюза. Слить repo (sha7)[ и затем
@@ -1954,7 +2035,7 @@ def window_text(req, view, why, paths):
     task = pr_task(view)
     label = pr_label(req, task)
     then = f" и затем перезапустить окно {req['restart']}" if req.get("restart") else ""   # metis-1153
-    hit = f". {areas_text(paths)}. Проверки: "
+    hit = f". {areas_text(paths)}{migration_text(view)}. Проверки: "
     end = f". Слить {req['repo']} ({req['sha'][:7]}){then}, файлов {len(set(paths))}."
     said = ", со слов автора: «»"
     room = 400 - len(label) - len(hit) - len(end) - len(said)   # строки прохода вытесняют фразу автора, не наоборот
@@ -1974,6 +2055,8 @@ def batch_window_text(reqs, views, whys, paths):
     Срез проверок — только для вердикта, которого шлюз не пишет и который не влез и так."""
     n = len(reqs)
     tasks = [pr_task(v) for v in views]
+    lost = ", ".join(f"#{r['pr']}" for r, v in zip(reqs, views) if migration_text(v))
+    lost = f". Миграции удаляют данные: {lost}" if lost else ""   # metis-1438
     every = [x for p in paths for x in p]
     end = f" Слить по очереди в {reqs[0]['repo']}, отказ — стоп."   # число PR видно по меткам
     groups = {}                      # вердикт → номера PR: у пачки обычно один-два разных вердикта
@@ -1992,7 +2075,7 @@ def batch_window_text(reqs, views, whys, paths):
     checks = " Проверки: " + "; ".join(h + w for h, w in zip(heads, groups)) + "."
     for named, areas_room in ((1, 70), (1, 40), (1, 20), (1, 0), (0, 0)):
         labels = [f"#{r['pr']}{' ' + t if named and t else ''} ({r['sha'][:7]})" for r, t in zip(reqs, tasks)]
-        hit = areas_text(every, areas_room)
+        hit = areas_text(every, areas_room) + lost
         base = len(end) + len(hit) + 2 + sum(len(x) + 2 for x in labels)
         if base + len(checks) <= 400:
             break
@@ -2037,8 +2120,8 @@ def window_info(out):
 
 
 def ask_full(text):
-    """(код помощника, поля окна для журнала). Код: 0 — палец, 1 — отказ, 2 — окно не показать, 3 — время вышло;
-    None — помощника нет."""
+    """(код помощника, поля окна для журнала). Код: 0 — палец, 1 — отказ, 2 — окно не показать, 3 — ответа нет (время
+    вышло или окно закрыла система); None — помощника нет."""
     h = helper()
     if not h:
         return None, {}
@@ -2048,6 +2131,20 @@ def ask_full(text):
         return r.returncode, window_info(r.stdout)
     except (OSError, subprocess.SubprocessError):
         return 2, {}
+
+
+def note_system_cancel(req, rc, info):
+    """metis-1321: окно сразу закрыла система (LAError −4, 0 с) SYS_CANCEL_ALERT раз подряд по заявке — тревога один
+    раз: помощник выходит с кодом «ответа нет», и без неё заявка повторялась бы молча. Счётчик — в заявке (пишет его
+    keep вызывающего), любой другой исход окна его снимает."""
+    if rc != 3 or info.get("la_code") != -4 or info.get("shown_sec", 1) >= 1:
+        req.pop("sys_cancel", None)
+        return
+    req["sys_cancel"] = req.get("sys_cancel", 0) + 1
+    if req["sys_cancel"] >= SYS_CANCEL_ALERT:
+        P.alert_once("merge-system-cancel", f"{req['repo']}#{req['pr']}:{req['created']}",
+                     f"слияние {req['repo']}#{req['pr']}: окно Touch ID {req['sys_cancel']} раза подряд сразу закрыла "
+                     "система (LAError −4) — заявка ждёт; проверьте экран и блокировку Mac", "pantheon-merge")
 
 
 def ask(text):
@@ -2716,6 +2813,7 @@ def check_all(req, after=False):
     bad = version_problem(raw)
     if bad:
         return "fail", f"{bad} — номер поднимает workflow release после слияния (metis-0512)", view, None
+    view["migration"] = P.migration_loss(raw)   # metis-1438: окно называет, что удаляется; фраза такой PR не сливает
     return "ok", why, view, paths
 
 
@@ -2733,9 +2831,11 @@ def finger(req, rc=0, phrase=None):
             cur = find_phrase(req)
             if cur is None or cur["key"] != phrase["key"]:
                 return False, "ждёт: фраза уже не в силе"
-        state, why, _, paths = check_all(req, after=True)
+        state, why, view, paths = check_all(req, after=True)
         if state == "ok" and phrase is not None and phrase_core(paths):
             return False, "ждёт: фраза не сливает PR ядра (metis-1026) — нужен Touch ID"
+        if state == "ok" and phrase is not None and migration_text(view):
+            return False, "ждёт: фраза не сливает PR, чья миграция удаляет данные (metis-1438) — нужен Touch ID"
         unreviewed = None
         if state == "ok" and why.startswith(UNREVIEWED):
             # metis-1445: ядро без ревью — строка журнала до строки согласия; не записалась — не сливать
@@ -2810,6 +2910,8 @@ def process(req, click):
         return drop(req, "expired", f"{REQUEST_TTL // 3600} ч без ответа", warn=True)
     # фраза владельца «слей #N <hex>» (metis-0959) — согласие без окна: ни повтора окна, ни щелчка, ни Mac рядом
     phrase = find_phrase(req)
+    if phrase is not None and phrase["key"] == req.get("phrase_core"):
+        phrase = None   # metis-1063: эта фраза уже отклонена как фраза о PR ядра — не звать check_all каждый проход
     hold = None if click else ("ждёт: окно закрыто без ответа, повтор позже" if req.get("wait_until", 0) > t
                                else "ждёт щелчка по уведомлению" if req.get("notified") else None)
     if phrase is None and hold:
@@ -2819,20 +2921,30 @@ def process(req, click):
     if state == "fail":
         if light_merged(req, view):
             return drop(req, "merged-outside", "PR вне ядра слит без окна")
-        return drop(req, "gate", why, warn=True, how="по фразе" if phrase else "по Touch ID")
+        by_phrase = phrase is not None
+        if by_phrase and view:   # PR ядра фраза не сливает — «по Touch ID» (metis-1063); при отказе шлюза paths пуст
+            files = paths or pr_files(req["repo"], req["pr"], view)
+            by_phrase = files is None or not phrase_core(files)
+        return drop(req, "gate", why, warn=True, how="по фразе" if by_phrase else "по Touch ID")
     if mark_wait(req, state, why):
         return f"ждёт: {why}"
     core = phrase_core(paths) if phrase is not None else []
+    if phrase is not None and not core and migration_text(view):   # metis-1438: фраза не называет, что удаляется
+        core, whose = view["migration"], "PR с миграцией, которая удаляет данные,"
+    else:
+        whose = "PR ядра"
     if core:   # metis-1026: PR ядра — только Touch ID; фраза не тратится, заявка идёт обычным путём окна
         P.alert_once("merge-phrase-core", phrase["key"],
-                     f"фраза «слей #{req['pr']}» не сливает PR ядра {req['repo']}#{req['pr']} ({req['sha'][:7]}): "
-                     f"{', '.join(core[:3])} — нужен Touch ID у Mac (metis-1026)", "pantheon-merge")
-        phrase = None
+                     f"фраза «слей #{req['pr']}» не сливает {whose} {req['repo']}#{req['pr']} ({req['sha'][:7]}): "
+                     f"{', '.join(core[:3])} — нужен Touch ID у Mac ({'metis-1026' if whose == 'PR ядра' else 'metis-1438'})", "pantheon-merge")
+        req["phrase_core"], phrase = phrase["key"], None
+        if not keep(req):
+            return gone(req)
         if hold:
             return hold
     if phrase is not None:
         return finger(req, None, phrase)[1]
-    if not req.get("restart") and light_paths(req["repo"], paths):
+    if not req.get("restart") and light_paths(req["repo"], paths) and not migration_text(view):   # metis-1438
         mark_light(req)
         return light_wait()
     if not click and P.idle_sec() > PRESENT_SEC:
@@ -2847,6 +2959,7 @@ def process(req, click):
     if rc == 0:
         info["method"] = window_method(t_win, time.time())  # metis-0988
     log(req, "window", rc=rc, click=click, **info)
+    note_system_cancel(req, rc, info)
     if rc == 0:
         return finger(req, rc)[1]
     if rc == 1:
@@ -2915,7 +3028,7 @@ def process_batch(reqs, click):
         views.append(view)
         whys.append(why)
         paths.append(files or [])
-        light.append(not r.get("restart") and light_paths(r["repo"], files))
+        light.append(not r.get("restart") and light_paths(r["repo"], files) and not migration_text(view))
     if waits:
         return [(r, "ждёт: " + "; ".join(waits)) for r in reqs]
     if all(light):   # metis-1280: пачка вся вне ядра — окна нет; хоть один PR ядра — окно на всю пачку, как раньше
@@ -2959,6 +3072,8 @@ def process_batch(reqs, click):
         out = []
         for r in reqs:
             r["wait_until"] = int(t + RETRY_SEC)
+            if r is reqs[0]:   # окно на пачку одно — и счёт с тревогой один (metis-1321)
+                note_system_cancel(r, rc, info)
             out.append((r, "окно закрыто без ответа — повтор позже" if keep(r) else gone(r, rc)))
         return out
     if rc == 2 and not click:

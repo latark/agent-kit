@@ -5,7 +5,8 @@
 не пройдут оба (раньше проверял шлюз, а списывал уже удачный старт). Старт не вышел — запуск возвращается; срок старта
 вышел (код 124, TimeoutExpired) или процесс убит — окно могло подняться, запуск остаётся взятым: лучше недодать, чем
 превысить runs. Старт ответил неудачей, а у имени появилась новая живая сессия (claude вышел не 0, но окно поднял) —
-запуск тоже остаётся взятым (metis-1603).
+запуск тоже остаётся взятым (metis-1603). claude agents не ответил до старта — новую копию не отличить от прежней,
+запуск возвращается (metis-1624).
 
 STATE/limit-runs.json: {"<decision>": сколько взято, "holders": {"<decision>": [имена взявших]}}; прежний вид — без
 holders. Файл есть, но не читается (не JSON, не объект, счёт не целое от 0) — разрешения с runs считаются
@@ -197,11 +198,12 @@ def give_back(name, decision):
 
 
 def _live(name):
-    """id сессий разговоров живых копий name; claude agents не ответил — пусто."""
+    """id сессий разговоров живых копий name; claude agents не ответил — None."""
     try:
-        return {a.get("sessionId") for a in P.live_copies(name, P.agents_all() or []) if a.get("id")}
+        agents = P.agents_all()
+        return None if agents is None else {a.get("sessionId") for a in P.live_copies(name, agents) if a.get("id")}
     except (OSError, subprocess.SubprocessError):
-        return set()
+        return None
 
 
 def one_run(name, start, lost, allow_for, t):
@@ -240,5 +242,7 @@ def one_run(name, start, lost, allow_for, t):
     finally:
         _LEAN.pop(name, None)
         # пропуск (SKIPPED) — claude не запускался: новая копия имени чужая
-        if not keep and name not in _CAME and (got in (P.SKIPPED, (P.SKIPPED, None)) or not _live(name) - before):
+        # без списка до старта новую копию от прежней не отличить — прежнюю новой не считаем (metis-1624)
+        if not keep and name not in _CAME and (got in (P.SKIPPED, (P.SKIPPED, None)) or before is None
+                                               or not (_live(name) or set()) - before):
             give_back(name, took)

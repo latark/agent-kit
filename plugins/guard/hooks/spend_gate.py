@@ -15,6 +15,7 @@ guard_rules.check_spend; выключить — GUARD_OFF=spend.
 """
 import os
 import re
+import shlex
 from collections import Counter
 
 ANY = None
@@ -135,10 +136,11 @@ def muted(name, texts):
 
 
 def heard(cmds, parse):
-    """cmds без записей, которые bash_analysis сделал из слов тихой команды под обёрткой. Записи снимаем по счёту: та же
-    команда, написанная в строке отдельно (`timeout 5 echo vastai …; vastai …`), остаётся."""
+    """Номера записей cmds без тех, которые bash_analysis сделал из слов тихой команды под обёрткой.
+    Записи снимаем по счёту: та же команда, написанная в строке отдельно (`timeout 5 echo vastai …; vastai …`),
+    остаётся."""
     tails, inner, out = Counter(), Counter(), []
-    for name, texts in cmds:
+    for n, (name, texts) in enumerate(cmds):
         key = (_base(name), tuple(texts))
         if inner[key]:   # из слова-строки: её разбор уже посчитан целиком
             inner[key] -= 1
@@ -148,14 +150,14 @@ def heard(cmds, parse):
             tails[key] -= 1
             i = -1 if name in PREFIX else None
         elif i is None:
-            out.append((name, texts))
+            out.append(n)
         if i is None:
             continue
         for k in [k for k, x in enumerate(texts) if not (x or "").startswith("-")][:24]:   # 24 — как в guard_rules
             if k > i or (k < i and _base(texts[k]) not in PREFIX):
                 tails[(_base(texts[k]), tuple(texts[k + 1:]))] += 1
             if k > i and re.search(r"\s", texts[k] or ""):
-                inner.update((_base(n), tuple(t)) for n, t in parse(texts[k])[1])
+                inner.update((_base(m), tuple(t)) for m, t in parse(texts[k])[1])
     return out
 
 
@@ -171,6 +173,40 @@ def unseen(name, texts):
     return "-s" in own or all(x[0] in "-+" for x in own)
 
 
+def package_at(name, texts, i):
+    """Слово i команды name — имя пакета, окружения или сеанса (VALUE_NAMES, INSTALL), а не команда vastai."""
+    return name in VALUE_NAMES and _named(texts[i]) and (
+        texts[i - 1] in VALUE_NAMES[name] or bool(INSTALL & set(texts[:i])))
+
+
+def own_entries(cmds, k, parse):
+    """Сколько записей с k-й дала одна команда: у известных обёрток (uv, env) bash_analysis отдаёт и каждый хвост её
+    слов отдельной командой. Команду разбираем ещё раз одну и берём записи, пока они совпадают и остаются её хвостом."""
+    name, texts = cmds[k]
+    whole = [name, *texts]
+    alone = parse(" ".join('"$NO_SUCH_WORD"' if x is None else shlex.quote(x) for x in whole))[1]
+    n = 1
+    while (n < len(alone) and k + n < len(cmds) and alone[n] == cmds[k + n]
+           and [alone[n][0], *alone[n][1]] == whole[len(whole) - len(alone[n][1]) - 1:]):
+        n += 1
+    return n
+
+
+def package_tails(cmds, parse):
+    """По записи — сколько слов стоит после имени пакета: «vastai» с таким хвостом — пакет, а не вызов. Только внутри
+    своей команды запускателя: такой же вызов рядом в строке — настоящий (metis-1598)."""
+    out = [set() for _ in cmds]
+    if not any(package_at(n, t, i) for n, t in cmds for i in range(1, len(t))):
+        return out
+    k = 0
+    while k < len(cmds):
+        n = own_entries(cmds, k, parse)
+        tails = {len(t) - i - 1 for name, t in cmds[k:k + n] for i in range(1, len(t)) if package_at(name, t, i)}
+        out[k:k + n] = [tails] * n
+        k += n
+    return out
+
+
 def search(line, parse, depth=0):
     """Что назвать владельцу в строке line; [] — спрашивать не о чем. parse — (цели записи, команды) bash_analysis;
     цель с нулевым байтом — UNRESOLVED: часть строки не разобрана."""
@@ -178,13 +214,13 @@ def search(line, parse, depth=0):
     blind = any(x.startswith("\0") for x in targets)
     if depth >= DEPTH or (blind and not cmds):
         return ["— строка не разобрана, напиши её проще"]
-    values = {tuple(t[i + 1:]) for n, t in cmds for i in range(1, len(t))
-              if _named(t[i]) and n in VALUE_NAMES and (t[i - 1] in VALUE_NAMES[n] or INSTALL & set(t[:i]))}
     out = []
-    for name, texts in heard(cmds, parse):
+    tails = package_tails(cmds, parse)   # по полному списку: heard часть записей снимает
+    for k in heard(cmds, parse):
+        name, texts = cmds[k]
         if blind and unseen(name, texts):
             out.append("— команды оболочке не видны (конвейер или подстановка)")
-        out += [w for w in (costly(a) for a in calls(name, texts, line) if tuple(a) not in values) if w]
+        out += [w for w in (costly(a) for a in calls(name, texts, line) if len(a) not in tails[k]) if w]
         if name in QUIET or CODE.fullmatch(name) or _named(name):
             continue
         for x in texts:

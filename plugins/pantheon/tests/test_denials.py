@@ -19,6 +19,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -139,6 +140,21 @@ rc, out, _ = run([REF, "fail"], {"tool_name": "Bash", "tool_input": {"command": 
                  PANTHEON_STATE=bad)
 check("fail: журнал не пишется (STATE — файл) → код 0", rc == 0, (rc, out))
 
+# metis-1158: модуля отказов нет или он падает при загрузке — подсказка handoff и код 0 всё равно
+for label, body in (("нет lib/denials.py", None), ("lib/denials.py падает при загрузке", "raise RuntimeError('boom')\n")):
+    copy = os.path.join(ROOT, "plug-" + ("none" if body is None else "broken"))
+    shutil.copytree(os.path.join(PLUGIN, "lib"), os.path.join(copy, "lib"), ignore=shutil.ignore_patterns("__pycache__"))
+    os.makedirs(os.path.join(copy, "hooks"))
+    shutil.copy(REF, os.path.join(copy, "hooks", "refusal.py"))
+    broken = os.path.join(copy, "lib", "denials.py")
+    os.unlink(broken)
+    if body is not None:
+        with open(broken, "w", encoding="utf-8") as fh:
+            fh.write(body)
+    rc, out, er = run([os.path.join(copy, "hooks", "refusal.py"), "fail"],
+                      {"tool_name": "Bash", "tool_input": {"command": "curl x"}, "error": "curl: Operation not permitted"})
+    check(f"fail: {label} → подсказка handoff, код 0", rc == 0 and "Пантеон (metis-0832)" in out, (rc, out, er))
+
 # --- hooks.json ------------------------------------------------------------------------------------------------------
 with open(os.path.join(PLUGIN, "hooks", "hooks.json"), encoding="utf-8") as fh:
     HJ = json.load(fh)["hooks"]
@@ -223,7 +239,8 @@ os.makedirs(os.path.join(proj2, "s2", "subagents"))
 with open(os.path.join(proj2, "s2", "subagents", "agent-b.jsonl"), "w", encoding="utf-8") as fh:
     fh.write(json.dumps(tu("t8", "Bash", "curl q", IN)) + "\n" + json.dumps(tr("t8", "curl: Operation not permitted", IN)) + "\n"
              + json.dumps(tu("t9", "Bash", "ls", IN)) + "\n"
-             + json.dumps(tr("t9", "Permission for this action was denied by the auto mode classifier. Reason: only-this-"
+             + json.dumps(tr("t9", "reason: before-template\n"
+                             "Permission for this action was denied by the auto mode classifier. Reason: only-this-"
                              "part\nline 2 reason: tail-NOT-HERE", IN)) + "\n"
              + json.dumps(tu("t10", "Bash", "grep sandbox x", IN)) + "\n"
              + json.dumps(tr("t10", "x.md: sandbox password hunter2", IN)) + "\n")
@@ -266,6 +283,77 @@ for sample in ("curl -u admin:hunter2 http://h", "https://bob:s3cr3tpw@host/x", 
     out = DM.scrub(sample)
     check(f"scrub: «{sample}» → без значения", not any(c in out for c in CANARY), out)
 check("scrub: обычный текст не портится", DM.scrub("curl to host not allowed") == "curl to host not allowed")
+# metis-1163: значение после пробела, слитное -pX, sshpass, Cookie
+for sample, canary in (("psql --password Kanar1 -h db", "Kanar1"), ("gh x --token Kanar2", "Kanar2"),
+                       ('mysqldump --password "two Kanar3"', "Kanar3"), ("mysql -uroot -pKanar4 db", "Kanar4"),
+                       ("sshpass -p Kanar5 ssh h", "Kanar5"), ("sshpass -p 'a Kanar6' ssh h", "Kanar6"),
+                       ("curl -H 'Cookie: a=1; sid=Kanar7' http://h", "Kanar7"), ("Set-Cookie: sid=Kanar8", "Kanar8"),
+                       ("curl --cookie sid=Kanar9 http://h", "Kanar9"), ("git clone https://Kanar10@host/x", "Kanar10"),
+                       ("DB_PASS=Kanar11 run", "Kanar11")):
+    out = DM.scrub(sample)
+    check(f"scrub: «{sample}» → без значения", canary not in out and "‹скрыто›" in out, out)
+for sample in ("mkdir -p dir", "git log -p", "git log -p -- src", "find . -print0 -prune", "find . -perm 644 -path x",
+               "perl -pe s", "cc -pthread a.c", "docker login --password-stdin", "bypass=1 tests"):
+    check(f"scrub: «{sample}» не портится", DM.scrub(sample) == sample, DM.scrub(sample))
+check("scrub: кавычка после Cookie и адрес остаются",
+      DM.scrub("curl -H 'Cookie: a=1; b=2' http://h") == "curl -H '‹скрыто›' http://h",
+      DM.scrub("curl -H 'Cookie: a=1; b=2' http://h"))
+# metis-1627 п. 1, metis-1629 п. 2: значения вымышленные; граница маски — комментарий у SECRET_RX
+for sample in ("password Kanar21x", "the password is Kanar21x, retry", "token Kanar21x", "secret p@Kanar", "api key Kanar21x",
+               "token 'two Kanar21'", 'password "Kanar"', "password seKanar", "db_password Kanar21x", "password 77Kanar",
+               'Cookie: a="Kanar"', 'Cookie: a="1"; b="two Kanar"', "curl -H 'Cookie: a=\"Kanar\"' http://h",
+               "{'Cookie': 'sid=Kanar'}", '{"Cookie": "a=1; sid=Kanar"}', '{\\"Cookie\\": \\"sid=Kanar\\"}', "{'Cookie': 'sid=Kanar",
+               "curl -b sid=Kanar http://h", "curl -b 'a=1; sid=Kanar' http://h", "curl -sb sid=Kanar http://h",
+               "curl -bsid=Kanar http://h", "mysql -p'a Kanar' db", 'mysql -p"a Kanar" db', "mysql -pa'b Kanar' db",
+               "curl -u 'bob:two Kanar' http://h", '{"token": "two Kanar"}', "privateKey: Kanar", "commonKey: Kanar",
+               "Authorization: token Kanar"):
+    out = DM.scrub(sample)
+    check(f"scrub 1627: «{sample}» → без значения", "Kanar" not in out and "‹скрыто›" in out, out)
+for sample in ("monkey: a", "monkey=1", "Turkey: visa", "token usage 5k", "password reset page", "token 5k left", "token 200",
+               "password manager opens", "secret scanning is on", "git checkout -b metis-1", "git checkout -b name HEAD",
+               "the token was revoked", "token -h", "cookies are off", "sort -b file", "password file is missing."):
+    check(f"scrub 1627: «{sample}» не портится", DM.scrub(sample) == sample, DM.scrub(sample))
+check("scrub 1627: команда вокруг Cookie, -b и -p остаётся",
+      [DM.scrub(s) for s in ("curl -H 'Cookie: a=\"x\"; b=2' http://h", "curl -b sid=x http://h", "mysql -p'a b' db")]
+      == ["curl -H '‹скрыто›' http://h", "curl ‹скрыто› http://h", "mysql ‹скрыто› db"])
+
+# metis-1647: значение из одних букв, русские «пароль X», «токен X», Bearer после флага; значения вымышленные
+for sample in ("password qwkanar", "the password is qwkanar.", "token qwkanar, retry", "secret Qwkanar", "api key qwkanar",
+               "пароль qwkanar", "пароль: qwkanar", "пароль: кенарейка", "Пароль=qwkanar", "токен qwkanar", "токен: кенарейка",
+               "токен — qwkanar", "пароль 'два qwkanar'", "паролем qwkanar1 не войти", "пароль Кенар2024", '"пароль": "qwkanar"',
+               "curl -b key=Bearer qwkanar http://h", "curl -b 'a=1; t=Bearer qwkanar' http://h",
+               "gh x --token Bearer qwkanar", "x --token=Basic qwkanar", 'Authorization: Bearer "qwkanar"',
+               'Bearer "qwkanar', 'curl -H "Authorization: Bearer \'qwkanar" http://h', 'Bearer ab"cdkanar',
+               'Bearer ab""cdkanar', 'curl -H "Authorization: Bearer x" --token "two qwkanar" http://h',
+               "пароль: «два qwkanar»", "пароль «два qwkanar»", "token: «два qwkanar»", "password «два qwkanar»",
+               "token: qwkanar1", "token: tokkanar", "Bearer -qwkanar",
+               "use basic --token qwkanar", "Bearer --password qwkanar"):
+    out = DM.scrub(sample)
+    check(f"scrub 1647: «{sample}» → без значения",
+          not any(c in out.lower() for c in ("kanar", "кенар")) and "‹скрыто›" in out, out)
+for sample in ("пароль не подошёл", "сменить пароль в настройках", "пароль: не подошёл", "токен истёк", "пароль (от Wi-Fi)",
+               "токен API истёк", "токен 200 штук", "пароль -h не нужен", "password authentication failed",
+               "the password is missing", "a secret from the store", "token for the api", "password file.txt",
+               "gh secret set NAME", "gh secret delete NAME", "pantheon token rotate", "token create",
+               'git commit -m "fix secret handling"', "grep -rn token src", "grep -rn token tests"):
+    check(f"scrub 1647: «{sample}» не портится", DM.scrub(sample) == sample, DM.scrub(sample))
+slow = ["password " * 20000, "пароль " * 20000, "a" * 200000, "пароль" + " " * 100000 + "x", "bearer " * 20000]
+t0 = time.perf_counter()
+for sample in slow:
+    DM.scrub(sample)
+check("scrub 1647: длинные строки не тормозят", time.perf_counter() - t0 < 5, time.perf_counter() - t0)
+
+# metis-1163: сессия в самом HOME — окно не «users-<имя>»
+keep_home = os.environ.get("HOME")
+os.environ["HOME"] = "/Users/ivan"
+got = [DM.window_of(f"/x/projects/{p}/s.jsonl") for p in ("-Users-ivan", "-Users-petr", "-home-petr",
+                                                          "-Users-ivan-projects-demo")]
+got.append(DM.window_of("/x/projects/-Users-ivan/s/subagents/agent-a.jsonl"))
+os.environ["HOME"] = "/srv/john-doe"
+got.append(DM.window_of("/x/projects/-srv-john-doe/s.jsonl"))
+if keep_home is not None:
+    os.environ["HOME"] = keep_home
+check("window_of: HOME → «home», без имени пользователя", got == ["home", "home", "home", "demo", "home", "home"], got)
 
 # --- плановый проход -------------------------------------------------------------------------------------------------
 reset()

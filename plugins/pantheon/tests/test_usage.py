@@ -91,6 +91,35 @@ check("шапка объясняет, что такое сессия", "осно
 check("недоступный .jsonl пропущен: сводка есть, в ней строка о пропуске",
       not can_lock or "Пропущено недоступных транскриптов: 1" in out)
 os.chmod(locked, 0o600)
+
+
+def run_home(name, records, days, tz=None, mode=None):
+    root = os.path.join(home, name)
+    path = os.path.join(root, ".claude", "projects", "-p", "eeeeeeee-0000-0000-0000-000000000000.jsonl")
+    write(path, records)
+    if mode is not None:
+        os.chmod(path, mode)
+    r = subprocess.run([sys.executable, "-I", SCRIPT, days], env=dict(env, HOME=root, **({"TZ": tz} if tz else {})),
+                       capture_output=True, text=True)
+    os.chmod(path, 0o600)
+    return r
+
+
+# metis-0539: все транскрипты за период закрыты — код 2 и причина, а не нулевая сводка
+p = run_home("closed", [req(100_000)], "7", mode=0)
+check("все транскрипты недоступны: код 2, причина в stderr, сводки нет", not can_lock or (
+    p.returncode == 2 and not p.stdout and "все транскрипты за период недоступны (1)" in p.stderr))
+
+
+# metis-0539: timestamp в UTC и при TZ машины +7: запись 23 часа назад входит в сутки, 25 часов назад — нет
+def ago(hours, out_tokens):
+    return dict(req(out_tokens), timestamp=time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - hours * 3600)))
+
+
+for tz in ("Asia/Bangkok", "America/New_York"):
+    p = run_home("tz-" + tz.split("/")[1], [ago(23, 100_000), ago(25, 200_000)], "1", tz=tz)
+    check(f"TZ={tz}: за сутки ровно запись 23 часа назад, 1 $",
+          p.returncode == 0 and "запросов: 1," in p.stdout and "Итого в ценах API: $1\n" in p.stdout)
 shutil.rmtree(home, True)
 print(f"\n{sum(results)}/{len(results)}")
 sys.exit(0 if all(results) else 1)

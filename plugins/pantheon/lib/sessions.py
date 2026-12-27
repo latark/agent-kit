@@ -7,6 +7,7 @@ hestia, лид направления без координатора), свеж
 pantheon._attach до выполнения этого файла, имена из __all__ становятся именами pantheon.
 """
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -54,7 +55,7 @@ NEW_ORDER_GOAL = (" Поручение Зевса или владельца, п�
 # тянуло metis-0233, waiting до решения по плану 1.0). «Ждёт» с блокером, который сессия назвала сама, задачу не
 # отпускает (argus-280b, вариант А): решает строка `pantheon task set` (GOAL_OUT/GOAL_IN в lib/tasks.py), а не слово сессии.
 # «Снята» устаревает: блокер закрыт — `task set` блокера печатает GOAL_IN про ждущих; плановый проход сам возвращает
-# задачу в doing и в транскрипт не пишет (argus-280a, Д1) — поэтому верна только на момент записи.
+# задачу в очередь (todo) и в транскрипт не пишет (argus-280a, Д1) — поэтому верна только на момент записи.
 # metis-0738: GOAL_IN от `task set` блокера попадает в транскрипт той сессии, что его закрыла (другая сессия, плановый
 # проход при слиянии PR, владелец на доске), а не ждущей. Поэтому «снята» засчитывается только свежей — в ходе
 # последнего отчёта; проверка по хранилищу на эту минуту — `pantheon task goal <id>` (goal_state в lib/tasks.py).
@@ -267,6 +268,9 @@ def _fresh_start(name, a, text, origin, reason=None, goal=None, resume=None):
         return P.window_missing(name, origin, got, "fresh")
     P.clear_once("no-window-" + name)
     role, folder, win, window = got
+    moved = P.launch_swapped(role, folder)
+    if moved:  # до остановки копий: отказ не должен оставить окно погашенным
+        return fresh_skip(name, a, origin, moved)
     if not str(text).startswith(P.START_MARK):
         text = f"{P.START_MARK} поручение от {origin}] {text}"
     if role == "domain-coordinator":
@@ -299,6 +303,9 @@ def _fresh_start(name, a, text, origin, reason=None, goal=None, resume=None):
         return fresh_skip(name, a, origin, why, stopped)
     # схема А (metis-0933): --add-dir папок направления, AGENTS.md, пакет — как у pantheon start
     argv = P.window_launch(role, name, window, win, text, resume=resume)  # argv окна собирает только ядро (класс 5)
+    moved = P.launch_swapped(role, folder)
+    if moved:
+        return fresh_skip(name, a, origin, moved, stopped)
     r = subprocess.run(argv, cwd=folder, env=P.claude_env(), capture_output=True, text=True, timeout=180)
     P.start_log(f"fresh-start\t{name}\t{a.get('id')}\t{origin}\t{r.returncode}" + (f"\t{reason}" if reason else ""))
     if r.returncode != 0:
@@ -492,7 +499,7 @@ def start_at(rest, origin, dry):
     except PermissionError:
         # metis-1009: окно Пританея в песочнице не пишет STATE/oneshot.json и его замок. Поручение по времени в заявку
         # не кладётся: у заявки только ключи target, time, by, cancel, а лишний ключ (текст) разбор вне окна отклоняет —
-        # модель угроз 0771, строка 17 таблицы «Запуск окна координатора» (drafts/0771-threat-model.md); текст
+        # модель угроз 0771, строка 17 таблицы «Запуск окна координатора» (README guard, «Модель угроз hq-projects»); текст
         # поручения идёт файлом во входящие — строка 16 там же
         print(f"pantheon start --at: не записан — песочница окна закрывает STATE/oneshot.json; поднять {target} "
               f"сейчас — pantheon start {target} \"поручение\" (входящие и заявка, окно поднимет плановый проход)",
@@ -1081,6 +1088,11 @@ def start(rest):
         P.start_log(f"zeus\t{origin}\t{P.PANTHEON}")
         os.chdir(P.PANTHEON)
         os.execve(argv[0], argv, P.claude_env())
+    if target == "workshop" and not dry:
+        why = workshop_rebuild()
+        if why:
+            print(f"pantheon start: {why}", file=sys.stderr)
+            return 1
     got = P.start_target(target, rest)
     if isinstance(got, str):
         print(f"pantheon start: {got}", file=sys.stderr)
@@ -1117,6 +1129,21 @@ def start(rest):
             return _start_session(name, role, folder, window, default_task, rest, origin, dry, restart, win,
                                   over_cap=over, race_skip=(origin == "tick"))
         return go() if dry else P.night_mod().one_run(name, go, P.skipped)  # metis-1285, 1552: разрешение с runs
+
+
+def workshop_rebuild():
+    """Папка мастерской переехала или появилась после сборки окон (domains.json помнит прежнюю) — пересобрать окно до
+    запуска, а не ждать планового прохода. → "" или причина, по которой окно не собрано."""
+    built = P.read_json(P.path("domains.json"), {}).get("workshop")
+    if not built or built == P.workshop_dir():
+        return ""
+    print(f"pantheon start: папка мастерской теперь {P.workshop_dir()} — пересобираю окна", file=sys.stderr)
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            P.domains_build()
+    except (OSError, ValueError) as e:
+        return f"окно мастерской не пересобрано: {e}"
+    return ""
 
 
 def run_closed():
@@ -1281,6 +1308,10 @@ def _start_session(name, role, folder, window, default_task, rest, origin, dry, 
     if why:
         print(why, file=sys.stderr)
         return 1
+    moved = P.launch_swapped(role, folder)
+    if moved:
+        print(f"{cmd}: {moved}", file=sys.stderr)
+        return 1
     r = subprocess.run(argv, cwd=folder, env=P.claude_env(), capture_output=True, text=True, timeout=180)
     # metis-1456: код не 0 — и причина (последняя строка вывода claude), иначе в журнале голое «1» без причины
     said = next((ln.strip() for ln in reversed((r.stderr or r.stdout or "").splitlines()) if ln.strip()), "")
@@ -1379,12 +1410,15 @@ def capacity_probe(agents):
 
 
 def capacity_log(row):
-    """Строка замера в STATE/capacity.jsonl; запись не должна ронять запуск."""
+    """Строка замера в STATE/capacity.jsonl; запись не должна ронять запуск. Выше 400 000 байт остаётся хвост из целых
+    строк (metis-0378)."""
     with contextlib.suppress(OSError):
         os.makedirs(P.STATE, exist_ok=True)
         fd = os.open(P.path("capacity.jsonl"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
         try:
+            fcntl.flock(fd, fcntl.LOCK_EX)  # trim_log переписывает файл: строка соседнего start не теряется (metis-1624)
             os.write(fd, (json.dumps(row, ensure_ascii=False) + "\n").encode())
+            P.trim_log(P.path("capacity.jsonl"), whole_lines=True)
         finally:
             os.close(fd)
 

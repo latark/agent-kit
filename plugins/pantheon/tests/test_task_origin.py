@@ -263,6 +263,63 @@ def cli_checks(home, env):
     check("CLI task show остатка работает", r.returncode == 0 and "остаток" in r.stdout, r.stderr)
 
 
+def owner_word_checks(home, env):
+    """metis-0515: from=«слово владельца» без записи в журнале владельца — пометка."""
+    log = os.path.join(env["PANTHEON_STATE"], "owner-log")
+    os.makedirs(log, exist_ok=True)
+    mark = "не подтверждён"
+
+    def new(title, *extra):
+        r = run(env, "task", "new", "--direction", "athena-shop", "--title", title, "--text", "Цель.", *extra)
+        tid, rel = r.stdout.split()[:2]
+        return r, tid, rel
+
+    r, a, rel = new("Без записи", "--from", "слово владельца")
+    check("слово без записи: код 0, предупреждение и строка в журнале задачи",
+          r.returncode == 0 and mark in r.stderr and mark in read(home, rel), r.stderr)
+    r, _, rel = new("Отчёт", "--from", "отчёт")
+    check("from=отчёт: пометки нет", mark not in r.stderr + read(home, rel), r.stderr)
+    open(os.path.join(log, "zeus.md"), "w", encoding="utf-8").write(f"## 2026-12-27 10:00:00\n\nделай [{a}]\n")
+    r, _, rel = new("По записи", "--from", "слово владельца", "--source", a)
+    check("[id] источника в owner-log/*.md — пометки нет", r.returncode == 0 and mark not in r.stderr + read(home, rel),
+          r.stderr)
+    r, _, rel = new(f"По тексту [{a}]", "--from", "слово владельца")
+    check("[id] из названия задачи, без source — пометки нет", r.returncode == 0 and mark not in r.stderr + read(home, rel),
+          r.stderr)
+    with open(os.path.join(log, "zeus.md"), "a", encoding="utf-8") as fh:
+        fh.write("- делай [zeus-fast-2d]\n")
+    r, _, rel = new("Номер с буквой [zeus-fast-2d]", "--from", "слово владельца")
+    check("id с буквой на конце [zeus-fast-2d]: запись в owner-log/*.md — пометки нет",
+          r.returncode == 0 and mark not in r.stderr + read(home, rel), r.stderr)
+    _, b, rel = new("Потом слово")
+    r = run(env, "task", "set", b, "from=слово владельца")
+    check("task set from=слово владельца без записи — пометка", r.returncode == 0 and mark in read(home, rel), r.stderr)
+    _, c, rel = new("С доски")
+    open(os.path.join(log, "board.jsonl"), "w", encoding="utf-8").write('[1]\nне json\n{"id": "%s"}\n' % c)
+    r = run(env, "task", "set", c, "from=слово владельца")
+    check("запись board.jsonl по id задачи — пометки нет", r.returncode == 0 and mark not in r.stderr + read(home, rel),
+          r.stderr)
+    with open(os.path.join(log, "zeus.md"), "a", encoding="utf-8") as fh:
+        fh.write("- [x] сделано\n")
+    r, _, rel = new("Галочка [x]", "--from", "слово владельца", "--source", "x")
+    check("[x] из названия и source=x — не id: запись с [x] поддельное слово не подтверждает",
+          r.returncode == 0 and mark in r.stderr and mark in read(home, rel), r.stderr)
+    zeus = os.path.join(log, "zeus.md")
+    os.chmod(zeus, 0)
+    try:
+        r, _, rel = new("Журнал закрыт", "--from", "слово владельца")
+        note = r.stderr + read(home, rel)
+        check("zeus.md закрыт на чтение: «не проверено», а не «нет записи»",
+              r.returncode == 0 and "не проверено: журнал владельца не прочитан (zeus.md" in r.stderr
+              and "не проверено" in read(home, rel) and mark not in note and "нет записи" not in note, note)
+    finally:
+        os.chmod(zeus, 0o600)
+    os.makedirs(os.path.join(log, "closed.md"))
+    r, _, rel = new("Не прочитать", "--from", "слово владельца")
+    check("журнал не читается: код 0, пометка называет файл",
+          r.returncode == 0 and "не проверено: журнал владельца не прочитан (closed.md" in r.stderr, r.stderr)
+
+
 def main():
     tmp, home, env = make()
     try:
@@ -272,6 +329,7 @@ def main():
         tmp2, home2, env2 = make()
         try:
             cli_checks(home2, env2)
+            owner_word_checks(home2, env2)
         finally:
             shutil.rmtree(tmp2, True)
     finally:

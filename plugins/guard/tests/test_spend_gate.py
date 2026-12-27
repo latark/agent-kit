@@ -61,6 +61,9 @@ ASK = [
     "conda run -n x " + KILL, "conda run -n vastai " + KILL, "tmux new -d " + KILL, f"tmux new -d '{KILL}'",
     f"tmux new -d -s vastai '{KILL}'", "screen -dmS s " + KILL, f'screen -dmS s bash -c "{KILL}"',
     f"ssh host '{KILL}'", nest("vastai show user", 4),
+    # имя пакета не прикрывает такой же вызов рядом (metis-1598)
+    f"conda install {KILL}; {KILL}", f"{KILL}; conda install {KILL}", f"conda install {KILL} && {KILL}",
+    f"uv add {KILL}; {KILL}", f"env uv add {KILL}; {KILL}", f"bash -c 'conda install {KILL}; {KILL}'",
     # имя команды или команды оболочке не вычислены
     "$(which vastai) destroy instance 5", "`which vastai` destroy instance 5",
     "V=$(which vastai); $V destroy instance 5", '"$NO_SUCH_VENV/bin/vastai" destroy instance 5',
@@ -88,6 +91,9 @@ PASS = [
     "uv run --with vastai vastai show instances", "uv run --with vastai --with rich vastai show instances",
     "uv run --with vastai python -m vastai show instances", "conda run -n vastai vastai show instances",
     "conda run -n x vastai show instances", "conda install vastai rich", "tmux new -d 'vastai show instances'",
+    "conda install vastai", f"conda install {KILL}", "env conda install vastai rich", "uv add vastai rich",
+    "env uvx --from vastai vastai show user", "uv run --with vastai sh -c 'vastai show user'",
+    "conda install vastai rich; vastai show user",
     "tmux new -d -s vastai 'ls'", "screen -dmS s vastai logs 5", nest("vastai show user", 3),
     "$(which vastai) show instances", '"$NO_SUCH_PY" parse.py; vastai show instances',
     "bash -c 'vastai show instances'", "for i in 1 2; do vastai logs $i; done", "echo 5 | xargs vastai logs",
@@ -219,9 +225,13 @@ try:
              [("zsh", ["-opipefail", "-s", "x"])]),
             ("-o съедает опцию", r"\0(?![-+])", r"\0", True, f"echo {KILL} | bash -o -s x", dark,
              [("bash", ["-o", "-s", "x"])]),
-            ("слова под обёрткой", "in heard(cmds, parse):", "in cmds:", False, "timeout 5 grep vastai destroy", [],
+            ("слова под обёрткой", "in heard(cmds, parse):", "in range(len(cmds)):", False, "timeout 5 grep vastai destroy", [],
              [("timeout", ["5", "grep", "vastai", "destroy"]), ("5", ["grep", "vastai", "destroy"]),
               ("grep", ["vastai", "destroy"]), ("vastai", ["destroy"]), ("destroy", [])]),
+            ("хвосты пакета — чужой записи", "not in tails[k])", "not in tails[0])", False,
+             "timeout 5 echo x; conda install vastai rich", [],
+             [("timeout", ["5", "echo", "x"]), ("5", ["echo", "x"]), ("echo", ["x"]), ("x", []),
+              ("conda", ["install", "vastai", "rich"])]),
             ("записи снимаются без счёта", "            tails[key] -= 1\n", "", True, f"timeout echo {KILL}; {KILL}", [],
              [("timeout", ["echo", "vastai", *kill]), ("echo", ["vastai", *kill]), ("vastai", kill), ("vastai", kill)]),
             ("строка снимается без счёта", "            inner[key] -= 1\n", "", True, f"timeout echo '{KILL}'; {KILL}", [],
@@ -233,17 +243,25 @@ try:
              True, f'bash -c "$(echo {KILL})"', dark, [("bash", ["-c", None])]),
             ("eval с подстановкой", 'if name == "eval":', "if False:", True, f'eval "$(echo {KILL})"', dark,
              [("eval", [None])]),
-            ("имя пакета — команда", "t[i - 1] in VALUE_NAMES[n]", "False", False,
+            ("имя пакета — команда", "texts[i - 1] in VALUE_NAMES[name]", "False", False,
              "uv run --with vastai vastai show user", [], [("uv", ["run", "--with", "vastai", "vastai", *show])]),
-            ("установка пакета", "INSTALL & set(t[:i])", "False", False, "conda install vastai rich", [],
+            ("установка пакета", "bool(INSTALL & set(texts[:i]))", "False", False, "conda install vastai rich", [],
              [("conda", ["install", "vastai", "rich"])]),
+            ("имя пакета прикрывает всю строку", "n = own_entries(cmds, k, parse)", "n = len(cmds)", True,
+             f"conda install {KILL}; {KILL}", [], [("conda", ["install", "vastai", *kill]), ("vastai", kill)]),
+            ("хвосты обёртки — чужие", "    while (n < len(alone)", "    while (False and n < len(alone)", False,
+             "uv add vastai rich", [], [("uv", ["add", "vastai", "rich"]), ("vastai", ["rich"])]),
             ("execute с rm", 'any(RM.search(x or "") for x in args[i + 1:])', "False", True,
              "vastai execute 5 'rm /x'", [], [("vastai", ["execute", "5", "rm /x"])]),
             ("execute с невычисленным", "None in args[i + 2:]", "False", True, 'vastai execute 5 "$X"', [],
              [("vastai", ["execute", "5", None])])):
         table = {line: (targets, cmds), KILL: ([], [("vastai", kill)])}
+
+        def look(x, table=table):   # одну команду строки правило разбирает ещё раз: незнакомая — без записей
+            return table.get(x, ([], []))
+
         m = load(a, b)
-        good, bad = bool(G.decide(line, table.get, "auto")), bool(m.decide(line, table.get, "auto"))
+        good, bad = bool(G.decide(line, look, "auto")), bool(m.decide(line, look, "auto"))
         check(f"мутант убит: {what}", good is asks and bad is not asks, (good, bad))
     sys.path.insert(0, HOOKS)
     import guard_rules

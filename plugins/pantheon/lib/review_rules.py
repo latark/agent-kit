@@ -13,6 +13,9 @@ P — модуль pantheon: его ставит загрузчик pantheon._at
 тела и ветки PR (Closes, «часть», «пункт N <id>») и какие отметки засчитаны (CRITERION_OK). autoclose.py и
 tasks.py грузят этот файл по пути рядом и берут их отсюда — без P: разбор и константы P не трогают. Функции
 merge.py (base_counts, returned_lie, pr_files, window_core, repo_dirs) правило получает параметром M.
+
+И признак миграции, которая удаляет данные (migration_loss, metis-1438): merge.py называет её в окне Touch ID. Копия
+дословно — в plugins/guard/hooks/migration_gate.py, сверяет plugins/guard/tests/test_migration_gate.py.
 """
 import json
 import os
@@ -20,7 +23,7 @@ import re
 
 __all__ = ["REVIEW_CHECKLIST", "OPUS_RAN", "RAN_MODEL", "review_accept_full", "review_accept_counts", "review_records",
            "carry_records", "review_decisions", "criteria_accepted", "criteria_probes", "criteria_tasks",
-           "criteria_required", "criteria_dirs", "criteria_unmarked", "review_criteria_gap"]
+           "criteria_required", "criteria_dirs", "criteria_unmarked", "review_criteria_gap", "migration_loss"]
 
 # перечень проверенного в «принять» (Б6, guard 0.5.6): у accept все три поля обязательны и непусты, у reject — по
 # желанию. Тот же разбор — в merge_gate.verdict_parse плагина guard (он и решает, будет ли запись)
@@ -112,15 +115,27 @@ def review_decisions(repo, pr):
 
 # --- разбор тела и ветки PR: какие задачи PR закрывает (metis-0308, 0583, 1193; ядро — metis-1260) -----------------
 ID_RE = re.compile(r"(?<![\w-])[a-z][a-z0-9]{1,11}-\d{3,}(?![\w])")
-# «часть» — только отдельным словом рядом с номером задачи: «часть metis-1051», «часть 1051», «часть задачи metis-1051»,
-# «часть: metis-1051» (metis-1193). Номер — id с префиксом или цифры после № / # / «задачи» («часть №1051», «часть
-# задачи 1051»); голое число («часть 100 строк», «часть 2026 года») — не номер. Между словом и номером — пробелы, знаки
-# разметки (* _ ` ( [ # №, двоеточие, тире) и перед id не больше одного слова («часть работы metis-1051»). Слово в
-# обычной фразе («личная часть карты», #441) PR частичным не делает.
+# «часть» — только отдельным словом рядом с номером задачи: «часть metis-1051», «часть задачи metis-1051», «часть:
+# metis-1051» (metis-1193). Номер — id с префиксом или цифры после № / # / «задачи» («часть №1051», «часть задачи 1051»);
+# голое число («часть 100 строк», «часть 2026 года») — не номер. Между словом и номером — пробелы, знаки разметки
+# (* _ ` ( [ # №, двоеточие, тире) и перед id не больше одного слова («часть работы metis-1051»), а ещё формы
+# «часть пункта 2 metis-1051», «часть 1 из metis-1051», «часть пачки batch/metis-1048» (metis-1202). Слово в обычной
+# фразе («личная часть карты», #441) PR частичным не делает.
 _PART_GAP = r"[\s*_`(\[#№:—–-]*"
 _PART_NUM = r"(?:[#№]|задачи" + _PART_GAP + r")\s*\d{3,}(?!\w)"
-PART_RE = re.compile(r"(?<![^\W_])часть(?![^\W_])" + _PART_GAP + r"(?:(?:[^\W\d_]+" + _PART_GAP + r")?" + ID_RE.pattern
-                     + r"|" + _PART_NUM + r")", re.I)
+# номера пунктов списком и диапазоном («часть пунктов 1 и 2 …», «1–2»): между числами — разметка и тире из _PART_GAP,
+# «,» или «и»; каждое повторение начинается с числа, поэтому разбор не ветвится
+_PART_LIST = (r"\d{1,3}(?!\d)(?:" + _PART_GAP + r"(?:(?:,|и(?![^\W_]))" + _PART_GAP + r")*\d{1,3}(?!\d))*")
+_PART_MID = (r"(?:(?:пункт[а-яё]*|\d{1,3}\s+из|пачки)" + _PART_GAP + r"(?:" + _PART_LIST + _PART_GAP + r")?"
+             r"|[^\W\d_]+" + _PART_GAP + r")?(?:batch/)?")
+PART_RE = re.compile(r"(?<![^\W_])часть(?![^\W_])" + _PART_GAP + r"(?:" + _PART_MID + ID_RE.pattern + r"|" + _PART_NUM
+                     + r")", re.I)
+
+
+def _squeeze(body):
+    """Тело PR перед разбором: пробельная серия — один пробел или перевод строки, с двумя и более переводами —
+    пустая строка. Смысл для регулярок тот же, а на теле из 65536 пробелов они не работают квадратично."""
+    return re.sub(r"\s+", lambda m: "\n" * min(m.group(0).count("\n"), 2) or " ", body or "")
 
 
 def find_ids(*texts):
@@ -135,8 +150,20 @@ def find_ids(*texts):
 
 CLOSE_RE = re.compile(r"(?<!\w)(?i:close[sd]?|fix(?:es|ed)?|resolve[sd]?|закрыва(?:ет|ю)|закры(?:л|ла|ли|то)|исправля(?:ет|ю)|исправил[аи]?)"
                       r"\s*[:\-]?\s+(" + ID_RE.pattern + ")")
-# перед глаголом отрицание («не закрывает», «пока не закрываю», «doesn't fix», «not closing») — PR задачу не закрывает
-NEG_BEFORE_RE = re.compile(r"(?:(?<!\w)(?:не|нет|not|never|no)|n['’]t)\s+(?:\w+\s+)?$", re.I)
+# перед глаголом отрицание («не закрывает», «не до конца закрывает», «doesn't fix», «not closing») — PR задачу не
+# закрывает. Между отрицанием и глаголом — до двух слов; всё вместе действует и через один перевод строки («не
+# полностью\nзакрывает», метка списка в новой строке не в счёт). Рвут отрицание пустая строка и глагол с заглавной в
+# начале строки («не баг\nCloses», «нет\n- Closes» — закрывает, metis-0343)
+_NEG_SEP = r"(?:[^\S\n]*\n[^\S\n]*(?:[-*][^\S\n]+)?|[^\S\n]+)"
+NEG_BEFORE_RE = re.compile(r"(?:(?<!\w)(?:не|нет|not|never|no)|n['’]t)" + _NEG_SEP + r"(?:\w+" + _NEG_SEP + r"){0,2}$", re.I)
+
+
+def _negated(body, m):
+    """Стоит ли перед глаголом m (CLOSE_RE) отрицание — правило у NEG_BEFORE_RE."""
+    lines = body[:m.start()].split("\n")
+    if len(lines) > 1 and m.group(0)[0].isupper() and re.fullmatch(r"\s*(?:[-*]\s+)?", lines[-1]):
+        return False
+    return bool(NEG_BEFORE_RE.search("\n".join(lines[-2:])))  # две строки — не больше одного перевода
 
 
 # после «Closes <id>» — список (metis-0583): «, <id>», «и <id>», «and <id>», «; <id>», «& <id>». Номер без префикса
@@ -170,32 +197,52 @@ def closing_ids(branch, body):
     Ветка пачки `batch/<story-id>` (metis-1232): id в ней — это story, а не задача PR. Её пунктов «Готово, когда» PR
     пачки выполнить не может, и закрывать её при слиянии нельзя (batch.py: статус story идёт по составу), поэтому из
     имени такой ветки номер не берётся; задачи пачки — только по Closes в теле (их кладёт `pantheon batch pr`)."""
-    body = body or ""
+    body = _squeeze(body)
     ids = []
     for m in CLOSE_RE.finditer(body):
-        if not NEG_BEFORE_RE.search(body[:m.start()]):
+        if not _negated(body, m):
             ids += [m.group(1)] + _id_list(body, m.end(1), m.group(1))
     if (branch or "").startswith("batch/"):
         return find_ids(*ids)
     return find_ids(branch, *ids)
 
 
+# «…это только часть\n\nCloses metis-1050»: «часть» кончает строку, а следующая начинает «Closes» с заглавной — это не
+# «часть <id>» (metis-1202; то же правило новой строки, что у отрицания, _negated). «Часть:\nCloses <id>» — двоеточие
+# ведёт к следующей строке, PR частичный; через пустую строку — уже нет. Английский глагол — и строчной («closes
+# metis-1050»), строка — и заголовок («## Closes metis-1050»); русское строчное «закрывает» продолжает фразу.
+_PART_THEN_CLOSE = re.compile(r"\n\s*(?:(?:[-*]|#{1,6})\s+)?(?=[A-ZА-ЯЁ]|(?:close|fix|resolve))")
+
+
+def part_matches(body):
+    """Совпадения PART_RE в теле PR, кроме «часть» перед строкой «Closes <id>»."""
+    for m in PART_RE.finditer(_squeeze(body)):
+        got = m.group(0)
+        if not any(CLOSE_RE.match(got, n.end()) and ("\n\n" in n.group(0) or ":" not in got[:n.start()])
+                   for n in _PART_THEN_CLOSE.finditer(got)):
+            yield m
+
+
 def is_part(body):
-    return bool(PART_RE.search(body or ""))
+    return next(part_matches(body), None) is not None
 
 
 # metis-1193: пункт задачи X, сделанный PR другой задачи (или проверяемый фактом после слияния — его принимают на
 # следующем PR), argus принимает тем же --criteria на этом PR, а тело PR называет его: «пункт 3 metis-1050», «пункты
-# 1, 2 и 4 metis-1117», «пункты 1, 2, и 4 metis-1117», «пункт 3 задачи metis-1050». Не «часть metis-X»: «часть» в теле оставляет открытыми и задачи из Closes (is_part).
-ITEM_RE = re.compile(r"(?<!\w)пункт(?:ы|ов|ах)?\s+(\d{1,3}(?:\s*(?:,\s*и|,|и)\s*\d{1,3})*)\s+(?:задачи\s+)?("
-                     + ID_RE.pattern + r")", re.I)
+# 1, 2 и 4 metis-1117», «пункты 1, 2, и 4 metis-1117», «пункт 3 задачи metis-1050», «пункт №3 metis-1050», «пункт 3 в
+# metis-1050», «пункты 1–3 metis-1050» (metis-1202). Не «часть metis-X»: «часть» в теле оставляет открытыми и задачи из Closes (is_part).
+_ITEM_NUM = r"(?:№\s*)?\d{1,3}(?:\s*[-–—]\s*\d{1,3})?"
+ITEM_RE = re.compile(r"(?<!\w)пункт(?:ы|ов|ах)?\s+(" + _ITEM_NUM + r"(?:\s*(?:,\s*и|,|и)\s*" + _ITEM_NUM
+                     + r")*)\s+(?:(?:задачи|в)\s+)?(" + ID_RE.pattern + r")", re.I)
 
 
 def named_items(body):
     """Пункты чужих задач, названные в теле PR (metis-1193) → {id: {номера}}."""
     out = {}
-    for m in ITEM_RE.finditer(body or ""):
-        out.setdefault(m.group(2), set()).update(int(x) for x in re.findall(r"\d+", m.group(1)))
+    for m in ITEM_RE.finditer(_squeeze(body)):
+        nums = out.setdefault(m.group(2), set())
+        for lo, hi in re.findall(r"(\d+)(?:\s*[-–—]\s*(\d+))?", m.group(1)):
+            nums.update(range(int(lo), max(int(lo), int(hi or lo)) + 1))
     return out
 
 
@@ -339,3 +386,102 @@ def review_criteria_gap(repo, pr, sha, view, M):
     miss = criteria_unmarked(need, criteria_accepted(review_records(repo, pr), pr, sha, view.get("baseRefName"), core, M))
     return miss and ("fail", f"у пунктов «Готово, когда» {miss} нет отметки argus да|проба на head {sha[:12]} "
                              "(metis-1260) — нужен круг argus с --criteria на каждый")
+
+
+# --- миграция, которая удаляет данные (metis-1438) — дословно как в guard/hooks/migration_gate.py -------------------
+MIGRATION_FILE = re.compile(r"(?:.*/)?supabase/migrations/.+\.sql", re.I | re.S)
+# незакрытое тянется до конца: иначе поиск конца шёл бы заново с каждого начала
+SQL_TOKEN = re.compile(r"""--[^\n]*|/\*.*?(?:\*/|\Z)|\be'(?:\\.|''|[^'\\])*(?:'|\Z)|'(?:''|[^'])*(?:'|\Z)"""
+                       r"""|"(?:""|[^"])*(?:"|\Z)|(?<![\w$])\$((?:[^\W\d]\w*)?)\$.*?(?:\$\1\$|\Z)""", re.I | re.S)
+SQL_DO = re.compile(r"\bdo(?:\s+language\s+(?:\w+|''))?(?:\s+u&)?\s*$", re.I)
+SQL_UPDATE = re.compile(r"\bupdate\s+(?:only\s+)?[\w.]+(?:\s*\*)?(?:\s+(?:as\s+)?\w+)?\s+set\b", re.I)
+# узкий список (metis-1438): строки или таблица пропадают. DROP POLICY, FUNCTION, TRIGGER, INDEX, VIEW, CONSTRAINT,
+# DEFAULT, NOT NULL данных не удаляют. Второе выражение ищем после первого
+SQL_LOSS = (
+    ("DROP TABLE", re.compile(r"\bdrop\s+(?:foreign\s+)?table\b", re.I)),
+    ("DROP SCHEMA", re.compile(r"\bdrop\s+(?:schema|database|owned)\b", re.I)),
+    ("DROP … CASCADE", re.compile(r"\bdrop\s+(?:type|domain|extension)\b", re.I), re.compile(r"\bcascade\b", re.I)),
+    ("DROP COLUMN", re.compile(r"\bdrop\s+(?:column|attribute)\b", re.I)),
+    ("DROP COLUMN", re.compile(r"\balter\s+(?:foreign\s+)?table\b", re.I),
+     re.compile(r"\bdrop\s+(?!(?:constraint|default|expression|identity|not\s+null)\b)\w", re.I)),
+    ("TRUNCATE", re.compile(r"\btruncate\s+(?!(?:on|or)\b)\w", re.I)),
+    ("DELETE", re.compile(r"\bdelete\s+from\b", re.I)),
+    ("DELETE", re.compile(r"\bmerge\s+into\b", re.I), re.compile(r"\bthen\s+delete\b", re.I)),
+)
+
+
+def sql_plain(sql, code=False):
+    """SQL без комментариев, строк и тел функций; имя в кавычках — слово q_…. Тело DO выполняется сразу, поэтому
+    остаётся со строками (code): в них бывает EXECUTE 'drop table …'. DO ищется в уже очищенном тексте перед телом."""
+    out, tail, last, joined = [], "", 0, False
+    for m in SQL_TOKEN.finditer(sql):
+        t, gap = m.group(0), sql[last:m.start()]
+        last = m.end()
+        tail = re.sub(r"\s+", " ", tail + gap)[-300:]
+        do = not code and SQL_DO.search(tail)
+        cut = joined and not gap.strip()   # do 'начало' 'конец' — одна строка, слово может быть разорвано
+        joined = t[0] in "'eE" and bool(do) or cut and t[0] not in "'eE"
+        if t[0] == '"':
+            # drop table"a"cascade — слова раздельно, "public"."a" — вместе
+            new = (" " if re.search(r"\w$", gap) else "") + "q_" + re.sub(r"\W", "_", t[1:-1]) \
+                + (" " if re.match(r"\w", sql[last:last + 1]) else "")
+        elif t[0] == "$":
+            n = len(m.group(1)) + 2
+            new = f" {sql_plain(t[n:-n], True)} " if code or do else " '' "
+        elif t[0] in "'eE":
+            new = f" {t} " if code else " '' "
+            if cut or do and "\\" in t:
+                new = " ; delete from q_do ; "   # тело DO с экранированием не прочитать — считаем, что удаляет
+            elif do:
+                new = " " + sql_plain(t[t.index("'") + 1:-1].replace("''", "'"), True) + " "
+        else:
+            new = " "
+        out += [gap, new]
+        tail += new
+    return "".join(out) + sql[last:]
+
+
+def sql_loss(text):
+    """Что удаляет данные в тексте SQL (sql_plain) — подписи SQL_LOSS и «UPDATE без WHERE»."""
+    out = []
+    for st in re.sub(r"\s+", " ", text).split(";"):
+        for label, first, *then in SQL_LOSS:
+            m = first.search(st)
+            if m and (not then or then[0].search(st, m.end())):
+                out.append(label)
+        for m in SQL_UPDATE.finditer(st):
+            depth, where = 0, False
+            for w in re.compile(r"[()]|\b(?:where|update)\b", re.I).finditer(st, m.end()):
+                depth += {"(": 1, ")": -1}.get(w.group(0), 0)
+                where = where or depth == 0 and w.group(0).lower() == "where"
+                # скобка запроса с UPDATE закрылась или начался другой UPDATE — дальше чужой WHERE
+                if depth < 0 or where or depth == 0 and w.group(0).lower() == "update":
+                    break
+            if not where:
+                out.append("UPDATE без WHERE")
+    return list(dict.fromkeys(out))
+
+
+def migration_loss(files):
+    """Миграции PR, которые удаляют данные (metis-1438) → [«<файл>: DROP TABLE, DELETE»] по записям REST pulls/N/files.
+    Новый файл виден целиком, и комментарии, строки и тела функций в нём не в счёт; у правки видны куски — смотрим их
+    как есть. Дифф не показан или файл переименован — тоже в списке: что внутри, неизвестно. Удалённый файл базу не меняет."""
+    out = []
+    for f in files:
+        name, patch, plus = f.get("filename"), f.get("patch"), f.get("additions")
+        if not isinstance(name, str) or not MIGRATION_FILE.fullmatch(name) or f.get("status") == "removed":
+            continue
+        rows = patch.split("\n") if isinstance(patch, str) else []
+        added = sum(r.startswith("+") for r in rows)
+        if not rows and plus == 0 and f.get("status") == "added":
+            continue   # пустой файл
+        # у переименования видны только куски вокруг правки, а под новым именем база накатит файл целиком
+        if not rows or isinstance(plus, int) and plus != added or f.get("status") in ("renamed", "copied"):
+            out.append(f"{name}: дифф не виден")
+            continue
+        new = "\n".join(";" if r.startswith("@@") else r[1:] for r in rows if r[:1] in ("+", " ", "@"))
+        text = sql_plain(new) if f.get("status") == "added" else re.sub(r'--[^\n]*|"', " ", new)
+        got = sql_loss(re.sub(r"\s*\.\s*", ".", text))
+        if got:
+            out.append(f"{name}: {', '.join(got)}")
+    return out

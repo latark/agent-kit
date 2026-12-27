@@ -95,6 +95,22 @@ def test_env_home_link():
           and not any(link in w for w in words), cmd or r.stderr)
 
 
+def test_own_python_relative_0344():
+    """own_python: PANTHEON_PYTHON не абсолютным путём — None, и pass_env его не передаёт: имя искали бы по PATH и
+    папке запуска. Откат проверки isabs краснит тест."""
+    code = ("import json, os, sys; sys.path.insert(0, %r); import pantheon as p; m = p.merge_mod(); out = []\n"
+            "for v in %r:\n"
+            "    os.environ['PANTHEON_PYTHON'] = v; out.append([m.own_python(), m.pass_env().get('PANTHEON_PYTHON')])\n"
+            "print(json.dumps(out))" % (LIBDIR, ["python3", "./python3", "bin/python3", "", PY311]))
+    r = subprocess.run([PY311, "-I", "-c", code], env=Box().env(T0), capture_output=True, text=True, timeout=60)
+    try:
+        got = json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        got = None
+    check("own_python: относительный и пустой путь — None, абсолютный — он сам",
+          got == [[None, None]] * 4 + [[PY311, PY311]], r.stdout + r.stderr)
+
+
 def test_managed_finger_installs():
     b = managed_box()
     r, log = mkick(b)

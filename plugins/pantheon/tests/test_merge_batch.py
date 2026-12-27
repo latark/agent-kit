@@ -514,6 +514,61 @@ FINGER = ("import json, os, sys; sys.path.insert(0, %r); import pantheon as p; m
           "print(json.dumps(m.finger(req, None, ph)))" % LIBDIR)
 
 
+def test_phrase_core_hold_quiet():
+    """metis-1063: фраза о PR ядра, заявка ждёт щелчка — отклонённая фраза не гоняет проверки заново каждый проход;
+    снятие на первом проходе называет «по Touch ID», а не «по фразе»."""
+    b = Box()
+    b.request()
+    b.set("touchid-rc", 2)
+    b.run()
+    say(b, f"слей #{PR} {SHA[:7]}", T0 + 60)
+    b.run(t=T0 + 120, extra=AWAY)
+    check("1063: фраза о ядре запомнена в заявке", b.req() is not None and b.req().get("phrase_core"), b.req())
+    b.add("reject", sha=SHA, sid="s3", aid="a3")
+    b.run(t=T0 + 180, extra=AWAY)
+    check("1063: следующий проход ждёт щелчка без проверок (заявка на месте)",
+          b.req() is not None and "ждёт щелчка" in b.outs[-1], b.outs[-1])
+    b = Box()
+    b.request()
+    say(b, f"слей #{PR} {SHA[:7]}", T0 + 60)
+    b.add("reject", sha=SHA, sid="s3", aid="a3")
+    b.run(t=T0 + 120, extra=AWAY)
+    check("1063: ядро, фраза, шлюз не пройден — тревога «по Touch ID»",
+          "по Touch ID: заявка снята" in b.alerts() and "по фразе" not in b.alerts(), b.alerts())
+
+
+def test_system_cancel_alert():
+    """metis-1321: мгновенный systemCancel три раза подряд — одна тревога; обычное «ответа нет» — без неё."""
+    for out, want in (('{"la_code": -4, "shown_sec": 0}', 1), ('{"la_code": null, "shown_sec": 90}', 0)):
+        b = Box()
+        b.request()
+        b.set("touchid-rc", 3)
+        b.set("touchid-out", out)
+        for i in range(4):
+            b.run(t=T0 + i * 700)
+            if i == 1:
+                check(f"1321: {out} — после двух тревоги нет", "закрыла система" not in b.alerts(), b.alerts())
+        check(f"1321: {out} — тревог {want}",
+              len(b.windows()) == 4 and b.alerts().count("закрыла система") == want, (b.windows(), b.alerts()))
+    cancel, plain = '{"la_code": -4, "shown_sec": 0}', '{"la_code": null, "shown_sec": 90}'
+    b = Box()
+    b.request()
+    b.set("touchid-rc", 3)
+    for i, out in enumerate((cancel, cancel, plain, cancel)):
+        b.set("touchid-out", out)
+        b.run(t=T0 + i * 700)
+    check("1321: два systemCancel, «ответа нет», ещё systemCancel — счёт сброшен, тревоги нет",
+          len(b.windows()) == 4 and "закрыла система" not in b.alerts(), (b.windows(), b.alerts()))
+    b = batch_box()
+    request_batch(b)
+    b.set("touchid-rc", 3)
+    b.set("touchid-out", cancel)
+    for i in range(4):
+        b.run(t=T0 + i * 700)
+    check("1321: пачка — тревога о systemCancel одна на всю пачку",
+          len(b.windows()) == 4 and b.alerts().count("закрыла система") == 1, (b.windows(), b.alerts()))
+
+
 def test_phrase_core_touchid_only():
     """metis-1026 (К3 модели угроз, решение владельца 09.11 «А»): фраза «слей #N <hex>» не сливает PR ядра — заявка
     ждёт окна Touch ID, фраза не тратится, тревога одна на фразу. Вне ядра фраза сливает (test_phrase_*)."""
@@ -575,6 +630,27 @@ def test_phrase_core_touchid_only():
               + ("слито" if want else "строки согласия нет, заявка ждёт"),
               out is not None and out[0] is want and (bool(b.approve_lines()) is want)
               and (b.req() is None) is want, (r.stdout, r.stderr))
+
+
+def test_migration_window():
+    """metis-1438: окно Touch ID называет, что миграция удаляет данные; фраза такой PR не сливает."""
+    mig = {"filename": "supabase/migrations/1_x.sql", "status": "added", "additions": 1, "deletions": 0,
+           "patch": "@@ -0,0 +1 @@\n+drop table a;"}
+    b = Box()
+    b.view(SHA, files=[mig])
+    b.request()
+    say(b, f"слей #{PR} {SHA[:7]}", T0 + 60)
+    b.run(t=T0 + 120, extra=AWAY)
+    check("1438: миграция с DROP TABLE + фраза → не слито, заявка ждёт, тревога говорит почему",
+          untouched(b) and "удаляет данные" in b.alerts() and "DROP TABLE" in b.alerts(), (b.outs[-1], b.alerts()))
+    b.run(t=T0 + 180)
+    check("1438: окно называет, что удаляется, и палец сливает", merged_once(b) and len(b.windows()) == 1
+          and "Миграция удаляет данные: DROP TABLE" in b.windows()[0][0], (b.outs[-1], b.windows()))
+    b = Box()
+    b.view(SHA, files=[CORE_FILE, dict(mig, patch="@@ -0,0 +1 @@\n+create table a (id int);")])
+    b.request()
+    b.run()
+    check("1438: обычная миграция — окно как прежде", merged_once(b) and "Миграция" not in b.windows()[0][0], b.windows())
 
 
 def test_phrase_not_owner_hook():

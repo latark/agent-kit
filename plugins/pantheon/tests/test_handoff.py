@@ -27,6 +27,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -183,6 +184,7 @@ ROUTE_CASES = [
     ("заполнить форму входа и ввести код из СМС", "important-form", "владелец руками"),
     ("Edit ~/.claude/settings.json — protect-config", "guard", "шлюз"),
     ("Edit plugins/guard/lib/guard_rules.py", "guard", "шлюз"),
+    ("Edit tg_secret.py", "guard", "шлюз"),
     ("Bash rm -rf ~/projects/a ~/projects/b", "batch-delete", "«да»"),
     ("Bash rm ~/projects/old/*.log", "batch-delete", "«да»"),
     ("Bash find . -name '*.tmp' -delete", "batch-delete", "«да»"),
@@ -1030,6 +1032,42 @@ with env(CLAUDECODE=None, CLAUDE_CODE_ENTRYPOINT=None):
     rc, out, _ = quiet(H.main, ["unpin", "T/Repo"])
 check("[0861] unpin в терминале владельца → код 0, строка unpin", rc == 0 and pin_lines()[-1] == {
     "op": "unpin", "repo": "t/repo", "time": pin_lines()[-1].get("time")}, pin_lines()[-1])
+# [1663] открепление во время уборки журнала: уборка уже прочитала файл и ещё не заменила его
+W = P.watch_mod()
+_real_trim, _rcs, _threads = W.OL.trim, [], []
+
+
+def unpin_during_trim(raw, name, since):
+    if name == H.PIN_FILE:
+        th = threading.Thread(target=lambda: _rcs.append(H.cmd_unpin(["t/during-trim"])), daemon=True)
+        th.start()
+        th.join(1)   # без общей блокировки запись успевает здесь и пропадает при замене файла
+        _threads.append(th)
+    return _real_trim(raw, name, since)
+
+
+with open(PINS, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({"op": "unpin", "repo": "t/old", "time": 1000000000}) + "\n")
+W.OL.trim = unpin_during_trim
+with env(CLAUDECODE=None, CLAUDE_CODE_ENTRYPOINT=None):
+    quiet(W.owner_logs, time.time())
+    for th in _threads:
+        th.join(10)
+W.OL.trim = _real_trim
+_repos = [e.get("repo") for e in pin_lines()]
+check("[1663] unpin во время уборки остался в журнале, старая строка убрана",
+      _rcs == [0] and "t/during-trim" in _repos and "t/old" not in _repos, (_rcs, _repos))
+_wait, H.LOG_LOCK_WAIT = H.LOG_LOCK_WAIT, 0.3
+_before = pin_lines()
+with env(CLAUDECODE=None, CLAUDE_CODE_ENTRYPOINT=None), P.lock("board"):
+    rc, out, er = quiet(H.main, ["unpin", "t/busy"])
+    quiet(H.owner_append, "handoff-approve.log", "t-1663\n")   # .log уборка не переписывает — блокировка не нужна
+H.LOG_LOCK_WAIT = _wait
+with open(os.path.join(STATE, "owner-log", "handoff-approve.log"), encoding="utf-8") as fh:
+    _approve = fh.read()
+check("[1663] блокировка занята дольше предела → код 1, причина в stderr, строка не записана",
+      rc == 1 and "НЕ сняты" in er and "board" in er and not out and pin_lines() == _before, (rc, out, er))
+check("[1663] .log дописывается и при занятой блокировке", _approve.endswith("t-1663\n"), _approve[-200:])
 os.unlink(os.path.join(STATE, "domains.json"))
 P.alert = _real_alert
 reset()

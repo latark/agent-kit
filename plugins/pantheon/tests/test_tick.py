@@ -99,7 +99,7 @@ SECRET_DIRS = (".ssh", ".config/gh", ".codex", ".config/configstore", ".config/r
                ".zsh_sessions")  # история Terminal (ревью metis-1333, Б)
 SECRET_FILES = (".netrc", ".git-credentials", ".config/git/credentials", ".npmrc",  # К4 К5 К9
                 ".zsh_history", ".bash_history")
-READ_TOOL_FILES = (".zshrc", ".claude.json")  # К11 К12: только Read, Grep, Glob
+READ_TOOL_FILES = (".zshrc", ".claude.json")  # К11 К12 и metis-1340: Read, Grep, Glob и Bash
 
 
 def secret_class(check, env, load, names, sb):
@@ -115,7 +115,7 @@ def secret_class(check, env, load, names, sb):
         miss = [d for d in SECRET_DIRS if os.path.join(h, d) not in deny_read or f"Read(~/{d}/**)" not in rules]
         miss += [f for f in SECRET_FILES if os.path.join(h, f) not in deny_read or f"Read(~/{f})" not in rules
                  or f"Read(~/{f}/**)" in rules]
-        miss += [f for f in READ_TOOL_FILES if f"Read(~/{f})" not in rules or os.path.join(h, f) in deny_read]
+        miss += [f for f in READ_TOOL_FILES if f"Read(~/{f})" not in rules or os.path.join(h, f) not in deny_read]
         miss += [k for k in ("CONTEXT7_API_KEY", "SSH_AUTH_SOCK") if e.get(k) != ""]
         npmrc = e.get("npm_config_userconfig") or ""
         if not npmrc or npmrc.startswith(h + os.sep + ".npmrc"):
@@ -125,7 +125,7 @@ def secret_class(check, env, load, names, sb):
         if miss:
             bad[n] = miss
     check("каждое окно: ~/.ssh, gh, codex, configstore, rclone, gnupg, .zsh_sessions — папкой; .netrc, .git-credentials, "
-          ".npmrc, история оболочки — файлом (Read(~/f), без /**); .zshrc и .claude.json — правилом Read; "
+          ".npmrc, история оболочки — файлом (Read(~/f), без /**); .zshrc и .claude.json — правилом Read и denyRead (metis-1340); "
           "CONTEXT7_API_KEY и SSH_AUTH_SOCK пусты, npmrc — свой (metis-1333, К2–К14)",
           not bad and len(names) >= 4, bad)
     probe = f"""

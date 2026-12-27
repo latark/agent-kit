@@ -5,8 +5,9 @@ PR защит, который правит version в plugins/*/.claude-plugin/p
 проходит совсем (metis-0512, _version_problem): номер поднимает workflow release на main после слияния.
 
 Модуль без своего состояния: общие помощники guard_rules.py (load_policy, privileged, private_conf, _inside, _norm, _key,
-STATE_DIR, PANTHEON, HOME, DOMAINS_FILE…) берутся через G — его присваивает guard_rules.py при загрузке
-(`merge_gate.G = <модуль guard>`). Пути считаются при вызове, а не при импорте: тесты подменяют HOME.
+STATE_DIR, PANTHEON, HOME, DOMAINS_FILE…) берутся через G — модуль guard_rules: при импорте — из sys.modules, а
+guard_rules._mg() присваивает его при первом обращении (`merge_gate.G = <модуль guard>`). Пути считаются при вызове, а не
+при импорте: тесты подменяют HOME.
 
 Две части.
 1. Журнал проверок STATE_DIR/merge-gate/records.jsonl. Пишет только хук guard на PostToolUse (record): команда
@@ -65,7 +66,8 @@ STATE_DIR, PANTHEON, HOME, DOMAINS_FILE…) берутся через G — ег
    не разобрать, plugin.json — не
    файл, сбой или таймаут git; git replace не действует. Тесты и talos не
    переносятся; каждый перенос — строка в STATE_DIR/merge-gate/carry.jsonl, не записалась — отказ; продукт — ещё запись talos и строка в ~/ai/pantheon/alerts.md со ссылкой
-   owner/repo#N и словом «откат»; защиты — ещё Д3: PR не задевает ядро (CORE_DIR и CORE_FILES, сборка окон в pantheon.py и запуск окон в sessions.py по AST — metis-0404, 0552), casefold;
+   owner/repo#N и словом «откат»; миграция, которая удаляет данные, — ещё «да» владельца (migration_gate.py,
+   metis-1438), в любом репозитории; защиты — ещё Д3: PR не задевает ядро (CORE_DIR и CORE_FILES, сборка окон в pantheon.py и запуск окон в sessions.py по AST — metis-0404, 0552), casefold;
    файлы из pulls/N/files с previous_filename; PR, задевающий ядро, проходит только со строкой
    `<время> merge-approve <owner/repo>#<N> <sha>` для того же репозитория, PR и SHA в owner-log/merge-approve.log —
    её пишет тик после Touch ID владельца (metis-0285, `pantheon merge`) или проход по фразе владельца «слей #N <hex>»
@@ -128,6 +130,7 @@ import re
 import shlex
 import signal
 import subprocess
+import symtable
 import threading
 import sys
 import time
@@ -182,7 +185,7 @@ CORE_FILES = ("plugins/guard/hooks/merge_gate.py", "plugins/guard/hooks/protect_
               # грузит ctx.py); сверяет tests/test_core_deps.py
               "plugins/pantheon/lib/review_rules.py", "plugins/pantheon/lib/answers.py",
               # metis-1051 (решение владельца 13.11): миграции Supabase только из main — запись в базу проекта
-              "plugins/pantheon/lib/supabase_migrate.py",
+              "plugins/pantheon/lib/supabase_migrate.py", "plugins/pantheon/lib/outside_migrate.py",
               ".claude-plugin/marketplace.json")  # откуда ставятся плагины: подмена источника guard (metis-0115)
 # и папки целиком: весь плагин guard (metis-0092) — код, тесты, README, настройки; общие роли Пантеона — в них
 # правила ролей, которые guard проверяет по agent_type (metis-0182). Папки может ещё не быть в main — путь всё равно ядро
@@ -221,6 +224,7 @@ NO_AGENT_TRANSCRIPT = "транскрипт субагента argus не най
 # `pantheon review report` — agent8 или agent8/сессия8, от 4 знаков, как REVIEW_AGENT в lib/review.py (Д2 argus
 # #382). Поле — в любом регистре: «Вернули:» с заглавной выключало бы проверку (Д1 argus #382)
 RETURNED_FIELD = re.compile(r"вернули:[ \t]*([^\n»]*)", re.I)
+NO_RETURNS = re.compile(r"нет(?![\w-])", re.I)  # «вернули: нет …» — пар нет, что бы ни шло дальше в строке (metis-1018)
 RETURNED_PAIRS = re.compile(r"(?<![0-9a-f])[0-9a-f]{8,64}/[0-9a-f]{8,64}(?![0-9a-f])", re.I)
 RETURNED_PAIR = re.compile(r"[0-9a-f]{4,64}(?:/[0-9a-f]{4,64})?", re.I)
 # хвост `pantheon review report …` — перенаправление вывода: `2>&1`, `> файл`, `>> файл`, `2> файл` (Д2 argus #382)
@@ -832,45 +836,90 @@ def _bg_id(resp):
     return (isinstance(v, str) and bool(v.strip())) or (isinstance(v, (int, float)) and not isinstance(v, bool))
 
 
-def record(event):
-    """PostToolUse (только успешная команда): запись в журнал проверок или ничего."""
+# `pantheon review <вид с записью>` на месте команды в непростой строке (цепочка, конвейер, `cd …&&`) — запись по ней не
+# делается, и хук это говорит (metis-0682)
+REVIEW_WRITE_KINDS = ("test", "accept", "reject", "talos")
+REVIEW_WRITE = re.compile(r"(?:^|[;&|\n(])[ \t]*(?:\S*/)?pantheon[ \t]+review[ \t]+(test|accept|reject|talos)(?![\w-])")
+
+
+def _review_write(cmd, cwd):
+    """Вид `pantheon review <вид с записью>`, который строка выполняет, или None. Смотрим команды разбора
+    (G.bash_analysis: и внутри sh -c, eval, heredoc оболочки), а не текст: в кавычках, комментарии и heredoc файла это
+    слова. Строка не разобрана, а команд нет или среди них оболочка — по тексту, REVIEW_WRITE."""
+    targets, cmds = G.bash_analysis(cmd, cwd)
+    for name, words in cmds:
+        if _is_pantheon(name) and len(words) > 1 and words[0] == "review" and words[1] in REVIEW_WRITE_KINDS:
+            return words[1]
+    if any(t.startswith("\0") for t in targets) and (not cmds or any(n in EMPTY_SHELLS for n, _ in cmds)):
+        m = REVIEW_WRITE.search(cmd)
+        return m.group(1) if m else None
+    return None
+
+
+def _not_recorded(kind, why, notes):
+    """Причина «записи нет» — вызывающему (notes): на stdout хука её кладёт guard_rules._post_bash вместе с остальным
+    ответом, одним JSON."""
+    if notes is not None:
+        notes.append(f"guard: по `pantheon review {kind}` запись в журнал проверок не сделана — {why}.")
+
+
+
+def record(event, notes=None):
+    """PostToolUse (только успешная команда): запись в журнал проверок или ничего. Команда `pantheon review
+    test|accept|reject|talos` без записи — причина словами в notes (_not_recorded, metis-0682); прочие команды — молча."""
     if event.get("tool_name") != "Bash":
         return None
     tool_input, resp = event.get("tool_input") or {}, event.get("tool_response")
-    # фоновая команда: Claude Code шлёт PostToolUse при запуске, а не по итогу, и PostToolUseFailure не будет
-    # (ревью argus PR #18) — по ней ничего не пишем; уведённую в фон (Ctrl+B) выдаёт backgroundTaskId в ответе
-    if not isinstance(tool_input, dict) or tool_input.get("run_in_background") \
-            or not isinstance(resp, dict) or _bg_id(resp):
-        return None
-    # упавшая команда приходит PostToolUseFailure; если код выхода всё же есть в ответе и он не 0 — тоже не пишем
-    if any(resp.get(k) not in (0, None) for k in ("exit_code", "exitCode", "returnCode")):
-        return None
-    cmd = tool_input.get("command") or ""
+    cmd = (tool_input.get("command") or "") if isinstance(tool_input, dict) else ""
     words = simple_review(cmd)
     if not words:
-        return None
+        kind = "pantheon" in cmd and "review" in cmd and _review_write(cmd, event.get("cwd") or "/")
+        return _not_recorded(kind, "команда не простая (есть ; | & < > ` $( или перевод строки, в том числе внутри "
+                                         "кавычек): повтори `pantheon review …` отдельным вызовом Bash, без `cd`, цепочек "
+                                         "и перенаправлений", notes) if kind else None
     kind, args = words[1], words[2:]
+    if kind != "test" and kind not in REVIEW_KINDS:
+        return None
+
+    def skip(why):
+        return _not_recorded(kind, why, notes)
+
+    # фоновая команда: Claude Code шлёт PostToolUse при запуске, а не по итогу, и PostToolUseFailure не будет
+    # (ревью argus PR #18) — по ней ничего не пишем; уведённую в фон (Ctrl+B) выдаёт backgroundTaskId в ответе
+    if tool_input.get("run_in_background") or (isinstance(resp, dict) and _bg_id(resp)):
+        return skip("команда ушла в фон, итога хук не видит: запусти на переднем плане")
+    if not isinstance(resp, dict):
+        return skip("в событии хука нет ответа команды")
+    # упавшая команда приходит PostToolUseFailure; если код выхода всё же есть в ответе и он не 0 — тоже не пишем
+    code = next((resp[k] for k in ("exit_code", "exitCode", "returnCode") if resp.get(k) not in (0, None)), None)
+    if code is not None:
+        return skip(f"команда завершилась с кодом {code}")
     role = event.get("agent_type") or ""
     cwd = os.path.realpath(event.get("cwd") or "")
     if kind == "test":
-        if len(args) < 2 or args[0] != "--" or empty_test_problem(args[1:]) or vanishing_test_problem(cmd):
-            return None
+        if len(args) < 2 or args[0] != "--":
+            return skip("нет команды тестов после `--`")
+        empty = empty_test_problem(args[1:]) or vanishing_test_problem(cmd)
+        if empty:
+            return skip(empty)
         sha = (_git(cwd, "rev-parse", "HEAD") or "").strip().lower()
         status = _git(cwd, "status", "--porcelain")
         remotes = _git_remotes(cwd)
-        if not SHA_RE.fullmatch(sha) or status is None or status.strip() or not remotes:
-            return None
+        if not SHA_RE.fullmatch(sha) or status is None:
+            return skip(f"git в {cwd} не отдал HEAD или состояние дерева")
+        if status.strip():
+            return skip(f"дерево в {cwd} не чистое (git status): закоммить и повтори")
+        if not remotes:
+            return skip(f"у репозитория {cwd} нет remote: запись привязана к репозиторию GitHub")
         rec_kind, repos, pr = "tests", sorted({_repo_tail(r) for r in remotes}), None
-    elif kind in REVIEW_KINDS:
+    else:
         if role != REVIEW_KINDS[kind]:
-            return None
-        parsed, checklist, _ = verdict_parse(kind, args)
+            return skip(f"этот вид пишет только {REVIEW_KINDS[kind]}, а роль вызова — «{role or 'главная сессия'}»")
+        parsed, checklist, error = verdict_parse(kind, args)
         if not parsed:
-            return None
+            return skip(f"аргументы не разобраны: {error}")
         repo, pr, sha = parsed
         rec_kind, repos = kind, [repo]
-    else:
-        return None
     rec = {"v": RECORD_V, "kind": rec_kind, "repo": repos, "pr": pr, "sha": sha,
            "by": {"agent_type": role, "agent_id": event.get("agent_id") or "",
                   "session_id": event.get("session_id") or ""},
@@ -994,14 +1043,16 @@ def agent_rounds(event, repo, pr):
     """Поле «вернули» и взятые отчёты argus-субагента по его транскрипту (metis-0497, Д1 ревью PR #149 r2: поле —
     слово лида, а не факт продолжения) → (returned, reported) или None (не субагент, транскрипта нет).
     returned — пары agent8/сессия8 из последнего «вернули: …» в поручениях (_commission): сообщение лида по ходу
-    круга без поля повторный круг не отменяет; None — поля нет ни в одном поручении (свежий argus, полный круг). reported — пары успешных `pantheon review report <repo> <pr> <пара>` argus (результат без
+    круга без поля повторный круг не отменяет; None — поля нет ни в одном поручении (свежий argus, полный круг). «нет…»
+    в начале поля — пар нет ([]); «вернули: …» внутри «…» той же строки — цитата: пар не даёт и поле не заменяет, а если
+    кроме цитат поля нет — [] (повторный круг, строже, а не None) (metis-1018). reported — пары успешных `pantheon review report <repo> <pr> <пара>` argus (результат без
     is_error, metis-0602: новый argus взял отчёт вернувшего — его Б он видел)."""
     if not event.get("agent_id"):
         return None
     fd = _agent_transcript(event)
     if fd is None:
         return None
-    field, asked, done = None, {}, []
+    field, cited, asked, done = None, False, {}, []
     with os.fdopen(fd, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             try:
@@ -1010,8 +1061,13 @@ def agent_rounds(event, repo, pr):
                 continue
             if not isinstance(entry, dict):
                 continue
-            for m in RETURNED_FIELD.finditer(_commission(entry) or ""):
-                field = m.group(1)
+            text = _commission(entry) or ""
+            for m in RETURNED_FIELD.finditer(text):
+                head = text[text.rfind("\n", 0, m.start()) + 1:m.start()]
+                if head.count("«") > head.count("»"):
+                    cited = True
+                else:
+                    field = m.group(1)
             msg = entry.get("message")
             blocks = msg.get("content") if isinstance(msg, dict) else None
             for b in blocks if isinstance(blocks, list) else ():
@@ -1027,7 +1083,12 @@ def agent_rounds(event, repo, pr):
                     res = entry.get("toolUseResult")
                     if not (isinstance(res, dict) and _bg_id(res)):
                         done.append(asked.pop(b.get("tool_use_id")))
-    returned = None if field is None else sorted({m.group(0).lower() for m in RETURNED_PAIRS.finditer(field)})
+    if field is None:
+        returned = [] if cited else None
+    elif NO_RETURNS.match(field):
+        returned = []
+    else:
+        returned = sorted({m.group(0).lower() for m in RETURNED_PAIRS.finditer(field)})
     return returned, sorted(set(done))
 
 
@@ -1220,8 +1281,8 @@ def _is_core(path, core_files):
 # (merge-base PR и head, как у переноса «принять»). Имена сборки — объединение замыканий на merge-base, head, base PR
 # и живой вершине ветки base (gh api …/git/ref/heads/<base>): соседний PR, слитый в base после ответвления, мог
 # добавить в сборку вызов функции, которую правит этот PR (ревью argus-b PR #160, Б1). Не получить, не разобрать, нет
-# корня, файл переименован или в другом регистре — ядро. Вне признака: обращения по строке (getattr, globals()), псевдоним изменяемого значения, другие файлы
-# (window_rules.py — в CORE_FILES)
+# корня, файл переименован или в другом регистре — ядро. Вне признака: обращения по строке (getattr, globals()),
+# псевдоним изменяемого значения (env = os.environ), os.putenv, другие файлы (window_rules.py — в CORE_FILES)
 SANDBOX_BUILD_FILE = "plugins/pantheon/lib/pantheon.py"
 SANDBOX_BUILD_ROOTS = ("sandbox_build", "domains_build", "run_settings", "window_launch")
 # Запуск окон с --settings (metis-0552, Д2 argus-160b): продолжение сессии _resume_session и окна задач расписания
@@ -1232,26 +1293,49 @@ SANDBOX_BUILD_ROOTS = ("sandbox_build", "domains_build", "run_settings", "window
 # live_copies, их остановка stop_copies, список сессий agents_all; помощники запуска окон из sessions.py: отказ без
 # окна window_missing и no_window_reason, снятие прежних копий rm_previous, текст старта push_text, замок имени lock.
 # Все они идут с тем же полным замыканием, что SANDBOX_BUILD_ROOTS, без барьеров: в ядре и то, что они зовут и
-# читают (NO_WINDOW, TICK_SUBCOMMANDS — Б1 и Б2 argus R3-2). Сужение замыкания metis-0550 вырезано: оно трижды
-# подряд выбрасывало из ядра правку запуска, которая на base 45f35bac была ядром; ложных ядер столько же, как на base
+# читают (NO_WINDOW, TICK_SUBCOMMANDS — Б1 и Б2 argus R3-2). metis-0550 убирает только ложные связи: MODULE_CALLS
+# и локальные имена функций (_def_names); корни и данные модуля — все
 LAUNCH_ROOTS = ("_resume_session", "parse_command", "CLAUDE_VALUE_FLAGS", "ROLE_ENV", "job_window_problem",
                 "cwd_allow_problems", "claude_env", "start_target", "direction_target", "live_copies", "stop_copies",
-                "agents_all", "window_missing", "no_window_reason", "rm_previous", "push_text", "lock")
+                "agents_all", "window_missing", "no_window_reason", "rm_previous", "push_text", "lock",
+                # metis-0550: их зовёт запуск из других файлов — sessions.py (загрузчики night_mod и watch_mod, тревога
+                # вкладки alert_fold и alert_fold_clear), qmd.py, plugins.py, mcp_report.py для сборки и старта; прежде
+                # они попадали в замыкание только через os.remove
+                "night_mod", "watch_mod", "alert_fold", "alert_fold_clear", "moved_mod", "_memory_pressure_direct",
+                "project_tools_cmd",
+                # запуск по расписанию: launch поднимает процесс run-job, а run_job и run_direction_job (jobs.py) берут
+                # отсюда вид задачи, окно направления и недельный потолок. Полноту по sessions.py и jobs.py сверяет
+                # t_core_launch_names в test_merge_gate_sandbox
+                "launch", "direction_job", "direction_job_problem", "job_cap_hold",
+                # metis-1003: их берут через P. вызывающие корни sessions.py (SESSIONS_CALLERS)
+                "browser_mod", "lead_session", "maintenance_active")
+# Ворота, а не запуск (metis-0550): личная роль не получает hooks, settings, mcpServers и permissionMode и ставится
+# только по галочке владельца; direction_gate — ворота нового направления, «да» владельца в них подтверждает
+# owner_approved. Прежде — в ядре через os.remove
+GATE_ROOTS = ("ROLE_HEAD_DENY", "role_head_problem", "role_static_gate", "role_apply", "owner_approved",
+              "direction_gate")
 # Корни, которых может ещё не быть в файле: запуск окна window_launch (metis-0951) приходит отдельным PR, в старых
 # версиях файла нет части корней запуска. Нет его в версии — замыкание идёт по остальным корням; появился, пропал или
 # изменился — правка его имени, ядро. Без остальных корней — по-прежнему None (ядро)
-SANDBOX_BUILD_OPTIONAL = frozenset({"window_launch", *LAUNCH_ROOTS})
+SANDBOX_BUILD_OPTIONAL = frozenset({"window_launch", *LAUNCH_ROOTS, *GATE_ROOTS})
 SESSIONS_FILE = "plugins/pantheon/lib/sessions.py"
 # Запуск окон в sessions.py (metis-0552): _start_session, _fresh_start и start собирают argv `claude … --settings
 # <окно>`, fresh_target даёт _fresh_start окно цели (Д1 обоих argus PR #394). Замыкание полное, как у pantheon.py;
-# fresh_target может не быть в версии — пропажа в одной версии — правка имени, ядро
-SESSIONS_ROOTS = ("_start_session", "_fresh_start", "start", "fresh_target")
+# fresh_target может не быть в версии — пропажа в одной версии — правка имени, ядро. Вызывающие эти корни
+# resume_session, fresh_start, wake_hestia, wake_lead — тоже корни (metis-1003): подменённый в них запуск или прямой argv
+# claude без --settings шлюз иначе не видел бы; их тоже может не быть
+SESSIONS_CALLERS = ("resume_session", "fresh_start", "wake_hestia", "wake_lead")
+SESSIONS_ROOTS = ("_start_session", "_fresh_start", "start", "fresh_target", *SESSIONS_CALLERS)
 # файл → (корни замыкания, корни, которых может не быть). Один признак на шлюз, окно Touch ID merge.py и доску
 # autoclose.py (metis-0551) — sandbox_build_changes по каждому файлу
-BUILD_ROOTS = {SANDBOX_BUILD_FILE: ((*SANDBOX_BUILD_ROOTS, *LAUNCH_ROOTS), SANDBOX_BUILD_OPTIONAL),
-               SESSIONS_FILE: (SESSIONS_ROOTS, frozenset({"fresh_target"}))}
+BUILD_ROOTS = {SANDBOX_BUILD_FILE: ((*SANDBOX_BUILD_ROOTS, *LAUNCH_ROOTS, *GATE_ROOTS), SANDBOX_BUILD_OPTIONAL),
+               SESSIONS_FILE: (SESSIONS_ROOTS, frozenset({"fresh_target", *SESSIONS_CALLERS}))}
 MUTATORS = frozenset({"append", "extend", "insert", "update", "setdefault", "pop", "popitem", "remove", "clear", "add",
                       "discard", "sort", "reverse", "__setitem__", "__delitem__", "__iadd__", "__ior__"})
+# Функции модулей, чьё имя совпало с методом-мутатором (metis-0550): `os.remove(файл)` модуль os не меняет, а связывал
+# через имя os каждую удаляющую файл функцию со сборкой. Запись в os.environ, os.path, sys.path, sys.modules — по-прежнему
+# изменение модуля: окна наследуют окружение процесса, такая функция — ядро
+MODULE_CALLS = frozenset({("os", "remove")})
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
 
@@ -1270,7 +1354,8 @@ def _mutated(node):
             out.update(n.names)
         elif isinstance(n, (ast.Attribute, ast.Subscript)) and isinstance(n.ctx, (ast.Store, ast.Del)):
             out.add(_base_name(n))
-        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in MUTATORS:
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in MUTATORS \
+                and not (isinstance(n.func.value, ast.Name) and (n.func.value.id, n.func.attr) in MODULE_CALLS):
             out.add(_base_name(n.func.value))
     out.discard(None)
     return out
@@ -1286,6 +1371,26 @@ def _all_names(node):
             out.add(n.name)
         elif isinstance(n, ast.alias):
             out.add((n.asname or n.name).split(".")[0])
+    return out
+
+
+def _def_names(st, tables):
+    """Имена модуля, от которых зависит инструкция верхнего уровня st. У функции — имена заголовка (декораторы,
+    значения по умолчанию, аннотации) и глобальные имена тела и вложенных областей по symtable: локальная переменная
+    `check` не тянет в сборку функцию модуля check (metis-0550). Не функция, класс внутри, нет её таблицы или их две
+    в tables ((имя, строка) → таблицы) — все имена, как _all_names."""
+    found = tables.get((st.name, st.lineno), []) if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)) else []
+    if len(found) != 1 or any(isinstance(n, ast.ClassDef) for n in ast.walk(st)):
+        return _all_names(st)
+    out, todo = {st.name}, list(found)
+    for field, value in ast.iter_fields(st):
+        if field != "body":
+            for n in value if isinstance(value, list) else [value]:
+                out |= _all_names(n) if isinstance(n, ast.AST) else set()
+    while todo:
+        t = todo.pop()
+        out |= {s.get_name() for s in t.get_symbols() if s.is_global()}
+        todo.extend(t.get_children())
     return out
 
 
@@ -1318,8 +1423,12 @@ def _defs_closure(src, path=SANDBOX_BUILD_FILE):
     roots, optional = BUILD_ROOTS[path]
     try:
         tree = ast.parse(src)
+        top = symtable.symtable(src, path, "exec")
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return None
+    tables = {}
+    for t in top.get_children():
+        tables.setdefault((t.get_name(), t.get_lineno()), []).append(t)
     defs, dumps = {}, {}
     data = set()
     for st in tree.body:
@@ -1338,7 +1447,7 @@ def _defs_closure(src, path=SANDBOX_BUILD_FILE):
             continue
         seen.add(name)
         for st in defs[name]:
-            todo.extend(_all_names(st))
+            todo.extend(_def_names(st, tables))
     memo = {id(st): ast.dump(st) for st in tree.body}
     for name, sts in defs.items():
         dumps[name] = [memo[id(st)] for st in sts]
@@ -1555,22 +1664,64 @@ def _version_problem(files):
 
 
 # лёгкий PR ядра (metis-1065, решение владельца 12.11, Р2): хватает одного «принять» argus на Opus с effort high вместо
-# двух, если по записям REST pulls/N/files (status, deletions, filename, previous_filename — не по тексту PR) в нём
-# только добавленные строки тестов и документы, которые не инструкции агентам. Список белый: тест — файл в
+# двух, если по записям REST pulls/N/files (status, deletions, filename, previous_filename, patch — не по тексту PR) в
+# нём только добавленные строки тестов и документы, которые не инструкции агентам. Список белый: тест — файл в
 # plugins/<плагин>/tests/, добавлен или правлен без удалённых строк; документ — README*.md (любой регистр) или
 # drafts/<имя>.md. Инструкции агентам и пропуски раннера (LIGHT_NOT_RE: папки roles, skills, agents, commands, hooks,
-# output-styles, monitors, themes, workflows, bin, помощники tests/_*.py,
-# template, packs, *prompts и любая с точкой в начале, AGENTS.md, CLAUDE.md, SKILL.md, *.tmpl, run-tests.py) — не
-# лёгкий при любом пути, как и удаление, переименование, копирование, пустой или неполный список. Текст LIGHT_*,
-# light_pr и light_accept в merge.py и merge_gate.py совпадает дословно — сверяет test_merge_light (AST)
+# output-styles, monitors, themes, workflows, bin, template, packs, *prompts и любая с точкой в начале, AGENTS.md,
+# CLAUDE.md, GEMINI.md, SKILL.md и их варианты *.local.md, *.override.md, *.tmpl, run-tests.py; в tests/ — любой
+# импортируемый файл не test_*.py (помощники _*.py, json.py и прочие тени модулей, conftest, .pyc, .so, .pth,
+# metis-1164, 1165) и тесты, которые импортируют другие тесты, metis-1073) — не лёгкий при любом пути, как и удаление,
+# переименование, копирование, пустой или неполный список. Не лёгкий и тест с добавленной строкой, выключающей проверки
+# (light_weak: выход из процесса, любое skip, return, assert True, широкий except, одиночный CR).
+# Файлы сверяются дважды: pulls/N/files и compare base...head — второй привязан к коммиту (push A→B→A между
+# запросами, metis-1073). Текст LIGHT_*, light_pr, light_end, light_weak, light_accept и light_same_head в merge.py
+# и merge_gate.py совпадает дословно — сверяет test_merge_light (AST)
 LIGHT_EFFORT = "high"
 LIGHT_TEST_RE = re.compile(r"plugins/[a-z0-9_-]+/tests/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*")
 LIGHT_DOC_RE = re.compile(r"(?:(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*readme[A-Za-z0-9_.-]*|drafts/[A-Za-z0-9_-]"
                           r"[A-Za-z0-9_.-]*)\.md", re.I)
 LIGHT_NOT_RE = re.compile(r"(?:^|/)(?:\.|(?:roles|skills|agents|commands|hooks|templates?|packs|[a-z_-]*prompts?"
                           r"|output-styles|monitors|themes|workflows|bin)/)"
-                          r"|(?:^|/)(?:agents|claude|skill)\.md$|\.tmpl(?:\.|$)|(?:^|/)run-tests\.py$"
-                          r"|plugins/[a-z0-9_-]+/tests/(?:[^/]+/)*_[^/]*\.py$", re.I)
+                          r"|(?:^|/)(?:agents|claude|gemini|skill)(?:\.[a-z0-9_-]+)*\.md$|\.tmpl(?:\.|$)|(?:^|/)run-tests\.py$"
+                          r"|plugins/[a-z0-9_-]+/tests/(?:[^/]+/)*(?!test_[^/]*\.py$)[^/]*\.(?:py[cdowx]?|so|pth)$"
+                          r"|plugins/[a-z0-9_-]+/tests/(?:[^/]+/)*test_(?:context|criteria_tick|hookd|merge|night"
+                          r"|owner_cap|push_accepted|read|read_pick|shell_diff|watch|watch_infra|wt_cleanup)\.py$", re.I)
+LIGHT_WEAK_RE = re.compile(
+    r"^\+(?:.*(?:\b_exit\b|\bsys\.exit\b|\bSystemExit\b|\b(?:exit|quit)\s*\("
+    r"|skip|\bprint\s*\(.*(?:пропуск|пропущен)|xfail|expectedFailure"
+    r"|\bassert(?:True)?\s*\(?\s*(?:True|1)\s*(?:[),#;]|$)"
+    r"|\bexcept\s*:|(?:\bexcept\b[^:#]*|\bsuppress\s*\([^)#]*)\b(?:(?:Base)?Exception|AssertionError)\b"
+    r"|[:;]\s*return(?:\s+(?:None|True|False|0))?\s*(?:[#;].*)?$)"
+    r"|\s+return(?:\s+(?:None|True|False|0))?\s*(?:[#;].*)?$)", re.I | re.M)
+# Безобидная форма из LIGHT_WEAK_RE — только в новом файле, видном целиком (light_weak).
+LIGHT_EXIT_RE = re.compile(r"(?:    )?(?:sys\.exit|os\._exit|raise SystemExit)\((?:main\((?:CASES)?\)|0 if ok else 1"
+                           r"|1 if [\w.]*(?:FAIL|fail|bad)\w*(?: or not \w+)? else 0"
+                           r"|0 if (?:\w+ and )?all\(\w+\) else 1)\)")
+
+
+def light_end(body, n):
+    """Строка n — выход с итогом проверок последней строкой файла (`sys.exit(main())`): с нулевым отступом или прямо
+    под `if __name__ == "__main__":`."""
+    line = body[n].rstrip()
+    if any(x.strip() for x in body[n + 1:]) or not LIGHT_EXIT_RE.fullmatch(line):
+        return False
+    head = next((x for x in reversed(body[:n]) if x.strip() and not x.startswith("    ")), "")
+    return not line.startswith(" ") or head.rstrip() == 'if __name__ == "__main__":'
+
+
+def light_weak(patch, status, additions):
+    """Может ли патч теста выключать проверки: добавленная строка из LIGHT_WEAK_RE или одиночный CR (для Python это
+    конец строки, а строки здесь делятся по LF). Выход с итогом в конце файла прощается только новому файлу, чей
+    patch — весь файл: у правки окружения строки не видно."""
+    if re.search(r"\r(?!\n|$)", patch):
+        return True
+    lines = patch.split("\n")
+    body = [x[1:] for x in lines if x.startswith("+")]
+    whole = (status == "added" and lines[0].startswith("@@ -0,0 ") and len(body) == additions
+             and sum(x.startswith("@@") for x in lines) == 1)
+    return any(LIGHT_WEAK_RE.search("+" + x) and not (whole and light_end(body, n))
+               for n, x in enumerate(body))
 
 
 def light_pr(files, count):
@@ -1591,6 +1742,12 @@ def light_pr(files, count):
         if status == "modified" and not (isinstance(f.get("patch"), str) and f["patch"]):
             return False, f"{name} — правка без patch (двоичный файл или большой дифф): удалённые строки не видны"
         if LIGHT_TEST_RE.fullmatch(name) and isinstance(cut, int) and not isinstance(cut, bool) and cut == 0:
+            patch = f.get("patch")
+            if not isinstance(patch, str) or not patch:
+                if status != "added" or f.get("additions") != 0:
+                    return False, f"{name} — тест без patch (двоичный файл или большой дифф): строки не видны"
+            elif light_weak(patch, status, f.get("additions")):
+                return False, f"{name} — добавлена строка, которая может выключать проверки (выход, skip, return, except)"
             tests += 1
         elif LIGHT_DOC_RE.fullmatch(name):
             docs += 1
@@ -1613,11 +1770,12 @@ def light_accept(r):
 
 def light_same_head(view, again, sha):
     """Список файлов PR — того же head (metis-1065, TOCTOU): REST pulls/N/files не называет коммит, поэтому после него
-    gh pr view ещё раз (again) — head тот же sha и changedFiles те же, что в view до запроса файлов. Иначе push в PR
-    пришёл между запросами: лёгким PR не считается."""
+    gh pr view ещё раз (again) — head тот же sha, base и changedFiles те же, что в view до запроса файлов. Иначе push в
+    PR или смена base пришли между запросами: лёгким PR не считается."""
     count = again.get("changedFiles") if isinstance(again, dict) else None
     return (isinstance(again, dict) and str(again.get("headRefOid") or "").lower() == sha
-            and isinstance(count, int) and not isinstance(count, bool) and count == view.get("changedFiles"))
+            and isinstance(count, int) and not isinstance(count, bool) and count == view.get("changedFiles")
+            and again.get("baseRefName") == view.get("baseRefName"))
 
 
 def _ui_glob(pat):
@@ -1757,8 +1915,9 @@ NARROW_TESTS = {"agent-kit": ("python3.14 -I plugins/pantheon/scripts/run-tests.
 def narrow_hint(repo):
     """Строка отказа «нет записи тестов» с узкой командой репозитория из NARROW_TESTS; нет строки — пусто."""
     cmd = repo_entry(NARROW_TESTS, repo)
-    return (f" Узкая запись (затронутые тесты, своя worktree, без heavy): `pantheon review test -- {cmd}`." if cmd
-            else "")
+    return (f" Узкая запись (затронутые тесты, своя worktree, без heavy): `pantheon review test -- {cmd}` — она в счёт "
+            "только вместе с зелёным CI на этом коммите. CI не запустился из-за лимита минут GitHub — узкая не годится, "
+            "нужен полный набор: `pantheon outside test --wait 590`." if cmd else "")
 
 
 def repo_entry(table, repo, default=None):
@@ -2841,7 +3000,8 @@ def _unreported_hint(verdicts, repo, pr):
     return (f" «Принять» {'; '.join(out)} не снимает чужое «вернуть»: ни один `pantheon review report` этого argus не "
             f"засчитан. Что сделать: тот же argus берёт отчёт каждой пары — `pantheon review report {repo} {pr} <пара>` — "
             "отдельным вызовом Bash, не в фоне, без `cd`, `&&`, `;`, `|` и `echo`, — и повторяет `pantheon review accept` "
-            "(metis-1204).")
+            "(metis-1204). Отчёт взять нельзя (команда отказывает: в нём нет строки «Head:» или другой head) — позови "
+            "свежего argus без поля «вернули»: он ведёт полный круг и снимает «вернуть» на другом коде (metis-1265).")
 
 
 def returned_lifts(a, r):
@@ -3226,8 +3386,9 @@ def head_verdicts(verdicts, sha):
 # вне ядра считался ядром. Принудительная отправка (--force, --force-with-lease, +ветка) судится так же: amend и
 # force сжигают вердикты, как новый коммит (metis-0809, случай #296). Push пропускается: нет записей «принять» на
 # вершине ветки, ветка remote по адресу (не имени), PR не открыт, не та ветка, другой head, конфликт с base,
-# отправляется тот же коммит, строка «Б: <причина>» в коммитах PR (правка блокера от argus или владельца, красные
-# тесты; коммиты base — main, подтянутый слиянием, — не в счёт, metis-0809), подтянут base без правок (в новых
+# отправляется тот же коммит, строка «Б: <причина>» в новых коммитах PR (правка блокера от argus или владельца, красные
+# тесты; свои коммиты ветки и слияния — _push_says_why, metis-0884; коммиты base — main, подтянутый слиянием, — не в
+# счёт, metis-0809), подтянут base без правок (в новых
 # коммитах есть слияние, а собственный дифф PR — отпечаток _fingerprint, как у переноса «принять» шлюзом, — тот же
 # или его не посчитать), сбой git или gh. Модель угроз — ошибка агента, не обход (README guard).
 CORE_ACCEPTS = 2  # «принять» argus на Opus в PR ядра — как MIN_ACCEPTS шлюза владельца (pantheon/lib/merge.py)
@@ -3304,14 +3465,36 @@ def _push_base_merged(d, repo, view, tip, new, bases):
     return old is None or cur is None or old == cur
 
 
+def _push_says_why(d, tip, new, bases):
+    """Есть ли в новых коммитах «Б: <причина>»; git не ответил — да (сбой — пропуск, как в правиле push). Берутся только
+    свои коммиты ветки и сообщения слияний (--first-parent): «Б:» из подтянутой чужой ветки не в счёт. Переписанная
+    ветка (tip не предок new: amend, rebase) — сообщение, дословно бывшее у старых коммитов, не новое (metis-0884)."""
+    msgs = _git(d, "log", "--first-parent", "-z", "--format=%B", f"{tip}..{new}", "--not", *bases)
+    if msgs is None:
+        return True
+    found = [m.strip() for m in msgs.split("\0") if PUSH_BLOCKER_RE.search(m)]
+    if not found:
+        return False
+    old = _git(d, "log", "-z", "--format=%B", tip, "--not", new, *bases)
+    return old is None or bool(set(found) - {m.strip() for m in old.split("\0")})
+
+
 def _light_again(repo, pr, tip, view):
     """Лёгкий PR ядра в правиле push (metis-1065): файлы шли параллельно с gh pr view, push в PR между запросами дал бы
-    файлы другого head — после них gh pr view ещё раз, head и changedFiles те же (light_same_head). Время хука
-    кончилось или gh не ответил — не лёгкий."""
+    файлы другого head — после них gh pr view ещё раз, head, base и changedFiles те же (light_same_head), и файлы
+    compare base...tip (привязаны к коммиту, metis-1073) тоже лёгкие. Время хука кончилось или gh не ответил — не
+    лёгкий."""
     if not _gh_fits():
         return False
-    got = _gh_json(["pr", "view", str(pr), "-R", repo, "--json", "headRefOid,changedFiles"])
-    return light_same_head(view, got[0] if isinstance(got, list) and len(got) == 1 else None, tip)
+    got = _gh_json(["pr", "view", str(pr), "-R", repo, "--json", "headRefOid,baseRefName,changedFiles"])
+    if not light_same_head(view, got[0] if isinstance(got, list) and len(got) == 1 else None, tip):
+        return False
+    base = str(view.get("baseRefName") or "").replace("%", "%25").replace("#", "%23")
+    if not base or not _gh_fits():
+        return False
+    cmp = _gh_json(["api", f"repos/{repo}/compare/{base}...{tip}"])
+    one = cmp[0] if isinstance(cmp, list) and len(cmp) == 1 and isinstance(cmp[0], dict) else {}
+    return light_pr(one.get("files"), view.get("changedFiles"))[0]
 
 
 def accepted_push_problem(d, remote, pairs):
@@ -3350,8 +3533,7 @@ def accepted_push_problem(d, remote, pairs):
                 continue
             # «Б:» — только в коммитах PR: коммиты base (main, подтянутый слиянием) не в счёт (metis-0809)
             bases = _push_bases(d, remote, view)
-            msgs = _git(d, "log", "--format=%B", f"{tip}..{new}", "--not", *bases)
-            if msgs is None or PUSH_BLOCKER_RE.search(msgs) or _push_base_merged(d, repo, view, tip, new, bases):
+            if _push_says_why(d, tip, new, bases) or _push_base_merged(d, repo, view, tip, new, bases):
                 continue
             n, need = push_accepts(records, repo, pr, tip, True, view), CORE_ACCEPTS
             if n < need and push_accepts(records, repo, pr, tip, False, view) >= 1:
@@ -3372,7 +3554,7 @@ def accepted_push_problem(d, remote, pairs):
                         f"{remote}/<base>` без своих коммитов: собственный дифф PR тот же, push пройдёт, а шлюз "
                         "перенесёт «принять» сам; с правкой конфликта — строка «Б: …» и новый круг. Правка "
                         "блокера (Б от argus или владельца, красные тесты) — строка «Б: <причина>» в сообщении нового "
-                        "коммита, тогда push пройдёт; «вернуть» argus на этот head тоже снимает остановку.")
+                        "своего коммита ветки или слияния (не в подтянутой ветке и не дословно прежнее после amend), тогда push пройдёт; «вернуть» argus на этот head тоже снимает остановку.")
     return None
 
 
@@ -3550,6 +3732,12 @@ def gate_problem(event, policy, repo_name, cmd_repos, numbers, auto, heads, advi
     why, notes = _ci_problem(repo, pr, sha, view, narrow=cwd, no_tests=no_tests)
     if why:
         return f"{why}. {advice}"
+    import migration_gate   # metis-1438; по первому обращению, как hashlib в _fingerprint
+    why = migration_gate.problem(repo, pr, sha, pr_files(), view.get("changedFiles"),
+                                 lambda: owner_approved(repo, pr, sha)
+                                 or migration_gate.owner_said_yes(G.STATE_DIR, repo, pr, sha))
+    if why:
+        return f"{why}. {advice}"
     if carried:
         try:
             append_carry({"v": RECORD_V, "kind": "carry", "repo": [repo], "pr": pr, "sha": sha, "base": fp.base,
@@ -3681,7 +3869,10 @@ def api_words(words):
 def api_loose(words):
     """Невычислимое позиционное слово gh api рядом с другим (`gh api …/merge $F`, `gh api $URL $F`) может оказаться
     флагом записи (-X PUT, -f …): по словам запись не видна, но и не исключена. Единственный адрес и значения флагов
-    (`gh api repos/o/r/pulls/$N --jq .merged`) флагом не станут — это чтение (Д1 argus #257)."""
+    (`gh api repos/o/r/pulls/$N --jq .merged`) флагом не станут — это чтение (Д1 argus #257).
+    Остаток (metis-0684): одно невычислимое позиционное слово, которое bash или zsh развернут в несколько (массив
+    `"${A[@]}"`, переменная без кавычек), — пос. слово одно, и запись с merge проходит без CI; защита от ошибки, а не
+    от обхода."""
     pos = api_words(words)[0]
     return None in pos and len(pos) > 1
 
@@ -3822,6 +4013,12 @@ def merge_problem(role, sub, pdir, cwd, moved, args, cmd="", event=None):
         return "только из папки своего репозитория, без cd в команде. " + (MERGE_PROTECT if is_metis else MERGE_INTERNAL)
     if re.search(r"\bGH_[A-Z0-9_]+", cmd):  # GH_REPO, GH_HOST, GH_CONFIG_DIR, GH_TOKEN — уводят gh от проверенного
         return "без переменных GH_* в команде (GH_REPO, GH_HOST и другие). " + (MERGE_PROTECT if is_metis else MERGE_INTERNAL)
+    # то же из окружения окна (metis-0312): gh возьмёт GH_REPO, GH_HOST и GH_CONFIG_DIR сам, а шлюз сверял репозиторий
+    # папки или -R; без роли эту сверку делает check_owner_merge
+    env = [v for v in G.GH_REDIRECT_ENV if os.environ.get(v)]
+    if env:
+        return (f"без {', '.join(env)} в окружении окна: gh ушёл бы от проверенного репозитория. "
+                + (MERGE_PROTECT if is_metis else MERGE_INTERNAL))
     why, repos, numbers, auto, heads = _merge_args(args)
     # репозитории защит — remote папок metis-pantheon: gh сливает в репозиторий из remote папки, а не в папку, и клон
     # agent-kit в своей папке иначе слился бы как внутреннее

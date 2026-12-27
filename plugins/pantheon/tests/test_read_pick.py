@@ -3,7 +3,7 @@
 
 Запуск: python3 -I plugins/pantheon/tests/test_read_pick.py  (код выхода 0 — все прошли)
 Поддельные источник и claude, временные папки. Главное: названия чужих чатов (канарейки) есть только в файлах заявки, но
-не в выводе, state.json, журнале, карточках и уведомлениях; снимок — 0600 в папке 0700 и исчезает вместе с заявкой;
+не в выводе, state.json, журнале, карточках и уведомлениях; выбранный чат назван в вопросе о согласии (metis-1284); снимок — 0600 в папке 0700 и исчезает вместе с заявкой;
 несколько подходящих — вопрос владельцу, а не догадка.
 """
 import atexit
@@ -35,7 +35,7 @@ PICK = READ.PICK
 T0 = 1_792_000_000
 PNG = b"\x89PNG\r\n\x1a\n" + b"p" * 64
 PINE, SPRUCE, LINDEN, OAK, TOPIC = "-1001", "-1002", "-1003", "-1004", "-1007.5"
-CANARIES = ("СОСНА", "ЕЛЬ", "ЛИПА", "ДУБ", "КОСТЁР", "ТРОПА", "ПЧЕЛА")   # названия чатов: владельцу — только файлом
+CANARIES = ("СОСНА", "ЕЛЬ", "ЛИПА", "ДУБ", "КОСТЁР", "ТРОПА", "ПЧЕЛА")   # названия чатов: кроме выбранного — только файлом
 
 FAKE_SRC = r"""
 import json, os, sys
@@ -302,8 +302,9 @@ def test_shot_flow():
           "shot.png" in a[-1] and "договорились" not in " ".join(a), a[-1])
     check("снимок: ответ читателя не остаётся, указание — 0600",
           not os.path.exists(os.path.join(d, "shot.out")) and perm(os.path.join(d, "shot.json")) == 0o600)
-    check("снимок: названий нет в выводе, state, журнале, карточке", b.leaks(rid) == [], b.leaks(rid))
-    check("снимок: из найденного в state только этот чат", LINDEN in st["question"] and PINE not in json.dumps(st), st)
+    check("снимок: вне файлов заявки — только название найденного чата, и то не в выводе", b.leaks(rid) == ["ЛИПА"]
+          and "ЛИПА" not in "".join(b.outs), b.leaks(rid))
+    check("снимок: из найденного в state только этот чат", "ЛИПА" in st["question"] and PINE not in json.dumps(st), st)
     b.answer(T0 + 20, st["question"], "Да")
     b.run(T0 + 30)
     ex = [x for x in b.calls("src") if x[0] == "export"]
@@ -503,7 +504,7 @@ def test_pick():
     check("выбор: карточка вопроса закрыта, список удалён", b.cards() == ["done"] and not os.path.exists(c)
           and not os.path.exists(os.path.join(b.folder(rid), "pick.json")), b.cards())
     check("выбор: номер — ещё не согласие на выгрузку", not [x for x in b.calls("src") if x[0] == "export"])
-    check("выбор: названий вне файлов заявки нет", b.leaks(rid) == [], b.leaks(rid))
+    check("выбор: вне файлов заявки — только название выбранного чата", b.leaks(rid) == ["ЕЛЬ"], b.leaks(rid))
 
 
 def test_pick_none():

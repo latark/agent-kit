@@ -27,6 +27,7 @@
 import json
 import os
 import shutil
+import subprocess
 import sys
 import types
 
@@ -126,6 +127,18 @@ def scen_review(R, Q, state, gh):
     def boom():
         raise OSError("policy.toml не читается")
 
+    def gh_fails(got):
+        """_accept_unmarked при сбое gh pr view: got — CompletedProcess или исключение gh_run (metis-1276)."""
+        def gh_run(*a, **k):
+            if isinstance(got, BaseException):
+                raise got
+            return got
+        fake = types.SimpleNamespace(gh_run=gh_run, gh_why=R.P.merge_mod().gh_why)
+        return R._accept_unmarked(REPO, 7, [], fake) or ""
+
+    x509 = subprocess.CompletedProcess([], 1, "", "tls: failed to verify certificate: x509: OSStatus -26276\n")
+    slow = subprocess.TimeoutExpired("gh", 1)
+
     pol = os.path.join(os.environ["HOME"], ".claude", "pantheon", "policy.toml")
 
     def mixed(fn):
@@ -165,6 +178,9 @@ def scen_review(R, Q, state, gh):
          lambda: "metis-0001#2" in (w := unmarked("Closes metis-0001", both[:1]) or "") and "metis-0001#1" not in w),
         ("unmarked: «да» и «проба» на каждом — None", lambda: unmarked("Closes metis-0001", both) is None),
         ("unmarked: gh не дал тело — причина «gh pr view»", lambda: "gh pr view" in (unmarked(None, both) or "")),
+        ("unmarked: сбой gh — x509 и таймаут различимы в причине",
+         lambda: "x509" in (a := gh_fails(x509)) and "TimeoutExpired" not in a
+         and "TimeoutExpired" in (b := gh_fails(slow)) and "x509" not in b),
         ("gap: нет приёмки на head — fail с пунктами",
          lambda: (g := gap("Closes metis-0001", []))[0] == "fail" and "metis-0001#1, metis-0001#2" in g[1]),
         ("gap: «да» и «проба» на Opus (ядро: файлы не узнать) — None",

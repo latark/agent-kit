@@ -37,6 +37,7 @@
 import atexit
 import contextlib
 import copy
+import errno
 import fnmatch
 import glob
 import hashlib
@@ -50,7 +51,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import time
+import types
 import unicodedata
 
 PLUGIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -261,6 +264,8 @@ def class2(tmp, env, P):
         '"~/projects/other/mailbox"]\n[[direction]]\nname = "god-proj"\nfolders = ["~/projects/god-proj"]\n')
     for src, name in (("god-mail", "metis-pantheon"), ("god-proj", "god-proj")):  # пакеты пользователя — из образцов
         shutil.copytree(os.path.join(FIXTURES, src), os.path.join(P.PACKS, name))
+    put(os.path.join(home, ".claude", "pantheon", "policy.toml"),
+        '[excluded]\nmetis-pantheon = ["~/.local/bin/mailkeeper"]\n')
     r = run(env, "domains", "build")
     check("класс 2: сборка окон с пакетами из ~/.claude/pantheon/packs прошла", r.returncode == 0, r.stderr)
     for name in ("metis-pantheon", "god-proj"):
@@ -313,8 +318,9 @@ def class2(tmp, env, P):
         # в работе общий код пакетов _bin лежит в кэше плагинов: ~/.claude/plugins/cache/<маркетплейс>/pantheon/<версия>
         prod = os.path.join(home, ".claude/plugins/cache/agent-kit/pantheon/0.0.1/packs/_bin")
         out += [(p.replace(PACKS_BIN, prod), why + " (из кэша плагинов)") for p, why in out if p.startswith(PACKS_BIN)]
-        mine = set(P.window_excluded(name))
-        check(f"класс 2: {name} — excludedCommands окна от пакета — только константа ядра WINDOW_EXCLUDED",
+        with open(os.path.join(home, ".claude", "pantheon", "policy.toml"), "rb") as fh:
+            mine = set(P.window_excluded(name, tomllib.load(fh)))
+        check(f"класс 2: {name} — excludedCommands окна от пакета — только [excluded] policy.toml",
               mine <= set(win["sandbox"].get("excludedCommands", [])), sorted(mine))
         for c in win["sandbox"].get("excludedCommands", []):
             first = c.split(" ", 1)[0]
@@ -477,6 +483,17 @@ def class2_chdir(tmp):
     check("класс 2: env_from.py --chdir — node в папке проекта по абсолютному звену PATH: не запущен, выход 1",
           r.returncode == 1 and not os.path.exists(planted) and got is None and "папке --chdir" in r.stderr,
           (r.returncode, got, os.path.exists(planted), r.stderr[-400:]))
+    # metis-1242: шим-ссылка (volta, mise) выбирает по argv[0]; настройки версий папки проекта не читаются
+    shims, seen = os.path.join(tmp, "shims"), os.path.join(tmp, "shim-cwd")
+    put(os.path.join(shims, "multi-shim"), "#!/bin/sh\ncase \"$0\" in */node) ;; *) exit 9;; esac\npwd >> %s\n"
+        "exec %s \"$@\"\n" % (shlex.quote(seen), shlex.quote(os.path.realpath(shutil.which("node")))))
+    os.chmod(os.path.join(shims, "multi-shim"), 0o755)
+    os.symlink("multi-shim", os.path.join(shims, "node"))
+    r, got, _ = run(["--chdir", proj, "--", "npx", "-y", "fakeui@1.2.3"], good, shims + os.pathsep)
+    at = open(seen).read().split() if os.path.exists(seen) else []
+    check("класс 2: env_from.py --chdir — node-шим ссылкой запущен по пути which и только из «/», сервер встал",
+          r.returncode == 0 and isinstance(got, dict) and got["cwd"] == os.path.realpath(proj) and at == ["/"],
+          (r.returncode, got, at, r.stderr[-400:]))
     inj, dotenv = os.path.join(tmp, "chdir-injected"), os.path.join(tmp, "chdir-dotenv")
     put(dotenv, "X=1\n")
     for name, args in (("без точной версии", ["--chdir", proj, "--", "npx", "-y", "fakeui"]),
@@ -752,11 +769,18 @@ import ctypes, os, sys
 d, a, b, stop, ready = sys.argv[1:6]
 os.chdir(d)
 open(ready, "w").close()  # chdir сделан: следующий обменщик может менять d местами (metis-1118)
-rx = ctypes.CDLL(None).renamex_np
-n = 0
+rx = ctypes.CDLL(None, use_errno=True).renamex_np
+n = err = 0
 while not os.path.exists(stop):
     if rx(a.encode(), b.encode(), 2) == 0:  # RENAME_SWAP: a и b меняются местами одним вызовом
         n += 1
+        if n == 1:
+            open(ready + ".swapped", "w").close()  # первая перестановка сделана (metis-1029)
+    elif n == 0 and err != ctypes.get_errno():  # почему подмена не идёт (metis-1629)
+        err = ctypes.get_errno()
+        with open(ready + ".tmp", "w") as fh:
+            fh.write(str(err))
+        os.rename(ready + ".tmp", ready + ".errno")
 if n % 2:
     rx(a.encode(), b.encode(), 2)
 print(n)
@@ -768,14 +792,42 @@ def swap_np(d, a, b, stop):
     if os.path.exists(stop):
         os.unlink(stop)
     ready = f"{stop}.{a}.ready"
-    if os.path.exists(ready):
-        os.unlink(ready)
+    for f in (ready, ready + ".swapped", ready + ".errno"):
+        if os.path.exists(f):
+            os.unlink(f)
     p = subprocess.Popen([sys.executable, "-I", "-c", SWAP_NP, d, a, b, stop, ready], stdout=subprocess.PIPE, text=True)
     # ждём chdir: иначе следующий обменщик (app ↔ evil) успевает подменить d, и этот встаёт в чужую папку — 0 обменов
     deadline = time.monotonic() + 30
     while not os.path.exists(ready) and p.poll() is None and time.monotonic() < deadline:
         time.sleep(0.005)
+    p.swapped, p.errno = ready + ".swapped", ready + ".errno"
     return p
+
+
+NO_SWAP_ENV = (errno.ENOTSUP, errno.ENOSYS, errno.EPERM, errno.EACCES)  # том или песочница не дают RENAME_SWAP
+
+
+def swaps_ready(procs, limit=30, fail=check):
+    """True — каждый обменщик сделал хотя бы одну перестановку; не успел за limit секунд (нагрузка) или среда её не
+    умеет (NO_SWAP_ENV) — «пропущено», а не FAIL (metis-1029); умерший обменщик и любая другая ошибка renamex_np —
+    FAIL: ENOENT значит, что подготовка сломана и имён нет (metis-1629)."""
+    deadline = time.monotonic() + limit
+    while not all(os.path.exists(p.swapped) for p in procs):
+        if any(p.poll() is not None for p in procs):
+            fail("круг F: обменщик завершился, не начав подмену", False, [p.poll() for p in procs])
+            return False
+        errs = [int(open(p.errno).read()) for p in procs if os.path.exists(p.errno) and not os.path.exists(p.swapped)]
+        if any(e not in NO_SWAP_ENV for e in errs):
+            fail("круг F: подмена не идёт — подготовка сломана", False, [os.strerror(e) for e in errs])
+            return False
+        if errs:
+            print("     пропущено: среда не умеет RENAME_SWAP — круг F:", os.strerror(errs[0]))
+            return False
+        if time.monotonic() >= deadline:
+            print("     пропущено: подмена не стартовала — круг F")
+            return False
+        time.sleep(0.005)
+    return True
 
 
 def swap_stop(procs, stop):
@@ -866,18 +918,51 @@ def class_f_hooks(tmp):
         sws = [swap_np(app, ".claude", ".claude_old", stop)]
         sws.append(swap_np(os.path.dirname(app), "app", "evil", stop))
         try:
-            for _ in range(n):
+            started = swaps_ready(sws)
+            for _ in range(n if started else 0):
                 for label, s in (("снимок", good), ("мутант", m_repo)):
                     f, o, rc, _ = hook(s)
                     res[label] = [res[label][0] + f, res[label][1] + o, res[label][2] + (rc == 2)]
         finally:
             swaps = swap_stop(sws, stop)
-        check(f"круг F: фоновая подмена app/.claude и app, {n} запусков хука из снимка — 0 чужих исполнений",
-              res["снимок"][0] == 0 and res["снимок"][1] > 0, (res, swaps))
-        check("круг F: самопроверка — подмена шла, мутант «скрипт по пути» под ней исполняет чужой",
-              min(swaps) > n and res["мутант"][0] > 0, (res, swaps))
+        if started:
+            check(f"круг F: фоновая подмена app/.claude и app, {n} запусков хука из снимка — 0 чужих исполнений",
+                  res["снимок"][0] == 0 and res["снимок"][1] > 0, (res, swaps))
+            check("круг F: самопроверка — подмена шла, мутант «скрипт по пути» под ней исполняет чужой",
+                  min(swaps) > n and res["мутант"][0] > 0, (res, swaps))
     else:
         print("     пропущено: нужен macOS (renamex_np) — круг F, фоновая подмена")
+    if sys.platform == "darwin":
+        # metis-1629: обменщик живой, но имён нет (сломанная подготовка, ENOENT) — FAIL, а не «пропущено»
+        stop = os.path.join(tmp, "f-idle.stop")
+        idle = swap_np(tmp, "нет-a", "нет-b", stop)
+        out, fails = io.StringIO(), []
+        try:
+            with contextlib.redirect_stdout(out):
+                ready = swaps_ready([idle], fail=lambda *a: fails.append(a))
+        finally:
+            idle_swaps = swap_stop([idle], stop)
+        check("круг F: меняемых имён нет (ENOENT) — FAIL, а не «пропущено»",
+              not ready and [f[1:] for f in fails] == [(False, [os.strerror(errno.ENOENT)])]
+              and not out.getvalue() and idle_swaps == [0], (ready, fails, out.getvalue(), idle_swaps))
+        for code, said in ((errno.ENOTSUP, "среда не умеет"), (None, "подмена не стартовала")):  # None — нагрузка
+            fake = types.SimpleNamespace(poll=lambda: None, swapped=stop + ".no", errno=f"{stop}.{code}")
+            if code:
+                put(fake.errno, str(code))
+            out, fails = io.StringIO(), []
+            with contextlib.redirect_stdout(out):
+                ready = swaps_ready([fake], limit=0.05, fail=lambda *a: fails.append(a))  # noqa: B023 — зовётся сразу
+            check(f"круг F: {said} — «пропущено», а не FAIL",
+                  not ready and not fails and f"пропущено: {said}" in out.getvalue(), (ready, fails, out.getvalue()))
+        put(os.path.join(tmp, "f-live", "a"), "a\n")
+        put(os.path.join(tmp, "f-live", "b"), "b\n")
+        live = swap_np(os.path.join(tmp, "f-live"), "a", "b", stop)
+        try:
+            ready = swaps_ready([live])
+        finally:
+            live_swaps = swap_stop([live], stop)
+        check("круг F: подмена стартовала — swaps_ready дождался первой перестановки",
+              ready and live_swaps[0] > 0, (ready, live_swaps))
     after = digest(good)
     modes = {r: os.stat(os.path.join(good, r)).st_mode & 0o222 for r in man["files"]}
     check("круг F: файлы снимка не изменились (sha256 = манифест) и без права записи",

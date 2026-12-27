@@ -3,6 +3,10 @@
 Один HTTP-сервер MCP на 127.0.0.1:8181 — служба планировщика `qmd` (launchd, schedule.toml [[service]]);
 индекс освежают задачи тика qmd-update (лёгкая, раз в час) и qmd-embed (тяжёлая, раз в час, max_delay 3 ч).
 
+После удачного embed раз в сутки идёт `qmd cleanup` (metis-1643): старые версии документов оставляют в индексе свои
+векторы, сам qmd их не убирает, а поиск по смыслу перебирает все. Без уборки за месяцы накопилось 1 025 282 лишних
+куска, 97 % индекса.
+
 Коллекции описаны в ~/ai/pantheon/qmd.toml (правит только штаб: файла нет в карте guard → только hq). Конфиг
 самого qmd (~/.config/qmd/index.yml) pantheon пересобирает из qmd.toml перед каждым запуском qmd и никогда не
 пишет в него ключ `update:` — в глобальном конфиге qmd исполняет его через bash без всякого доверия, а qmd update
@@ -18,8 +22,11 @@ import json
 import os
 import re
 import shutil
+import signal
+import sqlite3
 import subprocess
 import sys
+import time
 import tomllib
 import unicodedata
 import urllib.error
@@ -38,6 +45,15 @@ DEFAULT_MASK = "**/*.md"
 INDEX = ["--index", "index"]
 PLAIN_DIR = re.compile(r"[\w. -]+")
 MD_GLOB = re.compile(r"[^{}()|@+!]*\.md")
+
+
+EMBED_LIMIT = 3500  # с на всю задачу qmd-embed: у неё в schedule.toml timeout 3600
+CLEANUP_EVERY = 20 * 3600  # меньше суток: задача идёт раз в час, и срок не сползает на час каждый день
+CLEANUP_MIN = 1500  # с: осталось меньше — уборку делает следующий запуск, у которого новых кусков мало
+
+
+STOP_GRACE = 2  # с от SIGTERM до SIGKILL группе qmd; дважды — меньше 5 с, которые даёт jobs.py
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 
 
 def set_core(core):
@@ -257,9 +273,124 @@ def run(args, timeout=None):
     binary, _ = _prepare()
     if not binary:
         return 1
-    r = subprocess.run([binary, *INDEX, *args], env=qmd_env(binary), cwd=workdir(), stdin=subprocess.DEVNULL,
-                       timeout=timeout)
-    return r.returncode
+    return run_group(P.background([binary, *INDEX, *args]), qmd_env(binary), workdir(), timeout)
+
+
+class Interrupted(BaseException):
+    """Обёртке пришёл сигнал остановки. BaseException — чтобы его не проглотил except Exception."""
+
+
+def _group_gone(proc):
+    proc.poll()  # забрать код главного: зомби держит группу
+    try:
+        os.killpg(proc.pid, 0)
+    except (ProcessLookupError, PermissionError):  # PermissionError — macOS о группе из одних зомби
+        return True
+    return False
+
+
+def stop_group(proc):
+    """SIGTERM группе, через STOP_GRACE — SIGKILL тем, кто остался: главный мог выйти, а дочерний — нет."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, sig)
+        end = time.monotonic() + STOP_GRACE
+        while not _group_gone(proc):
+            if time.monotonic() >= end:
+                break
+            time.sleep(0.05)
+        else:
+            return
+
+
+def run_group(argv, env, cwd, timeout):
+    """qmd в своей группе процессов → код выхода; по таймауту гасится вся группа, затем TimeoutExpired.
+
+    `qmd` — обёртка, работу делает её дочерний node: kill одной обёртки оставлял его работать дальше. Но своя сессия
+    выводит обоих из группы задачи, и killpg из jobs.py (предел задачи) их не достаёт. Поэтому SIGTERM, который jobs.py
+    шлёт нам, передаём дальше: гасим группу qmd и выходим с 128+сигнал. На это уходит до 2×STOP_GRACE — меньше 5 с,
+    через которые jobs.py шлёт SIGKILL. Остаток: SIGKILL сразу нам, без SIGTERM, — тогда передать некому."""
+    got, waiting = [], False
+
+    def on_signal(signum, _frame):
+        nonlocal waiting
+        got.append(signum)
+        if waiting:  # во время Popen и гашения только запоминаем: исключение там потеряло бы процесс
+            waiting = False
+            raise Interrupted
+
+    old = {s: signal.signal(s, on_signal) for s in STOP_SIGNALS}
+    try:
+        proc = subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL, start_new_session=True)
+        try:
+            waiting = True
+            if got:
+                raise Interrupted
+            code = proc.wait(timeout=timeout)
+            waiting = False
+            return code
+        except BaseException:
+            waiting = False
+            stop_group(proc)
+            raise
+    except Interrupted:
+        print(f"qmd остановлен: пришёл сигнал {got[0]}", file=sys.stderr)
+        raise SystemExit(128 + got[0]) from None
+    finally:
+        for s, h in old.items():
+            signal.signal(s, h)
+
+
+def cleanup_stamp():
+    return os.path.join(P.STATE, "qmd-cleanup.stamp")
+
+
+def cleanup_due():
+    try:
+        with open(cleanup_stamp(), encoding="utf-8") as fh:
+            age = P.now() - int(fh.read().strip())
+    except (OSError, ValueError):
+        return True
+    return not 0 <= age < CLEANUP_EVERY  # отметка из будущего (сбились часы) уборку не запирает
+
+
+def vec_blocks():
+    """Блоков в индексе векторов (строк vectors_vec_chunks) или причина, почему не узнать.
+
+    Поиск по смыслу читает все блоки, а sqlite-vec освобождает блок, только когда живых векторов в нём не осталось:
+    число до и после уборки показывает, могла ли она вернуть скорость. Таблица обычная, расширение vec0 не нужно; база
+    открывается только на чтение, плановый проход и так работает с ней вне песочницы."""
+    path = os.path.join(P.HOME, ".cache", "qmd", "index.sqlite")  # XDG_CACHE_HOME и INDEX_PATH снимает qmd_env
+    try:
+        with contextlib.closing(sqlite3.connect(f"file:{urllib.parse.quote(path)}?mode=ro", uri=True, timeout=5)) as db:
+            return str(db.execute("SELECT count(*) FROM vectors_vec_chunks").fetchone()[0])
+    except sqlite3.Error as e:
+        return f"неизвестно ({e})"
+
+
+def embed():
+    """Векторы новых кусков, затем раз в сутки — уборка векторов старых версий (metis-1643)."""
+    end = time.monotonic() + EMBED_LIMIT
+    code = run(["embed"], timeout=EMBED_LIMIT)
+    if code or not cleanup_due():
+        return code
+    left = end - time.monotonic()
+    if left < CLEANUP_MIN:
+        print(f"уборка индекса qmd отложена до следующего запуска: осталось {int(left)} с")
+        return 0
+    # Отметка — до запуска: неудачная уборка повторится завтра, а не займёт тяжёлую задачу каждый час.
+    P.write_atomic(cleanup_stamp(), f"{int(P.now())}\n")
+    before = vec_blocks()
+    try:
+        code = run(["cleanup"], timeout=left)
+    except subprocess.TimeoutExpired:
+        print(f"qmd cleanup не уложился в {int(left)} с и остановлен; повтор — через сутки", file=sys.stderr)
+        return 1
+    if code:
+        print(f"qmd cleanup: код {code}; векторы посчитаны, уборка не прошла, повтор — через сутки", file=sys.stderr)
+    else:
+        print(f"блоков векторов до уборки: {before}, после: {vec_blocks()}")
+    return code
 
 
 def ondemand_mod():
@@ -269,6 +400,15 @@ def ondemand_mod():
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m
+
+
+def warm_report(why):
+    """Неудачный прогрев — одна строка в alerts.md на серию; удачный снимает отметку серии (metis-1658)."""
+    if why:
+        P.alert_once("qmd-warm", "fail", f"прогрев qmd не удался: {why} — поиск qmd может не отвечать; "
+                     "подробности в журнале службы qmd", "qmd")
+    else:
+        P.clear_once("qmd-warm")
 
 
 def serve():
@@ -306,7 +446,7 @@ def serve():
         except ValueError:
             idle = 0.0
         return od.Proxy(listeners, lambda port: subprocess.Popen(argv(port), env=env, stdin=subprocess.DEVNULL),
-                        idle).run()
+                        idle, report=warm_report).run()
     os.execve(binary, argv(cfg["port"]), qmd_env(binary))
 
 
@@ -442,7 +582,7 @@ def main(rest):
     if sub == "update":
         return run(["update"], timeout=900)
     if sub == "embed":
-        return run(["embed"], timeout=3500)
+        return embed()
     if sub == "serve":
         return serve()
     if sub == "install":

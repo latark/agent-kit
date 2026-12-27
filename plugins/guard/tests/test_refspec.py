@@ -58,6 +58,7 @@ PUSH_ALLOW = [
     "git push --follow-tags origin feat", "git push -4 origin feat", "git push -6q origin feat",
 ]
 FETCH_DENY = [
+    "git fetch origin main:Refs/Remotes/o/main", "git fetch origin main:Remotes/origin/zz",  # metis-0986
     "git fetch --update-head-ok origin main:feat", "git fetch -u origin main:feat", "git fetch -qu origin main:feat",
     "git fetch --update-h origin main:feat", "git fetch --update-head-ok origin", "git fetch -u origin",
     "git fetch -qu origin main", "git pull -u", "git fetch --stdin origin",
@@ -86,7 +87,7 @@ FETCH_ALLOW = [
     "git fetch origin main:remotes/origin/zz", "git fetch origin main:", "git status", "git push origin feat",
     'for d in a b; do git -C "$d" fetch origin; done', 'for d in a b; do git -C "$d" pull --rebase origin main; done',
     'for d in a b; do git -C "$d" status; done', 'for d in a b; do git -C "$d" log --grep x -- a:refs/heads/b; done',
-    "git fetch origin v1:tags/v1", "git fetch origin main:Refs/Remotes/o/main",
+    "git fetch origin v1:tags/v1",
 ]
 
 

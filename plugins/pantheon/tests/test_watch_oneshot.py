@@ -263,6 +263,7 @@ def test_status_long_and_swap_keep():
     check("STATUS.md long-dir — 201 строк" in e.alerts(), "тревога о длинном STATUS.md")
     rows = [json.loads(ln) for ln in open(e.st("swap.jsonl"))]
     check(len(rows) == 2 and rows[-1].get("working") == 1, f"замеры swap 15 дней: {rows}")
+    check(rows[-1].get("pressure") == 1, f"metis-1611: дежурный пишет уровень давления памяти: {rows[-1]}")
     check("работают сессий: 1" in e.alerts() and "claude attach" in e.alerts(), "тревога swap")
 
 
@@ -471,7 +472,7 @@ def test_owner_logs_daily():
 
 
 def test_revisits_repeat_and_edge():
-    """Пересмотр: напоминание в срок, повтор через 3 дня, новое событие — сразу."""
+    """Пересмотр: напоминание в срок, без повтора (metis-0231), новое событие — сразу."""
     e = Env()
     day = time.strftime("%Y-%m-%d", time.localtime(T0 - 86400))
     open(os.path.join(e.pantheon, "revisits.toml"), "w").write(
@@ -480,9 +481,9 @@ def test_revisits_repeat_and_edge():
     e.run("revisits", t=T0)
     check(e.alerts().count("пора пересмотреть R-a") == 1, "R-a в срок")
     e.run("revisits", t=T0 + 86400)
-    check(e.alerts().count("пора пересмотреть R-a") == 1, "R-a повторилось раньше 3 дней")
+    check(e.alerts().count("пора пересмотреть R-a") == 1, "R-a повторилось на следующий день")
     e.run("revisits", t=T0 + 3 * 86400 + 10)
-    check("снова: пора пересмотреть R-a" in e.alerts(), "R-a не повторилось через 3 дня")
+    check(e.alerts().count("пора пересмотреть R-a") == 1, "R-a повторилось через 3 дня")
     with open(e.st("events.jsonl"), "a") as fh:
         fh.write(json.dumps({"t": T0, "event": "cc_updated", "version": "2.1.300"}) + "\n")
     e.run("revisits", t=T0 + 3 * 86400 + 20)

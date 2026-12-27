@@ -29,7 +29,7 @@ def check(name, cond, detail=""):
 
 def f(name, status="modified", plus=3, minus=0, prev=None, patch=True):
     r = {"filename": name, "status": status, "additions": plus, "deletions": minus}
-    if status == "modified" and patch:
+    if status in ("added", "modified") and patch:
         r["patch"] = "@@ -1 +1 @@\n+x"
     if prev is not None:
         r["previous_filename"] = prev
@@ -37,6 +37,16 @@ def f(name, status="modified", plus=3, minus=0, prev=None, patch=True):
 
 
 T = "plugins/guard/tests/test_merge_gate.py"
+
+
+def new(*lines):
+    """Новый тест-файл, patch — весь файл."""
+    return [{**f("plugins/guard/tests/test_new.py", "added", len(lines)),
+             "patch": f"@@ -0,0 +1,{len(lines)} @@\n" + "\n".join("+" + x for x in lines)}]
+
+
+MAIN = 'if __name__ == "__main__":'
+HARMLESS = [f("plugins/guard/tests/test_new.py")]
 LIGHT = [
     ("добавленный тест", [f("plugins/guard/tests/test_new.py", "added")]),
     ("тест правлен без удалённых строк", [f(T, plus=10)]),
@@ -46,7 +56,16 @@ LIGHT = [
     ("README.en.md", [f("plugins/pantheon/docs/charon/README.en.md", "added")]),
     ("drafts/*.md", [f("drafts/1065-plan.md", "added"), f("drafts/0771-threat-model.md", minus=2)]),
     ("тест и README вместе", [f(T), f("README.md")]),
-]
+    ("пустой добавленный файл в tests/", [f("plugins/guard/tests/fixtures/empty.txt", "added", 0, patch=False)]),
+    ("test_*.py в подпапке tests/", [f("plugins/guard/tests/sub/test_new.py", "added")]),
+    ("выход в удалённой строке контекста, не добавленной", [{**f(T), "patch": "@@ -1 +1 @@\n sys.exit(0)\n+x"}]),
+    ("return со значением из проверки", [{**f(T), "patch": "@@ -1 +1 @@\n+    return got[0]"}]),
+] + [(f"выход с итогом последней строкой: {x}", new("def t_x():", "    check(1)", "", x))
+     for x in ("sys.exit(main())", "sys.exit(main(CASES))", "sys.exit(1 if FAILS else 0)", "os._exit(1 if tm.FAILS else 0)",
+               "sys.exit(0 if all(results) else 1)", "sys.exit(0 if results and all(results) else 1)",
+               "raise SystemExit(main())")
+] + [("выход под __main__", new("def t_x():", "    check(1)", MAIN, "    t_x()", "    sys.exit(1 if FAILS else 0)"))]
+_IMPORTED = "инструкция"
 HEAVY = [
     ("удалённая строка в тесте", [f(T, minus=1)], "удалены строки"),
     ("run-tests.py (QUARANTINE, SKIP_NOT_MAC)", [f("plugins/pantheon/scripts/run-tests.py", plus=1)], "раннера"),
@@ -90,7 +109,43 @@ HEAVY = [
     ("двоичный modified без patch, deletions 0", [f("plugins/guard/tests/fixtures/x.bin", plus=0, patch=False)],
      "без patch"),
     ("modified с пустым patch", [{**f("plugins/guard/tests/test_x.py"), "patch": ""}], "без patch"),
-]
+    ("добавленный тест без patch", [f("plugins/guard/tests/test_new.py", "added", patch=False)], "без patch"),
+    ("CLAUDE.local.md в tests/", [f("plugins/guard/tests/CLAUDE.local.md", "added")], _IMPORTED),
+    ("AGENTS.override.md в tests/", [f("plugins/guard/tests/fixtures/AGENTS.override.md", "added")], _IMPORTED),
+    ("GEMINI.md в tests/", [f("plugins/guard/tests/GEMINI.md", "added")], _IMPORTED),
+    ("tests/json.py", [f("plugins/guard/tests/json.py", "added")], _IMPORTED),
+    ("tests/os/__init__.py", [f("plugins/guard/tests/os/__init__.py", "added")], _IMPORTED),
+    ("tests/json.pyc", [f("plugins/guard/tests/json.pyc", "added", 0, patch=False)], _IMPORTED),
+    ("tests/test_x.so", [f("plugins/guard/tests/test_x.so", "added", 0, patch=False)], _IMPORTED),
+    ("tests/x.pth", [f("plugins/guard/tests/x.pth", "added")], _IMPORTED),
+    ("tests/conftest.py", [f("plugins/pantheon/tests/conftest.py", "added")], _IMPORTED),
+    ("tests/merge.py — тень модуля lib", [f("plugins/pantheon/tests/merge.py", "added")], _IMPORTED),
+    ("тест, который импортируют другие", [f("plugins/pantheon/tests/test_merge.py")], _IMPORTED),
+] + [(f"добавлена строка «{line.strip()}»", [{**f(T), "patch": f"@@ -1 +1 @@\n+{line}"}], "выключать проверки")
+     for line in ("    os._exit(0)", "    sys.exit(0)", "raise SystemExit", "    exit(0)", "@unittest.skip('x')",
+                  "    self.skipTest('x')", "    raise SkipTest", "@pytest.mark.xfail", "    return",
+                  "        return None  # позже", "    return True", "    except:", "    except Exception:",
+                  "    except (OSError, BaseException) as e:", "    except AssertionError:", "    with suppress(Exception):",
+                  "    with contextlib.suppress(OSError, AssertionError):", "    if x: return", "    a(); return", "    else: return True",
+                  "    return; check(1)", "    assert True", "    assert(True), 'x'", "    self.assertTrue(True)",
+                  "    skip('нет node')", "@unittest.skipIf(True, 'x')", "    pytest.skip('x')", "    it.skip('x')",
+                  "    print('skip test_x: нет порта')", '    print(f"пропущено: {e}")', "    SKIPPED_BIND.append(name)",
+                  "pytestmark = pytest.mark.skip", "    SKIP |= {name}", "    SKIP.update(names)",
+                  "from unittest import skip as later", "@unittest.skip", "def test_env_of_skip():", "    # skip",
+                  "    x = 1\r    sys.stdout.close()")
+] + [(f"новый файл: {name}", new(*lines), "выключать проверки") for name, lines in (
+    ("выход не последней строкой", ("sys.exit(main())", "check(1)")),
+    ("sys.exit(0) последней строкой", ("check(1)", "sys.exit(0)")),
+    ("выход последней строкой функции, не под __main__", ("def t_x():", "    sys.exit(1 if FAILS else 0)")),
+    ("ранний return в тесте", ("def t_x():", "    return", "    check(1)")),
+    ("return в main до тестов", ("def main():", "    return 0", "    run_all()")),
+    ("голый return в помощнике без проверок", ("def fake(a):", "    return", "", "def t_x():", "    check(fake(1))")),
+    ("inline return в помощнике", ("def fake(a):", "    if a: return")),
+    ("одиночный CR", ("x = 1\ry = 2",)),
+)] + [("правка: выход с итогом — окружения не видно",
+      [{**f(T), "patch": "@@ -9,0 +10 @@\n+sys.exit(main())"}], "выключать проверки"),
+     ("новый файл не целиком (additions не сходится)",
+      [{**new("x = 1", "sys.exit(main())")[0], "additions": 3}], "выключать проверки")]
 
 
 def t_light_pr():
@@ -107,6 +162,28 @@ def t_light_pr():
                                ("changedFiles нет", one, None), ("запись не словарь", ["README.md"], 1)):
         ok, what = mg.light_pr(files, count)
         check(f"не лёгкий: {name}", ok is False and "не получен" in what, (ok, what))
+
+
+def t_imported_tests():
+    """metis-1073: тест-модуль, который импортирует другой тест, в списке LIGHT_NOT_RE — правка его не лёгкая. Список
+    закрытый: новый импорт без строки в LIGHT_NOT_RE краснеет здесь."""
+    import ast
+    import glob
+    mg = tm._load_merge_gate("merge_gate_light4")
+    plugins = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    paths = glob.glob(os.path.join(plugins, "*", "tests", "*.py"))
+    mods = {os.path.basename(p)[:-3]: p for p in paths}
+    imported = set()
+    for p in paths:
+        with open(p, encoding="utf-8") as fh:
+            for n in ast.walk(ast.parse(fh.read())):
+                names = [a.name for a in n.names] if isinstance(n, ast.Import) else \
+                    [n.module] if isinstance(n, ast.ImportFrom) and n.module else []
+                imported.update(x for x in names if x.startswith("test_") and x in mods)
+    check("импортируемые тесты найдены", "test_merge" in imported, imported)
+    for m in sorted(imported):
+        rel = "plugins/" + os.path.relpath(mods[m], plugins)
+        check(f"импортируемый тест не лёгкий: {rel}", mg.light_pr([f(rel)], 1)[0] is False, rel)
 
 
 def t_light_accept():
@@ -181,6 +258,7 @@ def t_record_efforts(h):
 def main():
     t_light_pr()
     t_light_accept()
+    t_imported_tests()
     base = None if not os.path.realpath(tempfile.gettempdir()).startswith(("/tmp", "/private/tmp")) else "/var/tmp"
     tmp = os.path.realpath(mkroot("light-pr-test-", first=base))
     try:
