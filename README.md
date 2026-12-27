@@ -2,7 +2,7 @@
 
 Маркетплейс плагинов Claude Code для системы агентов «Пантеон». Общие части собираются здесь сразу,
 поэтому на другой установке работает то же, что у владельца; роли армии, хранилище знаний и ключи у каждого свои.
-Приватный репозиторий `latark/agent-kit`; ведёт его metis-pantheon (изменения — после «да» владельца).
+Публичный репозиторий `latark/agent-kit`; ведёт его metis-pantheon (изменения — после «да» владельца).
 
 | Плагин | Что делает | Состояние |
 | --- | --- | --- |
@@ -34,6 +34,9 @@
 ### 2. Установка
 
 1. `brew install terminal-notifier`. Установщик сам его не ставит: если программы нет, он напечатает эту команду.
+   Homebrew после своей установки печатает раздел «Next steps» с командами, которые добавляют `brew` в PATH, —
+   выполните их. Пока они не выполнены, команда `brew` не находится: зовите `/opt/homebrew/bin/brew` (Apple Silicon)
+   или `/usr/local/bin/brew` (Intel). Установщик PATH не меняет; `brew` и `terminal-notifier` он ищет и в этих папках.
 2. `plugins/pantheon/bin/pantheon-setup` — из папки `agent-kit`. Он задаёт вопросы и у каждого шага пишет «ок»,
    «пропуск» или «не вышло».
 3. Сверьте версии: `git pull --ff-only`, затем `claude plugin list` — версии guard, pantheon и project-tools совпадают
@@ -57,6 +60,7 @@
   Данные: `~/.local/state/pantheon/domains.json` (собирает `pantheon domains build` из
   `~/ai/pantheon/directions.toml`) и `~/.claude/pantheon/policy.toml` — привилегии (образец —
   `plugins/guard/policy.example.toml`), правит только metis-pantheon.
+- Какие файлы тестов не идут в окне роли и почему — [plugins/pantheon/tests/WINDOW-FAILS.md](plugins/pantheon/tests/WINDOW-FAILS.md).
 - `plugins/pantheon/lib/pantheon.py` — планировщик и команда; `pantheon help` — список команд.
   Группы команд вынесены в модули `lib/` (metis-0586): `review`, `plugins`, `taskcli`, `consent`, `jobs`, `archive`,
   `quarantine`, `instructions`, `rolecmd`, `sessions`, `tasknote`, `perm`. `pantheon.py` подключает их через `_attach`: их имена остаются
@@ -1424,6 +1428,10 @@
   видит чужие процессы. Его потомков, в том числе ушедших через setsid, хук гасит по метке песочницы. Ссылка линтера
   из проекта наружу — не запускается. Без `sandbox-exec` (Linux) линтер не запускается; единственная запись — кэш uv, только для uvx.
   Выключатель — `PANTHEON_LINT_EDIT_OFF=1`. Тест — `plugins/pantheon/tests/test_lint_edit.py`.
+  **Не закрываем (metis-1559, 27.12.2026):** жёсткая ссылка на `.env` под другим именем и символические ссылки `.env*`
+  внутри `node_modules` и `.venv` (эти папки обход не читает, `SCAN_SKIP`) читаются из песочницы линтера. Причина:
+  такую ссылку надо создать намеренно, а граница здесь — песочница против ошибок агента, намеренный обход вне модели
+  угроз. Полное закрытие — обход файлов чужих пакетов на каждую правку.
 - `plugins/pantheon/hooks/dev-stop-verify.py` — Stop разработчика (в шапке ролей dev-*): красная проверка проекта
   возвращает, не больше трёх раз; очередь `heavy` — не возврат (DONE-02). Прогоном считается и
   `pantheon outside test --wait N` (без `--script` и `--sha`). Какая проверка (metis-0653): строка `dev: <команда>` файла
@@ -1581,6 +1589,34 @@
   `pantheon direction check` строкой «ВНИМАНИЕ» напоминает координатору, если стек есть, а инструмента нет и в
   `AGENTS.md` проекта нет строки «Отказ: <инструмент> — причина»; код выхода она не меняет. Запись реестра
   `planned = true` (направление ещё не заведено) check показывает как «запланировано», а не как ошибку (metis-1043).
+
+## Touch ID: аварийный путь
+
+Что делать, когда путь Touch ID не сработал: окно не показать, владельца нет у Mac, палец не проходит. «Да» —
+ответ владельца в окне вопросов Зевса на вопрос из заявки дословно. «Нет» — другого пути в коде нет: заявка ждёт или
+подаётся заново. Отказ в самом окне («Не сливать» и т. п.) — это ответ, а не сбой: путь ниже им не открывается.
+
+| Вид заявки | Аварийный путь |
+| --- | --- |
+| `pantheon merge request`, PR вне ядра | окна и так нет: сливает координатор metis-pantheon шлюзом guard или фраза «слей #N <hex>» (hex — от 7 до 40 знаков, начало SHA заявки) |
+| `pantheon merge request --restart <окно>`, PR вне ядра | фраза «слей #N <hex>» сливает, но окно не перезапускает: тревога, перезапуск — по Touch ID |
+| `pantheon merge request`, PR ядра | фраза не действует: `gh pr merge` в собственном терминале владельца, вне Claude Code (перезапуск окна `--restart` тогда не делается) |
+| `pantheon merge request`, пачка из нескольких PR | фраза не действует; те же пути для каждого PR по отдельности |
+| обновление управляемых настроек guard (окно прав администратора) | команда `sudo install …` из карточки «Руками» |
+| `pantheon owner-edit propose`, `policy set`, `packs approve-agent`, `gate core-review`, `grant request` | «да» в окне вопросов Зевса; если в тексте правки есть знаки Markdown, окно вопросов его не покажет, и вопрос — сообщением в чате |
+| `pantheon config request` | «да» |
+| `pantheon brew request` | «да» в окне вопросов или в чате; пояснение со знаками Markdown — только в чате |
+| `pantheon limit request` | «да» в окне вопросов или выбором варианта в чате; знаки Markdown в `--why` — отказ заявки; «да», данное позже суток после заявки, не действует |
+| `pantheon handoff touch worktree-remove` | нет |
+| `pantheon handoff touch deploy` | нет (окна нет только у выкладки с действующим закреплением) |
+| `pantheon handoff touch cdp-restart` | нет |
+| `pantheon handoff touch service-restart` | нет |
+| `pantheon browser allow` | «да» |
+| `pantheon browser submit`, `delete` (один элемент) | «да» на вопрос с кодом этой отправки |
+| `pantheon outside run --env … --approve` или `--pr N` | нет: повторить, когда владелец у Mac |
+| `pantheon secret ask` | `pantheon secret put <направление> <ИМЯ>` в терминале владельца |
+
+Без Touch ID вовсе, только «да»: `pantheon brew request`, `pantheon limit request`, удаление пачки в браузере.
 
 ## Проверки
 
