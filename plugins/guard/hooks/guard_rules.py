@@ -895,6 +895,7 @@ UNRESOLVED = "\0неразобранная-цель"
 PANTHEON_PRIVILEGED = {"archive", "install", "uninstall", "commit", "roles", "stop", "pause"}
 PANTHEON_OWNER_ONLY = {"approve"}  # заранее разрешённое (DONE-11) — только вы, не штаб: согласие не от имени владельца
 PANTHEON_JOB_ACTIONS = {"pause", "resume", "disable", "enable", "renew"}
+PANTHEON_ROLE_CMD_OPEN = {"status"}  # pantheon role (metis-0280): propose, apply и cancel — привилегированные
 # слияние ядра по Touch ID (metis-0285): заявку ставит и снимает роль, исполняет (`pantheon merge run`) только тик и
 # владелец — никому из ролей, и штабу тоже
 PANTHEON_MERGE_ROLE = {"request", "status", "cancel"}
@@ -2608,6 +2609,8 @@ def pantheon_cli(cmd, cwd):
             found.append("pantheon <подкоманда не разобрана>")
         elif sub in PANTHEON_PRIVILEGED | PANTHEON_OWNER_ONLY or (sub == "jobs" and (act is None or act in PANTHEON_JOB_ACTIONS)):
             found.append(f"pantheon {sub} {act or ''}".strip())
+        elif sub == "role" and act not in PANTHEON_ROLE_CMD_OPEN:
+            found.append(f"pantheon role {act or '<действие не разобрано>'}")
         elif sub == "merge" and act not in PANTHEON_MERGE_ROLE:
             found.append(f"pantheon merge {act or '<действие не разобрано>'}")
     return found
@@ -5931,6 +5934,94 @@ def check_web_private(event, tool, tool_input):
             "инструментом нельзя.")
 
 
+BROWSER_IRREVERSIBLE = {"click", "type", "submit", "delete"}  # lib/browser.py ACTS
+_BROWSER_VALUE_FLAGS = {"--browser", "--wait", "--task", "--why", "--to"}  # lib/browser.py parse
+
+
+def _browser_act(words):
+    """Действие `pantheon browser …` — первое слово без флага; None — не вычислить, "" — его нет."""
+    i = 0
+    while i < len(words):
+        x = words[i]
+        if x is None:
+            return None
+        if x in _BROWSER_VALUE_FLAGS:
+            i += 2
+        elif x.startswith("-"):
+            i += 1
+        else:
+            return x
+    return ""
+
+
+def check_pantheon_cmds(event, tool, tool_input):
+    """Команды пульта, которые ролям закрыты по второму слову: `browser click|type|submit|delete` — всем, кроме charon
+    (metis-0762), `owner-edit run` — всем ролям (metis-0913). Ваши сессии без роли и их субагенты — как были."""
+    cmd = tool_input.get("command") or ""
+    if tool != "Bash" or ("browser" not in cmd and "owner-edit" not in cmd):
+        return None
+    role, sub, _ = who(event)
+    if not (window_role() or is_pantheon_role(role) or sub) or owner_helper(role, sub):
+        return None
+    for name, texts in bash_analysis(cmd, os.path.realpath(event.get("cwd") or os.getcwd()))[1]:
+        words = _pantheon_words(name, texts)
+        if not words:
+            continue
+        if words[0] == "browser" and role != "charon":
+            act = _browser_act(words[1:])
+            if act is None or act in BROWSER_IRREVERSIBLE:
+                return (f"Правило pantheon-acl: `pantheon browser {act or '<действие не разобрано>'}` — действия на "
+                        "странице только у Харона (metis-0762). Чтение — `pantheon browser open|read|eval|net`; "
+                        "нажать, ввести, отправить или удалить — поручение Харону через Зевса.")
+        if words[:2] == ["owner-edit", "run"]:
+            return ("Правило pantheon-acl: `pantheon owner-edit run` исполняет только плановый проход (metis-0913). "
+                    "Правку защищённого ставь заявкой: `pantheon owner-edit propose`.")
+    return None
+
+
+CI_HINT = ("guard: тесты этого репозитория — в CI (`ci:` в .pantheon-verify): закоммить и смотри `gh pr checks`; проба "
+           "одного файла для argus — `heavy --probe`.")
+
+
+def _runs_tests(name, texts):
+    base = os.path.basename((name or "").rstrip("/"))
+    if base == "pytest":
+        return True
+    if not re.fullmatch(r"python[0-9.]*t?", base):
+        return False
+    words = [os.path.basename(x) for x in texts if x]
+    return any(w == "run-tests.py" or (w.startswith("test_") and w.endswith(".py")) for w in words) or any(
+        a == "-m" and b in ("pytest", "unittest") for a, b in zip(texts, texts[1:]))
+
+
+def _ci_only(d):
+    """Как ci_only_repo в plugins/pantheon/bin/heavy: ближайший git-корень с .pantheon-verify, где есть строка `ci:`."""
+    while True:
+        if os.path.exists(os.path.join(d, ".git")):
+            try:
+                with open(os.path.join(d, ".pantheon-verify"), encoding="utf-8") as fh:
+                    return any(ln.startswith("ci:") for ln in fh.read().splitlines())
+            except OSError:
+                return False
+        up = os.path.dirname(d)
+        if up == d:
+            return False
+        d = up
+
+
+def check_ci_hint(event, tool_input):
+    """Подсказка роли (не отказ, metis-1177): прогон тестов без heavy в репозитории «только CI»."""
+    cmd = tool_input.get("command") or ""
+    role, sub, _ = who(event)
+    if not (window_role() or is_pantheon_role(role) or sub) or "test" not in cmd \
+            or re.search(r"(?<![\w-])heavy(?![\w.-])", cmd):
+        return None
+    cwd = os.path.realpath(event.get("cwd") or os.getcwd())
+    if not any(_runs_tests(n, t) for n, t in bash_analysis(cmd, cwd)[1]):
+        return None
+    return CI_HINT if any(d and _ci_only(d) for d in bash_cwds(cmd, cwd)) else None
+
+
 def check_roles(event, tool, tool_input, skip=()):
     """Правила ролей по очереди: первый отказ — его текст. Иначе None или Allow — пропуск с
     предупреждениями шлюза слияния этого события (metis-0650); отказ следующего правила их отбрасывает.
@@ -5939,6 +6030,7 @@ def check_roles(event, tool, tool_input, skip=()):
     for rule, check in (("private", check_private), ("web-private", check_web_private), ("hq-projects", check_hq_projects), ("cdp-role", check_cdp_role),
                         ("daemon-roster", check_daemon_roster), ("push", check_push),
                         ("terminal", check_terminal), ("corpus-role", check_corpus_role),
+                        ("pantheon-acl", check_pantheon_cmds),
                         ("tg-secret", check_tg_readd), ("launchd-env", check_launchd_env), ("hestia", check_hestia)):
         if rule not in OFF and rule not in skip:
             reason = check(event, tool, tool_input)
@@ -6099,6 +6191,11 @@ def main(raw=None):
         elif tool == "Bash" and "spend" not in OFF and (said := strict(check_spend, event, tool, tool_input)):
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": said[0],
                                                      "permissionDecisionReason": said[1]}}, ensure_ascii=False))
+        elif tool == "Bash" and (hint := soft(check_ci_hint, event, tool_input)):
+            out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": hint}}
+            if notes:
+                out["systemMessage"] = "guard, шлюз слияния: " + "; ".join(notes)
+            print(json.dumps(out, ensure_ascii=False))
         elif notes:
             # шлюз слияния пропустил, но есть красная необязательная проверка CI (metis-0633) — строка пользователю;
             # предупреждения — из возврата проверки этого события, а не из модуля (metis-0650)
