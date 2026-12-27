@@ -74,8 +74,9 @@ STATE_DIR, PANTHEON, HOME, DOMAINS_FILE…) берутся через G — ег
    argus на любой модели, в том числе Sonnet (упрощение п. 9, 27.10). accept другой модели в PR ядра — как будто его
    нет, reject любой модели в силе.
    Ревью ядра отложено владельцем (metis-1445): пока [merge_core_review] policy.toml в силе (off_until — строка
-   «ГГГГ-ММ-ДДTЧЧ:ММ» в будущем, не дальше 7 дней; decision по образцу — core_review_off), PR ядра (CORE_FILES,
-   CORE_DIR, сборка окон BUILD_ROOTS) latark/agent-kit проходит без accept argus; reject, тесты или CI, строка merge-approve и прочее в силе.
+   «ГГГГ-ММ-ДДTЧЧ:ММ» в будущем, не дальше 7 дней; decision по образцу — core_review_off), любой PR latark/agent-kit — в
+   ядре (CORE_FILES, CORE_DIR, сборка окон BUILD_ROOTS) и вне его (metis-1461) — проходит без accept argus; reject,
+   тесты или CI, у PR ядра строка merge-approve и прочее в силе.
    Перед пропуском — строка STATE_DIR/logs/merge-unreviewed.jsonl и тревога в alerts.md; не записались — отказ.
    Незаменённый шаблон «<ID>» в ran — отказ ещё до записи. Модель сверяется и с транскриптом argus: record пишет в
    accept и reject поле "models" — значения message.model его assistant-записей; в PR ядра accept засчитывается,
@@ -2392,8 +2393,8 @@ def owner_approved(repo, pr, sha, now=None):
 
 # --- ревью ядра отложено владельцем (metis-1445, решение владельца 29.11) ----------------------------------------
 # Переключатель [merge_core_review] в policy.toml: off_until = "ГГГГ-ММ-ДДTЧЧ:ММ" (местное время), decision = "[id]".
-# Пока он в силе, PR ядра CORE_REVIEW_REPOS сливается без «принять» argus (правило «ядро — два Opus»), но со всем
-# остальным: тесты или CI, один --match-head-commit, [merge_repos], строка согласия владельца (Touch ID), без --auto.
+# Пока он в силе, «принять» argus не нужно ни одному PR CORE_REVIEW_REPOS — ни в ядре, ни вне его (metis-1461). Остальное
+# в силе: тесты или CI, один --match-head-commit, [merge_repos], у PR ядра — строка согласия (Touch ID), без --auto.
 # Нет раздела, поле не строка или не по образцу, срок прошёл или дальше CORE_REVIEW_MAX от сейчас — переключателя нет.
 # policy.toml роли не пишут: его правит только owner-edit по «да» владельца (`pantheon gate core-review off|on`).
 # core_review_off и CORE_REVIEW_* дословно те же в pantheon/lib/merge.py — сверяет test_merge_core_review (AST)
@@ -3466,8 +3467,8 @@ def gate_problem(event, policy, repo_name, cmd_repos, numbers, auto, heads, advi
                 + why_fp() + _empty_field_hint(verdicts) + _unreported_hint(verdicts, repo, pr) + f" {advice}")
     latest, direct, cut = head_verdicts(verdicts, sha)
     carried = [] if direct else _carried(verdicts, sha, fp, cut, fp.merged)
-    # metis-1445: ревью ядра отложено владельцем ([merge_core_review]) — PR ядра без «принять» argus, остальной шлюз
-    # (тесты или CI, строка согласия Touch ID, version) в силе; без журнала и тревоги ниже — отказ
+    # metis-1445: ревью ядра отложено владельцем ([merge_core_review]) — любой PR без «принять» argus, остальной шлюз
+    # (тесты или CI, у ядра строка согласия Touch ID, version) в силе; без журнала и тревоги ниже — отказ
     unreviewed = None
     if not direct and not carried and protect and repo in CORE_REVIEW_REPOS and core_review_off(policy) \
             and pr_view() is not None:

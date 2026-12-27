@@ -430,6 +430,9 @@ def test_gate_decision():
           (b.outs[-1], b.alerts()))
     b = box(moved, {"differs": [SHA2]})
     check("0396: код SHA2 другой — не переносится", not b.merges() and "0 из 2" in b.alerts(), b.alerts())
+    check("1094: подсказка называет условия переноса, как delta_carry",
+          "хотя бы одно последнее «принять» — на этом head" in b.alerts()
+          and "вернувшего не продолжили — переноса нет, нужны 2 новых «принять» на этом head" in b.alerts(), b.alerts())
     b = box([("accept", SHA2, "s1"), ("accept", SHA, "s2")], {"same": [SHA2]})
     check("0396: одно «принять» на SHA и одно перенесённое — два рецензента, сливает", len(b.merges()) == 1,
           (b.outs[-1], b.alerts()))
