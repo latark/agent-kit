@@ -72,7 +72,10 @@ try:
           # metis-1530 (часть metis-1572): --repo с путём от / или ~/, все четыре флага
           "pantheon worktree add x --repo /srv/repo", "pantheon worktree add x --repo ~/ai/agent-kit",
           "pantheon worktree add x --branch b --base origin/main --repo ~/r --detach",
-          "git worktree list", "echo $'a\\tb' worktree (", "echo worktree", "pantheon merge request 5 -R o/r",
+           # metis-1592: --repo и у remove, с --force в любом порядке
+           "pantheon worktree remove x --repo /srv/repo", "pantheon worktree remove tmp-1 --force --repo ~/r",
+           "pantheon worktree remove tmp-1 --repo ~/r --force",
+           "git worktree list", "echo $'a\\tb' worktree (", "echo worktree", "pantheon merge request 5 -R o/r",
           "pantheon task set metis-1 --note 'pantheon worktree add x — сделано'")
     for cmd in OK:
         r = run(cmd)
@@ -87,11 +90,11 @@ try:
            "pantheon worktree add -x", "pantheon worktree add x --force", "pantheon worktree remove x --force --force",
            "pantheon worktree remove -f x", "pantheon worktree remove --force x",
            "pantheon worktree add x --detach --base a --branch b --repo ~/r --detach",
-           # --repo: только один путь от / или ~/, без .., кавычек, переменных и соседней команды; не у remove и list
-           *(f"pantheon worktree add x --repo{v}" for v in (
+           # --repo: только один путь от / или ~/, без .., кавычек, переменных и соседней команды; не у list
+           *(f"pantheon worktree {sub} x --repo{v}" for sub in ("add", "remove") for v in (
                "", " ../x", " rel/x", " .", " ~", " ~/a/../b", " /a/../b", " ~user/x", " $HOME/x", " '/x'", "=/x", " /x*",
-               " /x && id", " /x;id", " /x | id", " $(id)", " /x --force")),
-           "pantheon worktree remove x --repo /x", "pantheon worktree list --repo /x",
+               " /x && id", " /x;id", " /x | id", " $(id)", " /x --repo /x --force")),
+           "pantheon worktree add x --repo /x --force", "pantheon worktree remove x --force --repo /x --force", "pantheon worktree list --repo /x",
            "pantheon worktree add x --detach=1",
            # F1: разбор строку не понял — сырая строка с пультом всё равно должна совпасть с образцом
            "pantheon worktree add x (", "pantheon worktree add x {", "pantheon worktree add x 'oops",
@@ -167,11 +170,12 @@ try:
     m = load(src.replace("|--detach)){0,4})", "|--detach)){0,5})"))
     check("мутант Д2: пять флагов вместо четырёх — образец пропускает",
           run("pantheon worktree add x --detach --base a --branch b --repo ~/r --detach", m) is None)
-    rel = r"|--repo[ \t]+~?/"
+    rel = 'r"--repo[ \\t]+~?/"'
     check("самопроверка мутантов: образец --repo один", src.count(rel) == 1)
-    m = load(src.replace(rel, r"|--repo[ \t]+(?:~?/)?"))
+    m = load(src.replace(rel, 'r"--repo[ \\t]+(?:~?/)?"'))
     check("мутант: --repo с относительным путём — образец пропускает",
-          run("pantheon worktree add x --repo rel/x", m) is None)
+          run("pantheon worktree add x --repo rel/x", m) is None
+          and run("pantheon worktree remove x --repo rel/x", m) is None)
 finally:
     shutil.rmtree(root, True)
 

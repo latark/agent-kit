@@ -5,7 +5,7 @@
 сливает; не пройден, а «принять» старше суток — одна тревога в сутки на head. Отказ владельца и cancel на этот head —
 ни заявки, ни тревоги, новый head — снова в счёт; погасшая заявка — только тревога; снятая шлюзом — не раньше 6 ч.
 Черновик, PR без «принять» и сбой gh — тишина, проход жив. metis-1533: слово «не сливай», отказ без заявки, снятие
-посреди обхода, замок merge-run, один «принять» вне ядра, предел попыток, координатор направления, одно окно.
+посреди обхода, заявка роли посреди обхода (metis-1595), замок merge-run, один «принять» вне ядра, предел попыток, координатор направления, одно окно.
 Поддельные gh, окно и HOME — из _merge_common.
 
 Запуск: python3 -I plugins/pantheon/tests/test_merge_stuck.py  (код выхода 0 — все прошли)
@@ -116,14 +116,14 @@ def entry(at, text):
     return f"\n## {datetime.fromtimestamp(at).strftime('%Y-%m-%d %H:%M:%S')}\n{text}\n"
 
 
-def approve_line(b, at, sha):
+def approve_line(b, at, sha, pr=PR):
     """Строка согласия владельца, как её пишет merge.approve → путь файла."""
     d = os.path.join(b.state, "owner-log")
     os.makedirs(d, mode=0o700, exist_ok=True)
     p = os.path.join(d, "merge-approve.log")
     with open(p, "a", encoding="utf-8") as fh:
         fh.write(f"{datetime.fromtimestamp(at).astimezone().isoformat(timespec='seconds')} merge-approve "
-                 f"{REPO}#{PR} {sha}\n")
+                 f"{REPO}#{pr} {sha}\n")
     return p
 
 
@@ -552,6 +552,51 @@ def test_one_window_old_heads():
         check(f"1533 п.8: стоит {name} на прошлых head, её PR готовы на новых — второго окна нет",
               b.req(other) is None and all((b.req(pr) or {}).get("sha") == head(pr) for pr in old)
               and f"ждут окна: {len(old) + 1}" in b.outs[-1], (b.req(7), b.req(other), b.outs[-1]))
+
+
+def test_one_window_role_during_pass():
+    """metis-1595 п.1: роль подала заявку на нынешний head PR из группы посреди обхода — остальным второго окна нет."""
+    for name, prs in (("пачка", (7, 8, 9)), ("пара", (7, 8))):
+        b = many(prs)
+        os.makedirs(os.path.dirname(b.req_path()), mode=0o700, exist_ok=True)
+        b.set("gh-view-side", b.req_path(7) + "\n" + json.dumps({"repo": REPO, "pr": 7, "sha": head(7), "by": "роль",
+                                                                 "created": T0 - 5}))
+        b.run()
+        check(f"1595 п.1: {name}, заявку на первый PR посреди обхода подала роль — второго окна нет",
+              (b.req(7) or {}).get("by") == "роль" and not any(b.req(pr) for pr in prs[1:])
+              and "поставлено 0" in b.outs[-1] and f"ждут окна: {len(prs)}" in b.outs[-1], (b.log(), b.outs[-1]))
+    # заявка появилась уже после выбора группы: видит её только сверка внутри stuck_request
+    code = f"""
+import sys; sys.path.insert(0, {mc.LIBDIR!r})
+import pantheon as p
+m = p.merge_mod()
+s = m.stuck_mod()
+queue = m.queue
+def seen():
+    print("замок", p.locked("merge-queue"))
+    return queue()
+m.queue = seen
+m.write_req(dict(repo={REPO!r}, pr=7, sha={head(7)!r}, by="роль", created={T0}))
+rows = [({REPO!r}, n, "%040x" % n, {{}}, {{}}) for n in (7, 8)]
+print("окно", s.stuck_request(rows, set()))
+print("окно", s.stuck_request(rows, {{({REPO!r}, 7, {head(7)!r})}}))
+"""
+    b = box()
+    os.makedirs(os.path.dirname(b.req_path()), mode=0o700, exist_ok=True)
+    r = subprocess.run([mc.PY311, "-I", "-c", code], env=b.env(T0), capture_output=True, text=True, timeout=60)
+    check("1595 п.1: окно сверяется под замком merge-queue; своя заявка вне ядра окном не считается",
+          r.stdout.split() == ["замок", "True", "окно", "None", "замок", "True", "окно", "1"], (r.stdout, r.stderr))
+
+
+def test_approved_does_not_hold():
+    """metis-1595 п.2: проход упал между согласием и записью итога — PR с давней неудачей других не держит."""
+    b = many((7, 8))
+    journal(b, "merge-failed", T0 - 7 * HOUR, sha=head(7), pr=7)
+    approve_line(b, T0 - HOUR, head(7), pr=7)
+    b.run()
+    check("1595 п.2: первый PR со свежим согласием без итога — заявка второму, первому нет",
+          b.req(7) is None and (b.req(8) or {}).get("sha") == head(8) and "ждут окна" not in b.outs[-1],
+          (b.req(7), b.req(8), b.outs[-1]))
 
 
 def test_batch_one_created():

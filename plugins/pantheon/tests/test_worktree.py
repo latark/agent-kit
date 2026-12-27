@@ -25,6 +25,8 @@
 - add --repo (metis-1572): копия в названном репозитории, а не в папке оболочки; свои папки окна проверяются и для
   него; относительный путь, не-репозиторий, подпапка и worktree — отказ 2 с причиной последней строкой; вывод add
   называет репозиторий;
+- remove --repo (metis-1592): убирается копия названного репозитория, одноимённая в папке оболочки цела; чужое
+  направление, относительный путь, повтор и пустое значение — отказ 2; подсказки add и remove называют --repo;
 - мутанты встроены: копия lib с откатом проверки (.., ссылка, своё направление, hooksPath) — тот же случай проходит,
   то есть тест краснеет на откате.
 
@@ -658,15 +660,40 @@ r = cli(near, "add", "m5", lib=mutant('          + f"; репозиторий {P
 check("мутант: без хвоста вывода репозиторий не назван", r.returncode == 0 and "репозиторий" not in r.stdout, r.stdout)
 
 # metis-1580: «уже есть» при --repo зовёт в тот же репозиторий; «сначала cd» — только без --repo
-CD_FAR = f"`cd {os.path.realpath(far)}`, затем отдельной командой `pantheon worktree remove f1`"
+RM_FAR = f"`pantheon worktree remove f1 --repo {os.path.realpath(far)}`"
 r = cli(near, "add", "f1", "--repo", far)
-check("add --repo: «уже есть» — сначала cd в названный репозиторий, потом remove",
-      r.returncode == 2 and CD_FAR in last(r), r.stderr)
+check("add --repo: «уже есть» — remove с тем же --repo (metis-1592)", r.returncode == 2 and RM_FAR in last(r), r.stderr)
 r = cli(far, "add", "f1")
-check("add без --repo: «уже есть» — remove без cd", r.returncode == 2 and "`pantheon worktree remove f1`" in last(r)
-      and "`cd " not in last(r), r.stderr)
-r = cli(near, "add", "f1", "--repo", far, lib=mutant("        if named:", "        if False:"))
-check("мутант: без ветки --repo совета cd нет", "уже есть" in r.stderr and "`cd " not in r.stderr, r.stderr)
+check("add без --repo: «уже есть» — remove без --repo", r.returncode == 2
+      and "`pantheon worktree remove f1`" in last(r), r.stderr)
+r = cli(near, "add", "f1", "--repo", far, lib=mutant(' if named else ""', ' if False else ""'))
+check("мутант: без ветки --repo подсказка его не называет", "уже есть" in r.stderr and "--repo" not in r.stderr, r.stderr)
+
+# metis-1592: remove --repo — cd у субагента сбрасывается между вызовами, remove ушёл бы в репозиторий его оболочки
+for repo in (near, far):
+    cli(repo, "add", "same", "--detach")
+open(os.path.join(wt(far, "same"), "run.log"), "w").write("x\n")
+r = cli(near, "remove", "same", "--repo", far)
+check("remove --repo грязной копии — код 1, подсказка с --repo и --force, обе копии целы", r.returncode == 1
+      and f"`pantheon worktree remove same --repo {os.path.realpath(far)} --force`" in r.stderr
+      and os.path.isdir(wt(far, "same")) and os.path.isdir(wt(near, "same")), r.stderr)
+for bad, why in ((["--repo", "../far"], "абсолютный путь"), (["--repo"], "нужно значение"),
+                 (["--repo", far, "--repo", far], "по разу"), (["--force", "--force"], "по разу"), (["x"], "лишнее слово")):
+    r = cli(near, "remove", "same", *bad)
+    check(f"remove same {' '.join(bad)} — отказ 2 «{why}», копии целы", r.returncode == 2 and why in last(r)
+          and os.path.isdir(wt(far, "same")) and os.path.isdir(wt(near, "same")), r.stderr)
+cli(other, "add", "same")
+r = cli(mine, "remove", "same", "--repo", other, extra=themis)
+check("remove --repo чужого направления — отказ 2, копия цела", r.returncode == 2 and "направления athena-y" in last(r)
+      and os.path.isdir(wt(other, "same")), r.stderr)
+r = cli(near, "remove", "same", "--repo", far, "--force")
+check("remove --repo --force: убрана копия названного репозитория, одноимённая в папке оболочки цела", r.returncode == 0
+      and not os.path.exists(wt(far, "same")) and os.path.isdir(wt(near, "same")), r.stderr)
+cli(far, "add", "same", "--detach")
+r = cli(near, "remove", "same", "--repo", far,
+        lib=mutant("            repo = _repo(cwd) if path is None else _named_repo(path)\n", "            repo = _repo(cwd)\n"))
+check("мутант: --repo у remove не учтён — убрана копия в папке оболочки", os.path.isdir(wt(far, "same"))
+      and not os.path.exists(wt(near, "same")), r.stderr)
 outside = os.path.join(ROOT, "outside-copy")
 git(far, "worktree", "add", "-q", "--detach", outside)
 r = cli(near, "add", "f6", "--repo", outside)

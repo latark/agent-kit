@@ -9,13 +9,14 @@ Upstash и Vast — mcp_gate.py. Намеренный обход, свой ко�
 
 Неузнанный запускатель (metis-1582): bash_analysis знает env, nohup, uv run, xargs…, а conda run, tmux, screen, ssh — нет.
 Поэтому vastai ищем и среди слов любой другой команды, а слово с пробелами (`tmux new -d 'vastai …'`) разбираем как
-строку. Не ищем у команд из QUIET: они слова не запускают. Имя команды не вычислено (`$(which vastai) …`) или команды
+строку. Не ищем у команд из QUIET: они слова не запускают, — и под обёрткой из PREFIX тоже (heard). Имя команды не вычислено (`$(which vastai) …`) или команды
 оболочке не видны (`… | bash`, `bash -c "$(…)"`), а строка называет vastai, — вопрос. Правило зовёт
 guard_rules.check_spend; выключить — GUARD_OFF=spend.
 """
 import os
 import re
 import shlex
+from collections import Counter
 
 ANY = None
 # глагол → объекты, которые идут без вопроса; ANY — любой объект (или команда из одного слова)
@@ -52,6 +53,16 @@ whence where whereis man tldr open code cd pushd mkdir rm rmdir trash touch cp m
 curl wget pip pip3 brew for case select export declare typeset local readonly read set unset basename dirname realpath
 xargs
 """.split())
+# обёртки перед командой (metis-1594). bash_analysis пробует начать команду с каждого слова после них: `timeout 60 grep
+# -r vastai src` даёт и запись «vastai src». Все они есть в guard_rules._WRAPPERS (тест сверяет)
+PREFIX = frozenset("""
+sudo doas env command builtin exec nohup time nice timeout gtimeout caffeinate stdbuf unbuffer ionice setsid noglob
+nocorrect watch repeat chronic heavy
+""".split())
+STEP = re.compile(r"-.*|[\d.]+[smhd]?|\w+=.*", re.S)   # слова обёртки до команды: опция, число или срок, A=1
+NO_VALUE = re.compile(r"-\d+|--[\w-]+=.*|-[ioe](?:L|\d+)")   # после другой опции слово может быть её значением: sudo -u git
+# «опция, нулевой байт, следующее слово» — как в guard_rules: bash -eo pipefail, но не zsh -opipefail -s (metis-1592)
+SHELL_VALUE = re.compile(r"(?:[-+][oO]|--rcfile|--init-file)\0(?![-+])|[-+][A-Za-z]*[oO][A-Za-z]*\0\w+\Z")
 CODE = re.compile(r"(?:python|pypy)[0-9.]*t?|node|deno|ruby|perl|php|osascript", re.I)
 DEPTH = 4   # строка внутри слова внутри слова…: глубже — «не разобрана»
 
@@ -107,6 +118,49 @@ def calls(name, texts, line):
     return out
 
 
+def _base(word):
+    return os.path.basename((word or "?").rstrip("/"))
+
+
+def muted(name, texts):
+    """Номер слова, с которого под обёрткой name начинается тихая команда или свой код; None — не обёртка, другая
+    команда или неясно, где она начинается."""
+    if name not in PREFIX:
+        return None
+    for i, x in enumerate(texts):
+        if x is None or not (STEP.fullmatch(x) or _base(x) in PREFIX):
+            quiet = x is not None and _base(x) != "xargs" and (_base(x) in QUIET or CODE.fullmatch(_base(x)))
+            before = texts[i - 1] if i else ""
+            return i if quiet and (not before.startswith("-") or NO_VALUE.fullmatch(before)) else None
+    return None
+
+
+def heard(cmds, parse):
+    """Номера записей cmds без тех, которые bash_analysis сделал из слов тихой команды под обёрткой.
+    Записи снимаем по счёту: та же команда, написанная в строке отдельно (`timeout 5 echo vastai …; vastai …`),
+    остаётся."""
+    tails, inner, out = Counter(), Counter(), []
+    for n, (name, texts) in enumerate(cmds):
+        key = (_base(name), tuple(texts))
+        if inner[key]:   # из слова-строки: её разбор уже посчитан целиком
+            inner[key] -= 1
+            continue
+        i = muted(name, texts)
+        if tails[key]:
+            tails[key] -= 1
+            i = -1 if name in PREFIX else None
+        elif i is None:
+            out.append(n)
+        if i is None:
+            continue
+        for k in [k for k, x in enumerate(texts) if not (x or "").startswith("-")][:24]:   # 24 — как в guard_rules
+            if k > i or (k < i and _base(texts[k]) not in PREFIX):
+                tails[(_base(texts[k]), tuple(texts[k + 1:]))] += 1
+            if k > i and re.search(r"\s", texts[k] or ""):
+                inner.update((_base(m), tuple(t)) for m, t in parse(texts[k])[1])
+    return out
+
+
 def unseen(name, texts):
     """Оболочка или eval, чьих команд не видно: они идут из конвейера или из подстановки."""
     if name == "eval":
@@ -115,7 +169,8 @@ def unseen(name, texts):
         return False
     if any(re.fullmatch(r"-[a-z]*c[a-z]*", x or "") for x in texts):
         return None in texts
-    return "-s" in texts or all((x or "?").startswith("-") for x in texts)
+    own = [x or "?" for i, x in enumerate(texts) if not (i and SHELL_VALUE.match(f"{texts[i - 1] or ''}\0{x or ''}"))]
+    return "-s" in own or all(x[0] in "-+" for x in own)
 
 
 def package_at(name, texts, i):
@@ -160,10 +215,12 @@ def search(line, parse, depth=0):
     if depth >= DEPTH or (blind and not cmds):
         return ["— строка не разобрана, напиши её проще"]
     out = []
-    for (name, texts), tails in zip(cmds, package_tails(cmds, parse), strict=True):
+    tails = package_tails(cmds, parse)   # по полному списку: heard часть записей снимает
+    for k in heard(cmds, parse):
+        name, texts = cmds[k]
         if blind and unseen(name, texts):
             out.append("— команды оболочке не видны (конвейер или подстановка)")
-        out += [w for w in (costly(a) for a in calls(name, texts, line) if len(a) not in tails) if w]
+        out += [w for w in (costly(a) for a in calls(name, texts, line) if len(a) not in tails[k]) if w]
         if name in QUIET or CODE.fullmatch(name) or _named(name):
             continue
         for x in texts:
