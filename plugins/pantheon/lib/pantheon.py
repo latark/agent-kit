@@ -10024,10 +10024,10 @@ def check(paths=None, quiet=False):
         unlinked = None if any(x is None for x in srcs) else T.unlinked_decisions(
             tasks_now, srcs[0], srcs[1], srcs[2].splitlines(), now())
         stuck = board_merged_open(T, now(), "merged_stuck")  # metis-1255; None — сбой, ключи «сверки» держит tail_alert
+        files, hold = T.file_tails(tasks_now, os.path.join(AI_HOME, "knowledge", "inbox"), PANTHEON, now(), TAIL_TEXT, stuck)
         tails = ([("хвост", f"{i}:{hashlib.sha1(ln.encode()).hexdigest()[:10]}", f"{i}: «{ln[:140]}»")
                   for i, ln in T.tail_lines(tasks_now, now())]
-                 + [("отчёт", p, f"{p}:{n}") for p, n in T.inbox_orphans(tasks_now, os.path.join(AI_HOME, "knowledge", "inbox"), now())]
-                 + [("ревью", p, f"{p}:{n}") for p, n in T.review_debts(tasks_now, PANTHEON, now())]
+                 + files
                  + [("часть", f"{i}:{hashlib.sha1(ln.encode()).hexdigest()[:10]}", f"{i}: «{ln[:140]}»")
                     for i, ln in T.part_stalled(tasks_now, now())]
                  # metis-1255: PR слит, задача висит дольше 3 суток — одна тревога на задачу, со списком пунктов
@@ -10114,7 +10114,7 @@ def check(paths=None, quiet=False):
         else:
             clear_once("check-nobody")
         unlinked_alert(T, unlinked)
-        tail_alert(T, tails, hold=("сверка",) if stuck is None else ())
+        tail_alert(T, tails, hold=hold)
         if not paths:
             pack_check(quiet=True)
         return 0
@@ -10229,12 +10229,10 @@ def tails_board(items):
 
 def tail_alert(T, items, hold=()):
     """Тревоги «хвосты не теряются» (metis-0504): items — [(вид, ключ, место)], вид хвост | отчёт | ревью, место — id
-    задачи и строка журнала либо файл:строка. Стиль unlinked_alert: один раз на ключ, только о новых. Первый проход
-    (файла STATE/tail-seen.json нет или он испорчен) запоминает всё и даёт одну сводную тревогу — сколько хвостов
-    уже есть по видам и где список (Доска/Хвосты.md), без перечня: молча старые хвосты не пропадают (metis-0572), а
-    сотня строк не становится шумом. Записи о том, чего в наборе
-    больше нет (хвост поправили, задачу завели), из файла уходят; по виду называется не больше TAIL_SHOWN. hold — виды,
-    чей источник в этот проход не прочитан (metis-1255): их прежние ключи остаются, тревог по ним нет."""
+    задачи и строка журнала либо файл:строка; один раз на ключ, только о новых. Первый проход (STATE/tail-seen.json нет
+    или испорчен) запоминает всё и даёт одну сводную тревогу без перечня (metis-0572). Чего в наборе больше нет — из
+    файла уходит; по виду называется не больше TAIL_SHOWN. hold — виды, чей источник не прочитан (metis-1255,
+    metis-0541): их прежние ключи остаются, тревог по ним нет."""
     p = path("tail-seen.json")
     try:
         with open(p, encoding="utf-8") as fh:
@@ -10243,6 +10241,8 @@ def tail_alert(T, items, hold=()):
             raise ValueError("не словарь")
     except (OSError, ValueError):
         seen = None
+    if seen is None and hold:  # первый проход — только по всем источникам: иначе непрочитанное потом придёт пачкой
+        return
     t = now()
     keep, shown_all = {}, set()
     for kind in TAIL_TEXT:

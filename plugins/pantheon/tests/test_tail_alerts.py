@@ -143,6 +143,44 @@ def merged_stuck_hold(env, state, t):
           len(lines_with(env["PANTHEON_HOME"], "PR слит больше 3 суток")) == 1, alerts_of(env["PANTHEON_HOME"]))
 
 
+def unread_source():
+    """metis-0541: папка или файл не прочитались — прежние ключи остаются, после починки тревога не приходит заново."""
+    tmp, home, state, env = make()
+    inbox = os.path.join(tmp, "ai", "knowledge", "inbox")
+    dirp = os.path.join(home, "directions", "metis-pantheon")
+    seen_p = os.path.join(state, "tail-seen.json")
+    put(os.path.join(inbox, "research-old.md"), "# a\n")
+    put(os.path.join(dirp, "review-1-argus.md"), "1. Д a.py:1 долг\n")
+    new(env, "задача с хвостом")
+    run(env, "task", "set", "metis-0001", "--note", "остался хвост по resume")
+
+    def locked(path, t):
+        mode = os.stat(path).st_mode & 0o777
+        os.chmod(path, 0)
+        try:
+            return run(env, "check", "--quiet", t=t)
+        finally:
+            os.chmod(path, mode)
+
+    locked(inbox, T0 + 5)
+    check("0541: первый проход без прочитанного inbox — слежение не начато", not os.path.exists(seen_p))
+    run(env, "check", "--quiet", t=T0 + 10)
+    before = json.loads(read(seen_p))
+    n = len(alerts_of(home).splitlines())
+    check("0541: первый проход по всем источникам запомнил все три вида",
+          {k.split("|")[0] for k in before} >= {"хвост", "отчёт", "ревью"}, str(before))
+    for i, (what, path) in enumerate((("папка inbox", inbox), ("файл ревью", os.path.join(dirp, "review-1-argus.md")),
+                                      ("папка задач", os.path.join(dirp, "tasks")))):
+        r = locked(path, T0 + 60 * (i + 1))
+        kept = json.loads(read(seen_p))
+        check(f"0541: {what} не читается — ключи tail-seen.json на месте", set(before) <= set(kept),
+              f"{kept} {r.stderr}")
+        run(env, "check", "--quiet", t=T0 + 60 * (i + 1) + 30)
+        got = [ln for ln in alerts_of(home).splitlines()[n:]
+               if "хвост в журнале" in ln or "файл inbox старше" in ln or "ревью с находкой Д" in ln]
+        check(f"0541: {what} снова читается — повторной тревоги нет", not got, str(got))
+
+
 def main():
     tmp, home, state, env = make()
     inbox = os.path.join(tmp, "ai", "knowledge", "inbox")
@@ -449,4 +487,5 @@ def main():
 
 if __name__ == "__main__":
     merged_stuck_e2e()  # до main: main печатает итог по results и выходит
+    unread_source()
     main()

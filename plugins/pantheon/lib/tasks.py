@@ -25,6 +25,10 @@ import importlib.util as _ilu
 _spec = _ilu.spec_from_file_location("pantheon_deferral", os.path.join(os.path.dirname(os.path.abspath(__file__)), "deferral.py"))
 _deferral = _ilu.module_from_spec(_spec)  # metis-0834: отложенные вопросы; файл рядом, путь импорта под -I не нужен
 _spec.loader.exec_module(_deferral)
+_spec = _ilu.spec_from_file_location("pantheon_tailfiles", os.path.join(os.path.dirname(os.path.abspath(__file__)), "tailfiles.py"))
+_tail = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(_tail)
+inbox_orphans, review_debts, file_tails, D_FINDING_RE = _tail.inbox_orphans, _tail.review_debts, _tail.file_tails, _tail.D_FINDING_RE
 
 SCHEMA_VERSION = 1
 TYPES = ("task", "stage", "project", "story")
@@ -4479,7 +4483,6 @@ def unlinked_decisions(tasks, decisions_text, zeus_log_text, board_lines, t, min
 # на имя которого не ссылается ни одна задача; тот же срок, что у (б): лид заводит задачи после слияния, не сразу.
 
 TAIL_DAYS = 7  # строка журнала старше — уже не для тика
-TAIL_FILE_HOURS = 24
 # «остаток недели / лимита / дня» — запас времени или денег, а не недоделанная работа (metis-0572); \b после слова — иначе
 # «остатком недели» обходит просмотр откатом \w+ на «остатко»; основы просмотра — только формы существительного:
 # «остаток недельного плана», «минутной проверки», «бюджетного модуля», «токенизатора», «временных файлов», «часть» — хвост
@@ -4488,8 +4491,6 @@ TAIL_RE = re.compile(r"хвост\w*|остат(?:ок|к\w+)\b(?!\s+(?:неде
 TAIL_ID_RE = re.compile(r"(?<![\w-])[a-z][a-z0-9]*-\d{2,}(?!\w)")
 JOURNAL_LINE_RE = re.compile(r"^- (\d{4}-\d\d-\d\d \d\d:\d\d) — ([^:\n]*): (.*)$")
 TAIL_SKIP_ACTORS = ("check",)  # записи самого тика — не слова агента
-FINDINGS_ZERO_RE = re.compile(r"^findings:\s*0\s*$", re.M)
-D_FINDING_RE = re.compile(r"^\s*(?:[-*]\s+|\d+[.)]\s+)?\**Д\d*(?![\w])\**\s*[·.:—–)-]?\s*\S")
 
 
 TAIL_CLOSED_RE = re.compile(r"(?:закрыт|снят|устранён|устранен|выполнен|доделан|погашен)\w*", re.I)
@@ -4638,84 +4639,6 @@ def stalled(tasks, t, days=STALL_DAYS):
         if last is not None and t - last > days * 86400:
             out.append((tid, head["status"], int((t - last) // 86400)))
     return out
-
-
-def _task_refs(tasks):
-    """Слова, на которые ссылаются задачи: поля source и from, заголовок и тело (до и после «## Журнал») целиком."""
-    parts = []
-    for _, head, body in tasks.values():
-        parts += [str(head.get(k) or "") for k in ("source", "from", "title")]
-        parts.append(body or "")
-    text = "\n".join(parts)
-    return text, set(re.findall(r"[\w.-]+", text))
-
-
-def _file_linked(name, text, words):
-    stem = os.path.splitext(name)[0]
-    return name in words or stem in words or (("." in stem) and stem in text)
-
-
-def _listing(d, pattern=None):
-    try:
-        names = sorted(os.listdir(d))
-    except OSError:
-        return []
-    return [n for n in names if not n.startswith(".") and (pattern is None or pattern.match(n))
-            and os.path.isfile(os.path.join(d, n))]
-
-
-def _old_enough(p, t, hours):
-    try:
-        return t - os.stat(p).st_mtime > hours * 3600
-    except OSError:
-        return False
-
-
-def inbox_orphans(tasks, inbox_dir, t, hours=TAIL_FILE_HOURS):
-    """[(путь, 1)] файлы inbox старше hours часов, на имя которых не ссылается ни одна задача; findings: 0 — исключение."""
-    text, words = _task_refs(tasks)
-    out = []
-    for n in _listing(inbox_dir):
-        p = os.path.join(inbox_dir, n)
-        if not _old_enough(p, t, hours) or _file_linked(n, text, words):
-            continue
-        try:
-            with open(p, encoding="utf-8") as fh:
-                if FINDINGS_ZERO_RE.search("".join(fh.readline() for _ in range(40))):
-                    continue
-        except (OSError, UnicodeDecodeError):
-            pass  # не текст — ссылки на него всё равно нет
-        out.append((p, 1))
-    return out
-
-
-def review_debts(tasks, pantheon, t, hours=TAIL_FILE_HOURS):
-    """[(путь, строка первой Д-находки)] из <pantheon>/directions/*/review-*.md, старше hours часов, без ссылки из задач."""
-    text, words = _task_refs(tasks)
-    rx = re.compile(r"review-.*\.md$")
-    out = []
-    base = os.path.join(pantheon, "directions")
-    for dn in _listing_dirs(base):
-        for n in _listing(os.path.join(base, dn), rx):
-            p = os.path.join(base, dn, n)
-            if not _old_enough(p, t, hours) or _file_linked(n, text, words):
-                continue
-            try:
-                with open(p, encoding="utf-8") as fh:
-                    for i, ln in enumerate(fh, 1):
-                        if D_FINDING_RE.match(ln):
-                            out.append((p, i))
-                            break
-            except (OSError, UnicodeDecodeError):
-                continue
-    return out
-
-
-def _listing_dirs(d):
-    try:
-        return sorted(n for n in os.listdir(d) if os.path.isdir(os.path.join(d, n)))
-    except OSError:
-        return []
 
 
 # --- поле project — только имя проекта из directions.toml (metis-0323) ---------------------------------------------
