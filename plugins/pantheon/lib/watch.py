@@ -655,12 +655,15 @@ def relay_zeus(agents, items, t):
 
         def how(name, sid):
             return GA.how(name, sid) if sid in ghosts else f"claude attach {sid}"
+
+        def cite(why):  # чужой текст — цитатой (SEC-13, metis-0304): свои «» внутри её не закроют
+            return "«" + " ".join(str(why).split()).replace("«", '"').replace("»", '"') + "»"
         if len(due) == 1:
             name, sid, why = due[0]
-            text = f"{P.START_MARK} {name} ({sid}) ждёт вас: {why} — {how(name, sid)}"
+            text = f"{P.START_MARK} {name} ({sid}) ждёт вас: {cite(why)} — {how(name, sid)}"
         else:
             text = f"{P.START_MARK} ждут вас {len(due)} сессии: " + "; ".join(
-                f"{name} ({sid}): {why} — {how(name, sid)}" for name, sid, why in due)
+                f"{name} ({sid}): {cite(why)} — {how(name, sid)}" for name, sid, why in due)
         pushed = P.push_text(z["sessionId"], text)
         if not pushed:
             return False
@@ -842,9 +845,10 @@ def sessions(agents, doms, t=None):
     relay_zeus(agents, [w for w in waiting if w[0] not in covered] + dead, t)
     GA.relayed([w[1] for w in dead], t)
     wait_cards(agents, waiting, t, covered)  # metis-1122: дольше 5 мин — карточка владельцу, дольше 30 — повтор
-    # вышла из blocked — запись снимаем: вернётся в blocked, будет новый пункт (передача раз на пункт)
+    # вышла из blocked — запись снимаем: вернётся в blocked, будет новый пункт (передача раз на пункт). Пустой список
+    # claude agents — не «все вышли», а сбой или перезапуск Claude Code: записи целы (metis-0304)
     st = P.read_json(P.path("relay.json"), {})
-    if isinstance(st, dict) and st:
+    if agents and isinstance(st, dict) and st:
         keep = {k: v for k, v in st.items() if k in {w[1] for w in waiting + dead}}
         if keep != st:
             P.write_json(P.path("relay.json"), keep)
