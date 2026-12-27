@@ -8,7 +8,9 @@
 свойства проверяет прокси в процессе теста: соединения — socketpair, qmd — настоящий подпроцесс (test_proxy_inproc).
 """
 import collections
+import contextlib
 import http.client
+import io
 import json
 import os
 import signal
@@ -237,8 +239,9 @@ def test_backend_fails():
                 proxy.kill()
                 rc = None
         text = open(os.path.join(tmp, "proxy.log")).read()
-        check("qmd не поднялся — клиенту закрытое соединение, в журнале код выхода, прокси вышел",
-              got != "ответ" and "кодом 3" in text and rc == 0, f"{got} {rc} {text}")
+        last = (text.strip().splitlines() or [""])[-1]
+        check("qmd не поднялся — клиенту закрытое соединение, прокси вышел с кодом 1, причина — последней строкой",
+              got != "ответ" and "ни разу не поднялся" in last and "кодом 3" in last and rc == 1, f"{got} {rc} {text}")
         lst.close()
 
 
@@ -556,6 +559,7 @@ class SlowQmd:
         self.loop = threading.Lock()
         self.hold = threading.Event()
         self.searches = []  # тексты поисков, дошедших до qmd
+        self.found = "нашёл"  # текст ответа на поиск
         self.pid = 1
         self.returncode = None
 
@@ -598,7 +602,7 @@ class SlowQmd:
         if path == b"/query" or params.get("name") == "query":
             self.searches.append(body.get("id"))
             self.hold.wait(60)
-            text = "нашёл"
+            text = self.found
         else:
             text = "Total documents: 7" if params.get("name") == "status" else "прочее"
         return {"jsonrpc": "2.0", "id": (body or {}).get("id"), "result": {"content": [{"type": "text", "text": text}]}}
@@ -754,6 +758,34 @@ def test_queue_hung():
               f"{code} {body}")
 
 
+def test_queue_not_reading():
+    """Клиент на связи, но ответ не читает: место свободно через SEND_MAX; медленный, но читающий получает всё."""
+    with queue_proxy() as q:
+        old = q.od.SEND_MAX
+        q.qmd.hold.set()
+        q.qmd.found = "x" * 8_000_000  # заведомо больше буферов сокета
+        try:
+            q.od.SEND_MAX = 10
+            slow = q.ask(http_req("query", 0))
+            q.until(lambda: q.qmd.searches)
+            time.sleep(0.5)
+            code, body, _ = read_reply(slow)
+            check("отправка: клиент читает с задержкой — ответ целиком", code == 200 and text_of(body) == q.qmd.found,
+                  f"{code} {str(body)[:200]}")
+            q.until(lambda: q.proxy.gate.size() == 0)
+            q.od.SEND_MAX = 0.5
+            deaf = q.ask(http_req("query", 1))  # соединение открыто до конца теста, не читаем
+            q.until(lambda: 1 in q.qmd.searches)
+            check("отправка: клиент не читает ответ — место в очереди свободно",
+                  q.until(lambda: q.proxy.gate.size() == 0, 5), str(q.proxy.gate.size()))
+            q.qmd.found = "нашёл"
+            code, body, _ = read_reply(q.ask(http_req("query", 2)), 5)
+            check("отправка: следующий поиск проходит", text_of(body) == "нашёл", f"{code} {str(body)[:200]}")
+            deaf.close()
+        finally:
+            q.od.SEND_MAX = old
+
+
 def test_queue_keepalive():
     """Обычные запросы и поиск на одном соединении; чужой Origin сведений прокси не получает."""
     with queue_proxy() as q:
@@ -800,6 +832,80 @@ def test_cut_request():
     check("поиск к qmd — с Connection: close, без keep-alive, тело то же",
           raw.count(b"Connection:") == 1 and b"Connection: close\r\n" in raw
           and raw.partition(b"\r\n\r\n")[2] == q.partition(b"\r\n\r\n")[2], str(raw))
+
+
+def test_never_up():
+    """metis-0260: сервер ни разу не поднялся — код 1 и причина последней строкой; в остальных случаях код 0."""
+    sys.path.insert(0, LIB)
+    import ondemand
+
+    def child(code):
+        return subprocess.Popen([sys.executable, "-I", "-c", code], stdin=subprocess.DEVNULL)
+
+    def missing():
+        raise FileNotFoundError(2, "нет такой программы", "qmd")
+
+    def refuse(port):
+        raise ConnectionRefusedError("не слушает")
+
+    def first_only(port):
+        if port != 1:
+            raise ConnectionRefusedError("не слушает")
+        a, b = socket.socketpair()
+        b.close()
+        return a
+
+    sleep, exit3 = "import time; time.sleep(60)", "import os; os._exit(3)"
+
+    def case(starts, connect, during=None, dials=1, ready=30):
+        """(код, последняя строка журнала) прокси: i-й запуск сервера — starts[i], during(p) — после соединений."""
+        todo, ports, lst, out, res = iter(starts), iter(range(1, 100)), FakeListener(), io.StringIO(), {}
+        p = ondemand.Proxy([lst], lambda port: next(todo)(), 1, ready_timeout=ready, connect=connect,
+                           new_port=lambda: next(ports))
+        with contextlib.redirect_stderr(out):
+            t = threading.Thread(target=lambda: res.setdefault("rc", p.run()), daemon=True)
+            t.start()
+            for i in range(dials):
+                c = lst.dial()
+                c.settimeout(20)
+                if during is None or i:
+                    with contextlib.suppress(OSError):
+                        c.recv(1)  # прокси закрыл соединение: запуск кончился
+                if i == 0 and during is not None:
+                    during(p)
+                c.close()
+            t.join(30)
+        return res.get("rc"), (out.getvalue().strip().splitlines() or [""])[-1]
+
+    rc, last = case([lambda: child(exit3)], refuse)
+    check("ни разу не поднялся (вышел с кодом 3) — код 1, причина последней строкой",
+          rc == 1 and "ни разу не поднялся" in last and "кодом 3" in last, f"{rc} {last}")
+    rc, last = case([missing], refuse)
+    check("программы сервера нет — код 1, причина последней строкой",
+          rc == 1 and "ни разу не поднялся" in last and "нет такой программы" in last, f"{rc} {last}")
+    rc, last = case([lambda: child(sleep)], refuse, ready=0.3)
+    check("сервер не начал принимать соединения — код 1, причина последней строкой",
+          rc == 1 and "ни разу не поднялся" in last and "не принял соединение" in last, f"{rc} {last}")
+    rc, last = case([], refuse, dials=0)
+    check("запросов не было — код 0: сервер и не поднимали", rc == 0 and "простой" in last, f"{rc} {last}")
+
+    def stop_midway(p):
+        end = time.monotonic() + 10
+        while p.proc is None and time.monotonic() < end:
+            time.sleep(0.02)
+        p.stop.set()
+    rc, last = case([lambda: child(sleep)], refuse, during=stop_midway)
+    check("остановлен посреди запуска — код 0: это не сбой сервера", rc == 0 and "SIGTERM" in last, f"{rc} {last}")
+
+    def crash(p):
+        end = time.monotonic() + 10
+        while not p.was_up and time.monotonic() < end:
+            time.sleep(0.02)
+        p.proc.kill()
+        p.proc.wait()
+    rc, last = case([lambda: child(sleep), lambda: child(exit3)], first_only, during=crash, dials=2)
+    check("раз поднялся, потом не смог — код 0 («ни разу» — не этот случай)", rc == 0 and "простой" in last,
+          f"{rc} {last}")
 
 
 # --- весь путь службы: pantheon qmd serve (Python 3.11+) ------------------------------------------------------------
@@ -1028,7 +1134,9 @@ if __name__ == "__main__":
     test_queue_off()
     test_queue_gone()
     test_queue_hung()
+    test_queue_not_reading()
     test_queue_keepalive()
+    test_never_up()
     test_launchctl_unknown()
     listen = can_listen()
     if listen:

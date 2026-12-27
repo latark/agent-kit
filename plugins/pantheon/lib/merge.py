@@ -204,10 +204,10 @@ TEST = None
 CORE_FILES = ("plugins/guard/hooks/merge_gate.py", "plugins/guard/hooks/protect_config.py",
               "plugins/guard/managed-settings.json", "plugins/pantheon/lib/window_rules.py",
               "plugins/pantheon/hooks/ctx.py", "plugins/pantheon/hooks/hooks.json", "plugins/pantheon/lib/merge.py",
-              "plugins/pantheon/lib/merge_stuck.py",
-              "plugins/pantheon/lib/plugin_map.py", "plugins/pantheon/plugins-by-role.toml",
-              "plugins/pantheon/lib/review_rules.py", "plugins/pantheon/lib/answers.py",
-              "plugins/pantheon/lib/supabase_migrate.py", ".claude-plugin/marketplace.json")
+              "plugins/pantheon/lib/merge_stuck.py", "plugins/pantheon/lib/plugin_map.py",
+              "plugins/pantheon/plugins-by-role.toml", "plugins/pantheon/lib/review_rules.py",
+              "plugins/pantheon/lib/answers.py", "plugins/pantheon/lib/supabase_migrate.py",
+              "plugins/pantheon/lib/outside_migrate.py", ".claude-plugin/marketplace.json")
 CORE_DIR = ("plugins/guard", "plugins/pantheon/roles", ".github", "plugins/pantheon/packs")
 # файлы, где ядро — сборка и запуск окон по AST (BUILD_ROOTS шлюза, metis-0404, 0552): окно Touch ID называет их
 # среди ядра, как только PR их правит, — шлюз уже счёл PR ядром или не смог проверить (metis-0551); совпадение
@@ -1834,9 +1834,9 @@ AREA_FILES = {
     "plugins/pantheon/hooks/ctx.py": "хуки Пантеона", "plugins/pantheon/hooks/hooks.json": "хуки Пантеона",
     "plugins/pantheon/lib/plugin_map.py": "плагины ролей", "plugins/pantheon/plugins-by-role.toml": "плагины ролей",
     "plugins/pantheon/lib/review_rules.py": "правила ревью", "plugins/pantheon/lib/answers.py": "ответы владельца",
-    "plugins/pantheon/lib/supabase_migrate.py": "миграции Supabase", ".claude-plugin/marketplace.json":
-    "список плагинов", "plugins/pantheon/lib/pantheon.py": "сборка окон", "plugins/pantheon/lib/sessions.py":
-    "сборка окон"}
+    "plugins/pantheon/lib/supabase_migrate.py": "миграции Supabase", "plugins/pantheon/lib/outside_migrate.py":
+    "миграции Supabase", ".claude-plugin/marketplace.json": "список плагинов",
+    "plugins/pantheon/lib/pantheon.py": "сборка окон", "plugins/pantheon/lib/sessions.py": "сборка окон"}
 AREA_DIRS = (("plugins/guard", "guard (защиты)"), ("plugins/pantheon/roles", "правила ролей"),
              (".github", "CI GitHub"), ("plugins/pantheon/packs", "пакеты окон"))
 TASK_RE = re.compile(r"(?<![a-z0-9-])([a-z]{2,12}-\d{3,5})(?![0-9])")   # номер задачи: не длиннее 18 знаков

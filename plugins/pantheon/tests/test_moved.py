@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -16,6 +17,18 @@ _ROOT = mkroot("moved-root-")  # окно роли: metis-0941
 tempfile.tempdir = _ROOT
 os.environ["TMPDIR"] = _ROOT
 _atexit.register(_shutil.rmtree, _ROOT, True)
+# pgrep подставной для всех запусков CLI: настоящий видит `sessync _run` этого Mac, migrate-paths отказывает — и тест
+# падал при сборке карты плановым проходом (metis-1542). Есть файл BUSY — «sessync идёт».
+_BIN = os.path.join(_ROOT, "bin")
+BUSY = os.path.join(_BIN, "busy")
+os.mkdir(_BIN)
+with open(os.path.join(_BIN, "pgrep"), "w", encoding="utf-8") as _fh:
+    _fh.write(f"#!/bin/sh\n[ -e {shlex.quote(BUSY)} ] && echo 1\n")
+os.chmod(os.path.join(_BIN, "pgrep"), 0o755)
+os.environ["PATH"] = _BIN + os.pathsep + os.environ["PATH"]
+# и замок sessync — свой: вызовы migrate внутри теста читают XDG_STATE_HOME и HOME этого процесса (metis-1542)
+STATE = os.path.join(_ROOT, "state")
+os.environ["XDG_STATE_HOME"] = STATE
 
 RUN_PY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib", "run.py")
 MOVED_PY = os.path.join(os.path.dirname(RUN_PY), "moved.py")
@@ -170,6 +183,12 @@ def main():
     write(os.path.join(new_av, "keep.jsonl"), "{}\n")
     write(os.path.join(new_av, "s3.jsonl"), "другой\n")   # одноимённый файл: конфликт, прежний остаётся
     tr_before = read(transcript)
+    write(BUSY, "")
+    before = snapshot(tmp)
+    r = run("migrate-paths", "agent-kit", "workshop", "finances")
+    check("идёт sessync (CLI берёт pgrep теста, а не этого Mac): отказ, код 1, ничего не изменено",
+          r.returncode == 1 and "отказ   идёт sessync" in r.stdout and snapshot(tmp) == before)
+    os.remove(BUSY)
     r = run("migrate-paths", "agent-kit", "workshop", "finances")
     out = r.stdout
     check("слияние истории: одноимённый файл — конфликт, код 1, файл и старая папка на месте, остальное сделано",
@@ -416,6 +435,11 @@ def load_moved():
 def edge_cases():
     """Ссылки, done() без новой папки (мутанты argus-2 Д2) и запись целиком (Д2 argus-1)."""
     M = load_moved()
+    lock = os.path.join(STATE, "sessync", "lock")
+    os.makedirs(lock)
+    held = M.sessync_running()
+    os.rmdir(lock)
+    check("замок sessync берётся из папки состояния теста, а не этого Mac", held and not M.sessync_running())
     tmp = os.path.realpath(tempfile.mkdtemp(prefix="moved-edge-"))
     ext = os.path.join(tmp, "ext")
     write(os.path.join(ext, "agents", "x.md"), f"~/{WS}\n")

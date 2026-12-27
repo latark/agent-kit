@@ -21,8 +21,12 @@ subscriptions/listen, и счёт по соединениям не отпуст�
 поиск за раз, ещё QUEUE_WAITING ждут у прокси, остальным — отказ сразу (MCP: isError с текстом, REST: 503): роль
 отличит его от пустого ответа. На status при занятой очереди прокси отвечает сам: последними сведениями qmd с их
 временем, а без них — состоянием очереди. Остальное, и любой не-HTTP, идёт побайтно, как раньше. Клиент ушёл из
-очереди — место свободно сразу; ушёл посреди поиска — когда qmd его досчитает (отменить поиск qmd не умеет).
+очереди — место свободно сразу; ушёл посреди поиска — когда qmd его досчитает (отменить поиск qmd не умеет);
+на связи, но ответ не читает — через SEND_MAX соединение закрывается.
 Не считаются запросы с телом chunked или больше MAX_BODY: клиенты MCP так не шлют. Proxy(gate=None) — без очереди.
+
+Код выхода (metis-0260): 1 — сервер пробовали поднять, и он не поднялся ни разу; причина — последней строкой журнала.
+0 — сервер хоть раз принял соединение или его и не поднимали. По ненулевому коду службу находит сборка служб.
 
 Только стандартная библиотека.
 Запасной путь для тестов: PANTHEON_LISTEN_FDS="3[,4…]" — готовые слушающие сокеты вместо launchd.
@@ -53,6 +57,7 @@ QUEUE_WAITING = 3
 QUEUE_WAIT = 25  # ждущий дольше получает тот же отказ: поиски идут медленно, а таймаут MCP 30 с молчит о причине
 SEARCH_MAX = 600  # qmd молчит на поиск дольше — место освобождается, иначе один зависший закрыл бы поиск навсегда
 STATUS_WAIT = 3  # status без ответа qmd дольше — отвечает прокси (цель metis-1646 — быстрее 5 с)
+SEND_MAX = 10  # клиент не читает ответ дольше — закрыть; меньше QUEUE_WAIT, иначе ждущие получили бы отказ из-за него
 GONE_POLL = 0.2  # как часто ждущий в очереди проверяет, что его клиент ещё на связи
 MAX_HEAD = 64 * 1024
 MAX_BODY = 1024 * 1024
@@ -214,6 +219,17 @@ def client_gone(conn):
         return True
 
 
+def send(conn, data):
+    """Ответ клиенту не дольше SEND_MAX: без предела клиент, который на связи, но не читает, держал бы место в очереди."""
+    conn.settimeout(SEND_MAX)
+    try:
+        conn.sendall(data)
+    except TimeoutError:
+        raise TimeoutError(f"клиент не читает ответ {SEND_MAX} с — закрываю") from None
+    finally:
+        conn.settimeout(None)  # client_gone с таймаутом ждал бы данных, а не отвечал сразу
+
+
 class Gate:
     """Очередь поиска: первый в places считает, остальные ждут; мест 1 + waiting. Место освобождает leave()."""
 
@@ -285,10 +301,16 @@ class Proxy:
         self.last = time.monotonic()
         self.conns = set()
         self.stop = threading.Event()
+        self.was_up = False  # сервер хоть раз принял соединение
+        self.fail = ""  # причина последнего неудачного запуска; остановка прокси посреди запуска — не сбой
 
     def touch(self):
         with self.lock:
             self.last = time.monotonic()
+
+    def failed(self, why):
+        self.fail = why
+        log(why)
 
     def backend(self):
         """Порт идущего сервера; не шёл — поднять и дождаться приёма соединений. None — не поднялся."""
@@ -300,19 +322,28 @@ class Proxy:
             self.port = self.new_port()
             t0 = time.monotonic()
             self.next_warm = t0 + self.restart_gap
-            self.proc = self.start(self.port)
+            try:
+                self.proc = self.start(self.port)
+            except OSError as e:
+                self.proc = None
+                self.failed(f"сервер не запустился: {e}")
+                return None
             while time.monotonic() - t0 < self.ready_timeout and not self.stop.is_set():
                 if self.proc.poll() is not None:
-                    log(f"сервер не поднялся: вышел с кодом {self.proc.returncode}")
+                    self.failed(f"сервер не поднялся: вышел с кодом {self.proc.returncode}")
                     return None
                 try:
                     self.connect(self.port).close()
+                    self.was_up = True
                     log(f"сервер поднят за {time.monotonic() - t0:.1f} с, pid {self.proc.pid}")
                     self.touch()  # время запуска не съедает простой
                     return self.port
                 except OSError:
                     time.sleep(0.05)
-            log(f"сервер не принял соединение за {self.ready_timeout} с — гашу")
+            if self.stop.is_set():
+                log("остановка во время запуска сервера — гашу")
+            else:
+                self.failed(f"сервер не принял соединение за {self.ready_timeout} с — гашу")
             self.stop_backend()
             return None
 
@@ -397,7 +428,7 @@ class Proxy:
                     return b"".join(got)
                 self.touch()
                 got.append(data)
-                conn.sendall(data)
+                send(conn, data)
         finally:
             with self.lock:
                 self.conns.discard(up)
@@ -411,10 +442,10 @@ class Proxy:
                 return
             if why:
                 log(f"отказ поиску: {why}")
-                conn.sendall(refusal(req))
+                send(conn, refusal(req))
             elif self._ask(conn, req) is None:
                 log(f"поиск без ответа {SEARCH_MAX} с — место освобождено")
-                conn.sendall(refusal(req, HUNG_TEXT))
+                send(conn, refusal(req, HUNG_TEXT))
         finally:
             self.gate.leave(ticket)
 
@@ -424,7 +455,7 @@ class Proxy:
             return
         raw = None if self.gate.size() else self._ask(conn, req, STATUS_WAIT)
         if raw is None:
-            conn.sendall(self.gate.own_status(req))
+            send(conn, self.gate.own_status(req))
             return
         result = mcp_result(raw)
         if result is not None:
@@ -470,7 +501,7 @@ class Proxy:
             self._pipe(up, conn)
             t.join()
         except OSError as e:
-            log(f"соединение с сервером: {e}")
+            log(f"соединение: {e}")
         finally:
             with self.lock:
                 self.conns.discard(conn)
@@ -523,5 +554,8 @@ class Proxy:
         for s in self.listeners:
             sel.unregister(s)
             s.close()  # закрываем свою копию; сокет launchd остаётся слушать
+        if self.fail and not self.was_up:
+            log(f"выход: {why}, код 1 — сервер ни разу не поднялся: {self.fail}")
+            return 1
         log(f"выход: {why}")
         return 0
