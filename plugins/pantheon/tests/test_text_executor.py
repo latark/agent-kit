@@ -183,6 +183,7 @@ def hook_tests():
     check("text-stop: PANTHEON_TEXT_STOP_OFF=1 — выключен", r.returncode == 0)
 
     odd_transcript_test(stop, tmp)
+    handback_tests(stop, rep, tmp, good)
     main_transcript_test(env, tmp)
     direction_tests(stop, rep, tmp, home, state, drafts, good)
     own_direction_tests(stop, rep, tmp, home, state, good)
@@ -222,6 +223,36 @@ def odd_transcript_test(stop, tmp):
         write(tr, "".join(json.dumps(x) + "\n" for x in [last, *lines]))
         r = stop(transcript=tr)
         check(f"text-stop: транскрипт, {name} — проверка идёт, отказ", r.returncode == 2 and "Итог:" in r.stderr)
+
+
+def handback_tests(stop, rep, tmp, good):
+    """metis-1629: наверх уходит сообщение SubagentHandback — проверяется оно, а не последний текст."""
+    def hand(msg, i="h1"):
+        inp = msg if isinstance(msg, (dict, list)) else {"message": msg}
+        return {"type": "assistant", "message": {"id": "m" + i, "content": [
+            {"type": "tool_use", "id": i, "name": "SubagentHandback", "input": inp}]}}
+
+    def result(i="h1", err=False):
+        return {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": i, "is_error": err}]}}
+
+    ok, bad = rep(good), "Статус: готово, итога нет"
+    task = {"type": "user", "message": {"content": "Ещё одно поручение"}}
+    cases = (
+        ("сдан отчёт с «Итог:», последний текст посторонний — принят", [hand(ok), result()], "Сдал.", 0),
+        ("сдан отчёт с «Итог:», последнего текста нет — принят", [hand(ok), result()], None, 0),
+        ("сдан отчёт с «Итог:», последний текст пуст — принят", [hand(ok), result()], "", 0),
+        ("сдан отчёт без «Итог:», а в последнем тексте он есть — отказ", [hand(bad), result()], ok, 2),
+        ("из двух сдач берётся последняя", [hand(ok), result(), hand(bad, "h2"), result("h2")], ok, 2),
+        ("сдача вернулась ошибкой — смотрит последний текст", [hand(ok), result(err=True)], bad, 2),
+        ("ошибка другого инструмента сдачу не снимает", [hand(ok), result("t9", True)], bad, 0),
+        ("новое поручение после сдачи — смотрит последний текст", [hand(ok), result(), task], bad, 2),
+        ("сдача без текста — отказ", [hand({"message": 5}), result()], ok, 2),
+        ("input сдачи не объект — отказ", [hand([1]), result()], ok, 2))
+    for i, (name, recs, last, code) in enumerate(cases):
+        t = os.path.join(tmp, f"hand-{i}.jsonl")
+        write(t, "".join(json.dumps(x) + "\n" for x in recs))
+        r = stop(last, transcript=t)
+        check(f"text-stop: SubagentHandback, {name}", r.returncode == code)
 
 
 def main_transcript_test(env, tmp):

@@ -347,7 +347,13 @@ def keep_awake(agents, registry, doms, t):
 
 
 def status_line(t=None):
-    """Строка раздела Mac в `pantheon status`: только читает awake.json."""
+    """Строка раздела Mac в `pantheon status`: сон и, если раздулся, fseventsd с командой владельцу (metis-0619)."""
+    big = P.culprits_mod().fseventsd_line()
+    return _sleep_line(t) + (f"; {big[1]}" if big else "")
+
+
+def _sleep_line(t):
+    """Можно ли Mac спать: только читает awake.json."""
     t = P.now() if t is None else t
     st = P.read_json(P.path("awake.json"), {})
     if st.get("pid") and float(st.get("until") or 0) > t and pid_is_ours(st["pid"]):
