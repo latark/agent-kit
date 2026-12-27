@@ -894,7 +894,9 @@ answer и плановый проход, это скрипты, guard их не 
   сессии: `archive`, `install`, `uninstall`, `commit`, `stop`, `pause`, `jobs pause|resume|disable|enable|renew`,
   `roles build` (ролям — только `--out <папка> [--src <папка>]` внутри временной папки, п. ниже). `pantheon saved` и
   `pantheon who` открыты всем. `pantheon approve` — только владелец, `pantheon merge` — роли только `request`, `status`,
-  `cancel`; `pantheon role` — только `status`, а `propose`, `apply` и `cancel` — не роли (metis-0280). Пульт по пути (`sh ~/.local/bin/pantheon …`) и копия под другим именем судятся так же. Файлы `~/ai/pantheon`
+  `cancel`; `pantheon role` — только `status` и справка (без действия, `-h`, `--help`), а `propose`, `apply` и `cancel` — не
+  роли (metis-0280): `pantheon role apply|propose|cancel` закрыт сессиям с agent_type и субагентам, а главная сессия
+  фонового окна координатора под это правило не попадает. Пульт по пути (`sh ~/.local/bin/pantheon …`) и копия под другим именем судятся так же. Файлы `~/ai/pantheon`
   из `HQ_ONLY` (approvals.toml, schedule.toml, directions.toml, decisions.md, board.md и др.) правит только Пританей.
   По второму слову ролям, субагентам и окнам ролей закрыты ещё (правило pantheon-acl; ваши сессии без роли и их
   встроенные субагенты — как были): `pantheon browser click|type|submit|delete` — действия на странице только у charon

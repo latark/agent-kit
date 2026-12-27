@@ -4,7 +4,9 @@
 
 Запуск: python3 -I plugins/guard/tests/test_core_fixes.py
 """
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -59,6 +61,14 @@ try:
                 "pantheon role $A x"):
         expect(f"0280: роль — {cmd} — отказ", "deny", bash(cmd), "команда пульта" if "$" not in cmd else "")
     expect("0280: роль — pantheon role status — можно", "allow", bash("pantheon role status"))
+    for cmd in ("echo pantheon role apply x", "grep -rn pantheon role .", "pantheon role", "pantheon role -h",
+                "pantheon role --help"):
+        expect(f"0280: роль — {cmd} — можно", "allow", bash(cmd))
+    for cmd in ("env X=1 pantheon role apply x", "timeout 5 pantheon role apply x", "bash -c 'pantheon role apply x'",
+                "sh ~/.local/bin/pantheon role apply x", "python3 ~/.local/bin/pantheon.py role apply x",
+                "cd /tmp && pantheon role apply x", "$P role apply x"):
+        got = bash(cmd)
+        check(f"0280: роль — {cmd} — отказ", got[0] == "deny", got[:2])
     expect("0280: сессия без роли — pantheon role apply — можно", "allow", bash("pantheon role apply x", role=None, sub=False))
 
     # metis-0762
@@ -128,6 +138,16 @@ try:
     expect("730: Read ~/… — отказ", "deny", ask("Read", {"file_path": "~/ai/knowledge/me/finance.md"}), "private")
     expect("1534: Grep path с пробелом впереди — отказ", "deny",
            ask("Grep", {"pattern": "x", "path": " " + me}), "private")
+    lit = {"Grep path": ("Grep", {"pattern": "x", "path": "$HOME/ai/knowledge/me"}),
+           "Glob path": ("Glob", {"pattern": "*.md", "path": "$HOME/ai/knowledge/me"}),
+           "Glob pattern": ("Glob", {"pattern": "$HOME/ai/knowledge/me/*.md"})}
+    for name, (tool, ti) in lit.items():
+        expect(f"730: {name} с $HOME — буквальное имя, не личное", "allow", ask(tool, ti))
+    hint = "Исключения rg ставь последними"
+    expect("1534: rg: подсказка о порядке исключений", "deny",
+           bash("rg -g '!me' -g '!Self' -g '!Areas' -g '!People' -g 'm*' x ~/ai/knowledge"), hint)
+    got = bash("rg -g '!me' x ~/ai/knowledge")
+    check("1534: rg без отменённых исключений — без подсказки о порядке", got[0] == "deny" and hint not in got[1], got[:2])
     expect("1534: git log --grep с личным путём в тексте — можно", "allow",
            bash("git log --grep '~/ai/knowledge/me'"))
     expect("1534: cat личного файла — отказ", "deny", bash("cat ~/ai/knowledge/me/finance.md"), "private")
@@ -215,6 +235,24 @@ try:
                      ("python3 tests/test_x.py", {"role": None, "sub": False})):
         got = bash(cmd, **{"role": "hephaestus-shop", **kw2})
         check(f"1177: {cmd} {kw2} — без подсказки", not hint(got), got[2])
+    # systemMessage шлюза слияния не теряется рядом с подсказкой
+    spec = importlib.util.spec_from_file_location("guard_rules_hint", RULES)
+    g = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(g)
+    g.MODE, g.check_roles = "strict", lambda *a, **k: g.allow(["красная проверка"])
+    g.check_window = g.check_pantheon = g.check_protect_config = g.check_domain = lambda *a: None
+    buf, saved = io.StringIO(), dict(os.environ)
+    os.environ["PANTHEON_ROLE"] = "domain-coordinator"
+    try:
+        with contextlib.redirect_stdout(buf):
+            g.main(json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": j(SHOP),
+                               "tool_input": {"command": "pytest -q"}}).encode())
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+    said = json.loads(buf.getvalue())
+    check("1177: подсказка CI и systemMessage шлюза — вместе", "красная проверка" in said.get("systemMessage", "")
+          and "gh pr checks" in said["hookSpecificOutput"].get("additionalContext", ""), said)
     os.remove(verify)
     got = bash("pytest -q", role="hephaestus-shop")
     check("1177: репозиторий без ci: — без подсказки", not hint(got), got[2])

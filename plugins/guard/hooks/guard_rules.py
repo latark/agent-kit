@@ -895,7 +895,8 @@ UNRESOLVED = "\0неразобранная-цель"
 PANTHEON_PRIVILEGED = {"archive", "install", "uninstall", "commit", "roles", "stop", "pause"}
 PANTHEON_OWNER_ONLY = {"approve"}  # заранее разрешённое (DONE-11) — только вы, не штаб: согласие не от имени владельца
 PANTHEON_JOB_ACTIONS = {"pause", "resume", "disable", "enable", "renew"}
-PANTHEON_ROLE_CMD_OPEN = {"status"}  # pantheon role (metis-0280): propose, apply и cancel — привилегированные
+# pantheon role (metis-0280): propose, apply и cancel — привилегированные; без действия, -h и --help — справка
+PANTHEON_ROLE_CMD_OPEN = {"status", "", "-h", "--help"}
 # слияние ядра по Touch ID (metis-0285): заявку ставит и снимает роль, исполняет (`pantheon merge run`) только тик и
 # владелец — никому из ролей, и штабу тоже
 PANTHEON_MERGE_ROLE = {"request", "status", "cancel"}
@@ -922,7 +923,7 @@ def _readings(value, empty=None):
 def _glob_fulls(tool_input, pattern, cwd):
     """Шаблон Glob от его path — во всех прочтениях обоих полей."""
     bases = _readings(tool_input.get("path") or cwd, cwd)
-    return [_expand(p, _expand(b, cwd)) for p in _readings(pattern) for b in bases]
+    return [_expand(p, _expand(b, cwd, shell=False), shell=False) for p in _readings(pattern) for b in bases]
 
 
 def _inside(path, roots):
@@ -2602,6 +2603,8 @@ def pantheon_cli(cmd, cwd):
     """Привилегированные подкоманды пульта pantheon в команде Bash (список строк для причины)."""
     found = []
     for name, texts in bash_analysis(cmd, cwd)[1]:
+        # `echo pantheon role apply`, `grep -rn pantheon role` — слова, а не запуск (metis-0280)
+        run = name == "?" or _pantheon_words(name, texts) is not None
         # файл пульта (~/.local/bin/pantheon, lib/pantheon.py), а не папка ~/ai/pantheon
         bases = ["pantheon" if x and os.path.basename(x.rstrip("/")).lower() in ("pantheon", "pantheon.py")
                  and _key(os.path.realpath(os.path.expanduser(x))) != _key(PANTHEON) else "" for x in texts]
@@ -2621,7 +2624,7 @@ def pantheon_cli(cmd, cwd):
             found.append("pantheon <подкоманда не разобрана>")
         elif sub in PANTHEON_PRIVILEGED | PANTHEON_OWNER_ONLY or (sub == "jobs" and (act is None or act in PANTHEON_JOB_ACTIONS)):
             found.append(f"pantheon {sub} {act or ''}".strip())
-        elif sub == "role" and act not in PANTHEON_ROLE_CMD_OPEN:
+        elif sub == "role" and run and act not in PANTHEON_ROLE_CMD_OPEN:
             found.append(f"pantheon role {act or '<действие не разобрано>'}")
         elif sub == "merge" and act not in PANTHEON_MERGE_ROLE:
             found.append(f"pantheon merge {act or '<действие не разобрано>'}")
@@ -3382,9 +3385,20 @@ def check_private(event, tool, tool_input):
         return (f"Правило private: ключ git-crypt ({hits[0].replace(HOME, '~')}) роли «{role}» закрыт — коммитит не "
                 "она. Поиск по папке выше (grep -r, Grep) можно: назови путь мимо .git/git-crypt.")
     return (f"Правило private: роль «{role or 'субагент'}»{' (субагент)' if sub else ''} не читает и не пишет личное "
-            f"({hits[0].replace(HOME, '~')}). {_private_hint(priv)} Список имён (find, fd, "
+            f"({hits[0].replace(HOME, '~')}). {_private_hint(priv)}{_rg_order_hint(tool, tool_input, cwd)} Список имён (find, fd, "
             "rg --files, ls, Glob) по папке выше проходит, если его вывод никуда не уходит: find в конвейере "
             "(| xargs, | while read) или в $(…) — отказ.")
+
+
+def _rg_order_hint(tool, tool_input, cwd):
+    """Отказ из-за отменённых исключений rg — сказать, где их писать (metis-1534); иначе пусто."""
+    cmd = tool_input.get("command") or ""
+    for name, texts in bash_analysis(cmd, cwd)[1] if tool == "Bash" else ():
+        written = sum(1 for x in texts if x and re.match(r"(?:-[A-Za-z0-9.]*g=?|--i?glob=)?!", x))
+        if name == "rg" and written and (_rg_glob_dynamic(cmd) or len(_walk_excludes(name, texts)) < written):
+            return (" Исключения rg ставь последними: положительный глоб после них (кроме простого *.md), а --iglob — "
+                    "где угодно, их отменяет.")
+    return ""
 
 
 def _private_dirs(priv):

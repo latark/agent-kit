@@ -150,6 +150,8 @@ try:
         case(f"Read {pre}/… — отказ", True, "prometheus", ("Read", {"file_path": pre + H("projects/shop/src/a.py")}), SHOP)
         case(f"Bash cat {pre}/… — отказ", True, "prometheus", B("cat " + pre + H("projects/shop/src/a.py")), SHOP)
     case("особый путь через «..» — отказ", True, "prometheus", B("cat /tmp/../.vol/1/2"), SHOP)
+    case("особый путь с пробелом впереди — отказ", True, "prometheus",
+         ("Read", {"file_path": " /.vol/1/2" + H("projects/shop/src/a.py")}), SHOP)
     case("особый путь после cd / — отказ", True, "prometheus", B("cd / && cat .vol/1/2"), SHOP)
 
     # --- браузер chrome-devtools ------------------------------------------------------------------------------------
