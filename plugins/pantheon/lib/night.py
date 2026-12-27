@@ -301,10 +301,16 @@ def cap_hit(m, cap, t):
 
 
 def cap_stop(m, cap):
-    """Докуда стоит стоп по cap: разрешение, кончающееся раньше сброса, — до его until (metis-1130), иначе до сброса."""
-    if cap.get("until") and cap["until"] < m["resets"]:
-        return cap["scope"].removeprefix("разрешение ")  # «до ГГГГ-ММ-ДД ЧЧ:ММ»
-    return f"до сброса недели ({when(m['resets'])})"
+    """Докуда стоит стоп по cap: разрешение, кончающееся раньше сброса, — до его until (metis-1130), если после него
+    расход ниже потолка владельца; иначе и после until держит owner_cap, до сброса (metis-1629)."""
+    reset = f"до сброса недели ({when(m['resets'])})"
+    until = cap.get("until")
+    if until and until < m["resets"]:
+        own = cap_read(until, m)[0]
+        if not cap_hit(m, own, until):
+            return cap["scope"].removeprefix("разрешение ")  # «до ГГГГ-ММ-ДД ЧЧ:ММ»
+        return f"{reset}: и после {P.stamp(until)} держит потолок владельца {num(own['pct'])} %"
+    return reset
 
 
 def cap_why(m, cap):

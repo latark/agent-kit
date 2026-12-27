@@ -194,7 +194,7 @@ def ready_checks(pantheon, journal, raw, fake, cl):
 
     r = acc()
     check("accept: записи тестов нет, gh не ответил — код 1, «не записано», CI не проверить",
-          r.returncode == 1 and "не записано" in r.stderr and "gh pr view не ответил" in r.stderr, r.stderr)
+          r.returncode == 1 and "не записано" in r.stderr and "gh pr view не ответил (код " in r.stderr, r.stderr)
     _gh_state(fake, journal, S2, seeded)
     r = acc()
     check("accept: записи нет, CI на head зелёный — код 0", r.returncode == 0 and "хуком guard" in r.stdout, r.stderr)
@@ -222,6 +222,9 @@ def ready_checks(pantheon, journal, raw, fake, cl):
         check(f"accept: записи нет, CI {why} — код 1, «CI не зелёный», совет outside test (не git — полный набор)",
               r.returncode == 1 and "CI не зелёный" in r.stderr and "`pantheon outside test --wait 590`" in r.stderr
               and "--affected" not in r.stderr, r.stderr)
+        last = (r.stderr.strip().splitlines() or [""])[-1]
+        check(f"accept: CI {why} — последняя строка называет причину, а не команду (metis-1629)",
+              "CI не зелёный" in last and "outside test" not in last, r.stderr)
     _gh_state(fake, journal, "c" * 40, seeded)
     r = acc()
     check("accept: у PR другой head — код 1, «на старом коммите»", r.returncode == 1 and "старом коммите" in r.stderr,

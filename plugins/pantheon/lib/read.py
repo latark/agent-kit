@@ -1694,9 +1694,7 @@ def deliver(rid, req, chats, st, nums, t_ok):
     log(rid, "delivered", items=len(chosen))
     if st.get("card"):
         with contextlib.suppress(Exception):
-            P.tasks_mod().task_set(P.PANTHEON, P.now(), st["card"],
-                                   {"status": "done", "result": f"Передано пунктов: {len(chosen)}"},
-                                   note=f"передано пунктов: {len(chosen)}", actor="плановый проход")
+            PICK.finish_card(st["card"], f"Передано пунктов: {len(chosen)}", f"передано пунктов: {len(chosen)}")
     return f"передано пунктов: {len(chosen)}" + (f" → directions/{req['direction']}/inbox/{os.path.basename(out)}"
                                                 if out else "")
 
@@ -1730,6 +1728,7 @@ def process(rid):
     if phase in ("requested", "reading", "summarized"):
         chats = load_chats(d)
         if chats is None:
+            PICK.close_card(st, "сбой заявки: список чатов пропал", "ask_card")
             fail(rid, st, "chats-bad", "chats-bad")
             return "список чатов заявки пропал или не по образцу — сбой, выгрузки нет"
     if phase == "requested":

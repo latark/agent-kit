@@ -396,7 +396,8 @@ def archive():
     длиннее предела 9 000 знаков — разделы с датой старше суток в archive/ направления (archive_status). Файл
     состояния и после этого длиннее предела — тревога: строки без даты архив не режет (metis-0397). Запуск — задача
     `pantheon archive` в schedule.toml раз в сутки или руками. BOARD_LOCK не взят — пропускается только доска: тревоги
-    и STATUS.md архивируются, код TEMPFAIL (metis-1002)."""
+    и STATUS.md архивируются, код TEMPFAIL (metis-1002). Так же, если board.md правили руками между чтением и записью:
+    доска не переписывается и в её архив ничего не дописывается (metis-0407)."""
     t = P.now()
     today = datetime.fromtimestamp(t)
     moved = {"board": 0, "alerts": 0}
@@ -417,7 +418,8 @@ def archive():
 
     board = os.path.join(P.PANTHEON, "board.md")
     if board_free and os.path.exists(board):
-        lines = open(board, encoding="utf-8").read().splitlines(keepends=True)
+        text = open(board, encoding="utf-8").read()
+        lines = text.splitlines(keepends=True)
         out, old, in_done, item_old = [], {}, False, False
         for ln in lines:
             if ln.startswith("## "):
@@ -433,9 +435,11 @@ def archive():
                 moved["board"] += 1
             else:
                 out.append(ln)
-        for key, items in sorted(old.items()):
-            append(f"board-{key}.md", items)
-        if moved["board"]:
+        if moved["board"] and open(board, encoding="utf-8").read() != text:  # правили руками — замка они не берут
+            board_free, moved["board"], why = False, 0, "board.md изменился во время прохода"
+        elif moved["board"]:
+            for key, items in sorted(old.items()):
+                append(f"board-{key}.md", items)
             P.write_atomic(board, "".join(out))
     alerts = os.path.join(P.PANTHEON, "alerts.md")
     if os.path.exists(alerts):

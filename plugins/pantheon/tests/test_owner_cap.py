@@ -844,6 +844,20 @@ def test_word_launch_cap():
     check(res == "уже поднято этим проходом", f"ниже потолка: {res!r}")
 
 
+def test_cap_stop_after_allow_1629():
+    """metis-1629: срок «до …» разрешения называется, только если расход ниже owner_cap; иначе после него держит
+    потолок владельца до сброса недели."""
+    al = '[limits.allow]\npct = 40\nuntil = "2026-10-15"\n'
+    for used, held in ((70.0, True), (45.0, False)):
+        env(used, 30.0, sec=CAP50 + al)
+        m = N.measure(T)
+        got = N.cap_stop(m, N.owner_cap(T, m))
+        if held:
+            check(got.startswith("до сброса недели") and "потолок владельца 50 %" in got, f"потолок держит: {got!r}")
+        else:
+            check(got.startswith("до 2026-10-1") and "сброса" not in got, f"ниже потолка: {got!r}")
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in tests:
