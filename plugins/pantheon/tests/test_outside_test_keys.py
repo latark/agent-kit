@@ -59,6 +59,11 @@ check("db_ports: порт из строки подключения", O.db_ports(
 check("db_ports: без порта — 5432", O.db_ports({"SUPABASE_DB_URL": "postgres://u:pw@h/db"}) == {5432})
 check("db_ports: несколько хостов", O.db_ports({"SUPABASE_DB_URL": "postgresql://u:p@a:5433,b:5434/db"}) == {5433, 5434})
 check("db_ports: порт 0 и нечисло — 5432", O.db_ports({"SUPABASE_DB_URL": "postgresql://u:p@h:0/db"}) == {5432})
+check("db_ports: ?port= перекрывает порт хоста (metis-1086)",
+      O.db_ports({"SUPABASE_DB_URL": "postgresql://u:p@h:5432/db?sslmode=require&port=6543"}) == {6543})
+check("db_ports: ?port= списком", O.db_ports({"SUPABASE_DB_URL": "postgresql://u:p@a,b/db?port=5433,5434"}) == {5433, 5434})
+check("db_ports: негодный ?port= — порт хоста", all(
+    O.db_ports({"SUPABASE_DB_URL": f"postgresql://u:p@h:6000/db?port={v}"}) == {6000} for v in ("0", "abc", "")))
 check("db_ports: строка ключ=значение", O.db_ports({"SUPABASE_DB_URL": "host=h port=6000 user=u"}) == {6000})
 # metis-1294: с SUPABASE_SECRET_KEY профиль выпускает и 443, без него — только порт базы
 _k3 = {"SUPABASE_DB_URL": URL_APP, "SUPABASE_SECRET_KEY": "sb-secret-key-value"}
@@ -527,6 +532,17 @@ _answer[0] = ""
 rc, out = key("latark/keytest", "SUPABASE_DB_URL")
 check("key: пустой ввод убирает ключ, остальное цело", rc == 0 and "SUPABASE_DB_URL" not in open(KF).read()
       and "OTHER=1" in open(KF).read(), (rc, open(KF).read()))
+os.chmod(TENV, 0o755)
+_before = open(KF).read()
+for _pw in ("ab", "%61b"):
+    _answer[0] = f"postgresql://u:{_pw}@h:5432/db"
+    rc, out = key("latark/keytest", "SUPABASE_DB_URL")
+    check(f"key: пароль базы короче 4 знаков ({_pw}) — код 1, файл не тронут, значения в выводе нет (metis-1086)",
+          rc == 1 and open(KF).read() == _before and _answer[0] not in out and "короче 4 знаков" in out, (rc, out))
+_answer[0] = V
+rc, out = key("latark/keytest", "SUPABASE_DB_URL")
+check("key: папка с правами 755 становится 700 (metis-1086)", rc == 0 and (os.stat(TENV).st_mode & 0o777) == 0o700,
+      (rc, oct(os.stat(TENV).st_mode)))
 _pth = os.path.join(HOME, "pantheon-test-env-link")
 os.rename(TENV, _pth)
 os.symlink(_pth, TENV)
@@ -605,6 +621,21 @@ if MAC and os.path.exists(_sx):
                   or r.stdout.split() == ["deny", "ok"], (r.stdout, r.stderr[-200:]))
 else:
     print("пропущено: нужен macOS — синтаксис профиля sandbox-exec")
+
+# --- metis-1086: причина снятия в итоге прогона — без значений ключей ----------------------------------------------
+put(TENV, "latark__other.env", f"SUPABASE_DB_URL={URL_OTHER}\n")
+commit(OTHER, {"package.json": json.dumps({"name": "other", "scripts": {"test": "sleep 30"}})}, "why keys")
+_sup, _every = O.TestWatch.superseded, O.SUPERSEDE_EVERY
+O.TestWatch.superseded = lambda self: f"superseded: {URL_OTHER}" if self.pid else None
+O.SUPERSEDE_EVERY = 0
+try:
+    q, rid = new_request("metis-y", OTHER, "test", "--script", "test")
+    run_pass()
+finally:
+    O.TestWatch.superseded, O.SUPERSEDE_EVERY = _sup, _every
+res = O.load_result(q, rid) or {}
+check("снятый прогон с ключами: в why итога значения ключа нет (metis-1086)",
+      res.get("state") == "stopped" and "superseded" in res.get("why", "") and URL_OTHER not in json.dumps(res), res)
 
 print(f"{TOTAL[0] - len(FAILS) - len(SKIPPED_BIND)} из {TOTAL[0]} прошли"
       + (f", пропущено при закрытом bind: {len(SKIPPED_BIND)}" if SKIPPED_BIND else ""))

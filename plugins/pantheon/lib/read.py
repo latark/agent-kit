@@ -1641,11 +1641,9 @@ def deliver(rid, req, chats, st, nums, t_ok):
               inbox=os.path.basename(out) if out else None)
     write_state(d, st)
     log(rid, "delivered", items=len(chosen))
-    if st.get("card"):
-        with contextlib.suppress(Exception):
-            PICK.finish_card(st["card"], f"Передано пунктов: {len(chosen)}", f"передано пунктов: {len(chosen)}")
+    left = PICK.close_delivered(st.get("card"), len(chosen))
     return f"передано пунктов: {len(chosen)}" + (f" → directions/{req['direction']}/inbox/{os.path.basename(out)}"
-                                                if out else "")
+                                                if out else "") + left
 
 
 def process(rid):

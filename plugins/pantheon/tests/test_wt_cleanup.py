@@ -491,7 +491,8 @@ def ignore_repo():
     """Репозиторий, где .gitignore закоммичен: .env.local, сборка и зависимости игнорируются."""
     e, folder, g = repo()
     open(os.path.join(folder, ".gitignore"), "w").write(".env.local\nconfig/\ndist/\nnode_modules/\n*.bin\nlogs/\n")
-    g("add", ".gitignore")
+    open(os.path.join(folder, "package.json"), "w").write("{}\n")  # без него dist/ — работа и идёт в архив (metis-1654)
+    g("add", ".gitignore", "package.json")
     g("commit", "-q", "-m", "gitignore")
     return e, folder, g
 
@@ -1034,6 +1035,45 @@ def test_too_many_entries_refused_1562():
         watch.QUIET_LIMIT = saved_limit
         if saved_tmp is not None:
             os.environ["PANTHEON_TMP"] = saved_tmp
+
+
+def test_done_git_timeout_1649():
+    """`pantheon wt done` и `wt plan`: git не ответил на список копий — не трассировка, а причина последней строкой и
+    код 1; копия цела."""
+    import io
+    e, folder, g = repo()
+    wt = copy(folder, g, "w-mute")
+    age(wt, 4 * 3600)
+    tmp = os.environ.pop("PANTHEON_TMP", None)
+    try:
+        with in_process(e) as watch:
+            P, real = watch.P, watch._git
+            P.wt_roots, P.now = lambda fs: [os.path.realpath(folder)], lambda: T0
+            P.agents_all, P.sessions_registry = lambda: [], lambda: {}
+            json.dump({"domains": {"g-dir": [folder]}}, open(e.st("domains.json"), "w"))
+
+            def mute(*args, **kw):
+                if "list" in args:
+                    raise subprocess.TimeoutExpired(["git", *args], 30)
+                return real(*args, **kw)
+
+            watch._git = mute
+            try:
+                for args in (["done", wt], ["plan"]):
+                    err = io.StringIO()
+                    try:
+                        with contextlib.redirect_stderr(err):
+                            code = watch.wt_cmd(args)
+                    except subprocess.TimeoutExpired:
+                        code = "трассировка"
+                    last = (err.getvalue().strip().splitlines() or [""])[-1]
+                    check(code == 1 and "git не ответил за 30 с" in last, f"1649: wt {args[0]}: код {code}, {last!r}")
+            finally:
+                watch._git = real
+    finally:
+        if tmp is not None:
+            os.environ["PANTHEON_TMP"] = tmp
+    check(os.path.isdir(wt), "1649: git молчит, а копия убрана")
 
 
 def test_alert_command_quotes_space_1562():

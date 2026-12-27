@@ -53,7 +53,7 @@ for a in "$@"; do
   prev="$a"
 done
 if [ "$1 $2" = "pr list" ]; then
-  f="$d/$(echo "$repo" | tr / _).json"
+  f="$d/$(echo "$repo" | tr / _ | tr A-Z a-z).json"  # GitHub регистр имени не различает, а файлы Linux — да
   [ -f "$f" ] && cat "$f" || echo "[]"
   exit 0
 fi
@@ -114,7 +114,7 @@ def put(home, direction, tid, status="todo", touches=None, **f):
 
 
 def gh_prs(gh, repo, prs):
-    open(os.path.join(gh, repo.replace("/", "_") + ".json"), "w").write(json.dumps(prs))
+    open(os.path.join(gh, repo.replace("/", "_").lower() + ".json"), "w").write(json.dumps(prs))
 
 
 def calls(gh):

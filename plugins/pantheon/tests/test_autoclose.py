@@ -998,12 +998,13 @@ def test_close_bypasses():
 
         # остаток есть, но result назван по другой задаче: id в result сверяется с остатком, а не с любым id
         tid, p = card(30)
+        other, _ = card(31)  # до split: остаток берёт следующий свободный номер, card(31) после него затёр бы его файл
         nid, _ = T.task_split(home, T0, tid, "Второе")
-        other, _ = card(31)
         err = close_err(home, tid, {"result": f"остаток в {other}"})
         check("0543: остаток есть, а result называет чужой id → отказ, статус прежний", "неотмечено 1" in err
               and T.read(p)[0].get("status") == "doing", err)
-        check("0543: result с id своего остатка → done", close_err(home, tid, {"result": f"остальное — {nid}"}) == "")
+        err = close_err(home, tid, {"result": f"остальное — {nid}"})
+        check("0543: result с id своего остатка → done", err == "" and T.read(p)[0].get("status") == "done", err)
         for n, actor in enumerate(("pantheon role", "плановый проход", "владелец"), 32):
             tid, p = card(n)
             err = close_err(home, tid, actor=actor)
