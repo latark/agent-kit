@@ -1328,32 +1328,37 @@ def sbtn(label, fields, form=PF, x=0.0):
 
 
 D.page(SF, {
-    "#s-post": sbtn("Показать", [QX], x=90.5),
+    "#s-post": sbtn("Подобрать", [QX], x=90.5),
+    "#s-show": sbtn("Показать", [QX], x=90.51),
+    "#s-promo": sbtn("Применить", [field("promo", "SALE", label="Промокод")], x=90.52),
+    "#s-get2": sbtn("Применить", [QX], form={"action": SF, "label": "", "method": "get"}, x=90.53),
+    "#s-role": dict(sbtn("Применить", [QX], x=90.54), srch=True),
+    "#s-type": sbtn("Показать", [field("q", "", type_="search")], x=90.55),
     "#s-get": sbtn("Показать", [QX], form={"action": SF, "label": "", "method": "get"}, x=90.6),
-    "#s-msg": sbtn("Показать", [QX, field("msg", "Здравствуйте", type_="", tag="textarea", label="Сообщение")], x=91.5),
-    "#s-mail": sbtn("Показать", [QX, field("contact", "", type_="email", label="Почта")], x=92.5),
-    "#s-mail2": sbtn("Показать", [QX, field("contact", "", label="Ваша почта")], x=92.6),
-    "#s-tel": sbtn("Показать", [QX, field("phone", "")], x=93.5),
-    "#s-file": sbtn("Показать", [QX, field("f", "", type_="file")], x=93.6),
-    "#s-code": sbtn("Показать", [QX, field("c", "", label="Код из СМС")], x=93.7),
-    "#s-pass": sbtn("Показать", [QX, field("pw", "", type_="password", label="Пароль")], x=93.8),
-    "#s-passp": sbtn("Показать", [QX, field("passport_no", "")], x=94.5),
-    "#s-inn": sbtn("Показать", [QX, field("x1", "770000", label="ИНН")], x=94.6),
-    "#s-snils": sbtn("Показать", [QX, field("x2", "")], x=94.7),
-    "#s-bday": sbtn("Показать", [QX, field("bday", "", type_="date")], x=94.8),
-    "#s-name": sbtn("Показать", [QX, field("x3", "Иван", label="Имя")], x=94.9),
-    "#s-nof": sbtn("Показать", [], x=95.4),
-    "#s-color": sbtn("Показать", [QX, field("c1", "", type_="color")], x=95.45),
-    "#s-ce": sbtn("Показать", [QX, field("c2", "", type_="", tag="div")], x=95.46),
+    "#s-msg": sbtn("Подобрать", [QX, field("msg", "Здравствуйте", type_="", tag="textarea", label="Сообщение")], x=91.5),
+    "#s-mail": sbtn("Подобрать", [QX, field("contact", "", type_="email", label="Почта")], x=92.5),
+    "#s-mail2": sbtn("Подобрать", [QX, field("contact", "", label="Ваша почта")], x=92.6),
+    "#s-tel": sbtn("Подобрать", [QX, field("phone", "")], x=93.5),
+    "#s-file": sbtn("Подобрать", [QX, field("f", "", type_="file")], x=93.6),
+    "#s-code": sbtn("Подобрать", [QX, field("c", "", label="Код из СМС")], x=93.7),
+    "#s-pass": sbtn("Подобрать", [QX, field("pw", "", type_="password", label="Пароль")], x=93.8),
+    "#s-passp": sbtn("Подобрать", [QX, field("passport_no", "")], x=94.5),
+    "#s-inn": sbtn("Подобрать", [QX, field("x1", "770000", label="ИНН")], x=94.6),
+    "#s-snils": sbtn("Подобрать", [QX, field("x2", "")], x=94.7),
+    "#s-bday": sbtn("Подобрать", [QX, field("bday", "", type_="date")], x=94.8),
+    "#s-name": sbtn("Подобрать", [QX, field("x3", "Иван", label="Имя")], x=94.9),
+    "#s-nof": sbtn("Подобрать", [], x=95.4),
+    "#s-color": sbtn("Подобрать", [QX, field("c1", "", type_="color")], x=95.45),
+    "#s-ce": sbtn("Подобрать", [QX, field("c2", "", type_="", tag="div")], x=95.46),
     "#s-send": sbtn("Отправить", [QX], x=95.5),
     "#s-resp": sbtn("Откликнуться", [QX], x=95.6),
     "#s-buy": sbtn("Купить", [QX], x=95.7),
     "#s-pub": sbtn("Опубликовать", [QX], x=95.8)})
 D.els[SF]["#s-snils"]["fields"][1]["auto"] = "snils"
-for sel in ("#s-post", "#s-get"):
+for sel in ("#s-post", "#s-get", "#s-get2", "#s-role", "#s-type"):
     for op in ("submit", "click"):
         res = act(op, sel, SF)
-        check(f"[S6][metis-1447] форма поиска {sel}, {op}: метод не важен — без поручения, нажато один раз",
+        check(f"[S6][metis-1447] форма поиска {sel}, {op}: признак поиска есть — без поручения, нажато один раз",
               res["state"] == "done" and len(D.clicked()) == 1 and not touches() and not mandates(), res)
 for sel, what in (("#s-msg", "заполненная textarea «Сообщение»"), ("#s-mail", "поле почты type=email"),
                   ("#s-mail2", "поле «Ваша почта»"), ("#s-tel", "поле phone"), ("#s-file", "поле файла"),
@@ -1361,7 +1366,8 @@ for sel, what in (("#s-msg", "заполненная textarea «Сообщени
                   ("#s-inn", "ИНН с текстом"), ("#s-snils", "autocomplete snils"), ("#s-bday", "поле bday"),
                   ("#s-name", "«Имя» с текстом"), ("#s-nof", "кнопка без полей"), ("#s-color", "поле type=color"), ("#s-ce", "contenteditable"), ("#s-send", "кнопка «Отправить»"),
                   ("#s-resp", "кнопка «Откликнуться»"), ("#s-buy", "кнопка «Купить»"),
-                  ("#s-pub", "кнопка «Опубликовать»")):
+                  ("#s-pub", "кнопка «Опубликовать»"), ("#s-show", "[metis-1551] «Показать» в POST-форме"),
+                  ("#s-promo", "[metis-1551] «Применить» промокод в POST-форме")):
     for op in ("submit", "click"):
         res = act(op, sel, SF)
         check(f"[S6][metis-1447] {what}, {op} — не поиск: по поручению, нажатия и окна нет",
@@ -1552,6 +1558,9 @@ check("[K8][metis-1551] ссылка-переход: слово за 200-м зн
       B.classify(dict(facts(nav), url=LB), "click")[0] == "ordinary")
 check("[K8][metis-1551] FACTS_JS отдаёт полную надпись цели и интерактивных узлов, предел больше FULL_MAX",
       "full: inter(n) || n === e ? full(n)" in B.FACTS_JS and f"slice(0, {B.FULL_MAX + 1})" in B.FACTS_JS)
+for sel in ("#s-get", "#s-get2"):
+    got = B.search_submit(D.els[SF][sel], "click")
+    check(f"[S6][metis-1551] GET-форма {sel}: «Показать» и «Применить» — поиск", got == B.SEARCH_SUBMIT, got)
 
 print(f"\n{sum(results)}/{len(results)} прошли")
 sys.exit(0 if all(results) else 1)

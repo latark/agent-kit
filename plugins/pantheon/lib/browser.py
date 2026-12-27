@@ -89,7 +89,7 @@ allowLocalBinding не открываем (отказ 15.10). Поэтому о�
   Отправка формы поиска (search_submit, metis-1447): submit и click по элементу отправки — без поручения, если в форме
   (или на странице, когда элемент вне form, как у КАД) нет секретных полей (type_secret), личных данных (PERSONAL_DATA:
   имя, адрес, паспорт, ИНН, СНИЛС, дата рождения), заполненной textarea, а надпись без слов действия (LINK_ACT_WORDS,
-  EXPAND_DENY); метод формы не важен.
+  EXPAND_DENY); «Найти» — при любом методе, «Применить» и «Показать» — только GET, role=search или поле type=search.
 - Поиск, фильтр и листание (metis-1120) — без поручения и согласия на читаемом сайте (free_reason): форма с полями
   только однострочными (без email и tel), флажками, датами и списками и GET, или role=search, или поле type=search с
   кнопкой «найти/поиск/find/search», или кнопка поиска (SEARCH_BUTTON: надпись целиком «Найти», «Поиск лотов») — с
@@ -1741,7 +1741,9 @@ PERSONAL_DATA = re.compile(r"(?<![\wа-яё])(?:имя|фамили[яи]|отч
                            r"given-name|family-name|passport|birth|bday|street-address|postal-code|\bsnils\b|\binn\b|"
                            r"address", re.I)
 SEARCH_SUBMIT = "поиск (отправка формы)"
-SEARCH_SUBMIT_LABEL = re.compile(r"(?:найти|поиск|искать|применить|показать|фильтр\S*|подобрать|search|find|apply|filter|show)(?:\s+\S+){0,2}", re.I)
+SEARCH_SUBMIT_LABEL = re.compile(r"(?:найти|поиск|искать|фильтр\S*|подобрать|search|find|filter)(?:\s+\S+){0,2}", re.I)
+# «Применить» промокод и «Показать» что угодно — поиск только в GET-форме, role=search или с полем поиска (metis-1551)
+SEARCH_WEAK_LABEL = re.compile(r"(?:применить|показать|apply|show)(?:\s+\S+){0,2}", re.I)
 SUBMIT_TYPES = ("", "submit", "image")
 
 
@@ -1754,12 +1756,13 @@ def is_submit_button(n):
 
 def search_submit(facts, op):
     """Отправка формы, которая только ищет (metis-1447, [charon-simplify]) → SEARCH_SUBMIT или None. Согласие нужно на
-    необратимое, а поиск им не является, каким бы ни был метод формы. Условия все сразу: есть хоть одно поле; поля —
+    необратимое, а поиск им не является. Условия все сразу: есть хоть одно поле; поля —
     однострочные, флажки, даты, списки (FREE_TYPES) и textarea без текста (с текстом — сообщение людям); ни одно поле не
     секретное (type_secret: пароль, почта, телефон, файл, код) и не личные данные (PERSONAL_DATA: имя, адрес, паспорт,
     ИНН, СНИЛС, дата рождения — в имени и autocomplete поля всегда, в подписи только у поля с текстом: у КАД подпись пустого
     поля «название, ИНН или ОГРН» — это поиск); надпись нажимаемого элемента и всех отправляющих элементов формы без слов
-    действия (LINK_ACT_WORDS, EXPAND_DENY). Оплату, важную форму и удаление classify отсёк до этого (free_reason зовут
+    действия (LINK_ACT_WORDS, EXPAND_DENY); признак поиска: надпись SEARCH_SUBMIT_LABEL при любом методе формы,
+    SEARCH_WEAK_LABEL («Применить», «Показать») — только при GET, role=search или поле type=search. Оплату, важную форму и удаление classify отсёк до этого (free_reason зовут
     только для ordinary)."""
     fields = [f for f in facts.get("fields") or [] if isinstance(f, dict)]
     if not fields:
@@ -1779,9 +1782,10 @@ def search_submit(facts, op):
     buttons = [_label(facts)] + [" ".join(str(b).split()) for b in facts.get("buttons") or []]
     if any(LINK_ACT_WORDS.search(x) or EXPAND_DENY.search(x) for x in buttons):
         return None
-    # нужен признак поиска (fail closed): надпись нажимаемого — «Найти», «Применить», «Показать»…, поле type=search
-    # или role=search; без него — по поручению (проверка безопасности #579: одного отсутствия слов действия мало)
-    if not (SEARCH_SUBMIT_LABEL.fullmatch(_label(facts)) or facts.get("srch") is True
+    # нужен признак поиска (fail closed): надпись нажимаемого — «Найти», «Подобрать»…, «Применить» и «Показать» при
+    # GET, поле type=search или role=search; без него — по поручению (проверка безопасности #579: одного отсутствия слов действия мало)
+    label, get = _label(facts), (facts.get("form") or {}).get("method") == "get"
+    if not (SEARCH_SUBMIT_LABEL.fullmatch(label) or (get and SEARCH_WEAK_LABEL.fullmatch(label)) or facts.get("srch") is True
             or any(f.get("type") == "search" for f in fields)):
         return None
     return SEARCH_SUBMIT
