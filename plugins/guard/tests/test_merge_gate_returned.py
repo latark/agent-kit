@@ -52,6 +52,17 @@ def t_returned_unit(h):
           "без пар agent8/сессия8 (metis-0497)" in mg._empty_field_hint([ra, acc("b" * 40, returned=[])]))
     check("_empty_field_hint: поле с парами или без поля — пусто",
           mg._empty_field_hint([ra, acc("b" * 40, returned=[pa]), acc("c" * 40)]) == "")
+    # metis-1204: «принять» с чужой парой в returned и пустым reported — отказ называет его и что сделать
+    hint = mg._unreported_hint([ra, b], "latark/agent-kit", 7)
+    check("_unreported_hint: названы «принять», пара, команда и форма вызова",
+          all(w in hint for w in (mg._who(b), "b" * 12, pa, "pantheon review report latark/agent-kit 7 <пара>",
+                                  "отдельным вызовом Bash", "не в фоне", "`&&`", "`|`", "`echo`",
+                                  "повторяет `pantheon review accept`")), hint)
+    for label, x in (("отчёт взят", acc("b" * 40, returned=[pa], reported=[pa])), ("поля нет", acc("b" * 40)),
+                     ("поле без пар", acc("b" * 40, returned=[])), ("только своя пара", acc("b" * 40, A, returned=[pa])),
+                     ("«вернуть», а не «принять»", dict(ra, returned=["eeee3333/99998888"]))):
+        got = mg._unreported_hint([ra, x], "latark/agent-kit", 7)
+        check(f"_unreported_hint: {label} — пусто", got == "", got)
     check("returned_lifts: поля «вернули» нет (свежий argus) — снимает", mg.returned_lifts(acc("b" * 40), ra))
     check("returned_lifts: поле есть, отчётов не брал — не снимает", not mg.returned_lifts(b, ra))
     check("returned_lifts: поле есть, reported не список — не снимает",
