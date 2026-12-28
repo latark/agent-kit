@@ -122,12 +122,14 @@ def review_criteria_cmd(ids):
 
 def review_criteria_ticks(repo, row, fn=None):
     """Для autoclose (metis-1004): строка кэша слитого PR (number, head, base, core) → criteria_accepted по журналу
-    шлюза. Нет head в строке (кэш до metis-1004) — пусто; нет core — как ядро (строже)."""
+    шлюза. Нет head в строке (кэш до metis-1004) — пусто; нет core — как ядро (строже); нет
+    mergedAt — без отметок с прошлых head (metis-1263)."""
     n, head = row.get("number"), str(row.get("head") or "").lower()
     if not isinstance(n, int) or isinstance(n, bool) or not REVIEW_SHA.fullmatch(head):
         return {}
     return (fn or P.criteria_accepted)(P.review_records(repo, n), n, head, row.get("base"),
-                                       row.get("core") is not False, P.merge_mod(), P.same_code_heads(repo, n, head))
+                                       row.get("core") is not False, P.merge_mod(),
+                                       P.same_code_heads(repo, n, head, row.get("base"), row.get("mergedAt")))
 
 
 def review_criteria_probes(repo, row):
