@@ -3,8 +3,8 @@
 
 1. Патч через оболочку (`apply_patch <<EOF`, `sh -c 'apply_patch …'`) — отказ. Тело не разбирается: Codex перехватывает
    только простую форму, а остальные запускают программу apply_patch, о правках которой хукам не сообщают.
-2. Своя защита — hooks.json и config.toml Codex и папка обработчиков guard в копии маркетплейса — агенту закрыта: без
-   записи, её подтверждения или обработчика Codex молча перестаёт проверять. Роли у вольной сессии нет, поэтому общий
+2. Своя защита — hooks.json и config.toml Codex, ~/.claude/settings.json (в нём запреты владельца) и папка обработчиков
+   guard в копии маркетплейса — агенту закрыта: без записи, её подтверждения или обработчика Codex молча перестаёт проверять. Роли у вольной сессии нет, поэтому общий
    список protect-config её не касается; разбор целей Bash — тот же, что у него. Закрыты и профили `*.config.toml` рядом с
    личным, и `.codex/config.toml` любого проекта: у доверенного проекта `[features] hooks = false` там действует.
 3. Команды codex, которые выключают хуки или правят config.toml, — codex_cli.py.
@@ -43,7 +43,7 @@ WRAP_FLAGS["gtimeout"] = WRAP_FLAGS["timeout"]
 PATCH_REASON = ("правьте файлы инструментом apply_patch, не через оболочку: патч внутри команды проверка Пантеона "
                 "не видит")
 # чем в тексте команды названы защищённые файлы, если саму цель записи разбор не вычислил
-WORDS = re.compile(r"\.codex(?![\w-])|marketplaces/agent-kit", re.I)
+WORDS = re.compile(r"\.codex(?![\w-])|marketplaces/agent-kit|\.claude/settings\.json", re.I)
 
 
 def _program(name, args):
@@ -101,7 +101,8 @@ def shell_patch(cmd, cwd):
 
 def guarded():
     """Файлы, без которых Codex перестаёт проверять: его хуки и настройки, обработчики guard."""
-    return C.codex_files() + [os.path.realpath(os.path.dirname(C.G.MARKET_GUARD))]
+    settings = os.path.join(C.G.HOME, ".claude", "settings.json")   # отсюда codex_deny.py берёт запреты владельца
+    return C.codex_files() + [os.path.realpath(os.path.dirname(C.G.MARKET_GUARD)), settings, os.path.realpath(settings)]
 
 
 def _codex_config(path, folders):
@@ -118,7 +119,7 @@ def own_guard(event, tool, tool_input):
     cwd, targets = G.write_targets(event, tool, tool_input)
     cmd = tool_input.get("command") or ""
     # ~/.codex, папка guard и вторая папка Codex; $CODEX_HOME роли codex-dev сюда не входит (codex_files)
-    named = WORDS.search(cmd) or (len(prot) > 3 and "CODEX_HOME" in cmd)
+    named = WORDS.search(cmd) or (len(C.codex_files()) > 2 and "CODEX_HOME" in cmd)
     if G.UNRESOLVED in targets and named:
         return ["цель записи не разобрать, а в команде названы настройки Codex или файлы guard"]
     for d in C._logical_dirs(tool, tool_input, cwd):
@@ -132,7 +133,7 @@ def own_guard(event, tool, tool_input):
             targets = [p for p in targets if os.path.basename(p).lower() != ".codex"]
     else:   # путь по тексту: .codex проекта может быть ссылкой
         targets.append(os.path.normpath(os.path.join(cwd, tool_input.get("file_path") or "")))
-    home, folders = os.path.realpath(G.HOME), {G._key(os.path.dirname(p)) for p in prot[:-1]}
+    home, folders = os.path.realpath(G.HOME), {G._key(os.path.dirname(p)) for p in C.codex_files()}
     return [p for p in dict.fromkeys(targets) if G._inside(p, prot) or _codex_config(p, folders)
             or (any(G._inside(x, [p]) for x in prot) and not G._inside(home, [p]))]
 
@@ -148,7 +149,7 @@ def problem(event, tool, tool_input):
             return why
     bad = own_guard(event, tool, tool_input)
     if bad:
-        return (f"Правило protect-config: hooks.json и config.toml Codex и файлы guard ({C._tilde(bad[0])}) агент не "
-                "меняет — на них держится проверка этой сессии. Нужна правка — попросите владельца; хуки он ставит и "
+        return (f"Правило protect-config: hooks.json и config.toml Codex, настройки Claude Code и файлы guard "
+                f"({C._tilde(bad[0])}) агент не меняет — на них держится проверка этой сессии. Нужна правка — попросите владельца; хуки он ставит и "
                 "снимает сам: pantheon connect codex.")
     return codex_deny.problem(event, tool, tool_input)

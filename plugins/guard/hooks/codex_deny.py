@@ -9,7 +9,7 @@
              любой глубине. Read закрывает и правку. Путь судится и по тексту, и настоящий. Кроме патчей — цели записи,
              `< файл` и операнды READERS.
 Нет файла — правил нет. Файл не читается или не того вида — отказ. Правило непонятного вида или другого инструмента —
-пропуск и строка в guard-failures.log, одна на правило. Текст правил и настроек никуда не выводится.
+пропуск и строка в guard-failures.log, одна на правило. Обход папки (`grep -r x .`, `cp -r`) не раскрывается, как и в Claude. Текст правил и настроек никуда не выводится.
 """
 import glob
 import hashlib
@@ -29,7 +29,11 @@ READERS = {"cat", "head", "tail", "less", "more", "bat", "nl", "tac", "sed", "gs
            "rg", "ag", "ack", "cut", "sort", "uniq", "wc", "diff", "cmp", "strings", "xxd", "od", "hexdump", "base64", "jq", "yq",
            "tee", "cp", "mv", "ln", "dd", "rsync", "scp", "source", ".", "open", "vim", "vi", "nano"}
 SCRIPT_FIRST = {"sed", "gsed", "awk", "gawk", "jq", "yq"}   # первое слово — программа, а не файл
-SCRIPT_FLAGS = {"-e", "--expression"}
+# флаг, при котором первое слово — уже файл: программа дана самим флагом, в том числе слитно (-es/a/b/, --file=x)
+_SED, _AWK = re.compile(r"-[a-zA-Z]*[ef]|--(?:expression|file)"), re.compile(r"-[ef]|--(?:file|source|exec)")
+_JQ = re.compile(r"-[a-zA-Z]*f|--from-file")   # -e у jq — код выхода, а не программа
+SCRIPT_GIVEN = {"sed": _SED, "gsed": _SED, "awk": _AWK, "gawk": _AWK, "jq": _JQ, "yq": _JQ}
+TEXT_NEXT = re.compile(r"-[a-zA-Z]*e|--expression|--regexp")   # sed, grep: следующее слово — программа или образец
 MAX_GLOB = 500
 
 
@@ -142,8 +146,8 @@ def _path_hit(spec, path, cwd):
         root, spec, deep = (cwd if C.G._inside(path, [cwd]) else "/"), spec.removeprefix("./"), "(?:.*/)?"
     roots = {root, os.path.realpath(root)}
     # диск macOS не различает регистр: .ENV — тот же файл
-    want = re.compile(deep + _glob_regex(spec.rstrip("/")) + "(?:/.*)?", re.I | re.S)
-    return any(want.fullmatch(os.path.relpath(path, r)) for r in roots if C.G._inside(path, [r]))
+    want = re.compile(deep + _glob_regex(C.G._key(spec.rstrip("/"))) + "(?:/.*)?", re.S)
+    return any(want.fullmatch(C.G._rel(path, r)) for r in roots if C.G._inside(path, [r]))
 
 
 def path_denied(specs, paths, cwd):
@@ -163,10 +167,11 @@ def path_denied(specs, paths, cwd):
 def _operands(name, args):
     """Слова команды чтения, которые могут быть файлами: без шаблона поиска и программы sed, awk, jq."""
     skip = {C.G._search_pattern_at(name, args)}
-    script = name in SCRIPT_FIRST and not any(a in SCRIPT_FLAGS or a in ("-f", "--file") for a in args)
+    script = name in SCRIPT_FIRST and not any(a and SCRIPT_GIVEN[name].match(a) for a in args)
+    text_next = name in ("sed", "gsed") or name in C.G.SEARCHERS
     out = []
     for i, a in enumerate(args):
-        if not a or i in skip or (i and args[i - 1] in SCRIPT_FLAGS and (name in SCRIPT_FIRST or name in C.G.SEARCHERS)):
+        if not a or i in skip or (i and text_next and TEXT_NEXT.fullmatch(args[i - 1] or "")):
             continue
         if a.startswith("-"):
             a = a.partition("=")[2]

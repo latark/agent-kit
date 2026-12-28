@@ -540,7 +540,10 @@ protect-config, для ролей Claude — его обычный список.
 — и по тексту, и настоящий. Файла нет — правил нет; не читается — отказ; правило другого вида — пропуск и одна строка в
 `guard-failures.log` с хешем вместо текста.
 
-Не покрыто: запись и чтение из скрипта (python, make, `find -exec`), через MCP и `codex app-server`; флаг codex из
+`~/.claude/settings.json` агент в Codex
+не меняет: в нём этот список.
+
+Не покрыто: обход папки (`grep -r x .`, `cp -r`), в которой лежит закрытый файл; запись и чтение из скрипта (python, make, `find -exec`), через MCP и `codex app-server`; флаг codex из
 переменной; `[features] hooks = false`, который уже лежит в config.toml доверенного проекта; список `permissions.ask`;
 запреты для других инструментов; WebSearch и ввод в уже открытую команду (`write_stdin`) — Codex 0.179 не шлёт о них
 событий; `spawn_agent` идёт как Agent. Хуки работают только после подтверждения человеком в Codex (`/hooks`); `pantheon connect codex --status`

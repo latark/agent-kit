@@ -434,6 +434,20 @@ for name, lines, want in (("добавление", ["*** Add File: a/.env", "+1"
                           ("обычный файл", ["*** Update File: env.txt", "-1", "+2"], 0)):
     code, out, err = run(event("apply_patch", {"command": patch(*lines)}))
     check(f"запрет владельца, патч: {name} — код {want}", code == want and ("запрет владельца" in err) == (want == 2), (code, err))
+# программа дана флагом, в том числе слитно, — первое слово уже файл; без такого флага это программа
+for cmd, want in (("sed -es/a/b/ .env", 2), ("sed --expression=p .env", 2), ("sed -ne p .env", 2), ("awk -fprog .env", 2), ("jq --from-file=x .env", 2),
+                  ("jq -rf x .env", 2), ("jq -e . .env", 2), ("jq -e .env a.json", 0), ("sed -n '/.env/p' env.txt", 0), ("sed -ne '/.env/p' env.txt", 0),
+                  ("grep -e .env env.txt", 0)):
+    check(f"запреты: программа и файл, код {want}: {cmd!r}", sh(cmd)[0] == want, sh(cmd))
+if sys.platform == "darwin":   # диск macOS не различает регистр и во всём пути, не только в хвосте
+    other = os.path.join(os.path.dirname(HOME), os.path.basename(HOME).swapcase(), "VAULT", "k")
+    check("запреты: регистр в середине пути — отказ", sh(f"cat {other}")[0] == 2, sh(f"cat {other}"))
+# сам список запретов агент в Codex не меняет
+for cmd, want in ((f"rm {SETTINGS}", 2), ("echo '{}' > ~/.claude/settings.json", 2), (f"mv {SETTINGS} old", 2), ("cp env.txt ~/.claude/settings.json", 2),
+                  ("mv ~/.claude ~/.claude2", 2), ("cat ~/.claude/settings.json", 0), ("mkdir -p ~/.claude/skills/x", 0)):
+    check(f"настройки Claude Code, код {want}: {cmd.replace(HOME, '~')!r}", sh(cmd)[0] == want, sh(cmd))
+code, out, err = run(event("apply_patch", {"command": patch(f"*** Delete File: {SETTINGS}")}))
+check("настройки Claude Code, патч — отказ", code == 2 and "protect-config" in err, (code, err))
 check("запреты: понятные правила в журнал не идут", not fails(), fails())
 deny("Read(*.key)", "Read(!open.key)", "Read(/skills/**)")
 for cmd, want in (("cat a.key", 2), ("cat open.key", 0), ("cat ~/.claude/skills/a", 2), ("cat skills/a", 0)):
