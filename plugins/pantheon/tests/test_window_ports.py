@@ -4,7 +4,8 @@
 Запуск: python3 -I plugins/pantheon/tests/test_window_ports.py  (код выхода 0 — все прошли)
 - `pantheon domains build` на временном HOME: окна направлений и мастерская получают allowUnixSockets — ровно свой кэш,
   и PANTHEON_TMP — папку tmp в нём;
-- allowLocalBinding нет ни у кого: он открывает весь localhost (местный прокси — прокси наружу мимо allowedDomains, 9222);
+- allowLocalBinding — только у окна направления из policy.toml [local_ports] (metis-1212): он открывает весь localhost
+  (местный прокси — выход наружу мимо allowedDomains, 9222); соседу, мастерской, штабу и Гестии — нет, кривой раздел — нет;
 - пароль демона CDP закрыт всем окнам: denyRead песочницы и правило Read(…/**);
 - окна задач расписания, Гестии и штаба сокетов не получают.
 """
@@ -37,10 +38,11 @@ def main():
     tmp = os.path.join(ROOT, "h")
     home, state = os.path.join(tmp, "pantheon"), os.path.join(tmp, "state")
     os.makedirs(home)
-    for d in ("projects/br", "ai/knowledge", "ai/workshop"):
+    for d in ("projects/br", "projects/nk", "ai/knowledge", "ai/workshop"):
         os.makedirs(os.path.join(tmp, d), exist_ok=True)
     with open(os.path.join(home, "directions.toml"), "w") as fh:
-        fh.write('[[direction]]\nname = "athena-shop"\nfolders = ["~/projects/br"]\n')
+        fh.write('[[direction]]\nname = "athena-shop"\nfolders = ["~/projects/br"]\n'
+                 '[[direction]]\nname = "nike-shop"\nfolders = ["~/projects/nk"]\n')
     out = os.path.join(state, "settings")
     win = lambda n: json.load(open(os.path.join(out, n + ".json")))  # noqa: E731
 
@@ -95,6 +97,27 @@ def main():
         if os.path.isfile(os.path.join(out, n + ".json")):
             net = win(n)["sandbox"]["network"]
             check(f"{n}: без сокетов", "allowUnixSockets" not in net)
+    # [local_ports] policy.toml (metis-1212): порты — ровно названному направлению, остальная сеть прежняя
+    before = win("athena-shop")["sandbox"]["network"]
+    os.makedirs(os.path.join(tmp, ".claude", "pantheon"), exist_ok=True)
+
+    def ports(text):
+        """Сборка с этим policy.toml → (окна с портами, окна с PANTHEON_PORTS, есть ли тревога)."""
+        with open(os.path.join(tmp, ".claude", "pantheon", "policy.toml"), "w") as fh:
+            fh.write(text)
+        done = build()
+        got = [n for n in names if "allowLocalBinding" in win(n)["sandbox"]["network"]]
+        told = any(f.startswith("local-ports-bad") for f in os.listdir(os.path.join(state, "once")))
+        return done, got, [n for n in names if "PANTHEON_PORTS" in win(n).get("env", {})], told
+
+    got = ports('[local_ports]\nwindows = ["athena-shop"]\n')
+    check(f"порты — только athena-shop, тревоги нет {got}", got == (True, ["athena-shop"], ["athena-shop"], False))
+    check("остальная сеть окна не изменилась",
+          win("athena-shop")["sandbox"]["network"] == {**before, "allowLocalBinding": True})
+    for name, text in (("не список", 'windows = "athena-shop"'), ("не направления", 'windows = ["workshop", "hq", 1, ["athena-shop"]]')):
+        got = ports(f"[local_ports]\n{text}\n")
+        check(f"{name}: портов нет ни у кого, тревога {got}", got == (True, [], [], True))
+
 
 if __name__ == "__main__":
     main()

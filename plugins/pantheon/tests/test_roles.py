@@ -531,7 +531,12 @@ def main():
               "Адрес входа не открыл приложение", "без входа не открывай", "«заблокировано» с причиной")))
     for f in ("dev-opus.md", "dev-sonnet.md", "dev-haiku.md"):
         check(f"{f}: dev.part — outside serve [--sha …] [--app …], ветку не переключать, зависимости не ставить (metis-0614)",
-              "outside serve [--sha <коммит>] [--app ИМЯ]" in flat.get(f, "") and "pnpm install" not in flat.get(f, ""))
+              "outside serve [--sha <коммит>] [--app ИМЯ]" in flat.get(f, "")
+              and "ветку для этого не переключаешь и зависимости не ставишь" in flat.get(f, ""))
+        check(f"{f}: установка — только подсказка про свежую worktree; порты — по PANTHEON_PORTS (metis-1212)",
+              flat.get(f, "").count("pnpm install") == 1 and "Нет `node_modules` в свежей worktree — `pnpm install "
+              "--frozen-lockfile --prefer-offline`" in flat.get(f, "")
+              and "`PANTHEON_PORTS=1` в окне — гоняй здесь" in flat.get(f, ""))
     # тела всех шести пунктов и формат строки отчёта с доказательством (review-0357-argus-d): мутант любого убит
     selfcheck = (
         "## Самопроверка до сдачи",
