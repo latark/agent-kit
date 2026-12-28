@@ -684,7 +684,7 @@ import unicodedata
 # STATE_DIR, OWNER_LOG, DOMAINS_FILE, LEGACY_DOMAINS_FILE, POLICY_FILE, AI_HOME, PANTHEON, PANTHEON_VIEW (от HOME) и
 # TEMP_ROOTS (TMPDIR, /tmp, /private/tmp, /dev/null) — в configure(): контекст вызова, metis-0330
 PANTHEON_ROLES = {"hq", "domain-coordinator", "workshop", "chiron", "argus", "talos", "prometheus", "clio",
-                  "iris", "dev-opus", "dev-sonnet", "dev-haiku", "hestia"}
+                  "iris", "dev-opus", "dev-sonnet", "dev-haiku", "codex-dev", "hestia"}
 PANTHEON_ROLE_PREFIXES = ("hephaestus-", "apollo-")
 # ревизор: пишет только в agent_extra своей роли (policy.toml), свою память и временные папки — корней по cwd нет (0122)
 EXTRA_ONLY_ROLES = {"momus"}
@@ -1231,7 +1231,9 @@ class _State:
     присваивание — значение к возможным. None среди значений — «не вычислить»."""
 
     def __init__(self, cwd):
-        self.cwds = {cwd}
+        self.cwds = {cwd}       # где может идти текущая команда (после `cd X &&` — только X, metis-0934)
+        self.after = {cwd}      # где может идти команда после конца цепочки `&&`
+        self.all_cwds = {cwd}   # все папки строки: их судят private, cdp-role, taint (bash_cwds)
         self.vars = {"HOME": {HOME}, "PWD": {cwd}, "OLDPWD": {cwd}}
         for name in _ENV_VARS:
             if os.environ.get(name):
@@ -1273,10 +1275,11 @@ class _State:
         return self.cwds | self.vars.get("PWD", set())
 
     def add_cwd(self, vals):
-        old = set(self.cwds)
-        self.cwds |= set(vals)
-        if len(self.cwds) > 32:
-            self.cwds.add(None)
+        old = set(self.all_cwds)
+        for s in (self.cwds, self.after, self.all_cwds):
+            s |= set(vals)
+            if len(s) > 32:
+                s.add(None)
         self.vars["PWD"] = self.vars.get("PWD", set()) | set(vals)
         self.vars["OLDPWD"] = self.vars.get("OLDPWD", set()) | old
 
@@ -1764,6 +1767,7 @@ def _dispatch(name, a, t, st, stdin, piped, depth):
     opts, plain = _opts(t)
     if name in ("cd", "chdir", "pushd", "popd"):
         if name == "popd" or (name == "pushd" and not plain):
+            st.add_cwd(set(st.all_cwds))
             return
         if not plain:
             st.add_cwd(st.var("HOME"))
@@ -1772,7 +1776,7 @@ def _dispatch(name, a, t, st, stdin, piped, depth):
         elif t[plain[0]] == "-":
             st.add_cwd(st.var("OLDPWD"))
         elif t[plain[0]] and re.fullmatch(r"[+-]\d+", t[plain[0]]):
-            return  # стек папок: всё в нём уже среди возможных
+            st.add_cwd(set(st.all_cwds))  # стек папок: любая из прежних
         else:
             x = t[plain[0]]
             if st.cdable or ((st.vars.get("CDPATH") or st.vars.get("cdpath") or os.environ.get("CDPATH"))
@@ -2215,6 +2219,23 @@ def _nonlinear(lex):
     return any(_nonlinear(x) for x in lex.inner)
 
 
+def _linear_cd(lex, st, depth):
+    """Строка верхнего уровня без циклов, функций, скобок, `{`, if и фона: только в ней `cd X &&` сужает папку (0934)."""
+    return depth == 0 and not st.in_sub and not _nonlinear(lex) and all(
+        t in ("&&", "||", ";", "\n", "|", "|&") if isinstance(t, str) else
+        isinstance(t, _Redir) or t.bare() not in _SPLIT | {"if", "case", "[[", "(", ")"} for t in lex.toks)
+
+
+def _cd_target(st, items):
+    """Папка сегмента, который целиком — `cd <абсолютный путь>` с одним значением; иначе None."""
+    if len(items) != 2 or not all(isinstance(x, _Word) for x in items) or items[0].bare() != "cd" or \
+            st.opaque or st.opts or st.cdable:
+        return None
+    x = _text(st, items[1])
+    dirs = _targets(st, items[1]) if x and x.startswith("/") else []
+    return dirs[0] if len(dirs) == 1 and dirs[0] != UNRESOLVED else None
+
+
 def _analyze(lex, st, depth):
     if depth > 8:
         st.out.append(UNRESOLVED)
@@ -2229,7 +2250,11 @@ def _analyze(lex, st, depth):
         else:
             cur.append(t)
     segs.append((cur, prev))
+    linear = _linear_cd(lex, st, depth)
     for si, (items, prev) in enumerate(segs):
+        if linear and prev in ("||", ";", "\n") and not (prev == "\n" and si > 1 and segs[si - 1] == ([], "&&")):
+            st.cwds = set(st.after)  # цепочка `&&` кончилась: cd в ней мог не сработать
+        goal = _cd_target(st, items) if linear and prev not in ("|", "|&") else None
         # metis-0823 (Б1 ревью #330): дальше в строке есть «|» — вывод этой команды может уйти в конвейер. Без учёта
         # скобок и групп: `{ find …; } | xargs cat` тоже конвейер, лишний отказ на `find …; ls | head` безвреден
         feeds = st.in_sub > 0 or any(p in ("|", "|&") for _, p in segs[si + 1:])
@@ -2278,6 +2303,15 @@ def _analyze(lex, st, depth):
             st.stdins.append((st.cmds[first][0] if len(st.cmds) > first else "", stdin))
         if feeds:
             st.fed.update(range(first, len(st.cmds)))
+        # metis-0934: `cd X && …` — дальше по цепочке `&&` папка только X; cd первой командой в готовую папку не
+        # сорвётся, и прежней папки нет до конца строки
+        follow = segs[si + 1][1] if si + 1 < len(segs) else None
+        if goal and si == 0 and follow in ("&&", "||", ";", "\n") and os.path.isdir(goal) and os.access(goal, os.X_OK):
+            st.cwds, st.after = {goal}, {goal}
+        elif goal and follow == "&&":
+            st.cwds = {goal}
+    if linear:
+        st.cwds = set(st.after)
     st.in_sub += 1
     try:
         for sub in lex.inner:
@@ -2324,7 +2358,7 @@ def bash_analysis(cmd, cwd):
             st.out.append(UNRESOLVED)
         res = sorted(set(st.out)), st.cmds
         _READS[(cmd, cwd)] = sorted(set(st.reads))
-        _CWDS[(cmd, cwd)] = list(st.cwds)
+        _CWDS[(cmd, cwd)] = list(st.all_cwds)
         _UNRES[(cmd, cwd)] = [(getattr(p, "base", None), getattr(p, "text", "")) for p in st.out if p == UNRESOLVED]
         _FED[(cmd, cwd)] = frozenset(st.fed)
         _STDINS[(cmd, cwd)] = list(dict.fromkeys(st.stdins))
@@ -3319,7 +3353,7 @@ def _cdp_connects(cmd, cwd):
 
 
 # Встроенные типы субагентов Claude Code без роли (cdp-role, owner_helper): белый список, неизвестный тип закрыт —
-# charon, codex-dev, tg-reader и будущие роли сюда не попадают сами (ревью PR #627: is_pantheon_role их не знает)
+# charon, tg-reader и будущие роли сюда не попадают сами (ревью PR #627: is_pantheon_role знает не все роли)
 OWNER_HELPER_TYPES = frozenset({"general-purpose", "claude", "Explore", "Plan", "fork"})
 
 
@@ -4305,7 +4339,8 @@ HQ_OWN_DIRECTION = "metis-pantheon"
 HQ_PROJECT_OPEN = {"readme.md", "agents.md"}
 HQ_BASH_READERS = {"cat": 0, "head": 0, "tail": 0, "less": 0, "grep": 1, "rg": 1, "sed": 1}  # сколько первых слов — не файлы
 # шаблон в том же слове, что флаг (grep --regexp=X, -eX, sed --expression=…): все слова без флага — файлы
-HQ_PATTERN_IN_FLAG = re.compile(r"--(?:reg|file|expr)[a-z]*=.*|-[A-Za-z0-9]*?[ef].+", re.S)
+# буква e или f внутри значения короткого флага (rg -tweb, -A5) — не шаблон
+HQ_PATTERN_IN_FLAG = re.compile(r"--(?:reg|file|expr)[a-z]*=.*|-(?:(?![gtTABCmjMdDef])[A-Za-z0-9])*[ef].+", re.S)
 
 
 def _hq_led_names():
@@ -4562,16 +4597,22 @@ def _tg_personal_args(args):
     return False
 
 
+# команды, которые сокет не откроют: его имя в строке из одних таких команд — текст (metis-0279)
+TG_TEXT_CMDS = TEXT_CMDS | {"grep", "egrep", "fgrep", "rg", "git", "gh", "pantheon", "wc", "cat", "head", "tail", "sort",
+                            "uniq", "cd", "ls", "true"}
+
+
 def check_tg_role(event, tool, tool_input):
     if tool != "Bash" or not window_role():
         return None
     cmd = tool_input.get("command") or ""
-    if TG_SOCKET.search(cmd):
-        return TG_ROLE_REASON
     low = cmd.casefold()
     mentioned = "tg_rea" in low or "tg-read" in low  # скрипт, его папка, демон tg-readd и папка сокета
     cwd = os.path.realpath(event.get("cwd") or os.getcwd())
     targets, cmds = bash_analysis(cmd, cwd)
+    if TG_SOCKET.search(cmd) and (not cmds or any(n not in TG_TEXT_CMDS for n, _ in cmds) or any(
+            TG_SOCKET.search(p) for p in targets + bash_reads(cmd, cwd))):
+        return TG_ROLE_REASON
     if mentioned and not cmds and UNRESOLVED in targets:
         return TG_ROLE_REASON  # команду не разобрать, а в ней скрипт или демон
     for name, args in cmds:
@@ -4579,7 +4620,9 @@ def check_tg_role(event, tool, tool_input):
             if mentioned:
                 return TG_ROLE_REASON  # имя команды не вычислить, а скрипт в тексте есть
             continue
-        if any(isinstance(a, str) and (TG_SOCKET.search(a) or _tg_names(a, "tg-readd.sock")) for a in args):
+        text = _prose(name, args) | {_search_pattern_at(name, args)}
+        if any(isinstance(a, str) and i not in text and (TG_SOCKET.search(a) or _tg_names(a, "tg-readd.sock"))
+               for i, a in enumerate(args)):
             return TG_ROLE_REASON
         if _tg_script(name):
             if _tg_personal_args(args):
@@ -5770,6 +5813,21 @@ def _web_literal(text, roots):
     return [p for p in found if _inside(p, roots)] + [m.group(0) for m in SPECIAL_PATH.finditer(text)]
 
 
+def _pattern_words(name, texts):
+    """Индексы слов, где `/.vol/` в начале — шаблон, а не путь (metis-1534): программа awk и sed, значение -path у find."""
+    if name == "find":
+        return {i + 1 for i, x in enumerate(texts) if x in ("-path", "-ipath", "-wholename", "-iwholename", "-regex", "-iregex")}
+    if name not in ("awk", "gawk", "mawk", "sed", "gsed"):
+        return set()
+    if any(x is None or re.match(r"-[A-Za-z]*[ef]|--(?:expression|file)", x) for x in texts):
+        return set()  # программа во флаге: первое слово — уже файл
+    vals = {"-F", "-v"} if name.endswith("awk") else set()
+    i = 0
+    while i < len(texts) and texts[i].startswith("-"):
+        i += 2 if texts[i] in vals else 1
+    return {i}
+
+
 def _bash_literal_hits(cmd, cwd, roots, known):
     """Личные пути в тексте слов команды и heredoc (metis-1450). Мимо: текст сообщений (_prose, поля gh api, слова
     pantheon), шаблон поиска, код оболочки (его разбор судит командами), слова, где путь уже найден (known)."""
@@ -5778,7 +5836,10 @@ def _bash_literal_hits(cmd, cwd, roots, known):
         if name in _SHELLS or name in ("eval", "trap", "pantheon"):
             continue
         skip = _prose(name, texts) | {_search_pattern_at(name, texts)}
+        pattern = _pattern_words(name, texts)
         for i, x in enumerate(texts):
+            if x and i in pattern:
+                x = re.sub(r"^(?:\*/|/)\.(?:vol|resolve|nofollow)/", "", x, flags=re.I)
             if not x or i in skip or (name == "rg" and x.startswith(("!", "-g!", "--glob=!", "--iglob=!"))) or (
                     name == "gh" and re.match(r"(?:body|title|commit_title|commit_message)=(?!@)", x)):
                 continue
@@ -5835,7 +5896,9 @@ def _browser_hits(tool_input, cwd, web, opened, folders, priv):
                 if SPECIAL_PATH.search(p) or not _inside(both[1], folders) or closed(both):
                     hits.append(both[1])
             elif key in ("function", "initScript", "args"):
-                if re.search(r"(?<![\w$])file:(?=[/\\'\"`+%$])", x, re.I):  # {file: x} — поле объекта, а не адрес
+                # {file: x} и {file:'x'} — поле объекта, а не адрес
+                if any(x[m.end():m.end() + 1] not in tuple("'\"`") or not x[:m.start()].rstrip().endswith(("{", ","))
+                       for m in re.finditer(r"(?<![\w$])file:(?=[/\\'\"`+%$])", x, re.I)):
                     hits.append("file: в коде страницы")
             elif "path" in key.lower():
                 both = _browser_paths(x, cwd)

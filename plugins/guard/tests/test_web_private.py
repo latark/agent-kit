@@ -153,6 +153,16 @@ try:
     case("особый путь с пробелом впереди — отказ", True, "prometheus",
          ("Read", {"file_path": " /.vol/1/2" + H("projects/shop/src/a.py")}), SHOP)
     case("особый путь после cd / — отказ", True, "prometheus", B("cd / && cat .vol/1/2"), SHOP)
+    # metis-1534: `/.vol/` в начале программы awk и sed и в значении find -path — шаблон
+    for cmd in ("awk '/.vol/ {print}' f", "sed -n '/.resolve/p' f", "find . -path '*/.vol/*'"):
+        case(f"шаблон, а не особый путь: {cmd} — можно", False, "prometheus", B(cmd), SHOP)
+    for cmd in ("awk 1 /.vol/1/2", "sed -n p /.resolve/3/x", "sed -e p /.vol/1/2", "sed 'r /.vol/1/2' f",
+                "find /.vol/1/2 -name x"):
+        case(f"особый путь файлом: {cmd} — отказ", True, "prometheus", B(cmd), SHOP)
+    for code, want in (("() => g({file:'a'})", False), ("() => g({a: 1, file: 'a'})", False),
+                       ("() => fetch('file:' + p)", True), ("() => g({file:'a', b:'file:///x'})", True)):
+        case(f"код страницы {code} — {'отказ' if want else 'можно'}", want, "prometheus",
+             ("mcp__chrome-devtools__evaluate_script", {"function": code}), SHOP)
 
     # --- браузер chrome-devtools ------------------------------------------------------------------------------------
     CD, PL = "mcp__chrome-devtools__", "mcp__plugin_chrome-devtools-mcp_chrome-devtools__"
