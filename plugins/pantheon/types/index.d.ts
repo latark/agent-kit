@@ -3,6 +3,6 @@ export type View = { at: number; now: number; items: WaitingItem[]; problem: str
 
 declare module 'claude-code' {
   interface PluginState {
-    pantheon: { waiting: Shaped<View> }
+    pantheon: { waiting: Shaped<View>; waitingCards: Shaped<boolean> }
   }
 }

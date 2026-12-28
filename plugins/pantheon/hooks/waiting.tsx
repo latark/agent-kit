@@ -1,20 +1,26 @@
 import { atom, read, update } from 'claude-code'
-import type { Register } from 'claude-code'
+import type { Register, Timer } from 'claude-code'
 
 import type { View, WaitingItem } from '../types'
 
 // Панель «Ждут вас» (/waiting): только показывает снимок Пантеона STATE/snapshot.json (metis-1705, lib/snapshot.py).
-// До первого /waiting снимок не читается: в окнах, где панель не нужна, она ничего не стоит.
+// Открывает её только команда /waiting, сама панель не открывается никогда (metis-1708): session.start приходит и при
+// перезагрузке модуля, и открытие оттуда возвращало бы закрытую панель. Снимок читается, только пока она открыта.
 // Ни команд, ни ответов: согласие — в окне Зевса или Touch ID.
 const PANE = 'pantheon-waiting'
 const TITLE = 'Ждут вас'
 const SCHEMA = 1
 const EVERY_MS = 60_000
 const STALE_S = 1800
+// срочное видно сразу, остальное (вопросы по задачам и виды, которых панель не знает) — под кнопкой
+const URGENT = ['touchid', 'perm', 'session']
 
 const EMPTY: View = { at: 0, now: 0, items: [], problem: 'Снимок ещё не прочитан.' }
 const view = atom({ plugin: 'pantheon', key: 'waiting' } as const, EMPTY, {
   shape: 'view-1',
+})
+const isExpanded = atom({ plugin: 'pantheon', key: 'waitingCards' } as const, false, {
+  shape: 'cards-1',
 })
 
 const MARK: Record<string, string> = {
@@ -47,75 +53,114 @@ function parse(text: string, now: number): View {
   return { at: Number(data.at) || 0, now, items, problem: '' }
 }
 
-/** Сколько строк списка влезает в rows строк экрана шириной columns; хотя бы одна. */
-function fitting(items: WaitingItem[], rows: number, columns: number): number {
-  let left = rows
-  let count = 0
-  for (const one of items) {
-    left -= Math.ceil((one.text.length + 14) / Math.max(10, columns - 4)) + (one.where === '' ? 0 : 1)
-    if (left < 0) break
-    count += 1
-  }
-
-  return Math.max(1, count)
-}
-
 export const register: Register = on => {
-  let isTicking = false
+  let timer: Timer | undefined
+
+  const stop = () => {
+    timer?.cancel()
+    timer = undefined
+  }
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'waiting',
-      description: 'Панель «Ждут вас»: что в Пантеоне ждёт вашего ответа',
+      description: 'Панель «Ждут вас»: что в Пантеоне ждёт вашего ответа; повтор закрывает её',
     })
 
     return next(e)
   })
 
   on('command.run', { command: 'waiting' }, async $ => {
+    const isOpen = async () => (await $.ui.panes()).some(pane => pane.id === PANE)
+
     const refresh = async () => {
       const now = Math.round((await $.clock.now()) / 1000)
+      const home = (await $.env.get('HOME')) ?? ''
+      const path = `${home}/.local/state/pantheon/snapshot.json`
       let got: View
       try {
-        const home = (await $.env.get('HOME')) ?? ''
-        const text = await $.fs.read(`${home}/.local/state/pantheon/snapshot.json`)
-        got = parse(text, now)
+        got = parse(await $.fs.read(path), now)
       } catch {
-        got = { ...EMPTY, now, problem: 'Снимка нет: плановый проход его ещё не записал.' }
+        // нет файла — одно, а повреждён, закрыт от чтения или больше предела чтения — другое
+        const isThere = await $.fs.exists(path).catch(() => true)
+        got = {
+          ...EMPTY,
+          now,
+          problem: isThere
+            ? 'Снимок не прочитан: файл повреждён, недоступен или слишком большой.'
+            : 'Снимка нет: плановый проход его ещё не записал.',
+        }
       }
       await update($, view, () => got)
     }
 
-    await refresh()
-    if (!isTicking) {
-      isTicking = true
-      $.clock.every(EVERY_MS, () => void refresh())
+    if (await isOpen()) {
+      stop()
+      await $.ui.close({ id: PANE })
+
+      return { text: 'Панель «Ждут вас» закрыта.' }
     }
-    const opened = await $.ui.open({ id: PANE, title: TITLE })
+
+    await update($, isExpanded, () => false)
+    await refresh()
+    const opened = await $.ui.open({ id: PANE, title: TITLE, closeOnEscape: true })
+    stop()
+    timer = $.clock.every(EVERY_MS, async () => {
+      // движок убирает панель и без ui.close для нас (сбой отрисовки): нет панели — нет и чтений
+      if (await isOpen()) await refresh()
+      else stop()
+    })
 
     return { text: opened.isPlaced ? 'Панель «Ждут вас» открыта.' : 'Панель открыта, но для неё мало места: расширьте окно.' }
   })
 
+  // крестик и Esc; своё $.ui.close сюда не приходит, поэтому там stop() рядом.
+  // next(e) обязателен: без него панель осталась бы открытой
+  on('ui.close', { id: PANE }, async ($, e, next) => {
+    stop()
+
+    return next(e)
+  })
+
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
+    const { Box, Button, Text } = $.ui.resolve(e)
     const { at, now, items, problem } = await read($, view)
+    const areCardsShown = await read($, isExpanded)
     const age = at ? now - at : 0
-    const room = fitting(items, (e.viewport?.rows ?? 24) - 9, e.props.bodyColumns ?? 40)
+    const urgent = items.filter(one => URGENT.includes(one.kind))
+    const cards = items.filter(one => !URGENT.includes(one.kind))
+    const close = () => {
+      stop()
+
+      return $.ui.close({ id: PANE })
+    }
+    const shown = areCardsShown ? [...urgent, ...cards] : urgent
 
     return (
       <Box flexDirection="column">
         {problem !== '' && <Text dimColor>{problem}</Text>}
-        {problem === '' && <Text bold>{items.length === 0 ? 'Ничего не ждёт.' : `Ждут вас: ${items.length}`}</Text>}
+        {problem === '' && <Text bold>{urgent.length === 0 ? 'Срочного нет' : `Ждут вас: ${urgent.length}`}</Text>}
         {age > STALE_S && <Text color="warning">Данные устарели: {Math.round(age / 60)} мин назад</Text>}
-        {items.slice(0, room).map(one => (
-          <Box flexDirection="column">
-            <Text>
-              · {MARK[one.kind] ?? one.kind}: {one.text}
-            </Text>
-            {one.where !== '' && <Text dimColor>  {one.where}</Text>}
+        <Button key="close" label="Закрыть" onPress={close} />
+        {cards.length > 0 && (
+          <Button
+            key="cards"
+            label={`Вопросы по задачам: ${cards.length} — ${areCardsShown ? 'скрыть' : 'показать'}`}
+            onPress={() => update($, isExpanded, was => !was)}
+          />
+        )}
+        {shown.length > 0 && (
+          <Box flexDirection="column" overflowY="scroll" paddingRight={3}>
+            {shown.map(one => (
+              <Box flexDirection="column">
+                <Text>
+                  · {Object.hasOwn(MARK, one.kind) ? MARK[one.kind] : one.kind}: {one.text}
+                </Text>
+                {one.where !== '' && <Text dimColor>  {one.where}</Text>}
+              </Box>
+            ))}
           </Box>
-        ))}
-        {items.length > room && <Text dimColor>и ещё {items.length - room}</Text>}
+        )}
       </Box>
     )
   })

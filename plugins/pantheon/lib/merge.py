@@ -213,7 +213,8 @@ CORE_FILES = ("plugins/guard/hooks/merge_gate.py", "plugins/guard/hooks/protect_
               "plugins/pantheon/lib/answers.py", "plugins/pantheon/lib/supabase_migrate.py",
               "plugins/pantheon/lib/outside_migrate.py", "plugins/pantheon/lib/packs_local.py",
               "plugins/pantheon/lib/touchid.swift", "plugins/pantheon/lib/outside_probe.py",
-              "plugins/pantheon/probes.toml", ".claude-plugin/marketplace.json")
+              "plugins/pantheon/probes.toml", "plugins/pantheon/hooks/waiting.tsx",
+              ".claude-plugin/marketplace.json")
 CORE_DIR = ("plugins/guard", "plugins/pantheon/roles", ".github", "plugins/pantheon/packs")
 # файлы, где ядро — сборка и запуск окон по AST (BUILD_ROOTS шлюза, metis-0404, 0552): окно Touch ID называет их
 # среди ядра, как только PR их правит, — шлюз уже счёл PR ядром или не смог проверить (metis-0551); совпадение
@@ -1927,6 +1928,7 @@ AREA_FILES = {
     "plugins/guard/hooks/protect_config.py": "защита настроек", "plugins/guard/managed-settings.json":
     "управляемые настройки", "plugins/pantheon/lib/window_rules.py": "правила окон",
     "plugins/pantheon/hooks/ctx.py": "хуки Пантеона", "plugins/pantheon/hooks/hooks.json": "хуки Пантеона",
+    "plugins/pantheon/hooks/waiting.tsx": "панель «Ждут вас»",
     "plugins/pantheon/lib/plugin_map.py": "плагины ролей", "plugins/pantheon/plugins-by-role.toml": "плагины ролей",
     "plugins/pantheon/lib/review_rules.py": "правила ревью", "plugins/pantheon/lib/answers.py": "ответы владельца",
     "plugins/pantheon/lib/supabase_migrate.py": "миграции Supabase", "plugins/pantheon/lib/outside_migrate.py":

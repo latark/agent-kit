@@ -8,7 +8,8 @@
 #     у latest образ меняется под ногами), Python 3.14; файлы, которым нужен macOS, раннер на Linux не гоняет, а
 #     печатает строкой «skip … пропущено» (SKIP_NOT_MAC, только в части 1); код 3 раннера «нечего гонять» — успех;
 #   - affected — собирающий job с прежним именем: ruff, храповик, тесты скриптов выпуска (.github/scripts/test_release.py:
-#     правка .github/ карту тестов плагинов не задевает), затем красный, если хоть одна часть не success;
+#     правка .github/ карту тестов плагинов не задевает), тесты панели (claude plugin test plugins/pantheon, metis-1708:
+#     вход в Claude им не нужен, секретов нет), затем красный, если хоть одна часть не success;
 #   - full-shard (K/3) — полный набор трёх плагинов на macos-15 (закреплён), Python 3.14; не больше трёх частей:
 #     лимит macOS — 5 job сразу на все PR. До раннера ставится ruff, иначе храповик раннера (в части 1) пропускается;
 #   - full — собирающий job с прежним именем (на Linux, без шагов тестов): красный, если хоть одна часть не success;
@@ -106,6 +107,11 @@ jobs:
         run: python3 -I plugins/pantheon/scripts/lint_ratchet.py
       - name: Тесты скриптов выпуска
         run: python3 -I .github/scripts/test_release.py
+      - name: Панель «Ждут вас» — проверка плагина и тесты модуля (версия и хеш Claude Code — .github/claude-cli; metis-1708)
+        run: |
+          npm ci --prefix .github/claude-cli --ignore-scripts
+          .github/claude-cli/node_modules/@anthropic-ai/claude-code-linux-x64/claude plugin validate plugins/pantheon
+          .github/claude-cli/node_modules/@anthropic-ai/claude-code-linux-x64/claude plugin test plugins/pantheon
       - name: Итог частей affected-shard
         run: |
           result="${{ needs.affected-shard.result }}"

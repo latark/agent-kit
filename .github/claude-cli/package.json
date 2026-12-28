@@ -1,0 +1,8 @@
+{
+  "name": "claude-cli",
+  "description": "Claude Code для тестов панели в CI (tests.yml, metis-1708): версия и хеш — в package-lock.json",
+  "private": true,
+  "dependencies": {
+    "@anthropic-ai/claude-code-linux-x64": "2.1.358"
+  }
+}

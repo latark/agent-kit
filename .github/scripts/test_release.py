@@ -726,6 +726,21 @@ def _wf_shards(job):
     return nparts
 
 
+def _claude_cli_lock():
+    """Claude Code для тестов панели: одна зависимость точной версии, в lock — та же версия, реестр npm и хеш."""
+    d = os.path.join(WORKFLOWS, "..", "claude-cli")
+    name = "@anthropic-ai/claude-code-linux-x64"
+    with open(os.path.join(d, "package.json"), encoding="utf-8") as fh:
+        deps = json.load(fh).get("dependencies", {})
+    with open(os.path.join(d, "package-lock.json"), encoding="utf-8") as fh:
+        pk = json.load(fh)["packages"]
+    ver, got = deps.get(name, ""), pk.get(f"node_modules/{name}", {})
+    check("claude-cli: одна зависимость точной версии, в package-lock.json она же с хешем sha512 из registry.npmjs.org",
+          set(deps) == {name} and re.fullmatch(r"\d+\.\d+\.\d+", ver) and set(pk) == {"", f"node_modules/{name}"}
+          and got.get("version") == ver and re.fullmatch(r"sha512-[A-Za-z0-9+/]{86}==", got.get("integrity", ""))
+          and got.get("resolved", "").startswith("https://registry.npmjs.org/"), (deps, pk))
+
+
 def _wf_steps(job, nparts):
     """Строки run шагов affected, affected-shard, full-shard и full."""
     aff, ash, fsh, full = (job.get(k, "") for k in ("affected", "affected-shard", "full-shard", "full"))
@@ -743,9 +758,13 @@ def _wf_steps(job, nparts):
     check("tests.yml: affected — вторым шагом храповик: ровно `python3 -I plugins/pantheon/scripts/lint_ratchet.py`",
           rt == ["python3 -I plugins/pantheon/scripts/lint_ratchet.py"], asteps)
     ar = [ln for _, lines in asteps[2:] for ln in lines]
-    check("tests.yml: affected — после ruff и храповика тесты скриптов выпуска, затем итог частей affected-shard: "
-          "красный, если хоть одна часть не success (строки run целиком, без комментариев и лишних ветвей)",
-          ar == ["python3 -I .github/scripts/test_release.py", *_wf_gather("affected-shard")], ar)
+    # metis-1708: тесты панели — Claude Code закреплён версией и хешем в .github/claude-cli/package-lock.json
+    cli = ".github/claude-cli/node_modules/@anthropic-ai/claude-code-linux-x64/claude plugin"
+    check("tests.yml: affected — после ruff и храповика тесты скриптов выпуска, тесты панели, затем итог частей "
+          "affected-shard: красный, если хоть одна часть не success (строки run целиком, без комментариев и лишних ветвей)",
+          ar == ["python3 -I .github/scripts/test_release.py", "npm ci --prefix .github/claude-cli --ignore-scripts",
+                 f"{cli} validate plugins/pantheon", f"{cli} test plugins/pantheon", *_wf_gather("affected-shard")], ar)
+    _claude_cli_lock()
     sr = [ln for _, lines in _wf_runs(ash) for ln in lines]
     call = call.replace("-j 3 ", f"-j 3 --shard ${{{{ matrix.part }}}}/{nparts.get('affected-shard')} ", 1)
     check("tests.yml: affected-shard — раннер --affected --shard K/N по трём плагинам; код 3 — успех, остальные коды — "
@@ -861,6 +880,11 @@ def t_workflows_on_bad_copies():
         ("шага храповика нет в affected",
          dict(tests=ins(real, "        run: python3 -I plugins/pantheon/scripts/lint_ratchet.py\n", "        run: echo\n")),
          "tests.yml: affected — вторым шагом храповик"),
+        ("тесты панели с || true", dict(tests=ins(real, "claude plugin test plugins/pantheon\n",
+                                                 "claude plugin test plugins/pantheon || true\n")),
+         "tests.yml: affected — после ruff"),
+        ("Claude Code не по lock (npm install)", dict(tests=ins(real, "npm ci --prefix", "npm install --prefix")),
+         "tests.yml: affected — после ruff"),
         ("ruff отдельным job lint (шлюз guard его не знает)",
          dict(tests=ins(real, "  affected:\n", "  lint:\n    if: github.event_name == 'pull_request'\n"
                                               "    runs-on: ubuntu-24.04\n    steps:\n      - run: ruff check .\n\n"
