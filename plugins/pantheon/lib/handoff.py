@@ -115,6 +115,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import unicodedata
 from datetime import datetime
 
@@ -187,8 +188,7 @@ ROUTES = (
      "проход покажет владельцу окно Touch ID с этим действием и исполнит его один раз. Виды: worktree-remove <путь>, "
      "deploy <папка репозитория>, cdp-restart comet|chrome, service-restart <имя службы своего направления>."),
     ("browser", "Харон", re.compile(
-        r"comet|chrome|cdp|devtoolsactiveport|(?<!\d)(?:9222|933[3-9])(?!\d)|браузер|avito|доступ ограничен"
-        r"|chrome-devtools|claude-in-chrome", re.I), "handed",
+        r"comet|chrome|cdp|devtoolsactiveport|(?<!\d)(?:9222|933[3-9])(?!\d)|браузер|доступ ограничен|chrome-devtools|claude-in-chrome", re.I), "handed",
      "Браузер владельца (со входами) — Харон. Поручение — карточкой Зевсу: `pantheon task new " + _DIR +
      " --owner zeus --title \"Харону: <что прочитать>\" --text \"<адрес и что нужно>\"`; Зевс зовёт charon, итог "
      "придёт в задачу. К демону, его порту и паролю сам не подключайся."),
@@ -252,11 +252,17 @@ def refusal_line(text):
     return ""
 
 
+def browser_words():
+    """Свои слова маршрута «браузер» — список route_words в reads.toml, от трёх букв (metis-1112); не читается — пусто."""
+    with contextlib.suppress(OSError, ValueError, TypeError), open(home() + "/.claude/pantheon/reads.toml", "rb") as fh:
+        yield from (w.lower() for w in tomllib.load(fh).get("route_words", ()) if isinstance(w, str) and len(w.strip()) > 2)
+
+
 def route(text):
     """(ключ, кому, итог, как передать) — первый маршрут, чей признак есть в тексте отказа и команде."""
     t = str(text or "")
     for key, who, rx, outcome, how in ROUTES:
-        if rx.search(t):
+        if rx.search(t) or key == "browser" and any(w in t.lower() for w in browser_words()):
             return key, who, outcome, how
     return ASK[0], ASK[1], ASK[3], ASK[4]
 

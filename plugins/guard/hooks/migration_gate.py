@@ -37,7 +37,9 @@ SQL_COMMENT = re.compile(r"/\*|\*/")
 # в куске правки «--» и /* … */ — комментарий, только если раньше в строке нет ' или $, а " — только парами: `select '--'; drop …`
 # и `… as "--"; drop …` остаются (metis-1696).
 # «--» после закрытых пар кавычек (`… ('x'); -- drop table`) — тоже, если в строке нет «"», а дальше — кавычки, $ и */
-SQL_EDIT_NOTE = re.compile(r"""^((?:[^'"$\n]|"[^'"$\n]*")*?(?:(?:'[^'"$\n]*'[^'"$\n]*?)+(?=--(?:(?!\*/)[^'"$\n])*$))?)(?:--[^\n]*|/\*[^'$\n]{0,300}?\*/)""", re.M)
+SQL_EDIT_MARK = re.compile(r"""--|/\*|['"$]""")
+SQL_EDIT_BLOCK = re.compile(r"/\*[^'$\n]{0,300}?\*/")
+SQL_EDIT_PAIR = re.compile(r'"[^\'"$\n]*"')
 SQL_DO = re.compile(r"\bdo(?:\s+language\s+(?:\w+|''))?(?:\s+u&)?\s*$", re.I)
 SQL_UPDATE = re.compile(r"\bupdate\s+(?:only\s+)?[\w.]+(?:\s*\*)?(?:\s+(?:as\s+)?\w+)?\s+set\b", re.I)
 SQL_UPDATE_PART = re.compile(r"[()]|\b(?:where|update)\b", re.I)
@@ -102,6 +104,42 @@ def sql_plain(sql, code=False):
     return "".join(out) + sql[last:]
 
 
+def sql_edit_cut(row):
+    """Где в строке куска явный комментарий: (начало, конец) или None. Один проход слева направо, без возвратов: у
+    прежнего регулярного выражения время росло как квадрат длины строки (metis-1700)."""
+    pos = 0
+    while m := SQL_EDIT_MARK.search(row, pos):
+        at = m.start()
+        if m.group(0) == "--":
+            return at, len(row)
+        if m.group(0) == "/*":
+            note = SQL_EDIT_BLOCK.match(row, at)
+            if note:
+                return note.span()
+            pos = m.end()
+        elif m.group(0) == '"' and (pair := SQL_EDIT_PAIR.match(row, at)):
+            pos = pair.end()
+        elif m.group(0) == "'" and row.count("'", at) % 2 == 0 and not re.search(r'["$]', row[at:]):
+            tail = row.rfind("'") + 1
+            end = row.rfind("*/", tail)
+            cut = row.find("--", tail if end < 0 else end + 2)
+            return (cut, len(row)) if cut >= 0 else None
+        else:
+            return None
+    return None
+
+
+def sql_edit_plain(sql, strict=False):
+    """Кусок правки без явных комментариев. strict — строка с нечётным числом «"» остаётся целиком: кавычка открыта
+    раньше, и что в строке имя, а что комментарий, неизвестно (metis-1700)."""
+    rows = sql.split("\n")
+    for i, row in enumerate(rows):
+        cut = None if strict and row.count('"') % 2 else sql_edit_cut(row)
+        if cut:
+            rows[i] = row[:cut[0]] + " " + row[cut[1]:]
+    return "\n".join(rows)
+
+
 def sql_update_all(st):
     """Есть ли в выражении UPDATE без своего WHERE. Один проход: opened — уровни скобок, где UPDATE ещё ждёт WHERE.
     Скобка запроса с UPDATE закрылась или на том же уровне начался другой UPDATE — дальше чужой WHERE."""
@@ -142,7 +180,8 @@ def sql_loss(text):
 def migration_loss(files):
     """Миграции PR, которые удаляют данные (metis-1438) → [«<файл>: DROP TABLE, DELETE»] по записям REST pulls/N/files.
     Новый файл виден целиком, и комментарии, строки и тела функций в нём не в счёт; у правки видны куски — смотрим их
-    как есть, без явных комментариев (SQL_EDIT_NOTE). Дифф не показан или файл переименован — тоже в списке: что внутри, неизвестно. Удалённый файл базу не меняет."""
+    как есть, без явных комментариев (sql_edit_plain). Дифф не показан или файл переименован — тоже в
+    списке: что внутри, неизвестно. Удалённый файл базу не меняет."""
     out = []
     for f in files:
         name, patch, plus = f.get("filename"), f.get("patch"), f.get("additions")
@@ -158,9 +197,10 @@ def migration_loss(files):
             continue
         new = "\n".join(";" if r.startswith("@@") else r[1:] for r in rows if r[:1] in ("+", " ", "@"))
         # у правки — все чтения: как у нового файла, «--» всегда комментарий, «--» бывает в строке. Находки складываются:
-        # WHERE из комментария или строки находку другого чтения не снимет
+        # WHERE из комментария или строки находку другого чтения не снимет. Строгое чтение (нечётная «"») — ещё одно, а
+        # не вместо: `drop /* " */ table a` видно только без комментария
         texts = [sql_plain(new)] + ([] if f.get("status") == "added" else [
-            t.replace('"', " ") for t in (re.sub(r"--[^\n]*", " ", new), SQL_EDIT_NOTE.sub(r"\1 ", new))])
+            t.replace('"', " ") for t in (re.sub(r"--[^\n]*", " ", new), sql_edit_plain(new), sql_edit_plain(new, True))])
         got = list(dict.fromkeys(x for t in texts for x in sql_loss(re.sub(r"\s*\.\s*", ".", t))))
         if got:
             out.append(f"{name}: {', '.join(got)}")

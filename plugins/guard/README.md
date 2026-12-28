@@ -1096,10 +1096,15 @@ hq-projects выше; граница — песочница, guard — защи�
   - С вопросом: новая платная база или box, смена регионов, удаление, сброс пароля, удаление в Redis (`DEL`,
     `FLUSHALL`…), `EVAL`, `CONFIG`, запуск агента в box. Точные списки — `UPSTASH_OK`, `UPSTASH_OPS`, `REDIS_OK`,
     `VAST_OK`; сверены с @upstash/mcp-server 0.3.0 и `tools/list` сервера Vast 27.12.2026.
-- Bash — `hooks/spend_gate.py`: `vastai`, `vast.py`, `python -m vastai`, `uvx vastai`. Без вопроса — `show`, `search`,
+- Bash — `hooks/spend_gate.py`: `upstash` (ниже), `vastai`, `vast.py`, `python -m vastai`, `uvx vastai`. Без вопроса — `show`, `search`,
   `logs`, `copy`, `execute` с любой командой без `rm`, запуск, остановка и перезагрузка уже арендованного сервера, ключи ssh,
   шаблоны, `--help`. С вопросом — `create instance`, `launch`, `destroy`, `delete`, `prepay`, `change bid`,
   `transfer credit`, `execute` с `rm` или невычисленной командой и прочее.
+  - `upstash` (metis-1701; `npx upstash`, `npx @upstash/cli`, `pnpm dlx`, `bunx`) — тем же механизмом. Без вопроса —
+    `list`, `get`, `stats`, `members`, `rename`, `backup list` и `create`, `start-redis`, `setup`, `login`, `--help`,
+    `--dry-run`; `redis exec` — по команде Redis, как у MCP (`REDIS_OK`). С вопросом — `delete`, `reset-password`,
+    `rotate-token`, `change-plan`, `set-plan`, `create` и всё, чего нет в `UPSTASH_FREE`. Список сверен с пакетом npm
+    `upstash` 1.9.1 (28.12.2026).
   - Запускатель (metis-1582). `env`, `nohup`, `bash -c`, `xargs`, цикл, `uv run` разбирает сам guard. У незнакомой
     команды (`conda run`, `tmux`, `screen`, `ssh`) `vastai` ищется среди её слов и внутри слов-строк. Имя команды в
     подстановке (`$(which vastai) destroy …`) судится по словам после него. Команды оболочке не видны (`… | bash`,
@@ -1109,14 +1114,13 @@ hq-projects выше; граница — песочница, guard — защи�
     но только в той же команде: `conda install x; vastai destroy …` спрашивает (metis-1598).
     Слова `grep`, `echo`, `git` и других команд из `QUIET` не проверяются, и под обёрткой тоже:
     `timeout 60 grep -r vastai src`, `sudo grep …` (metis-1594).
-- Неизвестный инструмент этих серверов, подкоманда `vastai` или невычислимое слово — вопрос. Списки пополняют здесь.
+- Неизвестный инструмент этих серверов, подкоманда `vastai` или `upstash`, невычислимое слово — вопрос. Списки пополняют здесь.
 - Выключить для Bash — `GUARD_OFF=spend`; у MCP выключателя нет.
 - Остатки. Запуск остановленного сервера снова включает почасовую оплату: аренда уже одобрена, вопроса нет. Прямой
   запрос к API (`curl`, свой скрипт, в том числе `uv run --with vastai python my.py`, консоль сайта) и сервер MCP с
   другим именем ступень не видит: защита от ошибки, а не от обхода; сеть держит песочница окна. Туда же (metis-1582):
   - `box_exec` у Upstash идёт без вопроса и с `rm`: это команды внутри уже оплаченного box, как ssh на свой сервер;
     удаление самого box — с вопросом;
-  - консольная программа Upstash (`upstash redis delete …`) правилом не закрыта, удаление через неё идёт без вопроса;
   - команды оболочке пришли не из конвейера самой `bash`: heredoc и конвейер в `ssh host bash` и `conda run bash`,
     `bash <(…)` и `source <(…)`, — проходят молча (metis-1594): разбор Bash ради новых форм не наращиваем;
   - скрипт из файла, `alias` и имя программы, собранное из переменных, — намеренный обход или свой код;
@@ -2133,7 +2137,7 @@ amend с force-push сжигает вердикты, как новый комм�
 системного Python. Если `guard.py` в клоне пропадёт, старая команда даст код 2 на любом событии, и Stop встанет во всех
 сессиях. Новая через запускатель остановит только PreToolUse, с причиной (metis-0330). С metis-0148 старый Python разбирает только короткий вход `guard.py`, а не все правила.
 
-Управляемый и строгий хук зовут те же правила `guard.py`, и `spend` тоже (metis-1566): `vastai` с тратой или удалением
+Управляемый и строгий хук зовут те же правила `guard.py`, и `spend` тоже (metis-1566): `vastai` или `upstash` с тратой или удалением
 спрашивает владельца и там. Вызовов MCP управляемый файл не касается (в его matcher их нет): согласие на Upstash и Vast
 держат `hooks.json` плагина guard (все сессии) и хук окна — раздел «Upstash и Vast» выше.
 
@@ -2241,7 +2245,7 @@ config роли на выкладку не влияют. В коммите `.git
                                           # путь внутри слова и heredoc, браузер chrome-devtools, особые пути macOS
     python3 -I tests/test_owner_copy.py   # owner-copy: файл из вашего сообщения — копией в кэш окна, запреты, уборка
     python3 -I tests/test_mcp_gate.py     # список разрешённых MCP окна: сервер, шаблон, плохой вход, записи карты; Upstash и Vast
-    python3 -I tests/test_spend_gate.py   # spend: vastai с тратой или удалением — вопрос; чтение и запуск — без вопроса
+    python3 -I tests/test_spend_gate.py   # spend: vastai и upstash с тратой или удалением — вопрос; чтение и запуск — без вопроса
     python3 -I tests/test_shell_diff.py   # живая сверка разбора Bash с настоящими zsh и bash; guard внутри процесса (metis-1148)
     python3 -I tests/test_context.py      # контекст вызова: configure(), set_context против нового процесса
     python3 -I tests/test_hookd.py        # демон хуков: сверка решений с медленным путём, откаты, канарейка, сборка

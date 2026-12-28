@@ -1,11 +1,12 @@
-"""Правило spend для Bash (metis-1566, решение владельца 09.11 [metis-1049-upstash-vast]): команда `vastai`, которая
-тратит деньги или удаляет, — вопрос владельцу («ask» хука, как tg-taint; в окне роли его везёт Зевсу
-`pantheon perm ask`); чтение и работа с уже оплаченным — без вопроса.
+"""Правило spend для Bash (metis-1566, решение владельца 09.11 [metis-1049-upstash-vast]): команда `vastai` или
+`upstash` (metis-1701), которая тратит деньги или удаляет, — вопрос владельцу («ask» хука, как tg-taint; в окне роли
+его везёт Зевсу `pantheon perm ask`); чтение и работа с уже оплаченным — без вопроса.
 
-Без вопроса — только подкоманды из FREE и справка; остальное, и незнакомое, спрашивает. Список сверен с vast.py
-(vast-ai/vast-cli, 27.12.2026). Команду узнаём по имени: vastai, vast.py, `python -m vastai`, uvx vastai. Сам разбор
-Bash — guard_rules.bash_analysis; строка с vastai, которую он не понял, спрашивает целиком. Та же ступень для MCP
-Upstash и Vast — mcp_gate.py. Намеренный обход, свой код к API и программа upstash — не сюда: остатки в README.
+Без вопроса — только подкоманды из FREE и UPSTASH_FREE, справка и `upstash … --dry-run`; остальное, и
+незнакомое, спрашивает. Список сверен с vast.py (vast-ai/vast-cli, 27.12.2026) и пакетом npm upstash 1.9.1 (28.12.2026; он же @upstash/cli). Команду узнаём по имени:
+vastai, vast.py, `python -m vastai`, uvx vastai, upstash, `npx upstash`, `npx @upstash/cli`. Сам разбор
+Bash — guard_rules.bash_analysis; строка с этим именем, которую он не понял, спрашивает целиком. Та же ступень для MCP
+Upstash и Vast — mcp_gate.py. Намеренный обход и свой код к API — не сюда: остатки в README.
 
 Неузнанный запускатель (metis-1582): bash_analysis знает env, nohup, uv run, xargs…, а conda run, tmux, screen, ssh — нет.
 Поэтому vastai ищем и среди слов любой другой команды, а слово с пробелами (`tmux new -d 'vastai …'`) разбираем как
@@ -13,6 +14,7 @@ Upstash и Vast — mcp_gate.py. Намеренный обход, свой ко�
 оболочке не видны (`… | bash`, `bash -c "$(…)"`), а строка называет vastai, — вопрос. Правило зовёт
 guard_rules.check_spend; выключить — GUARD_OFF=spend.
 """
+import json
 import os
 import re
 import shlex
@@ -29,21 +31,34 @@ FREE = {
     "create": {"ssh-key", "env-var", "template"}, "update": {"ssh-key", "env-var", "template"},
 }
 VALUE_OPTS = ("--url", "--retry", "--api-key")   # общие опции vastai со значением отдельным словом
+# upstash: группа → подкоманды без вопроса; ANY — любая. `redis exec` судится по команде Redis
+UPSTASH_FREE = {
+    "help": ANY, "setup": ANY, "login": ANY, "logout": ANY, "telemetry": ANY, "start-redis": ANY,   # база на 72 ч, даром
+    "redis": {"list", "get", "stats", "rename", "backup list", "backup create"}, "team": {"list", "members"},
+    "vector": {"list", "get", "stats", "index-stats", "rename"}, "search": {"list", "get", "stats", "index-stats", "rename"},
+    "qstash": {"list", "get", "stats", "ipv4"}, "blob": {"list", "ls", "get", "cp", "presign", "credentials"},
+}
+UPSTASH_VALUE = ("--email", "--api-key", "--env-path", "--db-url", "--db-token", "--json")
+UPSTASH_INFO = {"-h", "--help", "-V", "--version", "--dry-run"}   # справка и показ без исполнения
 NAMES = re.compile(r"(?:vastai|vastai\.py|vast\.py)(?:(?:@|==).*)?", re.I)
+UPSTASH = re.compile(r"(?:.*/)?(?:upstash|@upstash/cli)(?:@[^/]*)?", re.I | re.S)
 PYTHON = re.compile(r"python[0-9.]*t?|pypy[0-9.]*", re.I)
-MENTION = re.compile(r"(?<![\w.-])(?:vastai|vast\.py)(?![\w-])", re.I)
+# upstash.com, upstash/skills и @upstash/redis — адрес, репозиторий и библиотека, а не программа
+MENTION = re.compile(r"(?<![\w.-])(?:vastai|vast\.py)(?![\w-])|(?<![\w.@-])upstash(?![\w/-]|\.\w)|@upstash/cli(?![\w-])", re.I)
 NO_ASK_MODES = ("bypassPermissions", "dontAsk")
 RM = re.compile(r"(?:^|[\s;&|/])rm(?=\s|$)")
 # имя команды стоит в подстановке или после переменной в пути: $(which vastai), `which vastai`, "$VENV/bin/vastai"
-HIDDEN = re.compile(r"(?:(?:\$\(|`)[^`()]*\s|[$)`][^\s;|&]*/)(?:vastai|vast\.py)(?![\w-])", re.I)
+HIDDEN = re.compile(r"(?:(?:\$\(|`)[^`()]*\s|[$)`][^\s;|&]*/)(vastai|vast\.py|upstash|@upstash/cli)(?![\w-])", re.I)
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "mksh", "yash", "fish", "tcsh", "csh"}
 # значение этих опций — пакет, окружение или имя сеанса, а не команда: uvx --from vastai vastai show
 VALUE_NAMES = {
     "uv": {"--from", "--with"}, "uvx": {"--from", "--with"}, "pipx": {"--spec"},
     "conda": {"-n", "--name"}, "mamba": {"-n", "--name"}, "micromamba": {"-n", "--name"},
     "tmux": {"-s", "-n", "-t"}, "screen": {"-S", "-dmS", "-t"}, "poetry": set(),
+    "npx": {"-p", "--package"}, "npm": {"--package"}, "pnpm": {"--package"}, "yarn": {"-p", "--package"}, "bun": set(),
+    "bunx": {"-p", "--package"},
 }
-INSTALL = {"install", "add", "remove", "uninstall"}   # после них у команд из VALUE_NAMES — имена пакетов
+INSTALL = {"install", "i", "add", "remove", "uninstall"}   # после них у команд из VALUE_NAMES — имена пакетов
 # команды, которые свои слова не запускают: поиск, показ, текст, файлы, установка, свой код (остаток README). xargs
 # запускает, но его слова разбирает сам bash_analysis: иначе `xargs grep 'vastai destroy'` спрашивал бы зря
 QUIET = frozenset("""
@@ -68,24 +83,31 @@ CODE = re.compile(r"(?:python|pypy)[0-9.]*t?|node|deno|ruby|perl|php|osascript",
 DEPTH = 4   # строка внутри слова внутри слова…: глубже — «не разобрана»
 
 
+def program(word):
+    """Программа, которую называет слово: vastai, upstash или ""."""
+    word = (word or "").rstrip("/")
+    return "vastai" if NAMES.fullmatch(os.path.basename(word)) else "upstash" if UPSTASH.fullmatch(word) else ""
+
+
 def _named(word):
-    return bool(word) and bool(NAMES.fullmatch(os.path.basename(word.rstrip("/"))))
+    return bool(program(word))
 
 
 def words(name, texts):
-    """Слова после vastai или None — это не vastai. name и texts — запись bash_analysis (слово None не вычислено)."""
+    """(программа, слова после неё) или None — это не vastai и не upstash. name и texts — запись bash_analysis (слово
+    None не вычислено)."""
     if _named(name):
-        return list(texts)
+        return program(name), list(texts)
     if not PYTHON.fullmatch(os.path.basename((name or "").rstrip("/"))):
         return None
     k = next((i for i, x in enumerate(texts) if x == "-m" or not (x or "").startswith("-")), len(texts))
     if k < len(texts) and texts[k] == "-m":
         k += 1
-    return list(texts[k + 1:]) if k < len(texts) and _named(texts[k]) else None
+    return ("vastai", list(texts[k + 1:])) if k < len(texts) and program(texts[k]) == "vastai" else None
 
 
 def costly(args):
-    """Подкоманда словами, если она требует согласия; None — идёт без вопроса."""
+    """Подкоманда vastai словами, если она требует согласия; None — идёт без вопроса."""
     if "--args" in args:   # всё после --args — команда контейнера: её -h не справка vastai
         args = args[:args.index("--args")]
     if "-h" in args or "--help" in args:
@@ -106,8 +128,54 @@ def costly(args):
     return " ".join(x or "(не вычислено)" for x in pair)
 
 
+def upstash_costly(args):
+    """То же для upstash: опции стоят где угодно, судим по словам «группа подкоманда»."""
+    flags = args[:args.index("--")] if "--" in args else args
+    if UPSTASH_INFO & set(flags):
+        return None
+    pos, raw, skip = [], None, False
+    for before, x in zip([None, *args], args, strict=False):
+        if skip:
+            skip, raw = False, x if before == "--json" else raw
+        elif (x or "").startswith("--json="):
+            raw = x[len("--json="):]
+        elif (x or "").startswith("-"):
+            skip = x in UPSTASH_VALUE
+        else:
+            pos.append(x)
+    if not pos:
+        return None   # голое upstash — справка или setup
+    if pos[:2] == ["redis", "exec"]:
+        word = redis_word(pos[2:], raw)
+        return word and f"redis exec {word}"
+    deep = pos[:2] == ["redis", "backup"]
+    sub = " ".join(x or "(не вычислено)" for x in pos[1:3 if deep else 2])
+    if pos[0] in UPSTASH_FREE and (not sub or UPSTASH_FREE[pos[0]] is ANY or sub in UPSTASH_FREE[pos[0]]):
+        return None
+    return f"{pos[0] or '(не вычислено)'} {sub}".strip()
+
+
+def redis_word(tokens, raw):
+    """Команда Redis из `redis exec`, если она требует согласия (список — REDIS_OK, как у MCP); None — чтение и запись."""
+    from mcp_gate import REDIS_OK
+    if not tokens and raw:
+        try:
+            tokens = json.loads(raw)
+        except ValueError:
+            tokens = []
+    word = tokens[0] if isinstance(tokens, list) and tokens else None
+    word = word if isinstance(word, str) else "(не разобрано)"
+    return None if word.upper() in REDIS_OK else word
+
+
+def charge(call):
+    """«Программа подкоманда» для вопроса или None. call — (программа, слова после неё)."""
+    what = (upstash_costly if call[0] == "upstash" else costly)(call[1])
+    return what and f"{call[0]} {what}"
+
+
 def calls(name, texts, line):
-    """Вызовы vastai в одной команде — списки слов после имени: она сама или слова под неузнанным запускателем."""
+    """Вызовы vastai и upstash в одной команде — (программа, слова после имени): она сама или слова под неузнанным запускателем."""
     own = words(name, texts)
     if own is not None:
         return [own]
@@ -115,7 +183,8 @@ def calls(name, texts, line):
         return []
     out = [a for a in (words(x, texts[i + 1:]) for i, x in enumerate(texts)) if a is not None]
     if name == "?" and not out and HIDDEN.search(line):
-        out = [list(texts)]   # имя команды не вычислено, а строка прячет vastai в подстановке
+        # имя команды не вычислено, а строка прячет vastai или upstash в подстановке
+        out = [(who, list(texts)) for who in sorted({program(x) for x in HIDDEN.findall(line)}) or ["vastai"]]
     return out
 
 
@@ -212,16 +281,17 @@ def search(line, parse, depth=0):
     """Что назвать владельцу в строке line; [] — спрашивать не о чем. parse — (цели записи, команды) bash_analysis;
     цель с нулевым байтом — UNRESOLVED: часть строки не разобрана."""
     targets, cmds = parse(line)
+    who = (MENTION.search(line) or ["vastai"])[0]
     blind = any(x.startswith("\0") for x in targets)
     if depth >= DEPTH or (blind and not cmds):
-        return ["— строка не разобрана, напиши её проще"]
+        return [f"{who} — строка не разобрана, напиши её проще"]
     out = []
     tails = package_tails(cmds, parse)   # по полному списку: heard часть записей снимает
     for k in heard(cmds, parse):
         name, texts = cmds[k]
         if blind and unseen(name, texts):
-            out.append("— команды оболочке не видны (конвейер или подстановка)")
-        out += [w for w in (costly(a) for a in calls(name, texts, line) if len(a) not in tails[k]) if w]
+            out.append(f"{who} — команды оболочке не видны (конвейер или подстановка)")
+        out += [w for w in (charge(c) for c in calls(name, texts, line) if len(c[1]) not in tails[k]) if w]
         if name in QUIET or CODE.fullmatch(name) or _named(name):
             continue
         for x in texts:
@@ -239,5 +309,5 @@ def decide(cmd, parse, mode):
     tail = (f"В режиме {mode} вопрос не показать, поэтому отказ: нужен режим с вопросами или «да» владельца через Зевса."
             if closed else "Разрешите, если согласны на эту трату или удаление.")
     return ("deny" if closed else "ask",
-            f"Правило spend: vastai {'; vastai '.join(found)} — команда тратит деньги, удаляет или guard её не знает "
+            f"Правило spend: {'; '.join(found)} — команда тратит деньги, удаляет или guard её не знает "
             f"(metis-1566). {tail}")

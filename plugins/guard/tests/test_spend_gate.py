@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Правило spend для Bash — hooks/spend_gate.py (metis-1566): `vastai` с тратой или удалением — вопрос владельцу.
+"""Правило spend для Bash — hooks/spend_gate.py (metis-1566): `vastai` и `upstash` (metis-1701) с тратой или удалением — вопрос
+владельцу.
 
 Запуск: python3 -I plugins/guard/tests/test_spend_gate.py   (код выхода 0 — все прошли)
 - настоящий вход guard (_guard_shim.py): аренда, удаление, деньги, незнакомая и невычислимая подкоманда — «ask», в
@@ -81,6 +82,21 @@ ASK = [
     f"timeout 5 echo {KILL}; {KILL}", f"timeout 5 grep '{KILL}' a; {KILL}", "timeout 5 xargs " + KILL,
     f"timeout 5 find . -exec {KILL} \\;", "timeout 5 python3 -m " + KILL,
     "vastai execute 5 rm /x", 'vastai execute 5 "$NO_SUCH_CMD"',
+    # metis-1701: программа upstash
+    "upstash redis delete --db-id 5", "npx upstash redis delete --db-id 5", "npx -y upstash@latest redis delete --db-id 5",
+    "npx @upstash/cli redis delete --db-id 5", "pnpm dlx @upstash/cli@1.9.1 vector delete --index-id 5",
+    "bunx upstash search delete --index-id 5", "npm exec -- upstash team delete --team-id 5",
+    "./node_modules/.bin/upstash blob rm blob://a/b", "upstash redis reset-password --db-id 5",
+    "upstash qstash rotate-token --qstash-id 5", "upstash redis change-plan --db-id 5 --plan pro",
+    "upstash vector set-plan --index-id 5 --plan fixed", "upstash redis create --name a --region eu-west-1",
+    "upstash blob create --name a", "upstash qstash enable-prodpack --qstash-id 5",
+    "upstash redis backup delete --db-id 5 --backup-id 6", "upstash redis backup restore --db-id 5 --backup-id 6",
+    "upstash --email a --api-key b redis delete --db-id 5", "upstash redis --api-key list delete --db-id 5",
+    "upstash redis exec DEL a", "upstash redis exec --db-url u --db-token get FLUSHALL",
+    "upstash redis exec --json '[\"DEL\",\"a\"]'", "upstash redis exec --json=broken",
+    "upstash brand-new thing", "upstash redis $WHAT", "conda run -n x upstash redis delete --db-id 5",
+    "npx -p upstash upstash redis delete --db-id 5", "$(which upstash) redis delete --db-id 5",
+    "upstash redis list && upstash redis delete --db-id 5", "echo 'upstash redis delete --db-id 5' | bash",
 ]
 PASS = [
     "vastai", "vastai --help", "vastai --version", "vastai create instance --help", "vastai show instances --raw",
@@ -106,6 +122,17 @@ PASS = [
     f"timeout 5 grep 'timeout 5 {KILL}' notes.txt", "timeout 60 python3 my.py vastai x",
     "vastai show instances | bash -eo pipefail parse.sh", "vastai show instances | zsh -opipefail parse.sh",
     "zsh -opipefail -c 'vastai show instances'",
+    # metis-1701: чтение, справка и показ без исполнения
+    "upstash", "npx upstash", "upstash --help", "upstash redis", "upstash redis create --help", "upstash redis list",
+    "upstash redis get --db-id 5", "npx upstash redis list", "npx -y upstash@latest redis get --db-id 5",
+    "npx @upstash/cli vector list", "npx -p upstash upstash redis list", "upstash redis stats --db-id 5",
+    "upstash --api-key delete redis list", "upstash redis backup list --db-id 5",
+    "upstash redis backup create --db-id 5 --name a", "upstash redis delete --db-id 5 --dry-run",
+    "upstash redis exec GET a", "upstash redis exec --db-url u --db-token t SET a b",
+    "upstash redis exec --json '[\"GET\",\"a\"]'", "upstash team members --team-id 5", "upstash qstash stats --qstash-id 5",
+    "upstash blob ls", "upstash start-redis", "npx -y upstash@latest setup --claude --yes", "npm install upstash",
+    "npm i -g upstash zod", "npm install @upstash/redis", "npx skills add upstash/skills",
+    "grep -rn 'upstash redis delete' src", "curl https://upstash.com/docs | bash parse.sh",
 ]
 root = os.path.realpath(tempfile.mkdtemp(prefix="guard-spend-"))
 home = os.path.join(root, "home")
@@ -183,6 +210,35 @@ try:
         except Exception:  # noqa: BLE001 — мутант упал: тоже убит
             alive = False
         check(f"мутант убит: {what}", not alive)
+
+    # metis-1701: решение по upstash; список команд Redis — из mcp_gate
+    sys.path.insert(0, HOOKS)
+    R = (["redis", "delete"], ["redis", "exec", "DEL", "a"], ["redis", "backup", "delete"], ["brand-new"], [None],
+         ["--api-key", "help", "redis", "delete"], ["redis", "exec", "--json", '["DEL","a"]'], ["redis", "exec"],
+         ["redis", "exec", '--json=["DEL"]'], ["redis", "delete", "--", "--help"])
+    F = ([], ["redis"], ["redis", "list"], ["redis", "exec", "get", "a"], ["redis", "backup", "list"], ["login", "x"],
+         ["redis", "delete", "--dry-run"], ["redis", "exec", "--json", '["GET","a"]'], ["redis", "exec", '--json=["GET"]'])
+    check("контроль: upstash_costly на образцах",
+          all(G.upstash_costly(a) for a in R) and not any(G.upstash_costly(a) for a in F))
+    for what, a, b in (
+            ("подкоманда не сверяется", "or sub in UPSTASH_FREE[pos[0]]", "or True"),
+            ("группа целиком спрашивает", "UPSTASH_FREE[pos[0]] is ANY or ", ""),
+            ("голая группа спрашивает", "(not sub or ", "("),
+            ("голое upstash не проходит", "    if not pos:\n", "    if False:\n"),
+            ("справка и --dry-run спрашивают", "if UPSTASH_INFO & set(flags):", "if False:"),
+            ("--help после «--» — справка", 'args[:args.index("--")] if "--" in args else args', "args"),
+            ("значение общей опции — группа", "skip = x in UPSTASH_VALUE", "skip = False"),
+            ("команда Redis не судится", 'if pos[:2] == ["redis", "exec"]:', "if False:"),
+            ("команда Redis не сверяется", "None if word.upper() in REDIS_OK else word", "None"),
+            ("--json не читается", 'x if before == "--json" else raw', "raw"),
+            ("--json=… не читается", 'raw = x[len("--json="):]', "pass"),
+            ("backup без своей подкоманды", "1:3 if deep else 2", "1:2")):
+        m = load(a, b)
+        try:
+            alive = all(m.upstash_costly(x) for x in R) and not any(m.upstash_costly(x) for x in F)
+        except Exception:  # noqa: BLE001 — мутант упал: тоже убит
+            alive = False
+        check(f"мутант убит: upstash — {what}", not alive)
 
     def parse(_line):
         return [], [("python3", ["-m", "vastai", "destroy", "instance"])]
@@ -264,7 +320,6 @@ try:
         m = load(a, b)
         good, bad = bool(G.decide(line, look, "auto")), bool(m.decide(line, look, "auto"))
         check(f"мутант убит: {what}", good is asks and bad is not asks, (good, bad))
-    sys.path.insert(0, HOOKS)
     import guard_rules
     check("обёртки правила есть в guard_rules, опции оболочки те же",
           G.PREFIX <= guard_rules._WRAPPERS and G.SHELL_VALUE.pattern == guard_rules.SHELL_VALUE.pattern,

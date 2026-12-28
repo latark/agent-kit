@@ -47,7 +47,7 @@
       "plugin": "modern-web-guidance@googlechrome",
       "marketplace": { "name": "googlechrome", "source": { "source": "github", "repo": "GoogleChrome/modern-web-guidance" } },
       "env": { "DISABLE_TELEMETRY": "1" },
-      "source": "https://github.com/GoogleChrome/modern-web-guidance — маркетплейс googlechrome, вендор Google; решение владельца 27.11, пилот в browser-bridge до ~11.12 (metis-1358)"
+      "source": "https://github.com/GoogleChrome/modern-web-guidance — маркетплейс googlechrome, вендор Google; решение владельца 27.11 (metis-1358)"
     },
     "upstash": {
       "about": "Upstash: Redis, QStash, Workflow, Vector — навыки SDK и MCP с полным доступом к аккаунту, запись и удаление тоже (вход через аккаунт Upstash)",

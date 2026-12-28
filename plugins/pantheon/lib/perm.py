@@ -171,7 +171,7 @@ def input_sha(ti):
 
 # MCP Upstash и Vast — те же имена серверов, что в SPEND_SERVER guard (hooks/mcp_gate.py): связей между плагинами нет
 CLOUD = re.compile(r"(?:^|[_-])(?:upstash|vast)(?:ai)?(?=[_-]|$)", re.I)
-CLOUD_CMD = re.compile(r"(?<![\w.-])(?:vastai|vast\.py)(?![\w-])", re.I)
+CLOUD_CMD = re.compile(r"(?<![\w.-])(?:vastai|vast\.py)(?![\w-])|(?<![\w.@-])upstash(?![\w/-]|\.\w)|@upstash/cli(?![\w-])", re.I)
 
 
 def cloud_call(tool, ti):
