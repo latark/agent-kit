@@ -147,7 +147,7 @@ def t_core_0598(h):
     # merge_stuck: вынесен из merge.py (metis-1533); packs_local: пакеты окна направления (metis-1084, 1131)
     for path in (*CORE_0598, "plugins/pantheon/lib/merge_stuck.py", "plugins/pantheon/lib/packs_local.py",
                  "plugins/pantheon/lib/touchid.swift", "plugins/pantheon/lib/outside_probe.py",
-                 "plugins/pantheon/probes.toml"):
+                 "plugins/pantheon/probes.toml", "plugins/pantheon/hooks/waiting.tsx"):
         h.gh([path])
         merge_case(f"защиты: PR только с {path} — отказ", h.pre(cmd, pdir="projects/agent-kit"), False,
                    CORE + ": PR задевает " + path)

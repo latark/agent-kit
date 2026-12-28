@@ -104,9 +104,9 @@ def prompt(home, text, sid="s1", **kw):
     return hook(home, base(home, "UserPromptSubmit", sid, prompt=text, **kw))
 
 
-def tainted_home():
+def tainted_home(sid="s1"):
     h = new_home()
-    bash(h, f"{T} history Чат --days 1 -o -", stdout=SIG + "\n<<<" + TAG + "\nтекст\n" + TAG + ">>>")
+    bash(h, f"{T} history Чат --days 1 -o -", stdout=SIG + "\n<<<" + TAG + "\nтекст\n" + TAG + ">>>", sid=sid)
     return h
 
 
@@ -767,10 +767,14 @@ def test_fast_entry():
                            env={k: v for k, v in e.items() if v is not None})
         return r.returncode, decision(r.stdout), os.path.exists(ran)
 
-    def ev(h, sid="s1", **kw):
+    # taint.sh ищет имя флага во всём событии, а в нём путь временной папки: короткий id («s1») изредка совпадал с её
+    # случайным именем, и быстрый вход честно уходил в Python (metis-1706). Длинный, как настоящий, не совпадёт
+    own = "7c1f0a52-3b7e-4d19-9a64-5e2d8c0b61f3"
+
+    def ev(h, sid=own, **kw):
         return base(h, "PreToolUse", sid, tool_name="WebSearch", tool_input={"query": "погода"}, **kw)
 
-    clean, hot = new_home(), tainted_home()
+    clean, hot = new_home(), tainted_home(own)
     for name, got, want in (
             ("папки флагов нет", go(clean, ev(clean)), (0, None, False)),
             ("флаг только у чужой сессии", go(hot, ev(hot, "other")), (0, None, False)),
@@ -779,7 +783,7 @@ def test_fast_entry():
             ("флаг своей сессии, bypassPermissions", go(hot, ev(hot, permission_mode="bypassPermissions")),
              (0, "deny", True)),
             ("событие 400 КБ с флагом", go(hot, ev(hot, note="я" * 200000)), (0, "ask", True)),
-            ("session_id через \\u00", go(hot, json.dumps(ev(hot)).replace('"s1"', '"\\u00731"')), (0, "ask", True)),
+            ("session_id через \\u00", go(hot, json.dumps(ev(hot)).replace(f'"{own}"', f'"\\u0037{own[1:]}"')), (0, "ask", True)),
             ("событие не JSON", go(clean, "не json"), (2, None, True)),
             ("пустое событие", go(clean, ""), (2, None, True)),
             ("нет session_id", go(clean, {"hook_event_name": "PreToolUse"}), (0, None, True)),

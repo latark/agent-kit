@@ -194,6 +194,9 @@ CORE_FILES = ("plugins/guard/hooks/merge_gate.py", "plugins/guard/hooks/protect_
               "plugins/pantheon/lib/touchid.swift",
               # metis-1548: живые пробы claude вне окна — их список и ограничения (песочница, права, расход)
               "plugins/pantheon/lib/outside_probe.py", "plugins/pantheon/probes.toml",
+              # metis-1708: модули Claude Code из "modules" файла hooks.json — модуль сам регистрирует любой хук; что
+              # каждый такой файл здесь есть, сверяет tests/test_core_deps.py
+              "plugins/pantheon/hooks/waiting.tsx",
               ".claude-plugin/marketplace.json")  # откуда ставятся плагины: подмена источника guard (metis-0115)
 # и папки целиком: весь плагин guard (metis-0092) — код, тесты, README, настройки; общие роли Пантеона — в них
 # правила ролей, которые guard проверяет по agent_type (metis-0182). Папки может ещё не быть в main — путь всё равно ядро

@@ -15,10 +15,15 @@
 lib (review_rules.py) не определены верхним уровнем в других файлах lib — копия правила одна; пробные тексты
 проверяют, что разбор ловит каждый путь.
 
+Модули Claude Code (metis-1708) — файлы из "modules" в hooks/hooks.json любого плагина: каждый есть и каждый — ядро,
+и свой код (import без type) берёт только из ядра.
+
 Запуск: python3 -I plugins/guard/tests/test_core_deps.py   (код 0 — все прошли)
 """
 import ast
+import json
 import os
+import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -286,6 +291,60 @@ def copies(files, dirs, names):
     return out
 
 
+MODULE_IMPORT_RE = re.compile(r"""^\s*(?:import|export)\s+(?!type\b)[^'"]*?['"](\.[^'"]*)['"]""", re.M)
+
+
+def module_files():
+    """Файлы из "modules" в hooks/hooks.json всех плагинов — путями от корня репозитория."""
+    out = []
+    plugins = os.path.join(ROOT, "plugins")
+    for name in sorted(os.listdir(plugins)):
+        hooks = os.path.join(plugins, name, "hooks", "hooks.json")
+        if os.path.isfile(hooks):
+            with open(hooks, encoding="utf-8") as fh:
+                mods = json.load(fh).get("modules", [])
+            out += [rel(os.path.normpath(os.path.join(os.path.dirname(hooks), m))) for m in mods]
+    return out
+
+
+def module_problems(mods, files, dirs):
+    """Модули хуков: файла нет, файл не ядро или берёт код из соседнего файла вне ядра."""
+    bad = []
+    for path in mods:
+        full = os.path.join(ROOT, path)
+        if not os.path.isfile(full):
+            bad.append(f"{path}: файла нет")
+            continue
+        if not in_core(path, files, dirs):
+            bad.append(f"{path}: модуль из hooks.json — не ядро (нет в CORE_FILES и CORE_DIR merge_gate.py)")
+        with open(full, encoding="utf-8") as fh:
+            for spec in MODULE_IMPORT_RE.findall(fh.read()):
+                dep = rel(os.path.normpath(os.path.join(os.path.dirname(full), spec)))
+                if not any(in_core(dep + ext, files, dirs) for ext in ("", ".ts", ".tsx", ".js")):
+                    bad.append(f"{path}: import {spec} — не ядро")
+    return bad
+
+
+def modules_check(files, dirs):
+    """metis-1708: модуль Claude Code регистрирует любые хуки — его правка обычным PR обошла бы ядро hooks.json."""
+    mods = module_files()
+    bad = module_problems(mods, files, dirs)
+    check("модули из hooks.json плагинов есть, и каждый — ядро", not bad, "\n     ".join(bad))
+    if not os.path.isdir(os.path.join(ROOT, "plugins", "pantheon")):
+        print("skip модули pantheon: рядом нет плагина")
+        return
+    panel = "plugins/pantheon/hooks/waiting.tsx"
+    check("modules в hooks.json pantheon прочитаны: waiting.tsx", panel in mods, mods)
+    without = tuple(f for f in files if f != panel)
+    got = module_problems([panel], without, dirs)
+    check("проба: модуль не в CORE_FILES — FAIL", len(got) == 1 and "не ядро" in got[0], got)
+    got = module_problems(["plugins/pantheon/hooks/nosuch_zz.tsx"], files, dirs)
+    check("проба: модуля нет — FAIL", len(got) == 1 and "файла нет" in got[0], got)
+    got = MODULE_IMPORT_RE.findall("import { a } from './a'\nimport type { B } from '../types'\nimport './c'\n"
+                                   "import { d } from 'claude-code'\nexport { e } from './e'\n")
+    check("проба: import кода рядом виден, import type и пакет — нет", got == ["./a", "./c", "./e"], got)
+
+
 def probes(files, dirs, names):
     """Разбор не слепой: на пробных текстах ловит каждый из путей и пропускает stdlib, ядро и запись P.x = …"""
     ctx, merge, gate = "plugins/pantheon/hooks/ctx.py", "plugins/pantheon/lib/merge.py", "plugins/guard/hooks/merge_gate.py"
@@ -327,6 +386,7 @@ def main():
     else:
         names = p_names()
         check("pantheon.py: P.<имя> разобраны (_attach и верхний уровень)", "review_cmd" in names and "STATE" in names)
+    modules_check(files, dirs)
     bad = problems(files, dirs, names)
     check("зависимости файлов ядра — тоже ядро (или в списке исключений с причиной)", not bad, "\n     ".join(bad))
     if names:
