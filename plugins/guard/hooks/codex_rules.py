@@ -17,11 +17,12 @@ APPLY = re.compile(r"(?<![\w.-])apply_?patch(?![\w.-])", re.I)
 APPLY_NAMES = {"apply_patch", "applypatch"}
 SELF_FLAG = "--codex-run-as-apply-patch"   # так сам Codex запускает себя вместо программы apply_patch
 LOOKUP = {"which", "type", "command", "whence"}   # отдают путь программы: их операнд может стать именем команды
+ASSIGN = re.compile(r"[A-Za-z_]\w*=")
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 # после этих программ слово apply_patch — текст. Нужны только под обёрткой (`time grep apply_patch x`): её разбор
-# считает командой каждый операнд
+# считает командой каждый операнд. find и fd здесь нет: их -exec запускает программу
 TEXT_TOOLS = {"grep", "egrep", "fgrep", "ggrep", "rg", "ag", "ack", "git", "gh", "echo", "printf", "which", "type", "man",
-              "cat", "sed", "awk", "find", "fd", "ls", "head", "tail", "wc", "pytest", "python", "python3", "node",
+              "cat", "sed", "awk", "ls", "head", "tail", "wc", "pytest", "python", "python3", "node",
               "vitest", "jest"}
 PATCH_REASON = ("правьте файлы инструментом apply_patch, не через оболочку: патч внутри команды проверка Пантеона "
                 "не видит")
@@ -30,14 +31,17 @@ WORDS = re.compile(r"\.codex(?![\w-])|marketplaces/agent-kit", re.I)
 
 
 def _wrapped_text(name, args):
-    """Под обёрткой слово apply_patch — операнд текстовой программы (`time rg apply_patch`) или `command -v`."""
+    """Под обёрткой слово apply_patch — операнд текстовой программы (`time rg apply_patch`) или `command -v`.
+    Программа — первый операнд после присваиваний. Флаг перед ней — не текст: в `env -u cat apply_patch` cat — значение
+    флага, а запускается apply_patch."""
     if name not in C.G._WRAPPERS and name != "xargs":
         return False
-    at = next((i for i, x in enumerate(args) if x and os.path.basename(x).lower() in APPLY_NAMES), None)
-    if at is None:
+    if not any(x and os.path.basename(x).lower() in APPLY_NAMES for x in args):
         return False
-    return (any(x and os.path.basename(x) in TEXT_TOOLS for x in args[:at])
-            or (name == "command" and args[0] in ("-v", "-V")))
+    if name == "command" and args[0] in ("-v", "-V"):
+        return True
+    run = next((x for x in args if not (x and ASSIGN.match(x))), None)
+    return bool(run) and os.path.basename(run) in TEXT_TOOLS
 
 
 def shell_patch(cmd, cwd):

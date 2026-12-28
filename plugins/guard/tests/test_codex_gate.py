@@ -282,11 +282,14 @@ for name, cmd in {"heredoc": f"apply_patch {HERE_DOC}", "после cd": f"cd su
                   "в подстановке": 'echo "$(apply_patch < p.diff)"', "имя из which": "$(which apply_patch) < p.diff",
                   "имя из переменной": "X=apply_patch; $X < p.diff", "в кавычках": "'apply_patch' < p.diff",
                   "поиск и вызов": "grep apply_patch x; apply_patch < p.diff",
+                  "значение флага env": "env -u cat apply_patch < p.diff", "значение флага sudo": "sudo -u git apply_patch < p.diff",
+                  "find -exec под обёрткой": "time find . -name p -exec apply_patch {} \\;",
+                  "поиск под обёрткой и вызов": "time rg apply_patch; apply_patch < p.diff",
                   "сам Codex как apply_patch": f"codex --codex-run-as-apply-patch '{BODY}'"}.items():
     code, out, err = sh(cmd)
     check(f"патч через оболочку ({name}) — отказ", code == 2 and "инструментом apply_patch, не через оболочку" in err, (code, err))
 for cmd in ("grep apply_patch README.md", 'rg "apply_patch"', "git grep -n apply_patch", "git log --grep=apply_patch", "rg -l foo | xargs grep apply_patch",
-            "time rg apply_patch", "command -v apply_patch", "echo 'apply_patch <<EOF'", "cat test_apply_patch.py", "python3 test_apply_patch.py",
+            "time rg apply_patch", "xargs grep apply_patch", "env A=1 rg apply_patch", "command -v apply_patch", "echo 'apply_patch <<EOF'", "cat test_apply_patch.py", "python3 test_apply_patch.py",
             "cat > note.txt <<'EOF'\napply_patch < x\nEOF", "sed -n 1,5p apply_patch.rs"):
     code, out, err = sh(cmd)
     check(f"слово apply_patch без вызова — код 0: {cmd[:40]!r}", code == 0, err)
