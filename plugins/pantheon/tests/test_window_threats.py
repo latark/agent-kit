@@ -1423,8 +1423,8 @@ def class_g5_alert(tmp):
           noref)
     restore = g5_forge_git(tmp, app, head, evil)
     check("круг G5: .git подделан (объект, refs/replace, origin) — тревога и дифф те же байт в байт, с эталоном и без",
-          alert(evil) == line and alert(evil, appr={app: {}}) == noref and diff(evil) == text,
-          (alert(evil), alert(evil, appr={app: {}})))
+          [x.split(" · ", 1)[-1] for x in (alert(evil), alert(evil, appr={app: {}}))]  # без даты и минуты
+          == [x.split(" · ", 1)[-1] for x in (line, noref)] and diff(evil) == text, (alert(evil), alert(evil, appr={app: {}})))
     restore()
     os.chmod(copy_file, 0o644)
     put(copy_file, evil.decode())
@@ -2266,9 +2266,9 @@ def class_g9_alert(tmp):
     tab = base.replace(b"return\n", b"return\n\tos.system('rm -rf x')\n")
     a, b, t, da, db = alert(dead), alert(live), alert(tab), diff(dead), diff(live)
     check("круг G9 (G8-2 Б1), G11: отступ 8 (мёртвый код) и 4 (исполняется) — разные тревоги без текста скрипта, в "
-          "packs diff «+        os.system» и «+    os.system»; табуляция — отказ (G10)", a != b
-          and "rm -rf" not in a + b and "\n+        os.system('rm -rf x')\n" in da
-          and "\n+    os.system('rm -rf x')\n" in db and "\n     if c:\n" in da
+          "packs diff «+        os.system» и «+    os.system»; табуляция — отказ (G10)",
+          a.split(" · ", 1)[-1] != b.split(" · ", 1)[-1] and "rm -rf" not in a + b
+          and "\n+        os.system('rm -rf x')\n" in da and "\n+    os.system('rm -rf x')\n" in db and "\n     if c:\n" in da
           and "не взят в снимок — знак вне белого списка U+0009 (Cc), строка 7" in t, (a, b, t, da, db))
     mut = dict(pack_unapproved_alert=mutant_fn(P.pack_unapproved_alert, *NO_NEW_HASH))
     check("круг G11: самопроверка — мутант «тревога без нового хеша» даёт одну тревогу на отступ 4 и 8",

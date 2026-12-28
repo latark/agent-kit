@@ -76,6 +76,21 @@ def wait_runs(n, limit=15):
     return runs()
 
 
+def wait_free(limit=30):
+    """Ждёт конца прохода учёта (metis-1694): строку журнала metrics_pass пишет до sync и publish, а блокировку
+    metrics держит до конца; board при занятой блокировке учёт не запускает. False — не освободилась за limit с."""
+    end = time.time() + limit
+    while True:
+        with open(lock_p, "a") as fh:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except BlockingIOError:
+                if time.time() >= end:
+                    return False
+        time.sleep(0.2)
+
+
 # metis-0365: «не ждёт учёта» — по записи учёта сразу после выхода board, а не по секундомеру: «быстрее секунды»
 # краснело под нагрузкой автоустановки (5,4 с на запуск CLI), хотя учёт ещё спал. Board, ждущий учёт (3 с), выходит
 # уже с его записью — красное при любой нагрузке.
@@ -91,6 +106,7 @@ check("board с учётом на 3 с возвращается, не дожид
 check("учёт запущен отдельным процессом: board вернулся, а учёт ещё спит", r0 == 0, r0)
 check("отметка запуска записана", os.path.exists(stamp_p))
 check("фоновый учёт дошёл до конца (одна запись)", wait_runs(1) == 1, runs())
+check("учёт отпустил блокировку metrics за 30 с", wait_free())
 
 s0 = stamp_state()
 p, dt = board()
@@ -113,6 +129,7 @@ p, dt = board()
 r0 = runs()  # граница та же, что у первой проверки: ожидание учёта с таймаутом короче 3 с здесь не видно
 check("блокировка свободна, отметки нет: board снова не ждёт учёта", p.returncode == 0 and r0 == 1, (r0, round(dt, 1)))
 check("и учёт запущен второй раз", wait_runs(2) == 2, runs())
+check("второй учёт отпустил блокировку metrics за 30 с", wait_free())
 
 old = time.time() - 31 * 60
 os.utime(stamp_p, (old, old))
