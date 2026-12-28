@@ -80,7 +80,7 @@ LEAD_DELIVERY_RULE = (
     "flags: the command refuses `main` and `master` as that branch, another repository and `--delete-branch`. (5) `pantheon "
     "worktree remove <name>` (optionally `--force`) of a copy registered by `git worktree list` under "
     "`.claude/worktrees/` of one of this direction's repositories, after its work is done: the command removes only "
-    "such a copy of the repository of the current folder and keeps the branch; it refuses a copy with submodules, "
+    "such a copy of the repository of the current folder, or of the one of this direction's repositories named by `--repo <absolute path>`, and keeps the branch; it refuses a copy with submodules, "
     "and a copy with unsaved changes unless every commit of its branch is already in `origin/main`, `git diff HEAD` "
     "is empty and there are no untracked files; it allows `--force` only for a copy without a branch made by `pantheon worktree add --detach`. Neither (4) nor (5) covers `gh pr merge`, `pantheon pr merge`, "
     "`--delete-branch`, a repository outside this list, `cd` or chained commands. A merge is still "

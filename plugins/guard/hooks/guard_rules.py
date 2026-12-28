@@ -1568,6 +1568,9 @@ def _dyn():
 _LEAD = {"!", "{", "}", "then", "do", "else", "elif", "if", "while", "until", "fi", "done", "esac", "]]"}
 _SPLIT = {"{", "}", "then", "do", "else", "elif", "]]", "fi", "done", "esac"}
 _SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "mksh", "yash", "fish", "tcsh", "csh"}
+# «опция, нулевой байт, следующее слово»: слово — значение опции: -o, +O, -eo pipefail (metis-1594). После связки —
+# только имя: у слитной zsh -opipefail дальше -c или сама команда, их пропускать нельзя (metis-1592)
+SHELL_VALUE = re.compile(r"(?:[-+][oO]|--rcfile|--init-file)\0(?![-+])|[-+][A-Za-z]*[oO][A-Za-z]*\0\w+\Z")
 _WRAPPERS = {"sudo", "doas", "env", "command", "builtin", "exec", "nohup", "time", "nice", "timeout", "gtimeout",
              "caffeinate", "arch", "stdbuf", "unbuffer", "chroot", "flock", "ionice", "taskpolicy", "sandbox-exec",
              "xcrun", "watch", "noglob", "nocorrect", "-", "coproc", "npx", "bunx", "pnpx", "uv", "uvx", "poetry",
@@ -1787,13 +1790,10 @@ def _dispatch(name, a, t, st, stdin, piped, depth):
                 k += 1
                 break
             if x[:1] in "-+" and len(x) > 1:
-                if x in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"):
-                    k += 2
-                    continue
                 if x[0] == "-" and not x.startswith("--"):
                     want_c = want_c or "c" in x[1:]
                     from_stdin = from_stdin or "s" in x[1:]
-                k += 1
+                k += 2 if SHELL_VALUE.match(f"{x}\0{(t[k + 1:k + 2] or [''])[0] or ''}") else 1   # -eo pipefail — не скрипт
                 continue
             break
         if want_c:
@@ -5059,15 +5059,17 @@ def check_hq_sessync(event, tool, tool_input):
 # песочницы (excludedCommands, WORKTREE_OUT в pantheon.py): Claude Code закрывает в ней запись в .git/worktrees.
 # Репозиторий, путь и имена проверяет сама команда (lib/worktree.py); guard держит форму строки, как hq-sessync: строка
 # целиком `pantheon worktree add <имя> [--branch B | --detach] [--base REF] [--repo ПУТЬ]` (флаги в любом порядке; повтор и
-# --branch с --detach отвергает команда; ПУТЬ — от / или ~/, без ..: metis-1530, часть metis-1572), `remove <имя> [--force]` или `list`, слова — по шаблону
+# --branch с --detach отвергает команда; ПУТЬ — от / или ~/, без ..: metis-1530, часть metis-1572), `remove <имя> [--force] [--repo ПУТЬ]` (metis-1592) или `list`, слова — по шаблону
 # _WT (буквы, цифры, `. _ -`, `/` между частями, без `..`). Всё остальное — отказ: `&&`, `;`, `|`, `&`,
 # перенаправления, подстановки, кавычки, префикс присваивания, env и другие обёртки, путь к пульту, лишние флаги. Иначе
 # соседняя команда или раскрытое оболочкой ушли бы мимо песочницы вместе с ней. Правило — в любой сессии: строгая форма
 # ничего не отнимает, а без окна песочницы нет.
 _WT = r"[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*"
-WORKTREE_LINE = re.compile(r"[ \t]*pantheon[ \t]+worktree[ \t]+(?:list|remove[ \t]+" + _WT + r"(?:[ \t]+--force)?"
+_WT_REPO = r"--repo[ \t]+~?/" + _WT
+WORKTREE_LINE = re.compile(r"[ \t]*pantheon[ \t]+worktree[ \t]+(?:list|remove[ \t]+" + _WT + r"(?:[ \t]+(?:--force(?:[ \t]+"
+                           + _WT_REPO + r")?|" + _WT_REPO + r"(?:[ \t]+--force)?))?"
                            + r"|add[ \t]+" + _WT + r"(?:[ \t]+(?:--branch[ \t]+" + _WT + r"|--base[ \t]+" + _WT
-                           + r"|--repo[ \t]+~?/" + _WT + r"|--detach)){0,4})[ \t]*\Z")
+                           + r"|" + _WT_REPO + r"|--detach)){0,4})[ \t]*\Z")
 # сырая строка (metis-1225 F1): разбор не понял строку (`pantheon worktree add x (`) — пульт не найден, а Claude Code
 # по префиксу всё равно выпустит её мимо песочницы. Поэтому любая строка, где первое слово — pantheon (или путь к нему,
 # в кавычках или без) и следующее — worktree, обязана целиком совпасть с WORKTREE_LINE. Строки — после нормализации
@@ -5125,7 +5127,7 @@ def check_worktree_cmd(event, tool, tool_input):
         return None
     return ("Правило worktree-cmd: `pantheon worktree` идёт мимо песочницы, поэтому только одной строкой "
             "`pantheon worktree add <имя> [--branch B | --detach] [--base REF] [--repo ПУТЬ]` (ПУТЬ — от / или ~/), "
-            "`pantheon worktree remove <имя> [--force]` или "
+            "`pantheon worktree remove <имя> [--force] [--repo ПУТЬ]` или "
             "`pantheon worktree list` (metis-1225): имена из букв, цифр и . _ - (/ между частями, без ..), без кавычек, "
             "`&&`, `;`, `|`, перенаправлений, подстановок, префикса присваивания и обёрток. Папка — отдельным `cd`.")
 

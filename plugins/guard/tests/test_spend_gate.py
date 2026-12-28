@@ -7,6 +7,7 @@
 - отказ другого правила в той же строке важнее вопроса; GUARD_OFF=spend выключает; сбой правила — код 2;
 - запускатели (metis-1582): env, nohup, bash -c, xargs, цикл, uv run и неузнанные — conda run, tmux, screen, ssh,
   подстановка, конвейер в bash; имя пакета, окружения и сеанса — не команда;
+- обёртка перед тихой командой и `bash -eo pipefail` (metis-1594);
 - мутанты внутри теста: каждая ветка решения и вызов из guard_rules нужны.
 """
 import importlib.util
@@ -67,7 +68,18 @@ ASK = [
     "$(which vastai) destroy instance 5", "`which vastai` destroy instance 5",
     "V=$(which vastai); $V destroy instance 5", '"$NO_SUCH_VENV/bin/vastai" destroy instance 5',
     f"echo '{KILL}' | bash", f"echo '{KILL}' | sh -s", f'bash -c "$(echo {KILL})"', f'eval "$(echo {KILL})"',
-    "vastai execute 5 'rm -r /x'", "vastai execute 5 rm /x", 'vastai execute 5 "$NO_SUCH_CMD"',
+    "vastai execute 5 'rm -r /x'",
+    # metis-1594: значение -o и -O — не скрипт; обёртка с тихой командой не прячет настоящий вызов
+    f"echo '{KILL}' | bash -eo pipefail", f"echo '{KILL}' | bash -euo pipefail -O extglob",
+    f'bash -eo pipefail -c "$(echo {KILL})"', f"bash -eo pipefail -c '{KILL}'",
+    # metis-1592: слитная -opipefail (zsh) не съедает следующее слово
+    f"echo '{KILL}' | zsh -opipefail -s x", f"echo '{KILL}' | zsh -oextendedglob -s x",
+    f"zsh -opipefail -c '{KILL}'", f"zsh -oextendedglob -c '{KILL}'", f"bash -oe pipefail -c '{KILL}'",
+    f"echo '{KILL}' | bash -oe pipefail",
+    "timeout 60 " + KILL, "sudo -u git " + KILL, "nohup timeout 60 " + KILL, "timeout 5 echo 5 | xargs vastai destroy instance",
+    f"timeout 5 echo {KILL}; {KILL}", f"timeout 5 grep '{KILL}' a; {KILL}", "timeout 5 xargs " + KILL,
+    f"timeout 5 find . -exec {KILL} \\;", "timeout 5 python3 -m " + KILL,
+    "vastai execute 5 rm /x", 'vastai execute 5 "$NO_SUCH_CMD"',
 ]
 PASS = [
     "vastai", "vastai --help", "vastai --version", "vastai create instance --help", "vastai show instances --raw",
@@ -88,6 +100,11 @@ PASS = [
     "vastai show instances --raw | bash parse.sh", "vastai execute 5 'du -d1 /x'",
     f"grep -n '{KILL}' notes.txt", f"echo notes.txt | xargs grep '{KILL}'", f"git log --grep '{KILL}'",
     "ls  # " + KILL,
+    "timeout 60 grep -r vastai src", "sudo grep -r vastai /x", "nohup timeout -k 5 60 rg vastai src",
+    "env A=1 nice -n 10 grep vastai x", f"timeout 5 grep '{KILL}' notes.txt", "timeout 5 echo " + KILL,
+    f"timeout 5 grep 'timeout 5 {KILL}' notes.txt", "timeout 60 python3 my.py vastai x",
+    "vastai show instances | bash -eo pipefail parse.sh", "vastai show instances | zsh -opipefail parse.sh",
+    "zsh -opipefail -c 'vastai show instances'",
 ]
 root = os.path.realpath(tempfile.mkdtemp(prefix="guard-spend-"))
 home = os.path.join(root, "home")
@@ -199,9 +216,29 @@ try:
              dark, [("echo", ["vastai", *kill]), ("bash", [])]),
             ("оболочка с видимыми командами", "if blind and unseen(name, texts):", "if unseen(name, texts):", False,
              "bash <<< 'vastai show user'", [], [("bash", []), ("vastai", show)]),
-            ("оболочка со скриптом", 'all((x or "?").startswith("-") for x in texts)', "True", False,
+            ("оболочка со скриптом", 'all(x[0] in "-+" for x in own)', "True", False,
              "vastai show user | bash a.sh > $X", dark, [("vastai", show), ("bash", ["a.sh"])]),
-            ("bash -s", '"-s" in texts or ', "", True, f"echo {KILL} | bash -s x", dark, [("bash", ["-s", "x"])]),
+            ("bash -s", '"-s" in own or ', "", True, f"echo {KILL} | bash -s x", dark, [("bash", ["-s", "x"])]),
+            ("значение -o — скрипт", "if not (i and SHELL_VALUE.match(f\"{texts[i - 1] or ''}\\0{x or ''}\"))", "", True,
+             f"echo {KILL} | bash -eo pipefail", dark, [("bash", ["-eo", "pipefail"])]),
+            ("слитная -opipefail съедает -s", r"\0\w+\Z", r"\0", True, f"echo {KILL} | zsh -opipefail -s x", dark,
+             [("zsh", ["-opipefail", "-s", "x"])]),
+            ("-o съедает опцию", r"\0(?![-+])", r"\0", True, f"echo {KILL} | bash -o -s x", dark,
+             [("bash", ["-o", "-s", "x"])]),
+            ("слова под обёрткой", "in heard(cmds, parse):", "in range(len(cmds)):", False, "timeout 5 grep vastai destroy", [],
+             [("timeout", ["5", "grep", "vastai", "destroy"]), ("5", ["grep", "vastai", "destroy"]),
+              ("grep", ["vastai", "destroy"]), ("vastai", ["destroy"]), ("destroy", [])]),
+            ("хвосты пакета — чужой записи", "not in tails[k])", "not in tails[0])", False,
+             "timeout 5 echo x; conda install vastai rich", [],
+             [("timeout", ["5", "echo", "x"]), ("5", ["echo", "x"]), ("echo", ["x"]), ("x", []),
+              ("conda", ["install", "vastai", "rich"])]),
+            ("записи снимаются без счёта", "            tails[key] -= 1\n", "", True, f"timeout echo {KILL}; {KILL}", [],
+             [("timeout", ["echo", "vastai", *kill]), ("echo", ["vastai", *kill]), ("vastai", kill), ("vastai", kill)]),
+            ("строка снимается без счёта", "            inner[key] -= 1\n", "", True, f"timeout echo '{KILL}'; {KILL}", [],
+             [("timeout", ["echo", KILL]), ("echo", [KILL]), (KILL, []), ("vastai", kill), ("vastai", kill)]),
+            ("значение опции — команда", "(not before.startswith(\"-\") or NO_VALUE.fullmatch(before))", "True", True,
+             "sudo -u git " + KILL, [],
+             [("sudo", ["-u", "git", "vastai", *kill]), ("git", ["vastai", *kill]), ("vastai", kill)]),
             ("bash -c с подстановкой", 'if any(re.fullmatch(r"-[a-z]*c[a-z]*", x or "") for x in texts):', "if False:",
              True, f'bash -c "$(echo {KILL})"', dark, [("bash", ["-c", None])]),
             ("eval с подстановкой", 'if name == "eval":', "if False:", True, f'eval "$(echo {KILL})"', dark,
@@ -226,6 +263,11 @@ try:
         m = load(a, b)
         good, bad = bool(G.decide(line, look, "auto")), bool(m.decide(line, look, "auto"))
         check(f"мутант убит: {what}", good is asks and bad is not asks, (good, bad))
+    sys.path.insert(0, HOOKS)
+    import guard_rules
+    check("обёртки правила есть в guard_rules, опции оболочки те же",
+          G.PREFIX <= guard_rules._WRAPPERS and G.SHELL_VALUE.pattern == guard_rules.SHELL_VALUE.pattern,
+          G.PREFIX - guard_rules._WRAPPERS)
     deep = {f"tmux '{i} vastai'": ([], [("tmux", [f"tmux '{i + 1} vastai'"])]) for i in range(9)}
     deep["tmux '9 vastai'"] = ([], [("vastai", show)])
     m = load("depth >= DEPTH or ", "")
