@@ -36,7 +36,7 @@ permissions окон `plugins/pantheon/lib/window_rules.py`, `.claude-plugin/mar
 `plugins/pantheon/lib/plugin_map.py`, `plugins/pantheon/plugins-by-role.toml`, правила ревью
 `plugins/pantheon/lib/review_rules.py`, ответы `plugins/pantheon/lib/answers.py`, миграции
 `plugins/pantheon/lib/supabase_migrate.py` и `plugins/pantheon/lib/outside_migrate.py`, пакеты окон
-`plugins/pantheon/lib/packs_local.py`, `plugins/pantheon/packs/` (хуки вне песочницы): такой PR шлюз не сливает.
+`plugins/pantheon/lib/packs_local.py`, `plugins/pantheon/lib/outside_probe.py`, `plugins/pantheon/probes.toml`, `plugins/pantheon/packs/` (хуки вне песочницы): такой PR шлюз не сливает.
 PR в agent-kit не трогает `version` в `plugin.json` и `.claude-plugin/releases.json`: номер поднимает workflow release
 на main после слияния (metis-0512), PR с номером шлюз не сольёт. Ядро — и сборка окон в
 `plugins/pantheon/lib/pantheon.py` (`sandbox_build`, `window_launch`). PR ядра сливает только владелец: в

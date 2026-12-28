@@ -40,7 +40,8 @@ CORE_FILES = ("plugins/guard/hooks/merge_gate.py", "plugins/guard/hooks/protect_
               "plugins/pantheon/lib/plugin_map.py", "plugins/pantheon/plugins-by-role.toml",
               "plugins/pantheon/lib/review_rules.py", "plugins/pantheon/lib/answers.py",
               "plugins/pantheon/lib/supabase_migrate.py", "plugins/pantheon/lib/outside_migrate.py",
-              "plugins/pantheon/lib/packs_local.py",
+              "plugins/pantheon/lib/packs_local.py", "plugins/pantheon/lib/touchid.swift",
+              "plugins/pantheon/lib/outside_probe.py", "plugins/pantheon/probes.toml",
               ".claude-plugin/marketplace.json")
 CORE_DIR = ("plugins/guard", "plugins/pantheon/roles", ".github", "plugins/pantheon/packs")
 CORE_TEXT = ("any path under " + ", ".join(f"`{d}/`" for d in CORE_DIR) + ", or one of the files "

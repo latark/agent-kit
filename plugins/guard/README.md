@@ -1614,7 +1614,8 @@ owner-edit применяет плановый проход только по е
    guard_rules.py, и запись тестов прошлого head через их правку не переносится.
    С metis-1084 и 1131 — ещё `plugins/pantheon/lib/packs_local.py`: он решает, какие пакеты (хуки и серверы MCP) получит
    окно направления. С metis-1321 — `plugins/pantheon/lib/touchid.swift`: помощник окна Touch ID, его код 0 — согласие
-   владельца.
+   владельца. С metis-1548 — `plugins/pantheon/lib/outside_probe.py` и `plugins/pantheon/probes.toml`: какие живые пробы
+   claude плановый проход запускает вне окна роли и с какими правами.
    С metis-0951 (решение владельца 06.11) — ещё `plugins/pantheon/packs/**` целиком — общий код пакетов окон (сами пакеты с 12.11 — данные пользователя в `~/.claude/pantheon/packs`): их хуки и
    команды исполняются вне песочницы.
    Проверяются и новый путь, и `previous_filename`, так что вынос
