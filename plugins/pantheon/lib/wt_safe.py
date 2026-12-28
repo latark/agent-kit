@@ -254,10 +254,11 @@ def expire(base, t, days=ARCHIVE_DAYS):
     return gone, bad
 
 
-def shrink(base, t, remove=True, cap=ARCHIVE_MAX_MB * 1024 * 1024):
+def shrink(base, t, remove=True, cap=ARCHIVE_MAX_MB * 1024 * 1024, held=None):
     """Архив копий больше cap байт — удалить самые старые копии, пока не войдёт (metis-1583): патч и tar.gz вместе,
     журналы дней в предел не входят; моложе ARCHIVE_MIN_AGE и с неясным возрастом (_old) остаются. Неудаляемое само
-    больше cap (_stuck) — предел недостижим, не удаляется ничего (metis-1680). remove=False — только посчитать. → (сколько удалено, байт удалено, байт осталось, [что не вышло])."""
+    больше cap (_stuck) — предел недостижим, не удаляется ничего (metis-1680), а в список held пишется их объём
+    (metis-1682). remove=False — только посчитать. → (сколько удалено, байт удалено, байт осталось, [что не вышло])."""
     sizes = []
     with _dirs(base) as (fds, bad, whole):
         copies = [rows for rows in _copies(fds, bad, whole) if rows[0][0]]
@@ -266,6 +267,8 @@ def shrink(base, t, remove=True, cap=ARCHIVE_MAX_MB * 1024 * 1024):
         stuck, why = _stuck(fds, copies, t - ARCHIVE_MIN_AGE) if remove else (0, [])
         if stuck > cap:
             bad, remove = bad + why, False
+            if held is not None:
+                held.append(stuck)
         for rows in copies if remove else ():
             if left <= cap:
                 break
@@ -300,7 +303,8 @@ def expire_told(base, t, core):
         steady, bad = False, [f"{CLOCK_FILE}: {e.strerror}"]
     if steady:
         gone, bad = expire(base, t)
-    cut, freed, left, more = shrink(base, t, steady)
+    held = []
+    cut, freed, left, more = shrink(base, t, steady, held=held)
     bad = list(dict.fromkeys(bad + more))
     if gone:
         print(f"архив копий: удалено файлов старше {ARCHIVE_DAYS} дн. — {gone}")
@@ -309,6 +313,8 @@ def expire_told(base, t, core):
                         f"({freed // 1048576} МБ): {core.tilde(base)}", "watch")
     if left > ARCHIVE_MAX_MB * 1024 * 1024:
         why = "моложе суток, возраст неясен или не удаляется" if steady else "часы Mac идут ровно меньше 3 дней"
+        if held:
+            why = "неудаляемое старше суток само больше предела, остальные копии оставлены намеренно"
         core.alert_once("watch-wt-archive-over", time.strftime("%Y-%m-%d", time.localtime(t)),
                         f"архив копий {left // 1048576} МБ при пределе {ARCHIVE_MAX_MB} МБ, лишнее не убрано ({why}) — "
                         f"координатору: посмотреть {core.tilde(base)}", "watch")

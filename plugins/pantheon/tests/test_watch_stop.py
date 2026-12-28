@@ -363,6 +363,21 @@ def test_week_limit_blocks_autostart():
     check(len([c for c in e.calls() if c[:1] == ["--bg"]]) == 1, f"зелёная — самозапуск не пошёл: {e.calls()}")
 
 
+def test_autostart_wait_one_alert_1682():
+    """Ключ autostart-wait (metis-1683): та же причина с другим числом — не новая тревога."""
+    e = Env()
+    e.direction("athena-w")
+    e.task("athena-0009", "athena-w")
+    e.run("watch", t=T0)
+    e.board("athena-0009", T0 + 60)
+    for i, pct in enumerate(("75", "83")):
+        out = e.run("watch", "--dry-run", t=T0 + 120 + i, extra={"PANTHEON_FAKE_LIMIT": pct}).stdout
+        check(f"athena-w: ждёт — пятичасовой лимит {pct} %" in out, f"лимит {pct} % — dry-run: {out[-500:]}")
+        e.run("watch", t=T0 + 130 + i, extra={"PANTHEON_FAKE_LIMIT": pct})
+    said = e.alerts().count("самозапуск athena-w ждёт: пятичасовой лимит")
+    check(said == 1, f"две тревоги на одну причину или ни одной: {said}: {e.alerts()[-800:]}")
+
+
 def test_week_limit_blocks_wake_after_pause():
     """Сессия, уснувшая по пятичасовому лимиту: лимит ушёл, но неделя красная или ночь закрыта — не будится, пауза
     остаётся; неделя снова зелёная днём — продолжена."""
