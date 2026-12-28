@@ -439,7 +439,8 @@ for cmd, want in (("sed -es/a/b/ .env", 2), ("sed --expression=p .env", 2), ("se
                   ("jq -rf x .env", 2), ("jq -e . .env", 2), ("jq -e .env a.json", 0), ("sed -n '/.env/p' env.txt", 0), ("sed -ne '/.env/p' env.txt", 0),
                   ("grep -e .env env.txt", 0), ("grep -rne .env env.txt", 0), ("grep -ename .env", 2), ("rg x -tmake .env", 2),
                   ("sed -fmake .env", 2), ("grep -rn foo --exclude=.env .", 0), ("grep -rn foo --exclude .env sub", 0),
-                  ("rsync -a --exclude .env sub/ out/", 0), ("rg foo -g '!.env'", 0), ("grep foo --exclude=x .env", 2)):
+                  ("rsync -a --exclude .env sub/ out/", 0), ("rg foo -g '!**/.env'", 0), ("rg foo --glob='!**/.env'", 0),
+                  ("rg '' --hidden -g .env", 2), ("rg '' --glob=.env", 2), ("grep -r '' --include=.env .", 2), ("rsync -g .env out/", 2), ("grep foo --exclude=x .env", 2)):
     check(f"запреты: программа и файл, код {want}: {cmd!r}", sh(cmd)[0] == want, sh(cmd))
 if sys.platform == "darwin":   # диск macOS не различает регистр и во всём пути, не только в хвосте
     other = os.path.join(os.path.dirname(HOME), os.path.basename(HOME).swapcase(), "VAULT", "k")
