@@ -773,6 +773,19 @@ def _wf_steps(job, nparts):
           exprs)
 
 
+def t_cancel_closed(wfdir=WORKFLOWS):
+    """metis-1670: закрытый PR отменяет свой прогон tests (та же группа concurrency), чужие и ночной — нет."""
+    body = _wf_nocomment(open(os.path.join(wfdir, "cancel-closed.yml"), encoding="utf-8").read()).strip()
+    tests = open(os.path.join(wfdir, "tests.yml"), encoding="utf-8").read()
+    want = ("name: cancel-closed\n\non:\n  pull_request_target:\n    branches: [main]\n    types: [closed]\n\n"
+            "permissions: {}\n\nconcurrency:\n  group: tests-${{ github.event.pull_request.number }}\n"
+            "  cancel-in-progress: true\n\njobs:\n  cancel:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n"
+            "    steps:\n      - run: echo \"PR закрыт — незаконченный прогон tests отменён\"")
+    check("cancel-closed.yml: только закрытие PR, без прав, checkout и Action (pull_request_target)", body == want, body)
+    check("cancel-closed.yml: та же группа, что у прогона PR в tests.yml; прогоны main — по run_id, их не отменить",
+          "  group: tests-${{ github.event.pull_request.number || github.run_id }}\n" in tests, "concurrency")
+
+
 def t_workflows_on_bad_copies():
     """Сами проверки t_workflows (не только wf_parse) краснеют на плохой копии workflows: мутант в месте вызова
     (`set(keys) & set()`, снятый wf_step_bad, подменённый список uses) выживать не должен."""
@@ -1000,7 +1013,7 @@ def t_ruff_scope():
 
 
 for t in (t_first_and_bump, t_dry_run, t_rules, t_refuse, t_push_race, t_push_detach, t_push_from_main, t_self_from_main, t_reconcile, t_first_parent, t_tree_hash_matches_pantheon,
-          t_wf_parse_selftest, t_workflows, t_workflows_on_bad_copies, t_ruff_scope):
+          t_wf_parse_selftest, t_workflows, t_workflows_on_bad_copies, t_cancel_closed, t_ruff_scope):
     try:
         t()
     except Exception as e:  # noqa: BLE001 — падение случая — провал, остальные идут
