@@ -1592,6 +1592,9 @@ class WtCtx:
         return self._prs[root]
 
 
+IN_BASE = "коммиты уже в основной ветке"
+
+
 def merged_why(root, head, branch, base, ctx):
     """Чистая копия со своими коммитами слита (metis-0835): PR её ветки слит (кэш gh), HEAD есть на origin или все её
     коммиты уже в основной ветке (`git cherry` без «+»). → причина словами или None."""
@@ -1603,7 +1606,9 @@ def merged_why(root, head, branch, base, ctx):
     if base:
         c = _git("-C", root, "cherry", base, head)
         if c.returncode == 0 and c.stdout.strip() and not any(ln.startswith("+") for ln in c.stdout.splitlines()):
-            return "коммиты уже в основной ветке"
+            # merge-коммитов cherry не показывает: в них может быть своя правка — такую ветку с копией не убираем
+            m = _git("-C", root, "rev-list", "--merges", "--count", f"{base}..{head}")
+            return IN_BASE if m.returncode == 0 and m.stdout.strip() == "0" else IN_BASE + ", кроме слияний"
     return None
 
 
@@ -1772,7 +1777,7 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     `wt done` (lock субагента без meta — тоже LIVE_SUBAGENT_MAX): живую работу, которую не видно по cwd, lsof и meta
     (сессия сделала cd в копию, субагент без worktreePath), выдают свежие правки (metis-0835, D1). Lock «claude agent …»
     без живого субагента не держит; lock с другой причиной — держит. Ветку не удаляем (кроме `branch -d` пустой: git
-    сам откажет, если она не слита); detached со своими коммитами — сначала ветка archive/wt-<имя>; правки и
+    сам откажет, если она не слита, и worktree-agent-*, все коммиты которой уже в основной ветке, metis-1196); detached со своими коммитами — сначала ветка archive/wt-<имя>; правки и
     неотслеживаемое, а у любой копии игнорируемое (.env.local; состав — WS.untracked) — сначала в патч и архив (wt_save).
     Прямо перед `git worktree remove` — перепроверка (_busy_now: процесс, субагент, правки); копия ожила — цела.
     requested ещё и поднимает пределы (metis-1562): обход — QUIET_LIMIT записей, архив — CMD_MAX_FILES и CMD_MAX_MB.
@@ -1866,9 +1871,10 @@ def wt_one(root, wt, block, ctx, requested=False, dry=False, deadline=None):
     rm = _git("-C", root, "worktree", "remove", "--force", wt, timeout=300)
     if rm.returncode != 0:
         return "keep", f"git worktree remove: {(rm.stderr or rm.stdout).strip()[:160]}"
-    if empty and branch:
+    if branch and (empty or (branch.startswith("worktree-agent-") and kind == f"слитая: {IN_BASE}")):
         with contextlib.suppress(subprocess.TimeoutExpired):  # копии уже нет: строка в журнале нужнее
-            _git("-C", root, "branch", "-d", branch)
+            # metis-1196: `branch -d` не видит слияния cherry-pick и rebase; коммит — в журнале, сдвинутая ветка цела
+            _git("-C", root, *(("branch", "-d", branch) if empty else ("update-ref", "-d", f"refs/heads/{branch}", head)))
     j = wt_journal(t, root, wt, branch, head, kind, saved)
     return "removed", f"{name} ({kind}" + (f", ветка {branch}" if branch else "") + \
         (", архив: " + ", ".join(os.path.basename(x) for x in saved) if saved else "") + \

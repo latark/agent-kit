@@ -30,6 +30,7 @@ import shutil
 import subprocess
 import sys
 import types
+from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_criteria_tick as C  # noqa: E402 — общие make, put, verdict, подделка gh (TMPDIR — его корень)
@@ -40,7 +41,7 @@ REVIEW_PY, RULES_PY, AUTOCLOSE_PY, BOARD_PY, PLUGINS_PY = (os.path.join(LIB, f +
                                                            ("review", "review_rules", "autoclose", "boardmerged",
                                                             "plugins"))
 REPO = "latark/agent-kit"
-H1, A1, A2, T0, DAY = C.H1, C.A1, C.A2, C.T0, 86400
+H1, H2, A1, A2, T0, DAY = C.H1, C.H2, C.A1, C.A2, C.T0, 86400
 crit, verdict, check, text = C.crit, C.verdict, C.check, C.text
 TWO = C.TWO
 ONE_DONE = "## Готово, когда\n\n- [x] первый пункт: файл a.py\n- [ ] второй пункт (тест)\n"
@@ -124,6 +125,22 @@ def scen_review(R, Q, state, gh):
         api = types.SimpleNamespace(**{**vars(M.criteria_api()), **over})
         return Q.review_criteria_gap(REPO, 7, H1, {"body": body, "headRefName": "feature", "baseRefName": "main"}, api)
 
+    def gap_moved(*decisions, tip="b" * 40):
+        """gap при «принять» на прошлом head H2 и решениях хука (часов назад, same, differs) на H1; tip — вершина main
+        сейчас (metis-1263): правило свежести — настоящее merge.code_facts."""
+        carry, real = os.path.join(state, "merge-gate", "carry.jsonl"), M.base_tip
+        with open(carry, "w", encoding="utf-8") as fh:
+            for hours, same, differs in decisions:
+                at = datetime.fromtimestamp(R.P.now() - hours * 3600).astimezone().isoformat(timespec="seconds")
+                fh.write(json.dumps({"kind": "decision", "repo": [REPO], "pr": 7, "sha": H1, "base": "main",
+                                     "base_oid": "b" * 40, "same": same, "differs": differs, "time": at}) + "\n")
+        M.base_tip = lambda *a: tip
+        try:
+            return gap("Closes metis-0001", [verdict("accept", H2, criteria=both, cl=C.OPUS)])
+        finally:
+            M.base_tip = real
+            os.remove(carry)
+
     def boom():
         raise OSError("policy.toml не читается")
 
@@ -186,6 +203,13 @@ def scen_review(R, Q, state, gh):
         ("gap: «да» и «проба» на Opus (ядро: файлы не узнать) — None",
          lambda: gap("Closes metis-0001", [verdict("accept", H1, criteria=both, cl=C.OPUS)]) is None),
         ("gap: «часть» — None", lambda: gap("часть metis-0001", []) is None),
+        # metis-1263: отметки прошлого head — по последнему свежему решению хука
+        ("gap: прошлый head — same — None", lambda: gap_moved((1, [H2], [])) is None),
+        ("gap: прошлый head — same, затем differs — fail",
+         lambda: (gap_moved((2, [H2], []), (1, [], [H2])) or ("",))[0] == "fail"),
+        ("gap: прошлый head — same старше срока — fail", lambda: (gap_moved((25, [H2], [])) or ("",))[0] == "fail"),
+        ("gap: прошлый head — вершина base ушла — fail",
+         lambda: (gap_moved((1, [H2], []), tip="c" * 40) or ("",))[0] == "fail"),
         # metis-1266: ветки review_criteria_gap и criteria_dirs
         ("gap: файлов PR нет — как ядро: «принять» не на Opus не в счёт",
          lambda: (gap("Closes metis-0001", sonnet, pr_files=no_files) or ("",))[0] == "fail"),

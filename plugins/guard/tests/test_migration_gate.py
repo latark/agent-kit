@@ -113,6 +113,13 @@ def t_loss(h):
             ("правка: публикация в комментарии после строки",
              _file("select 'x' -- alter publication p\n+drop table a;", status="modified"), True),
             ("правка: DROP в комментарии", _file("select 1; -- drop table a", status="modified"), False),
+            ("правка: DROP в комментарии после строки", _file("insert into a values ('x'); -- drop table b",
+                                                              status="modified"), False),
+            ("правка: «--» внутри строки, DROP после неё", _file("select 'a', '--'; drop table a;", status="modified"), True),
+            ("правка: «--» в имени в двойных кавычках", {
+                "filename": FILE, "status": "modified", "additions": 1, "deletions": 0,
+                "patch": "@@ -1,1 +1,2 @@\n it's an old note */\n+select 'x' as \"--\"; drop table a;"}, True),
+            ("правка: DROP после /* -- */", _file("values ('x') /* -- */; drop table a;", status="modified"), True),
             ("правка: публикация", _file("alter publication p drop table a;", status="modified"), False),
             ("правка: публикация в комментарии, а таблица настоящая",
              _file("/* alter publication p */ drop table a;", status="modified"), True),

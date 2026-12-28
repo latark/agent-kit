@@ -104,6 +104,30 @@ def test_wt_done_path_home_link():
     check(r.stdout.startswith("~/projects/g-dir/.claude/worktrees/w-short: "), f"путь копии не от «~»: {r.stdout!r} {r.stderr!r}")
 
 
+def test_agent_branch_removed():
+    """metis-1196: ветка worktree-agent-* слитой cherry-pick копии уходит с ней, ветка с другим именем остаётся."""
+    e, folder, g = repo()
+    for name in ("worktree-agent-a1", "feat-picked"):
+        wt = copy(folder, g, name)
+        commit(g, wt, name + ".txt", "x\n")
+        g("commit", "-q", "--allow-empty", "-m", "своё в main")
+        check(g("cherry-pick", name).returncode == 0, f"cherry-pick {name}")
+        age(wt, 2 * DAY)
+        check(g("merge-base", "--is-ancestor", name, "main").returncode != 0, f"{name}: HEAD — предок main")
+    wt = copy(folder, g, "worktree-agent-m1")  # своя правка есть только в merge-коммите: git cherry её не покажет
+    commit(g, wt, "m1.txt", "x\n")
+    g("commit", "-q", "--allow-empty", "-m", "ещё своё в main")
+    check(g("cherry-pick", "worktree-agent-m1").returncode == 0, "cherry-pick m1")
+    g("-C", wt, "merge", "-q", "--no-ff", "--no-commit", "main")
+    commit(g, wt, "only-merge.txt", "x\n")
+    age(wt, 2 * DAY)
+    r = e.run("watch", t=T0)
+    check(branch_sha(g, "worktree-agent-m1") is not None, "ветка агента: удалена правка из merge-коммита")
+    check(r.returncode == 0, f"ветка агента: watch упал: {r.stderr[-300:]}")
+    check(branch_sha(g, "worktree-agent-a1") is None, "ветка агента: слитая не удалена")
+    check(branch_sha(g, "feat-picked") is not None, "ветка агента: удалена чужая по имени ветка")
+
+
 def test_squash_merged_pr_cache():
     """Копия после squash-слияния: HEAD не предок main (в main — один общий коммит вместо двух), PR её ветки слит по
     кэшу gh → убрана через сутки, ветка осталась. Та же копия без строки в кэше — неслитая, ждёт WORKTREE_DAYS."""

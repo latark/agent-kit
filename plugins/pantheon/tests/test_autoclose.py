@@ -206,6 +206,13 @@ def test_unit():
                        ("пункты №1, №2 задачи metis-1050", {1, 2})):
         check(f"named_items (metis-1202): {body!r}", A._rules.named_items(body) == {"metis-1050": want},
               A._rules.named_items(body))
+    for body, want in (("Не входит: пункт 3 metis-1050", {}), ("Не входят пункты 1 и 2 metis-1050; пункт 4 metis-1050", {4}),
+                       ("Не входит: пункт 3 metis-1050, но пункт 4 metis-1050 сделан", {4}),
+                       ("## Не входит\n\n- пункт 1 metis-1050\n- пункт 2 metis-1050\n\nСделан пункт 5 metis-1050", {5}),
+                       ("**Не входит:**\n- пункт 1 metis-1050\nпункт 5 metis-1050", {5}),
+                       ("Прочее не входит.\n- пункт 3 metis-1050", {3}), ("пункт 3 metis-1050. Не входит: тесты", {3})):
+        got = A._rules.named_items(body)
+        check(f"named_items (metis-1669): {body!r}", got == ({"metis-1050": want} if want else {}), got)
     # тело PR до 65536 знаков: длинные пробельные серии не должны разбираться квадратично; порог — с запасом для CI
     ws = (" \n \t\r\n    \n" * 8192)[:65536]
     t0 = time.monotonic()

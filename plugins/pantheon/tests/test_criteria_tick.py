@@ -342,6 +342,37 @@ def test_accepted_unit():
         write_records(state, [verdict("accept", H1, criteria=both, cl=OPUS)])
         check("review_criteria_ticks: строка кэша без core, «принять» на Opus — в счёт",
               P.review_criteria_ticks("latark/agent-kit", row) == want)
+        # metis-1263: «принять» перенесено с H2 на H1 (тот же код) — его отметки в счёт
+        write_records(state, [verdict("accept", H2, criteria=both)])
+        row = dict(row, core=False, mergedAt="2026-12-28T10:00:00Z")
+        carry = os.path.join(state, "merge-gate", "carry.jsonl")
+
+        def rec(kind, hhmm="09:00", **kw):
+            return dict({"repo": ["latark/agent-kit"], "pr": 7, "sha": H1, "kind": kind, "base": "main",
+                         "time": f"2026-12-28T{hhmm}:00+00:00"}, **kw)
+        moved = {"from": [{"sha": H2}]}
+        same, differs = {"same": [H2], "differs": []}, {"same": [], "differs": [H2]}
+        for title, rows, exp in (
+                ("перенос при слиянии", [rec("carry", **moved)], want),
+                ("решение same", [rec("decision", **same)], want),
+                ("решение differs", [rec("decision", **differs)], {}),
+                ("дельта", [rec("decision", delta=[H2], **differs)], {}),
+                ("перенос на другой head", [rec("carry", **dict(moved, sha="3" * 40))], {}),
+                ("same, затем differs", [rec("decision", **same), rec("decision", "09:30", **differs)], {}),
+                ("перенос, затем differs", [rec("carry", **moved), rec("decision", "09:30", **differs)], {}),
+                ("differs, затем same", [rec("decision", **differs), rec("decision", "09:30", **same)], want),
+                ("same до слияния, differs после", [rec("decision", **same), rec("decision", "10:30", **differs)], want),
+                ("same только после слияния", [rec("decision", "10:30", **same)], {}),
+                ("same на другую base", [rec("decision", **dict(same, base="dev"))], {}),
+                ("запись без времени", [rec("decision", **dict(same, time=None))], {})):
+            with open(carry, "w", encoding="utf-8") as fh:
+                fh.writelines(json.dumps(r) + "\n" for r in rows)
+            got = P.review_criteria_ticks("latark/agent-kit", row)
+            check(f"review_criteria_ticks (metis-1263): {title}", got == exp, got)
+        with open(carry, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec("decision", **same)) + "\n")
+        got = P.review_criteria_ticks("latark/agent-kit", dict(row, mergedAt=None))
+        check("review_criteria_ticks (metis-1263): времени слияния нет — не несутся", got == {}, got)
     finally:
         shutil.rmtree(tmp, True)
 

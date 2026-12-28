@@ -44,6 +44,7 @@
                                          без флага — тесты дорожки полного набора, --quick — быстрая дорожка тестов
                                          (metis-1081), --serve — серверы и их сторож, --watch — сторож заявок test (metis-1093)
   pantheon outside run --env ИМЯ [--pr N] [--approve] [-- арг…] | run-allow   скрипт с ключом из списка владельца (lib/outside_run.py)
+  pantheon outside probe [ИМЯ] [--wait С] живая проба Claude из списка probes.toml (lib/outside_probe.py, metis-1548)
   pantheon outside key OWNER/REPO ИМЯ    ключ тестов проекта (metis-1016) — только владелец в своём терминале: значение
                                          скрытым вводом, пусто — убрать; из окна Claude Code — отказ (ниже, «исключение»)
   pantheon outside login ID | auth URL   вход тестовой учётной записью (lib/outside_login.py, metis-1134); ссылка
@@ -322,7 +323,7 @@ def split_env_args(args):
 
 # --app: имя пакета (@scope/имя) или папки приложения монорепо; «.» — корневой скрипт; не монорепо — папка внутри корня
 APP_RE = re.compile(r"\.|@?[A-Za-z0-9][A-Za-z0-9._-]{0,80}(/[A-Za-z0-9][A-Za-z0-9._-]{0,80})?")
-KIND_MODS = {"run-env": "run", "supabase-migrate": "migrate"}   # вид со своим проходом → sub_mod с его check(req)
+KIND_MODS = {"run-env": "run", "supabase-migrate": "migrate", "probe": "probe"}   # вид со своим проходом → sub_mod с его check(req)
 KINDS = ("test", "serve", "claude-sync", *KIND_MODS)   # claude-sync — lib/claude_sync.py (metis-1327), проход серверов
 FINAL = ("done", "failed", "serving", "stopped")
 DENY_PORTS = (9222,) + tuple(range(9333, 9340)) + (6152, 6153)   # браузеры с входами и местный прокси
@@ -397,7 +398,7 @@ LIBPQ_BINS = ("/opt/homebrew/opt/libpq/bin", "/usr/local/opt/libpq/bin")
 USAGE = ("pantheon outside test [--sha SHA] [--script ИМЯ [--app ИМЯ]] [--affected [--base REF]] [--wait С] | "
          "serve [--sha SHA] [--app ИМЯ] [--script ИМЯ] [--minutes N] [--env ИМЯ=значение]... [--wait С] | "
          "status [ID] | stop ID [--wait С] | extend ID [--minutes N] [--wait С] | run [--quick|--serve|--watch] | key OWNER/REPO ИМЯ | "
-         "login ID [--app ИМЯ] [--wait С] | auth URL [--wait С] | claude-sync [--merge] [--wait С] | run --env ИМЯ [--pr N] [-- арг…] | run-allow")
+         "login ID [--app ИМЯ] [--wait С] | auth URL [--wait С] | claude-sync [--merge] [--wait С] | run --env ИМЯ [--pr N] [-- арг…] | run-allow | probe [ИМЯ] [--wait С]")
 
 
 def set_core(mod):
@@ -412,7 +413,7 @@ def sub_mod(name):
     """lib/outside_<name>.py: login — вход тестовой учётной записью без показа пароля роли (metis-1134), auth — ссылка
     входа MCP из окна роли в браузер владельца (metis-1127), secret — ключ проекта направления скрытым вводом владельца
     (`pantheon secret put`, metis-1135), data — копии данных проекта серверу (metis-1443), env — разбор и проверка пар
-    ИМЯ=значение `outside serve --env` (metis-1489), watchdog — сторож заявок test (metis-1504), load — ожидание спада до копии (metis-1086), browser — отказ до запуска установленного Chrome (metis-1650), overdue — тревога о «принять» без tests (metis-1121), run — скрипты с ключами из списка владельца (metis-1287), migrate — миграции Supabase (metis-1133); serve — стадии запуска сервера и его продление (metis-1667), claude-sync — lib/claude_sync.py (metis-1327). Грузит только pantheon.outside_mod (не в sys.modules)."""
+    ИМЯ=значение `outside serve --env` (metis-1489), watchdog — сторож заявок test (metis-1504), load — ожидание спада до копии (metis-1086), browser — отказ до запуска установленного Chrome (metis-1650), overdue — тревога о «принять» без tests (metis-1121), run — скрипты с ключами из списка владельца (metis-1287), migrate — миграции Supabase (metis-1133); probe — живые пробы Claude из probes.toml (metis-1548); serve — стадии запуска сервера и его продление (metis-1667), claude-sync — lib/claude_sync.py (metis-1327). Грузит только pantheon.outside_mod (не в sys.modules)."""
     if name not in _SUBS:
         import importlib.util
         spec = importlib.util.spec_from_file_location(
@@ -3950,6 +3951,7 @@ def pending_serve():
 def pending_env(kind="run-env"):   # заявки `run --env` (metis-1287) и `supabase migrate` (metis-1133)
     return bool(_queued_ids((kind,)))
 def pending_watch(): return bool(_watch_due())   # сторожу, пока блокировка дорожки занята (metis-1093)
+def pending_probe(): return sub_mod("probe").pending()   # живые пробы из probes.toml (metis-1548)
 def pending_migrate(): return sub_mod("migrate").pending()   # заявка, прерванная или потерянная (metis-1596)
 
 
@@ -4712,7 +4714,7 @@ def main(rest):
     sub = rest[0] if rest else ""
     if sub == "key":
         return cmd_key(rest[1:])
-    if sub in ("login", "auth", "secret", "claude-sync"):
+    if sub in ("login", "auth", "secret", "claude-sync", "probe"):
         return getattr(sub_mod(sub), "cmd_" + sub.replace("-", "_"))(rest[1:])
     if sub == "extend":
         return sub_mod("serve").cmd_extend(rest[1:])
@@ -4722,6 +4724,8 @@ def main(rest):
         return (cmd_status if sub == "status" else cmd_stop)(rest[1:])
     if sub == "run-allow" or rest[:2] == ["run", "--env"] or rest in (["run", "--env-pass"], ["run", "--migrate-pass"]):
         return sub_mod("migrate" if rest[1:] == ["--migrate-pass"] else "run").main(rest)
+    if rest == ["run", "--probe-pass"]:
+        return sub_mod("probe").main(rest)
     if rest in (["run"], ["run", "--quick"]):
         return cmd_run("quick") if rest[1:] else cmd_run()
     if rest == ["run", "--watch"]:

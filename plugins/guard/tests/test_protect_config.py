@@ -532,10 +532,15 @@ def main():
             ("cd в другой проект, обычный файл навыка", False, "Bash",
              {"command": f"cd {H(APP)} && cp a.md .claude/skills/out/notes.md"}, "src"),
             # папку окна cd && не снимает там, где команда может пойти и из неё, и не открывает защиты новой папки
-            ("cd через ;", True, "Bash", {"command": f"cd {H(APP)} ; cp a.md .claude/skills/out/notes.md"}, "src"),
-            ("cd && … ; cp", True, "Bash",
+            # metis-0934: cd первой командой в готовую папку не сорвётся — прежней папки нет и после `;`, `||`
+            ("cd через ;", False, "Bash", {"command": f"cd {H(APP)} ; cp a.md .claude/skills/out/notes.md"}, "src"),
+            ("cd && … ; cp", False, "Bash",
              {"command": f"cd {H(APP)} && ls ; cp a.md .claude/skills/out/notes.md"}, "src"),
-            ("cd || cp", True, "Bash", {"command": f"cd {H(APP)} || cp a.md .claude/skills/out/notes.md"}, "src"),
+            ("cd || cp", False, "Bash", {"command": f"cd {H(APP)} || cp a.md .claude/skills/out/notes.md"}, "src"),
+            ("cd в несуществующую через ;", True, "Bash",
+             {"command": f"cd {H('no-0934')} ; cp a.md .claude/skills/out/notes.md"}, "src"),
+            ("cd в несуществующую || cp", True, "Bash",
+             {"command": f"cd {H('no-0934')} || cp a.md .claude/skills/out/notes.md"}, "src"),
             ("cd && cp в $OLDPWD", True, "Bash",
              {"command": f"cd {H(APP)} && cp a.md $OLDPWD/.claude/skills/out/notes.md"}, "src"),
             ("cd && cp в ~-", True, "Bash",

@@ -229,10 +229,42 @@ def cleanup_guard_tests():
           r.returncode == 0 and len([x for x in left if x.startswith("inbox-view-")]) == 2, f"{r.stdout} {left}")
 
 
+def coalesce_tests():
+    """metis-1442: просьба, которую уже покрыл проход, начатый позже неё, второй раз копию не собирает."""
+    t = tempfile.mkdtemp(prefix="coalesce-")
+    home, state = os.path.join(t, "home"), os.path.join(t, "state")
+    put(os.path.join(home, "ai", "pantheon", "board.md"))
+    code = """
+import contextlib, subprocess, sys, time
+sys.path.insert(0, sys.argv[1])
+import pantheon as P
+A, n = P.view.__globals__, []
+A["subprocess"] = type("S", (), {"run": staticmethod(lambda *a, **k: (n.append(1), subprocess.CompletedProcess(a, 0))[1])})
+A["view_inbox_check"] = lambda: None
+real, other = P.lock, [False]
+@contextlib.contextmanager
+def lock(*a, **k):
+    if other[0]:
+        P.write_json(P.path("view-done.json"), {"started": time.time()})
+    with real(*a, **k) as got:
+        yield got
+P.lock = lock
+P.view(True); P.view(True); other[0] = True; P.view(True)
+print(len(n))
+"""
+    env = {"PATH": os.environ["PATH"], "HOME": home, "PANTHEON_STATE": state, "PANTHEON_TEST": "1", "TMPDIR": t,
+           "PANTHEON_HOME": os.path.join(home, "ai", "pantheon"), "PANTHEON_NO_NOTIFY": "1"}
+    os.makedirs(state)
+    r = subprocess.run([PY311, "-I", "-c", code, LIB], capture_output=True, text=True, timeout=60, env=env)
+    check("view: подряд — два прохода, просьба, ждавшая за чужим проходом, — ни одного", r.stdout.strip() == "2",
+          r.stdout + r.stderr[-500:])
+
+
 def main():
     if os.path.exists("/bin/zsh"):
         sync_tests()
         sync_guard_tests()
+        coalesce_tests()
     else:
         print("пропущено: нужен macOS — view-sync.sh запускается как /bin/zsh")
     view_tests() if os.path.exists("/bin/zsh") else None

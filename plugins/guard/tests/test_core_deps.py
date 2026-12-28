@@ -52,6 +52,8 @@ _TASKS = ("модуль задач tasks.py (вне ядра). merge.py берё
 _RESTART = ("перезапуск окна после слияния по Touch ID (merge request --restart, metis-1153): прав не даёт, только "
             "перезапускает окно, названное владельцем в окне Touch ID; watch.py остаётся вне ядра (решение владельца "
             "14.11: «Исключение с причиной»)")
+_PROBE = ("живая проба (outside_probe.py, metis-1548): берёт через загрузчик bench.py — запуск процесса со сроком и "
+          "разбор ответа claude; права, песочницу и предел расхода задаёт сам outside_probe.py")
 EXEMPT_NAMES = {
     PANTHEON_PY: {
         "HOME": _PATHS, "AI_HOME": _PATHS, "CURRENT": _PATHS, "STATE": _PATHS, "PANTHEON": _PATHS, "LIB": _PATHS,
@@ -60,6 +62,7 @@ EXEMPT_NAMES = {
         "_notifier": _NOTIFY, "notify_offscreen": _NOTIFY,
         "installed_dir": _MANAGED, "verified_record": _MANAGED,
         "tasks_mod": _TASKS,
+        "tilde": _PATHS, "_plugin_map_mod": _PROBE,
         "watch_mod": _RESTART, "SESSION_NAME": _RESTART,
     },
 }

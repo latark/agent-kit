@@ -557,6 +557,9 @@ LAUNCH_FLAGS = ("--settings", "--plugin-dir", "--mcp-config", "--add-dir", "--ap
                 "--setting-sources", "--permission-mode", "--dangerously-skip-permissions", "--allowedTools",
                 "--allowed-tools", "--disallowedTools")  # --strict-mcp-config сужает (читатель read.py) — можно
 
+# metis-1548: живая проба — не окно роли, а разовый claude -p во временной папке; её файл сам в ядре (CORE_FILES)
+PROBE_FLAGS = ("--setting-sources", "--settings", "--mcp-config", "--allowedTools")
+
 
 def launch_only_in_core():
     """Ни один флаг запуска окна (LAUNCH_FLAGS) не собирается в lib/ и scripts/ вне pantheon.py: строковые константы
@@ -572,6 +575,7 @@ def launch_only_in_core():
                 tree = ast.parse(fh.read(), p)
             for node in ast.walk(tree):
                 if isinstance(node, ast.Constant) and isinstance(node.value, str) \
+                        and not (fn == "outside_probe.py" and node.value in PROBE_FLAGS) \
                         and any(node.value.lstrip().startswith(f) for f in LAUNCH_FLAGS):
                     hits.append(f"{sub}/{fn}:{node.lineno} {node.value[:40]!r}")
                 if fn == "sessions.py" and isinstance(node, ast.Attribute) and node.attr == "window_launch":

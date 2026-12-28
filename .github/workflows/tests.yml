@@ -25,6 +25,7 @@
 # OPTIONAL_CHECKS: их итог держат собирающие job. Собирающие идут и при красной части (`!cancelled()`), а при отмене
 # запуска — нет. `fail-fast: false`: красная часть не гасит соседние. Локальный `pantheon outside test` — запасной путь,
 # когда CI не запустился (README guard, п. 8).
+# Слияние или закрытие PR отменяет его незаконченный прогон — cancel-closed.yml в той же группе concurrency (metis-1670).
 # Ночной полный набор на main (metis-1115, решение владельца 13.11: на Mac тесты agent-kit не идут) — этот же
 # workflow по расписанию (schedule, 22:00 UTC, только ветка по умолчанию — main) и вручную (workflow_dispatch на
 # main): на них идут только full-shard и full, affected — только на PR. Итог читает плановый проход
