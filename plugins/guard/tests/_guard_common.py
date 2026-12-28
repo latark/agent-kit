@@ -58,9 +58,9 @@ ec, lw = "projects/lecture-notes", "projects/law-feed"
 CORPUS_SECTION = (
     '[corpus]\ncommands = ["corpus"]\nmodules = ["lecture_notes"]\n'
     'write_subcommands = ["add", "channel"]\n'
-    'scripts = ["krisp_trash.py", "krisp_words.py", "ydapi.py", "ycheck.py", "restructure_apply.py", '
+    'scripts = ["vnote_trash.py", "vnote_words.py", "ydapi.py", "ycheck.py", "restructure_apply.py", '
     '"web_upload.py", "ydisk_inventory.py"]\n'
-    'keychain_prefixes = ["lecture-notes-krisp", "lecture-notes-yadisk"]\n')
+    'keychain_prefixes = ["lecture-notes-vnote", "lecture-notes-yadisk"]\n')
 
 
 # Случаи про регистр пути: guard сводит регистр только на macOS, на Linux «другой регистр» — другой файл и разрешён.

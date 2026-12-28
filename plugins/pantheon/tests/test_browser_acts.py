@@ -62,8 +62,9 @@ def check(name, ok, detail=""):
 
 
 TASK = "metis-0999"
-SITE = "https://www.avito.ru"
-DOMAINS = B.DEFAULT_DOMAINS + ("gosuslugi.ru", "yoomoney.ru", "example.com")
+SITE = "https://www.ads.test"
+SITES = ("ads.test", "forms.yandex.ru")   # известные сайты: в коде списка нет, у владельца — policy.toml (metis-1112)
+DOMAINS = SITES + ("gosuslugi.ru", "yoomoney.ru", "example.com")
 CFG = (DOMAINS, B.DEFAULT_WINDOWS, True, ("evil.com", "evil.example.org"))   # closed — как в reads.toml (metis-1120)
 
 
@@ -246,7 +247,7 @@ def reset_mandates():
     shutil.rmtree(os.path.join(STATE, "browser", "mandates"), ignore_errors=True)
 
 
-def give(site="avito.ru", actions="click,type,submit,delete"):
+def give(site="ads.test", actions="click,type,submit,delete"):
     """Поручение через Touch ID (палец)."""
     finger(0)
     res = run(req("allow", site=site, actions=actions, why="подать объявление"))
@@ -275,51 +276,51 @@ res = act("submit", "#send", SITE + "/items/new")
 check("[M1] submit без поручения — отказ «поручения … нет», демон не нажимал, окна Touch ID нет",
       res["state"] == "refused" and "поручения" in res["why"] and "allow" in res["why"] and not D.cmds()
       and not touches(), res)
-res = run(req("allow", site="avito.ru", actions="click,submit"))
+res = run(req("allow", site="ads.test", actions="click,submit"))
 check("[M1] allow без --why — отказ", res["state"] == "refused" and "--why" in res["why"], res)
-res = run(req("allow", site="avito.ru", actions="click,pay", why="x"))
+res = run(req("allow", site="ads.test", actions="click,pay", why="x"))
 check("[M1] allow с неизвестным действием — отказ", res["state"] == "refused" and "pay" in res["why"], res)
-res = run({**req("allow", site="avito.ru", actions="click", why="x"), "task": None})
+res = run({**req("allow", site="ads.test", actions="click", why="x"), "task": None})
 check("[M1] allow без --task — отказ", res["state"] == "refused" and "--task" in res["why"], res)
 
 os.environ["PANTHEON_FAKE_IDLE"] = "900"
-res = run(req("allow", site="avito.ru", actions="click,submit", why="подать объявление"))
+res = run(req("allow", site="ads.test", actions="click,submit", why="подать объявление"))
 q = quoted(res.get("why"))
-check("[M1][T3] владельца нет у Mac — окна нет, отказ с вопросом «[ID] Поручение Харону на avito.ru: нажатия, "
+check("[M1][T3] владельца нет у Mac — окна нет, отказ с вопросом «[ID] Поручение Харону на ads.test: нажатия, "
       "отправка форм.»", res["state"] == "refused" and not touches() and q
-      and q.startswith(f"[{TASK}] Поручение Харону на avito.ru: нажатия, отправка форм.") and not mandates(), res)
+      and q.startswith(f"[{TASK}] Поручение Харону на ads.test: нажатия, отправка форм.") and not mandates(), res)
 at(T0 + 10)
 for tail, what in ((" Ещё: оплатить продвижение", "тот же вопрос и лишний хвост"),
                    (None, "только начало вопроса (без цели)")):
     answer(T0 + 4, q + tail if tail else q.split(" Цель:")[0])
-    res = run(req("allow", site="avito.ru", actions="click,submit", why="подать объявление"))
+    res = run(req("allow", site="ads.test", actions="click,submit", why="подать объявление"))
     check(f"[B3] «да» на другой вопрос с тем же началом ({what}) — не согласие, поручения нет",
           res["state"] == "refused" and not mandates() and not touches(), res)
-res = run(req("allow", site="avito.ru", actions="click,submit", why="продать диван"))
+res = run(req("allow", site="ads.test", actions="click,submit", why="продать диван"))
 q_other = quoted(res.get("why"))
 answer(T0 + 4, q_other)
-res = run(req("allow", site="avito.ru", actions="click,submit", why="подать объявление"))
+res = run(req("allow", site="ads.test", actions="click,submit", why="подать объявление"))
 check("[B3] «да» на вопрос поручения с другой целью — не согласие на эту", res["state"] == "refused" and not mandates(), res)
 answer(T0 + 5, q)
-res = run(req("allow", site="avito.ru", actions="click,submit", why="подать объявление"))
+res = run(req("allow", site="ads.test", actions="click,submit", why="подать объявление"))
 check("[M1][B3] «да» окном вопросов на этот вопрос (ёлочки убраны хуком) — поручение есть (по «да»), Touch ID не звали",
       res["state"] == "done" and "«да»" in res["text"] and len(mandates()) == 1 and not touches(), res)
 os.environ["PANTHEON_FAKE_IDLE"] = "5"
-res = run(req("allow", site="www.avito.ru", actions="click", why="ещё"))
+res = run(req("allow", site="www.ads.test", actions="click", why="ещё"))
 check("[M1] повтор allow с подмножеством действий — «уже есть», без нового окна",
       res["state"] == "done" and "уже есть" in res["text"] and not touches(), res)
 reset_mandates()
-res = run(req("allow", site="avito.ru", actions="click,submit", why="подать объявление"))
+res = run(req("allow", site="ads.test", actions="click,submit", why="подать объявление"))
 check("[M1] ответ на вопрос поручения действует не дольше суток — до 24 ч ещё да", res["state"] == "done", res)
 reset_mandates()
 at(T0 + 25 * 3600)
 finger(1)
-res = run(req("allow", site="avito.ru", actions="click,submit", why="подать объявление"))
+res = run(req("allow", site="ads.test", actions="click,submit", why="подать объявление"))
 check("[M1] «да» старше 24 ч — нет; окно Touch ID, отказ владельца — «не повторяй», поручения нет",
       res["state"] == "refused" and "отказал" in res["why"] and len(touches()) == 1 and not mandates(), res)
 args = touches()[0]
 check("[T4] окно поручения: текст с задачей, сайтом и действиями, ждёт 120 с, кнопка «Отказать»",
-      TASK in args and "avito.ru" in args and "нажатия" in args and args.endswith(" 120 Отказать"), args)
+      TASK in args and "ads.test" in args and "нажатия" in args and args.endswith(" 120 Отказать"), args)
 at(T0)
 clear_touch()
 
@@ -328,12 +329,12 @@ check("[M1] Touch ID (палец) — поручение на сутки", res["
       and len(mandates()) == 1, res)
 rec = json.load(open(os.path.join(STATE, "browser", "mandates", mandates()[0])))
 check("[M1] запись поручения: задача, сайт без www, действия, срок 24 ч, кто разрешил",
-      rec["task"] == TASK and rec["site"] == "avito.ru" and rec["actions"] == list(B.ACTS)
+      rec["task"] == TASK and rec["site"] == "ads.test" and rec["actions"] == list(B.ACTS)
       and rec["until"] - rec["from"] == 24 * 3600 and rec["by"] == "Touch ID", rec)
 clear_touch()
 
-for site, word in (("yoomoney.ru", "платёжный"), ("gosuslugi.ru", "госсайт"), ("pay.avito.ru", "платёжный"),
-                   ("id.avito.ru", "входа")):
+for site, word in (("yoomoney.ru", "платёжный"), ("gosuslugi.ru", "госсайт"), ("pay.ads.test", "платёжный"),
+                   ("id.ads.test", "входа")):
     finger(0)
     res = run(req("allow", site=site, actions="click", why="x"))
     check(f"[M1][F1][F2] поручения на {site} нет даже с пальцем — «{word}», окна нет",
@@ -355,7 +356,7 @@ reset_mandates()
 give(site="example.com")
 D.page("https://example.com/f", {"#send": dict(ORD, form={"action": "https://example.com/f", "label": ""})})
 res = act("submit", "#send", SITE + "/items/new")
-check("[M2] поручение на example.com — на avito.ru отказ", res["state"] == "refused" and "поручения" in res["why"]
+check("[M2] поручение на example.com — на ads.test отказ", res["state"] == "refused" and "поручения" in res["why"]
       and not D.cmds(), res)
 reset_mandates()
 give()
@@ -427,7 +428,7 @@ for sel, label, word in (
         ("#span-in-btn", "K1", "submit"), ("#btn-role-cb", "K2", "роль его не расширяет"),
         ("#cb-role-button", "K2", "submit"), ("#cb-in-a", "K3", "вложен"), ("#cb-in-onclick", "K3", "вложен"),
         ("#cb-in-role", "K3", "вложен"), ("#div", "K6", "нет флажка"),
-        ("#ext", "K5", "не на avito.ru"), ("#js", "K5", "не на"), ("#dl", "K5", "submit"),
+        ("#ext", "K5", "не на ads.test"), ("#js", "K5", "не на"), ("#dl", "K5", "submit"),
         ("#a-onclick", "K2", "submit"), ("#a-role-btn", "K2", "submit"), ("#cover", "K4", "закрыл")):
     res = act("click", sel, K)
     check(f"[{label}] click {sel} — отказ ({word}), нажатия нет",
@@ -538,7 +539,7 @@ res = act("type", "#t-pw", IMP, text="x")
 check("[F2] type в форму с паролем — отказ «важная форма»", res["state"] == "refused" and "важная" in res["why"]
       and not D.cmds(), res)
 for sel in ("#pay", "#card"):
-    head = f"[{TASK}] Отправить форму на avito.ru/p? Код"
+    head = f"[{TASK}] Отправить форму на ads.test/p? Код"
     answer(T0 + 1, f"{head} 000000. Кнопка «Оплатить». Поля: «»")
     res = act("submit", sel, PAY)
     check(f"[F1] «да» на вопрос с этим адресом не снимает отказ оплаты ({sel})", res["state"] == "refused"
@@ -572,7 +573,7 @@ args = touches()[-1] if touches() else ""
 check("[C3][T1] обычная форма: палец в окне Touch ID — отправлено, одно нажатие, итог «по Touch ID»",
       res["state"] == "done" and "Touch ID" in res["text"] and len(D.clicked()) == 1, res)
 check("[T4] окно отправки: задача, сайт и путь, кнопка, поля формы, кнопка отказа «Отказать»",
-      TASK in args and "avito.ru/items/new" in args and "Опубликовать" in args and "Название=Диван" in args
+      TASK in args and "ads.test/items/new" in args and "Опубликовать" in args and "Название=Диван" in args
       and "Цена=5000" in args and args.endswith(" 120 Отказать"), args)
 finger(1)
 res = act("submit", "#send", NEW)
@@ -581,9 +582,9 @@ check("[C3] отказ в окне Touch ID — не отправлено, «н�
 finger(2)
 res = act("submit", "#send", NEW)
 q1 = quoted(res.get("why"))
-check("[T3] окно не показать (код 2) — отказ с вопросом «[ID] Отправить форму на avito.ru/items/new? Код …» и полями",
+check("[T3] окно не показать (код 2) — отказ с вопросом «[ID] Отправить форму на ads.test/items/new? Код …» и полями",
       res["state"] == "refused" and not D.clicked() and q1 and re.match(
-          rf"\[{TASK}\] Отправить форму на avito\.ru/items/new\? Код [0-9a-f]{{6}}\. Кнопка «Опубликовать»\. Поля: "
+          rf"\[{TASK}\] Отправить форму на ads\.test/items/new\? Код [0-9a-f]{{6}}\. Кнопка «Опубликовать»\. Поля: "
           r"«Название=Диван; Цена=5000»$", q1), res)
 res = act("submit", "#send", NEW)
 check("[C3] повтор без ответа — тот же код (новый вопрос не плодится)", quoted(res.get("why")) == q1, res)
@@ -634,7 +635,7 @@ C4 = SITE + "/items/c4"
 D.page(C4, {"#send": ORD})
 os.environ["PANTHEON_FAKE_IDLE"] = "5"
 finger(0)
-res = run({**req("allow", site="avito.ru", actions="submit", why="x"), "task": "metis-0998"})
+res = run({**req("allow", site="ads.test", actions="submit", why="x"), "task": "metis-0998"})
 check("[C4] поручение задачи metis-0998 — своё", res["state"] == "done", res)
 finger(3)
 clear_touch()
@@ -750,9 +751,9 @@ check("[B2][B4] FACTS_JS: адрес, метод и окно отправки �
 
 # [B4] <base href> чужого origin: относительный action ушёл бы туда — отказ до согласия
 D.page(SITE + "/z", {"#evil": dict(facts(SEND, fields=[TITLE], form=tform()), base="https://evil.com/"),
-                     "#port": dict(facts(SEND, fields=[TITLE], form=tform()), base="https://www.avito.ru:8443/"),
+                     "#port": dict(facts(SEND, fields=[TITLE], form=tform()), base="https://www.ads.test:8443/"),
                      "#same": dict(facts(SEND, fields=[TITLE], form=tform()), base=SITE + "/static/"),
-                     "#p443": dict(facts(SEND, fields=[TITLE], form=tform()), base="HTTPS://WWW.Avito.ru:443/s/")})
+                     "#p443": dict(facts(SEND, fields=[TITLE], form=tform()), base="HTTPS://WWW.Ads.test:443/s/")})
 os.environ["PANTHEON_FAKE_IDLE"] = "5"
 finger(0)
 clear_touch()
@@ -800,7 +801,7 @@ for sel, n in (("#del2", "(2)"), ("#delall", "")):
     qb = quoted(res.get("why"))
     check(f"[F3][T1] удаление пачки {sel} — окна Touch ID нет даже с пальцем, отказ с вопросом «Удалить пачку{' ' + n if n else ''}»",
           res["state"] == "refused" and len(touches()) == 2 and not D.clicked() and "только «да»" in res["why"]
-          and qb and qb.startswith(f"[{TASK}] Удалить пачку{' ' + n if n else ''} на avito.ru/items?"), res)
+          and qb and qb.startswith(f"[{TASK}] Удалить пачку{' ' + n if n else ''} на ads.test/items?"), res)
     answer(T0 + 6, qb, "Да — удалить")
     res = act("delete", sel, DEL)
     check(f"[F3] пачка {sel} — «да» на вопрос с кодом: удалено", res["state"] == "done" and len(D.clicked()) == 1
@@ -809,7 +810,7 @@ finger(2)
 res = act("delete", "#del", DEL)
 qd = quoted(res.get("why"))
 check("[F3] удаление одного без окна — вопрос «Удалить на …» для «да»", res["state"] == "refused"
-      and qd and qd.startswith(f"[{TASK}] Удалить на avito.ru/items?"), res)
+      and qd and qd.startswith(f"[{TASK}] Удалить на ads.test/items?"), res)
 answer(T0 + 7, qd, "Да — удалить")
 res = act("delete", "#del", DEL)
 check("[F3] удаление одного — по «да»", res["state"] == "done" and len(D.clicked()) == 1, res)
@@ -850,8 +851,8 @@ finger(2)
 for sel, path in (("#rm-link", "remove в запросе"), ("#destroy-link", "destroy в пути")):
     res = act("click", sel, L)
     qr = quoted(res.get("why"))
-    check(f"[B1][F3] click по ссылке ({path}) без окна — вопрос «Удалить на avito.ru/l?», нажатия нет",
-          res["state"] == "refused" and not D.clicked() and qr and qr.startswith(f"[{TASK}] Удалить на avito.ru/l?"), res)
+    check(f"[B1][F3] click по ссылке ({path}) без окна — вопрос «Удалить на ads.test/l?», нажатия нет",
+          res["state"] == "refused" and not D.clicked() and qr and qr.startswith(f"[{TASK}] Удалить на ads.test/l?"), res)
 n_touch = len(touches())
 res = act("click", "#ok-link", L)
 check("[B1] click по обычной ссылке того же сайта — без согласия и окна", res["state"] == "done"
@@ -895,21 +896,21 @@ HQ_TMP = os.path.join(CACHES, "hq", "tmp")
 os.makedirs(HQ_TMP)
 win_env = dict(base_env, PANTHEON_TMP=HQ_TMP, PANTHEON_ROLE="charon")
 qd = os.path.join(CACHES, "hq", "browser")
-for argv, why in ((["click", "#a"], "--task"), (["allow", "avito.ru", "click", "--task", TASK], "--why"),
-                  (["allow", "avito.ru", "pay", "--task", TASK, "--why", "x"], "pay"),
+for argv, why in ((["click", "#a"], "--task"), (["allow", "ads.test", "click", "--task", TASK], "--why"),
+                  (["allow", "ads.test", "pay", "--task", TASK, "--why", "x"], "pay"),
                   (["type", "#a", "--task", TASK], "ждём"), (["submit", "--task", TASK], "ждём")):
     r = subprocess.run([PY311, "-I", RUN_PY, "browser", *argv], env=win_env, capture_output=True, text=True, timeout=60)
     last = (r.stdout + r.stderr).strip().splitlines()[-1:]
     check(f"CLI {' '.join(argv)}: код 2, причина «{why}» последней строкой, заявки нет",
           r.returncode == 2 and last and why in last[0] and not (os.path.isdir(qd) and os.listdir(qd)), (r.returncode, last))
-for argv, op, wait in ((["allow", "avito.ru", "click,submit", "--task", TASK, "--why", "объявление"], "allow", None),
+for argv, op, wait in ((["allow", "ads.test", "click,submit", "--task", TASK, "--why", "объявление"], "allow", None),
                        (["click", "#agree", "--task", TASK], "click", None),
                        (["type", "#q", "диван", "--task", TASK], "type", None),
                        (["delete", "#d", "--task", TASK], "delete", None)):
     req_, w = B.parse(argv)
     check(f"parse {op}: поля заявки и ожидание {'300' if op in ('allow', 'delete') else '240'} с",
           req_["op"] == op and req_["task"] == TASK and w == (300 if op in ("allow", "delete") else 240)
-          and (op != "allow" or (req_["site"], req_["actions"], req_["why"]) == ("avito.ru", "click,submit", "объявление"))
+          and (op != "allow" or (req_["site"], req_["actions"], req_["why"]) == ("ads.test", "click,submit", "объявление"))
           and (op != "type" or req_["text"] == "диван"), (req_, w))
 r = subprocess.run([PY311, "-I", RUN_PY, "browser", "submit", "#send", "--task", TASK, "--wait", "0"], env=win_env,
                    capture_output=True, text=True, timeout=60)
@@ -1033,7 +1034,7 @@ D.page(SPA, {"#lpub": dict(facts(node("a", href=SPA + "#", label="Опублик
              "#lself": dict(facts(node("a", href=SPA, label="Обновить")), x=52.5),
              "#lfrag": dict(facts(node("a", href=SPA + "#top", label="Наверх")), x=53.5),
              "#ltgt": dict(facts(node("a", href=SITE + "/page3", label="Каталог", target="_self")), x=54.5),
-             "#lftp": dict(facts(node("a", href="ftp://www.avito.ru/page4", label="Архив")), x=55.5),
+             "#lftp": dict(facts(node("a", href="ftp://www.ads.test/page4", label="Архив")), x=55.5),
              "#lempty": dict(facts(node("a", href="", label="Ещё")), x=56.5),
              "#lblank": dict(facts(node("a", href=SITE + "/Card/abc", label="А40-1/2026", target="_blank")), x=63.5),
              "#lclick": dict(facts(node("a", href=SITE + "/page5", label="Каталог", onclick=True)), x=60.5),
@@ -1094,7 +1095,7 @@ cards0 = {k for k, v in P.tasks_mod().load_tasks(P.PANTHEON).items() if v[1].get
 res = act("submit", "#post", SRCH, why="сохранить черновик")
 got = re.search(r"отправлен вопрос \[([^\]]+)\]", res.get("why", ""))
 tasks = P.tasks_mod().load_tasks(P.PANTHEON)
-want = B.mandate_question(TASK, "avito.ru", ["submit"], "сохранить черновик")
+want = B.mandate_question(TASK, "ads.test", ["submit"], "сохранить черновик")
 check("[Q2] submit без поручения не поиск — отказ и карточка владельцу: вопрос поручения целиком, ждёт человека",
       res["state"] == "refused" and got and got.group(1) in tasks and got.group(1) not in cards0
       and tasks[got.group(1)][1].get("question") == want and tasks[got.group(1)][1].get("waiting_on") == "human"
@@ -1103,7 +1104,7 @@ answer(P.now() - 1, want)
 finger(3)
 res = act("submit", "#post", SRCH, why="сохранить черновик")
 check("[Q2] после «да» на вопрос карточки — поручение есть, дальше согласие на отправку (вопрос с кодом)",
-      any("avito.ru__submit" in m for m in mandates()) and res["state"] == "refused" and quoted(res["why"])
+      any("ads.test__submit" in m for m in mandates()) and res["state"] == "refused" and quoted(res["why"])
       and "Отправить форму" in quoted(res["why"]) and "отправлен вопрос [" in res["why"], (res, mandates()))
 got = re.search(r"отправлен вопрос \[([^\]]+)\]", res.get("why", ""))
 check("[Q2][metis-1120] вопрос на отправку — тоже карточка владельцу с [id], ждёт человека",
@@ -1118,14 +1119,14 @@ check("[Q2][metis-1120] после «да» на карточку отправк
 reset_mandates()
 res = act("click", "#lpub", SPA, why="подписаться на рассылку")
 got = re.search(r"отправлен вопрос \[([^\]]+)\]", res.get("why", ""))
-want = B.mandate_question(TASK, "avito.ru", ["click"], "подписаться на рассылку")
+want = B.mandate_question(TASK, "ads.test", ["click"], "подписаться на рассылку")
 check("[Q2][metis-1447] click без поручения — отказ без карточки владельцу (нажатие обратимо, решает зовущий)",
-      res["state"] == "refused" and not got and "allow avito.ru click" in res["why"] and not D.clicked(), res)
+      res["state"] == "refused" and not got and "allow ads.test click" in res["why"] and not D.clicked(), res)
 answer(P.now() + 1, want)
 at(P.now() + 2)
 res = act("click", "#lpub", SPA, why="подписаться на рассылку")
 check("[Q2][metis-1120] после «да» на вопрос поручения (Зевс задал сам) — та же команда нажала, без ручного allow (поручение по «да»)",
-      res["state"] == "done" and len(D.clicked()) == 1 and any("avito.ru__click" in m for m in mandates()), res)
+      res["state"] == "done" and len(D.clicked()) == 1 and any("ads.test__click" in m for m in mandates()), res)
 clear_touch()
 
 # повтор после неудачной отправки: страница не изменилась — согласие не съедено, один повтор

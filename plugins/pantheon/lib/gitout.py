@@ -116,7 +116,7 @@ def _config(common):
 
 
 def hooks_inside(top, value):
-    """core.hooksPath указывает на папку внутри самого рабочего дерева top (metis-1473, 1478: .githooks english-coach)?
+    """core.hooksPath указывает на папку внутри самого рабочего дерева top (metis-1473, 1478: .githooks demo-app)?
     Путь — относительно top (так его берёт git) или абсолютный; после realpath (ссылки раскрыты) — строго внутри
     realpath(top), не сам top, без звена .git в любом регистре (своя .git/hooks и .git вложенного репозитория). Пусто,
     «.», «~…» (git раскроет в HOME), путь или ссылка наружу, .git/hooks — False. Отслеживается ли папка в HEAD, не

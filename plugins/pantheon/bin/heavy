@@ -177,7 +177,7 @@ class Ticket:
 
 
 def is_project_check(argv):
-    """Полная проверка проекта `<pm> [run] check` без аргументов (в english-coach — tsc, типизированный eslint, knip и
+    """Полная проверка проекта `<pm> [run] check` без аргументов (в demo-app — tsc, типизированный eslint, knip и
     vitest разом; 09.12 несколько таких на двух местах подняли load Mac до 166, metis-1482): занимает жетон полного набора.
     Перед командой допустим префикс outside `sandbox-exec -f профиль`. test и узкие скрипты (lint, typecheck) — нет."""
     words = list(argv)

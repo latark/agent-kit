@@ -42,7 +42,7 @@ def check(name, ok, detail=""):
     print(("ok   " if ok else "FAIL ") + name + ("" if ok else f"  [{detail}]"))
 
 
-URL = "https://www.avito.ru/secret/path?token=hidden"
+URL = "https://www.ads.test/secret/path?token=hidden"
 
 
 class Daemon:
@@ -79,7 +79,8 @@ class Daemon:
 
 D = Daemon()
 B.transport = D.transport
-CFG = (B.DEFAULT_DOMAINS, B.DEFAULT_WINDOWS, True, ())
+SITES = ("ads.test", "forms.yandex.ru")   # известные сайты: в коде списка нет, у владельца — policy.toml (metis-1112)
+CFG = (SITES, B.DEFAULT_WINDOWS, True, ())
 
 
 def run(op, **kw):
@@ -103,10 +104,10 @@ def methods():
 # --- уведомление при чтении ---------------------------------------------------------------------------------------
 res = run("read", here=True, task="metis-0001")
 check("капча при чтении: одно уведомление, итог говорит об этом", res["state"] == "done" and len(notes()) == 1
-      and "капча на avito.ru" in res["why"], (res, notes()))
+      and "капча на ads.test" in res["why"], (res, notes()))
 text = notes()[0] if notes() else ""
 check("в уведомлении сайт, задача, что сделать и команда показа", all(w in text for w in
-      ("avito.ru", "metis-0001", "пройдите её сами в " + "comet".capitalize())) and re.search(r"pantheon browser show [0-9a-f]{8}", text), text)
+      ("ads.test", "metis-0001", "пройдите её сами в " + "comet".capitalize())) and re.search(r"pantheon browser show [0-9a-f]{8}", text), text)
 check("адрес в уведомлении — только домен", not any(w in text for w in ("secret", "path", "hidden", "www.", "https")), text)
 found = re.search(r"browser show ([0-9a-f]{8})", text)
 CID = found.group(1) if found else "00000000"
@@ -128,8 +129,8 @@ run("read", here=True)
 check("новая капча после пройденной уведомляет снова", len(notes()) == 3, notes())
 shown = []
 B.print = lambda *a, **k: shown.append(" ".join(map(str, a)))
-B.show({"state": "done", "text": "т", "why": "капча на avito.ru"})
-check("show: строка о капче видна и при «сделано»", "капча на avito.ru" in shown, shown)
+B.show({"state": "done", "text": "т", "why": "капча на ads.test"})
+check("show: строка о капче видна и при «сделано»", "капча на ads.test" in shown, shown)
 del B.print
 
 # --- действие: отказ, Харон ничего не нажимает и не выводит --------------------------------------------------------
@@ -138,7 +139,7 @@ for op, kw in (("click", {}), ("type", {"text": "а"}), ("submit", {}), ("delete
     D.calls.clear()
     res = run(op, selector="#x", task="metis-0001", **kw)
     check(f"{op} на странице с капчей: отказ, без Input, без Target и без вывода окна", res["state"] == "refused"
-          and "капча на avito.ru" in res["why"]
+          and "капча на ads.test" in res["why"]
           and not [m for m in methods() if m != "Emulation.setFocusEmulationEnabled"]
           and not [c for c in D.calls if c[0] == "/open"], (res, D.calls))
 check("действия на той же вкладке — одно уведомление", len(notes()) == 4, notes())
@@ -206,7 +207,7 @@ check("демон не назвал вкладку — уведомление б
 
 # --- длинный заголовок задачи --------------------------------------------------------------------------------------
 B.P._task_head = lambda tid: "х" * 300
-B.CAP.notify("comet", "metis-0001", "avito.ru", "0123abcd")
+B.CAP.notify("comet", "metis-0001", "ads.test", "0123abcd")
 late = notes()[-1]
 check("длинный заголовок задачи не вытесняет команду показа", "х" * 300 in late
       and late.index("pantheon browser show 0123abcd") < late.index("Задача"), late)

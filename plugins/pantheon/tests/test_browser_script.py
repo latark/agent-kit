@@ -39,8 +39,9 @@ with open(os.path.join(HOME, ".config", "cdp-daemon", "token"), "w") as fh:
     fh.write("ab" * 32)
 B.time = types.SimpleNamespace(sleep=lambda s: None, monotonic=time.monotonic, strftime=time.strftime)
 results = []
-TASK, SITE = "metis-0999", "https://www.avito.ru"
-CFG = (B.DEFAULT_DOMAINS + ("example.com", "yoomoney.ru"), B.DEFAULT_WINDOWS, True, ("evil.com",))
+TASK, SITE = "metis-0999", "https://www.ads.test"
+SITES = ("ads.test", "forms.yandex.ru")   # известные сайты: в коде списка нет, у владельца — policy.toml (metis-1112)
+CFG = (SITES + ("example.com", "yoomoney.ru"), B.DEFAULT_WINDOWS, True, ("evil.com",))
 T0 = time.time()
 os.environ["PANTHEON_NOW"] = str(T0)
 FINGER, ASKED = [], []        # ответы окна Touch ID по очереди; тексты окон
@@ -115,7 +116,7 @@ FULL = [["open", SITE + "/items/new"], ["type", "#title", "Диван"], ["click
 DONE = ["open", "type Диван", "click #agree", "click #send"]
 
 
-def script(steps, site="avito.ru", name="form/a.json"):
+def script(steps, site="ads.test", name="form/a.json"):
     with open(os.path.join(SHOP, name), "w", encoding="utf-8") as fh:
         json.dump({"site": site, "steps": steps}, fh, ensure_ascii=False)
     return name
@@ -144,13 +145,13 @@ def refused(name, res, *words, did=()):
 def mandate(actions="click,type,submit"):
     FINGER[:] = [0]
     return B.handle(json.dumps({"v": 1, "op": "allow", "browser": "comet", "id": "x", "t": P.now(), "task": TASK,
-                                "site": "avito.ru", "actions": actions, "why": "подать объявление"}), None, CFG)
+                                "site": "ads.test", "actions": actions, "why": "подать объявление"}), None, CFG)
 
 
 # --- согласие на запуск
 script(FULL)
 res = run()
-refused("без согласия сценарий не идёт: вопрос с сайтом, хешем и кодом", res, "согласия нет", "на avito.ru", "SHA-256", "Код ")
+refused("без согласия сценарий не идёт: вопрос с сайтом, хешем и кодом", res, "согласия нет", "на ads.test", "SHA-256", "Код ")
 refused("отказ в окне Touch ID — не запущен", run(fingers=[1]), "не повторяй")
 res = run(fingers=[0])
 refused("запуск разрешён, но поручения нет — отправки нет, стоит на шаге 4", res, "шаг 4 из 4", "сделано 3", "allow",
@@ -187,19 +188,19 @@ script([["open", SITE + "/items/new"], ["submit", "#pay"]])
 refused("оплата в сценарии — отказ при любом согласии", run(fingers=[0, 0]), "шаг 2 из 2", "оплата", did=["open"])
 script(FULL[:3])
 D.jump = "https://example.com/"
-refused("страница ушла на другой сайт — шаг не сделан", run(fingers=[0]), "шаг 2 из 3", "сценарий — на avito.ru",
+refused("страница ушла на другой сайт — шаг не сделан", run(fingers=[0]), "шаг 2 из 3", "сценарий — на ads.test",
         did=["open"])
 D.jump = None
 for name, steps, site, word in (
         ("закрытый сайт из reads.toml", [["open", "https://evil.com/"]], "evil.com", "сайт закрыт"),
         ("платёжный сайт", [["open", "https://yoomoney.ru/"]], "yoomoney.ru", "сайт закрыт"),
-        ("open на другой сайт", [["open", "https://example.com/"]], "avito.ru", "адрес не на avito.ru"),
-        ("первый шаг не open", FULL[1:], "avito.ru", "первый шаг"),
-        ("eval", [FULL[0], ["eval", "1"]], "avito.ru", "шаг 2"),
-        ("удаление", [FULL[0], ["delete", "#x"]], "avito.ru", "шаг 2"),
-        ("лишнее поле шага", [FULL[0], ["click", "#agree", "x"]], "avito.ru", "шаг 2"),
-        ("нет шагов", [], "avito.ru", "шагов"),
-        ("61 шаг", [FULL[0]] * 61, "avito.ru", "шагов")):
+        ("open на другой сайт", [["open", "https://example.com/"]], "ads.test", "адрес не на ads.test"),
+        ("первый шаг не open", FULL[1:], "ads.test", "первый шаг"),
+        ("eval", [FULL[0], ["eval", "1"]], "ads.test", "шаг 2"),
+        ("удаление", [FULL[0], ["delete", "#x"]], "ads.test", "шаг 2"),
+        ("лишнее поле шага", [FULL[0], ["click", "#agree", "x"]], "ads.test", "шаг 2"),
+        ("нет шагов", [], "ads.test", "шагов"),
+        ("61 шаг", [FULL[0]] * 61, "ads.test", "шагов")):
     script(steps, site)
     res = run(fingers=[0])
     refused(f"до вопроса владельцу отказ: {name}", res, word)
@@ -237,7 +238,7 @@ for args in (["submit", "#send", "--script", "form/a.json", "--task", TASK], ["s
 # --- скрипт Python (pantheon browser script)
 MOD = B.SCRIPT
 OPEN = f"page.open('{SITE}/items/new')\n"
-GOOD = "# site: avito.ru\n" + OPEN + "page.type('#title', 'Диван')\npage.click('#agree')\nprint('всё')\n"
+GOOD = "# site: ads.test\n" + OPEN + "page.type('#title', 'Диван')\npage.click('#agree')\nprint('всё')\n"
 
 
 def code(text, name="form/a.py"):
@@ -292,16 +293,16 @@ MOD.Child = Spy
 MOD.command = lambda: ["/usr/bin/false"]     # согласие и файл проверяются без песочницы — и на Linux
 code(GOOD)
 refused("скрипт без согласия не идёт: вопрос со скриптом, сайтом и хешем", run_py(), "согласия нет",
-        "Запустить скрипт form/a.py на avito.ru", "SHA-256", "Код ")
+        "Запустить скрипт form/a.py на ads.test", "SHA-256", "Код ")
 refused("скрипт: отказ в окне Touch ID", run_py([1]), "скрипт не запущен")
-check("окно Touch ID называет скрипт и сайт", "скрипт form/a.py на avito.ru" in ASKED[0], ASKED)
+check("окно Touch ID называет скрипт и сайт", "скрипт form/a.py на ads.test" in ASKED[0], ASKED)
 res = run_py()
 answer(res["why"], 40)
 code(GOOD + "page.click('#pay')\n")
 refused("скрипт изменён после «да» — новый вопрос", run_py(), "скрипт изменился после вопроса")
 for name, text, word in (
         ("закрытый сайт", "# site: evil.com\n", "сайт закрыт"), ("платёжный сайт", "# site: yoomoney.ru\n", "сайт закрыт"),
-        ("сайт не назван", OPEN, "# site"), ("два сайта", "# site: avito.ru\n# site: example.com\n", "# site")):
+        ("сайт не назван", OPEN, "# site"), ("два сайта", "# site: ads.test\n# site: example.com\n", "# site")):
     code(text)
     res = run_py([0])
     refused(f"скрипт: {name} — отказ до вопроса", res, word)
@@ -327,12 +328,12 @@ else:
     check("скрипт с согласием идёт, вывод — в итоге", res["state"] == "done" and D.did == DONE[:3]
           and "Вывод скрипта:\nвсё" in res["text"], (res, D.did))
     # файл подменён, пока владелец смотрит на окно: исполняются прочитанные байты
-    B.touch = lambda text: (code("# site: avito.ru\n" + OPEN + "page.click('#pay')\n"), touch(text))[1]
+    B.touch = lambda text: (code("# site: ads.test\n" + OPEN + "page.click('#pay')\n"), touch(text))[1]
     res = run_py([0])
     B.touch = touch
     check("подмена файла во время согласия — исполнены сверенные байты", res["state"] == "done" and D.did == DONE[:3],
           (res, D.did))
-    HEAD = "# site: avito.ru\n" + OPEN
+    HEAD = "# site: ads.test\n" + OPEN
     code(HEAD + "try:\n    page.submit('#pay')\nexcept BaseException:\n    pass\npage.click('#agree')\n")
     stopped("оплата из скрипта — отказ, перехватить и продолжить нельзя", run_py([0, 0]), "шаг 2", "оплата")
     code(HEAD + "page.submit('#send')\n")
@@ -341,17 +342,17 @@ else:
     check("вопрос владельцу назван номером карточки в причине", "вопрос" in res["why"].split("; ")[-1], res)
     code(HEAD + "print(page.read())\n")
     D.jump = "https://example.com/"
-    stopped("чтение ушло на другой сайт — отказ", run_py([0]), "шаг 2", "а скрипт — на avito.ru")
+    stopped("чтение ушло на другой сайт — отказ", run_py([0]), "шаг 2", "а скрипт — на ads.test")
     D.jump = None
     code(HEAD + "if 'Текст страницы' in page.read():\n    page.click('#agree')\n")
     res = run_py([0])
     check("шаги по тексту страницы", res["state"] == "done" and D.did == ["open", "click #agree"], (res, D.did))
-    for name, body, word in (("open на другой сайт", "page.open('https://example.com/')", "адрес не на avito.ru"),
+    for name, body, word in (("open на другой сайт", "page.open('https://example.com/')", "адрес не на ads.test"),
                              ("61 шаг", f"for _ in range(60): page.open('{SITE}/x')", "больше 60")):
         code(HEAD + body + "\n")
         res = run_py([0])
         check(f"скрипт: {name} — отказ", res["state"] == "refused" and word in res["why"] + res.get("text", ""), res)
-    code("# site: avito.ru\npage.click('#agree')\n")
+    code("# site: ads.test\npage.click('#agree')\n")
     stopped("первый шаг не open — отказ", run_py([0]), "шаг 1", "page.open", did=())
     code(HEAD + "1/0\n")
     res = run_py([0])
@@ -377,7 +378,7 @@ else:
     res = run_py([0])
     check("суррогаты и управляющие знаки вывода итог не ломают", res["state"] == "failed" and "\x1b" not in res["text"]
           and res["text"].encode("utf-8"), res)
-    for name, op in (("eval", '["eval", "1"]'), ("удаление", '["delete", "#x"]'), ("allow", '["allow", "avito.ru"]')):
+    for name, op in (("eval", '["eval", "1"]'), ("удаление", '["delete", "#x"]'), ("allow", '["allow", "ads.test"]')):
         code(HEAD + "import os\nos.write(1, b'" + op + "\\n')\nimport time\ntime.sleep(3)\n")
         stopped(f"шаг мимо page: {name} — отказ", run_py([0]), "шаг 2", "ждём")
     old, MOD.RUN_MAX, MOD.LAST_WAIT = (MOD.RUN_MAX, MOD.LAST_WAIT), 1, 1
