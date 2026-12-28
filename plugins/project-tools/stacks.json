@@ -49,6 +49,18 @@
       "env": { "DISABLE_TELEMETRY": "1" },
       "source": "https://github.com/GoogleChrome/modern-web-guidance — маркетплейс googlechrome, вендор Google; решение владельца 27.11, пилот в browser-bridge до ~11.12 (metis-1358)"
     },
+    "upstash": {
+      "about": "Upstash: Redis, QStash, Workflow, Vector — навыки SDK и MCP с полным доступом к аккаунту, запись и удаление тоже (вход через аккаунт Upstash)",
+      "plugin": "upstash@upstash",
+      "marketplace": { "name": "upstash", "source": { "source": "github", "repo": "upstash/skills" } },
+      "source": "https://github.com/upstash/skills — маркетплейс upstash, вендор Upstash; решение владельца 09.11: полный доступ (metis-1045)"
+    },
+    "vastai": {
+      "about": "Vast.ai: аренда и остановка GPU-машин, логи, расходы — навыки и команды поверх CLI vastai с полным ключом, тратит деньги; CLI ставится отдельно: пакет PyPI vastai (`uv tool install vastai`)",
+      "plugin": "vastai@vast-ai",
+      "marketplace": { "name": "vast-ai", "source": { "source": "github", "repo": "vast-ai/vast-claude-plugin" } },
+      "source": "https://github.com/vast-ai/vast-claude-plugin — маркетплейс vast-ai, вендор Vast.ai; CLI — https://github.com/vast-ai/vast-cli; решение владельца 09.11: CLI и плагин, полный доступ (metis-1045)"
+    },
     "typescript-lsp": {
       "about": "TypeScript и JavaScript: навигация и диагностика (языковой сервер)",
       "plugin": "typescript-lsp@claude-plugins-official",
@@ -82,6 +94,19 @@
       "name": "Vercel",
       "file": "vercel.json",
       "tools": { "vercel": {} }
+    },
+    {
+      "name": "Upstash",
+      "dependency": ["@upstash/redis", "@upstash/qstash", "@upstash/ratelimit", "@upstash/workflow", "@upstash/vector", "@upstash/search"],
+      "python_dependency": ["upstash-redis", "qstash", "upstash-ratelimit", "upstash-workflow", "upstash-vector"],
+      "show_version": false,
+      "tools": { "upstash": {} }
+    },
+    {
+      "name": "Vast.ai",
+      "python_dependency": ["vastai", "vastai-sdk"],
+      "file": "Dockerfile:vastai",
+      "tools": { "vastai": {} }
     },
     {
       "name": "Python",

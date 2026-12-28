@@ -337,6 +337,15 @@ try:
                 "true ||\n\ncd /tmp && rm alerts.md", "false && cd /tmp; rm alerts.md", "f() { cd /tmp; }\nrm alerts.md", "cd $X && rm alerts.md",
                 "cd /tmp && rm ~/ai/pantheon/alerts.md", "cd ~/ai/pantheon && rm alerts.md"):
         expect(f"0934: {cmd!r} — отказ", "deny", bash(cmd, **acl))
+    # metis-1696: cd через ссылку не сужает, имя cd в кавычках узнаётся, назад — все прежние папки строки
+    W = j("ai/pantheon")
+    os.symlink(j("tmpd"), W + "/lnk")
+    for cmd in (f"cd {W}/lnk && \\cd .. && rm alerts.md", "cd /tmp && 'cd' .. && rm alerts.md",
+                "cd /tmp && c\\d .. && rm alerts.md"):
+        expect(f"1696: {cmd!r} — отказ", "deny", bash(cmd, **acl))
+    cmd = f"cd {W} && cd {W}/lnk && cd .. && rm alerts.md"
+    expect(f"1696: {cmd!r} из другой папки — отказ", "deny", bash(cmd, **{**acl, "pdir": "tmpd"}))
+    os.unlink(W + "/lnk")
 
     # metis-0279: имя сокета Telegram в тексте — не подключение
     tg = {"role": "domain-coordinator", "sub": False, "penv": win("shop")}

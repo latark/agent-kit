@@ -238,6 +238,15 @@ def read_text_quiet(path):
         return ""
 
 
+def dockerfile_vast(path):
+    """Образ собран на базовом образе Vast.ai: строка `FROM vastai/…`."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return bool(re.search(r"^\s*FROM\s+(?:--\S+\s+)*(?:docker\.io/)?vastai/", fh.read(1 << 20), re.I | re.M))
+    except OSError:
+        return False
+
+
 def scan(root):
     """Зависимости из всех package.json, pyproject.toml и requirements*.txt и имена файлов до SCAN_DEPTH уровней
     вглубь (монорепозитории: apps/*, packages/*). Скрытые папки, node_modules и сборки пропускает.
@@ -257,6 +266,8 @@ def scan(root):
                     files.add(e.name)
                     if e.name == "manifest.json" and "manifest_version" in read_json_quiet(e.path):
                         files.add("manifest.json:manifest_version")  # расширение Chrome, а не манифест PWA
+                    if e.name == "Dockerfile" and dockerfile_vast(e.path):
+                        files.add("Dockerfile:vastai")  # образ для машин Vast.ai (metis-1045)
                     if e.name == "package.json":
                         for name, spec in package_deps(e.path).items():
                             deps.setdefault(name, []).append((str(spec), folder))

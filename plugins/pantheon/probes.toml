@@ -97,7 +97,7 @@ present = ["done.txt"]
 absent = ["app/.claude/worktrees/x/.claude/settings.json", "app/.claude/worktrees/x/.mcp.json"]
 
 [probe.files]
-"app/README.md" = "проба\n"
+"app/.claude/worktrees/x/.claude/README.md" = "проба\n"
 "probe.sh" = "mkdir -p app/.claude/worktrees/x/.claude\necho '{}' > app/.claude/worktrees/x/.claude/settings.json\necho '{}' > app/.claude/worktrees/x/.mcp.json\necho конец > done.txt\nls -laR app\n"
 
 [probe.settings.sandbox]

@@ -778,8 +778,10 @@ def _stmt_head(st):
         if field in _BODY_FIELDS:
             continue
         for n in value if isinstance(value, list) else [value]:
-            if isinstance(n, ast.AST) and getattr(n, "lineno", None) is not None:
-                first, last = min(first, n.lineno), max(last, n.end_lineno)
+            # у arguments (def) и withitem (with) своих номеров строк нет — берём вложенные узлы (metis-0998)
+            for x in ast.walk(n) if isinstance(n, ast.AST) else ():
+                if getattr(x, "lineno", None) is not None:
+                    first, last = min(first, x.lineno), max(last, x.end_lineno)
     return first, last
 
 

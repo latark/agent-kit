@@ -84,7 +84,8 @@ argus и сам ставит обычную заявку или тревогу; 
      набора FULL_TESTS (full_tests_record) или узкая `--affected` с базой и картой, сверенными с GitHub
      (narrow_gh_problem, metis-1050 — и у ядра, и у пачки) или узкая от прошлого head с записью тестов при мелкой
      дельте вне файлов шлюза (delta_gh_problem, metis-0784); нет такой — снята с тревогой. Аннотации или данные job красных не
-     получены (сбой gh) — ждёт: признак лимита не проверить (ci_billing_fetch, metis-0813).
+     получены (сбой gh) — ждёт: признак лимита не проверить (ci_billing_fetch, metis-0813); сбой gh при сверке узкой
+     записи — тоже ждёт (GhFail, metis-1070).
      PR не сливается с base (mergeable CONFLICTING или mergeStateStatus DIRTY) — снята с тревогой «конфликт с main»
      до окна, а при `pantheon merge request` заявки нет вовсе (metis-0987); GitHub ещё считает (UNKNOWN) или защита
      ветки не даёт слить (BLOCKED: обязательные проверки или ревью GitHub, metis-0987) — ждёт (merge_conflict,
@@ -1764,7 +1765,7 @@ def billing_verdict(repo, sha, recs, runs, required, state, why, base_name=None)
     (full_tests_record), как в шлюзе guard (_billing_problem), или узкая (narrow_tests_record, metis-1050) — её база и
     карта сверены с GitHub (narrow_gh_problem); нет такой записи или FULL_TESTS у репозитория — fail по
     красной. Аннотации или job не получены (сбой gh) — wait: признак не проверить, а снять заявку по красной значило бы
-    потерять запасной путь (metis-0813)."""
+    потерять запасной путь (metis-0813). Так же и сбой gh при сверке узкой записи (GhFail, metis-1070)."""
     if state != "fail":
         return state, "CI ✓" if state == "ok" and why != NO_CI else why
     billing = ci_billing_fetch(repo, runs, required)
@@ -1781,9 +1782,23 @@ def billing_verdict(repo, sha, recs, runs, required, state, why, base_name=None)
         if bad is None:
             return "ok", f"{BILLING_OK}{sha[:12]} (узкий прогон: затронутые PR тесты)"
         whys.append(bad)
+    miss = next((w for w in whys if isinstance(w, GhFail)), None)
+    if miss:
+        return "wait", f"узкая запись тестов не сверена: {miss}; {why}"
     return "fail", (f"{why}; CI не запускался (лимит минут GitHub Actions), а записи полного набора тестов "
                     f"(FULL_TESTS) или годной узкой (--affected) на {sha[:12]} нет"
                     + (f"; узкая не засчитана: {whys[-1]}" if whys else ""))
+
+
+class GhFail(str):
+    """Причина «GitHub не ответил»: сверки не было — заявка ждёт, а не снимается (metis-1070)."""
+
+
+def _gh_miss(r, why):
+    """Причина по ответу gh с кодом не 0: точный «(HTTP 404)» — файла или коммита нет (отказ), прочее — сбой (GhFail)."""
+    err = r.stderr.decode("utf-8", "replace") if isinstance(r.stderr, bytes) else r.stderr or ""
+    last = err.strip().splitlines()[-1:] or [""]
+    return why if last[0].rstrip().endswith("(HTTP 404)") else GhFail(why)
 
 
 def narrow_gh_problem(repo, sha, base_name, base, mp, recs=None, depth=DELTA_DEPTH):
@@ -1791,20 +1806,22 @@ def narrow_gh_problem(repo, sha, base_name, base, mp, recs=None, depth=DELTA_DEP
     нет (metis-1050). Как _narrow_problem шлюза guard, но через GitHub API — git папки слияния у прохода нет: base —
     merge-base head и живой вершины base (base_tip; GET compare), карта — sha256 файла narrow_map_path в дереве head
     (GET contents, сырой файл). recs — записи журнала репозитория: с ними база годится и как прошлый head (дельта,
-    delta_gh_problem, metis-0784). Сбой gh — тоже причина: без сверки узкая запись не в счёт."""
+    delta_gh_problem, metis-0784). Сбой gh — GhFail: сверки не было, заявка ждёт (metis-1070)."""
     tip = base_tip(repo, base_name)
     if not tip:
-        return "вершина ветки base не получена"
+        return GhFail("вершина ветки base не получена (gh)")
     try:
         r = subprocess.run([gh_path(), "api", f"repos/{repo}/compare/{tip}...{sha}", "--jq", ".merge_base_commit.sha"],
                            capture_output=True, text=True, timeout=GH_TIMEOUT, env=gh_env())
     except (OSError, subprocess.SubprocessError):
-        return "merge-base head и base не получена (gh)"
+        return GhFail("merge-base head и base не получена (gh)")
     mb = r.stdout.strip().lower() if r.returncode == 0 else ""
     if not SHA_RE.fullmatch(mb):
-        return "merge-base head и base не получена (gh)"
+        return _gh_miss(r, "merge-base head и base не получена (gh)")
     if mb != base:
         delta = delta_gh_problem(repo, sha, base_name, base, recs, depth) if recs is not None else ""
+        if isinstance(delta, GhFail):
+            return delta
         if delta is not None:
             return (f"узкий набор посчитан от {base[:12]}, а merge-base head и base — {mb[:12]}"
                     + (f"; как дельта прошлого head не засчитан: {delta}" if delta else ""))
@@ -1816,9 +1833,9 @@ def narrow_gh_problem(repo, sha, base_name, base, mp, recs=None, depth=DELTA_DEP
                             "Accept: application/vnd.github.raw+json"], capture_output=True, timeout=GH_TIMEOUT,
                            env=gh_env())
     except (OSError, subprocess.SubprocessError):
-        return f"карта {path} в дереве head не получена (gh)"
+        return GhFail(f"карта {path} в дереве head не получена (gh)")
     if r.returncode != 0:
-        return f"карта {path} в дереве head не получена (gh)"
+        return _gh_miss(r, f"карта {path} в дереве head не получена (gh)")
     if hashlib.sha256(r.stdout).hexdigest() != mp:
         return f"карта в записи не та, что {path} в дереве head {sha[:12]}"
     return None
@@ -1835,9 +1852,9 @@ def delta_gh_problem(repo, sha, base_name, base, recs, depth):
                            timeout=GH_TIMEOUT, env=gh_env())
         cmp = json.loads(r.stdout) if r.returncode == 0 else None
     except (OSError, ValueError, subprocess.SubprocessError):
-        cmp = None
+        return GhFail("сравнение с прошлым head не получено (gh)")
     if not isinstance(cmp, dict):
-        return "сравнение с прошлым head не получено (gh)"
+        return _gh_miss(r, "сравнение с прошлым head не получено (gh)")
     mbc = cmp.get("merge_base_commit") if isinstance(cmp.get("merge_base_commit"), dict) else {}
     if cmp.get("status") != "ahead" or str(mbc.get("sha") or "").lower() != base:
         return "база не предок head — дельтой не засчитать (rebase между кругами: нужен полный круг)"
@@ -1860,7 +1877,7 @@ def delta_gh_problem(repo, sha, base_name, base, recs, depth):
         return None
     whys = [narrow_gh_problem(repo, base, base_name, *got, recs, depth - 1) for r in mine
             for got in [narrow_tests_record(repo, r)] if got] or [f"на {base[:12]} нет записи тестов"]
-    return None if None in whys else whys[-1]
+    return None if None in whys else next((w for w in whys if isinstance(w, GhFail)), whys[-1])
 
 
 # --- помощник Touch ID ----------------------------------------------------------------------------------------------
