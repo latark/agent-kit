@@ -395,7 +395,7 @@ SQL_TOKEN = re.compile(r"""--[^\n]*|/\*|\be'(?:\\.|''|[^'\\])*(?:'|\Z)|'(?:''|[^
                        r"""|"(?:""|[^"])*(?:"|\Z)|(?<![\w$])\$((?:[^\W\d]\w*)?)\$.*?(?:\$\1\$|\Z)""", re.I | re.S)
 SQL_COMMENT = re.compile(r"/\*|\*/")
 # в куске правки «--» и /* … */ — комментарий, только если раньше в строке нет кавычки или $: `select '--'; drop …` остаётся
-SQL_EDIT_NOTE = re.compile(r"^([^'$\n]*?)(?:--[^\n]*|/\*[^'$\n]{0,300}?\*/)", re.M)
+SQL_EDIT_NOTE = re.compile(r"""^([^'$\n]*?(?:(?:'[^'"$\n]*'[^'"$\n]*?)+(?=--(?:(?!\*/)[^'"$\n])*$))?)(?:--[^\n]*|/\*[^'$\n]{0,300}?\*/)""", re.M)
 SQL_DO = re.compile(r"\bdo(?:\s+language\s+(?:\w+|''))?(?:\s+u&)?\s*$", re.I)
 SQL_UPDATE = re.compile(r"\bupdate\s+(?:only\s+)?[\w.]+(?:\s*\*)?(?:\s+(?:as\s+)?\w+)?\s+set\b", re.I)
 SQL_UPDATE_PART = re.compile(r"[()]|\b(?:where|update)\b", re.I)

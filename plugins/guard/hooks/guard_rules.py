@@ -2252,9 +2252,13 @@ def _analyze(lex, st, depth):
     segs.append((cur, prev))
     linear = _linear_cd(lex, st, depth)
     for si, (items, prev) in enumerate(segs):
-        if linear and prev in ("||", ";", "\n") and not (prev == "\n" and si > 1 and segs[si - 1] == ([], "&&")):
+        op, back = prev, si  # перевод строки после `&&`, `||`, `|` команду не кончает: берём сам оператор
+        while op == "\n" and back > 1 and not segs[back - 1][0]:
+            back -= 1
+            op = segs[back][1]
+        if linear and op in ("||", ";", "\n"):
             st.cwds = set(st.after)  # цепочка `&&` кончилась: cd в ней мог не сработать
-        goal = _cd_target(st, items) if linear and prev not in ("|", "|&") else None
+        goal = _cd_target(st, items) if linear and op not in ("|", "|&", "||") else None
         # metis-0823 (Б1 ревью #330): дальше в строке есть «|» — вывод этой команды может уйти в конвейер. Без учёта
         # скобок и групп: `{ find …; } | xargs cat` тоже конвейер, лишний отказ на `find …; ls | head` безвреден
         feeds = st.in_sub > 0 or any(p in ("|", "|&") for _, p in segs[si + 1:])
@@ -4602,6 +4606,21 @@ TG_TEXT_CMDS = TEXT_CMDS | {"grep", "egrep", "fgrep", "rg", "git", "gh", "panthe
                             "uniq", "cd", "ls", "true"}
 
 
+def _tg_socket_text(cmd, cwd):
+    """Имя сокета в строке — только текст: команды из TG_TEXT_CMDS, всё вычислено, присваиваний нет (GIT_SSH_COMMAND,
+    GH_PAGER запускают своё), и каждое упоминание — слово сообщения или шаблон поиска."""
+    targets, cmds = bash_analysis(cmd, cwd)
+    if not cmds or UNRESOLVED in targets or re.search(r"(?<![\w$-])[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=", cmd):
+        return False
+    seen = 0
+    for name, args in cmds:
+        if name not in TG_TEXT_CMDS or any(a is None or a == UNRESOLVED for a in args):
+            return False
+        text = _prose(name, args) | {_search_pattern_at(name, args)}
+        seen += sum(len(TG_SOCKET.findall(a)) for i, a in enumerate(args) if i in text)
+    return seen == len(TG_SOCKET.findall(cmd)) and not any(TG_SOCKET.search(p) for p in targets + bash_reads(cmd, cwd))
+
+
 def check_tg_role(event, tool, tool_input):
     if tool != "Bash" or not window_role():
         return None
@@ -4610,8 +4629,7 @@ def check_tg_role(event, tool, tool_input):
     mentioned = "tg_rea" in low or "tg-read" in low  # скрипт, его папка, демон tg-readd и папка сокета
     cwd = os.path.realpath(event.get("cwd") or os.getcwd())
     targets, cmds = bash_analysis(cmd, cwd)
-    if TG_SOCKET.search(cmd) and (not cmds or any(n not in TG_TEXT_CMDS for n, _ in cmds) or any(
-            TG_SOCKET.search(p) for p in targets + bash_reads(cmd, cwd))):
+    if TG_SOCKET.search(cmd) and not _tg_socket_text(cmd, cwd):
         return TG_ROLE_REASON
     if mentioned and not cmds and UNRESOLVED in targets:
         return TG_ROLE_REASON  # команду не разобрать, а в ней скрипт или демон
@@ -5816,16 +5834,16 @@ def _web_literal(text, roots):
 def _pattern_words(name, texts):
     """Индексы слов, где `/.vol/` в начале — шаблон, а не путь (metis-1534): программа awk и sed, значение -path у find."""
     if name == "find":
-        return {i + 1 for i, x in enumerate(texts) if x in ("-path", "-ipath", "-wholename", "-iwholename", "-regex", "-iregex")}
+        end = next((i for i, x in enumerate(texts) if x in FIND_EXEC), len(texts))
+        return {i + 1 for i, x in enumerate(texts[:end])
+                if x in ("-path", "-ipath", "-wholename", "-iwholename", "-regex", "-iregex")}
     if name not in ("awk", "gawk", "mawk", "sed", "gsed"):
         return set()
-    if any(x is None or re.match(r"-[A-Za-z]*[ef]|--(?:expression|file)", x) for x in texts):
-        return set()  # программа во флаге: первое слово — уже файл
-    vals = {"-F", "-v"} if name.endswith("awk") else set()
-    i = 0
-    while i < len(texts) and texts[i].startswith("-"):
-        i += 2 if texts[i] in vals else 1
-    return {i}
+    # только известные флаги и только до программы: с прочими программа может быть во флаге, а первое слово — файл
+    known, i = r"-[Fv].*" if name.endswith("awk") else r"-[nErsu]+", 0
+    while i < len(texts) and texts[i] and re.fullmatch(known, texts[i], re.S):
+        i += 2 if texts[i] in ("-F", "-v") else 1
+    return set() if any(x is None or x.startswith("-") for x in texts[i:]) else {i}
 
 
 def _bash_literal_hits(cmd, cwd, roots, known):

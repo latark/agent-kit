@@ -157,7 +157,8 @@ try:
     for cmd in ("awk '/.vol/ {print}' f", "sed -n '/.resolve/p' f", "find . -path '*/.vol/*'"):
         case(f"шаблон, а не особый путь: {cmd} — можно", False, "prometheus", B(cmd), SHOP)
     for cmd in ("awk 1 /.vol/1/2", "sed -n p /.resolve/3/x", "sed -e p /.vol/1/2", "sed 'r /.vol/1/2' f",
-                "find /.vol/1/2 -name x"):
+                "find /.vol/1/2 -name x", "gawk --source=1 /.vol/1/2", "gawk --sou=1 /.vol/1/2", "gawk -E p /.vol/1/2",
+                "gawk --exec p /.vol/1/2", "gsed --expr=p /.vol/1/2", "gsed /.vol/1/2 -e p", "gsed -ne p /.vol/1/2"):
         case(f"особый путь файлом: {cmd} — отказ", True, "prometheus", B(cmd), SHOP)
     for code, want in (("() => g({file:'a'})", False), ("() => g({a: 1, file: 'a'})", False),
                        ("() => fetch('file:' + p)", True), ("() => g({file:'a', b:'file:///x'})", True)):
