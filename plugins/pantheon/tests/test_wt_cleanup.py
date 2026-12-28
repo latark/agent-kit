@@ -741,7 +741,7 @@ def test_walk_deadline_1236():
 
 
 def test_hookspath_inside_repo_1473():
-    """metis-1473, 1478: core.hooksPath — папка внутри рабочего дерева (.githooks english-coach) — `wt done` копию
+    """metis-1473, 1478: core.hooksPath — папка внутри рабочего дерева (.githooks demo-app) — `wt done` копию
     убирает (unsafe_config не отказывает); путь наружу (абсолютный, ../x), ссылка внутри дерева на папку снаружи, «.»,
     .git/hooks в любом регистре, «~/x» — «конфигурация git: core.hookspath», копия цела. Откат правки (hookspath снова
     в unsafe_config) краснит первую проверку, P.hooks_inside → True — остальные."""

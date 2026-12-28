@@ -10109,6 +10109,7 @@ def check(paths=None, quiet=False):
         check_layout(quiet)  # папка вне карты «что где» — предупреждение (metis-0899)
         check_private_cover(quiet)  # личная папка вне [private] paths — предупреждение (metis-0894)
         check_excluded()
+        browser_mod().check_sites(quiet)  # нет [browser] read_sites в policy.toml — предупреждение (metis-1112)
         coord_errs = check_coordinators(quiet)
         coord_errs += check_task_projects(T, quiet)
         check_no_parent(T, quiet)  # без пачки старше суток: предупреждение, код выхода не меняет (metis-0940)

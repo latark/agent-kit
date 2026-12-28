@@ -20,7 +20,7 @@ ENV_NAME_RE = re.compile(r"NEXT_PUBLIC_[A-Z0-9_]+")   # metis-1277: --env — т
 ENV_VALUE_RE = re.compile(r"[ -~]{0,200}")           # печатный ASCII, без перевода строки и управляющих
 ENV_MAX = 20
 # metis-1482 п. 5: имя сверх NEXT_PUBLIC_* — только объявленное проектом в SERVE_ENV_FILE коммита заявки, значение —
-# путь, realpath которого внутри worktree заявки (english-coach: EN_DATA_DIR — тестовая папка данных, а не живая база)
+# путь, realpath которого внутри worktree заявки (demo-app: EN_DATA_DIR — тестовая папка данных, а не живая база)
 ENV_PATH_NAME_RE = re.compile(r"[A-Z][A-Z0-9_]{0,60}")
 ENV_SECRETISH_RE = re.compile(r"KEY|SECRET|TOKEN|PASS|PWD|AUTH|CRED|PRIVATE|COOKIE|SESSION|SALT|DSN|CERT|DATABASE|DB_URL")
 # имена, которые меняют загрузку кода или git и npm: путями из заявки их не ставим

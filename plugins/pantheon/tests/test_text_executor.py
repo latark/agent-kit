@@ -72,7 +72,7 @@ def hook_tests():
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": tmp, "PANTHEON_HOME": home,
            "PANTHEON_STATE": state}
     drafts = os.path.join(home, "directions", "example-content", "drafts")
-    good = os.path.join(drafts, "c-1-avito.md")
+    good = os.path.join(drafts, "c-1-bazar.md")
     write(good, GOOD)
     n = [0]
 
@@ -105,7 +105,7 @@ def hook_tests():
 
     r = stop("Статус: готово\nПодробности: черновик готов\n")
     check("text-stop: нет строки «Итог:» — отказ", r.returncode == 2 and "Итог:" in r.stderr and "1 из 3" in r.stderr)
-    r = stop(rep("drafts/c-1-avito.md"))
+    r = stop(rep("drafts/c-1-bazar.md"))
     check("text-stop: путь не абсолютный — отказ", r.returncode == 2 and "не абсолютный" in r.stderr)
     r = stop(rep(os.path.join(drafts, "нет-такого.md")))
     check("text-stop: файла итога нет — отказ", r.returncode == 2 and "нет — сначала запиши" in r.stderr)

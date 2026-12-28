@@ -178,7 +178,7 @@ conf_case("sshc", [("core.sshCommand", f"touch {MARK}")], "sshcommand|", "3 core
 flag_case("core.sshCommand=ssh", [('"-c", "core.sshCommand=ssh", ', "")])
 
 
-# --- 4. core.hooksPath (metis-1473, 1478): папка внутри рабочего дерева (.githooks english-coach) — не отказ, хуков git
+# --- 4. core.hooksPath (metis-1473, 1478): папка внутри рабочего дерева (.githooks demo-app) — не отказ, хуков git
 # всё равно не исполняет (-c core.hooksPath=/dev/null, случай 1); наружу, ссылкой наружу, «~», «.», .git — отказ
 def accepted(cwd, *a):
     return lambda lib: (lambda r: r.returncode == 0 and bool(echoed(r).get("cmd")))(cli(cwd, *a, lib=lib))

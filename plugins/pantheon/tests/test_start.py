@@ -699,19 +699,19 @@ def main():
     r = run("start", "workshop", "../etc")
     check("start workshop: имя задачи по образцу", r.returncode == 2)
     # папка мастерской по факту (metis-0899, вариант А): пока ~/ai/workshop нет — старая в ~/projects, потом новая
-    r = run("start", "workshop", "avito-scan", "--from", "tick")
+    r = run("start", "workshop", "bazar-scan", "--from", "tick")
     c = calls()[-1]
     check("start workshop: без ~/ai/workshop — daedalus-<задача> в старой папке ~/projects, поручение по умолчанию",
-          r.returncode == 0 and c["argv"][2:5] == ["workshop", "--name", "daedalus-avito-scan"]
-          and c["cwd"] == os.path.join(tmp, "projects", "workshop", "avito-scan")
+          r.returncode == 0 and c["argv"][2:5] == ["workshop", "--name", "daedalus-bazar-scan"]
+          and c["cwd"] == os.path.join(tmp, "projects", "workshop", "bazar-scan")
           and not os.path.exists(os.path.join(tmp, "ai", "workshop"))
-          and c["argv"][-1].startswith("[Пантеон: поручение от tick] Прочитай ~/ai/pantheon/workshop/avito-scan.md"))
+          and c["argv"][-1].startswith("[Пантеон: поручение от tick] Прочитай ~/ai/pantheon/workshop/bazar-scan.md"))
     os.makedirs(os.path.join(tmp, "ai", "workshop"))
-    r = run("start", "workshop", "avito-new", "--from", "tick")
+    r = run("start", "workshop", "bazar-new", "--from", "tick")
     c = calls()[-1]
     check("start workshop: ~/ai/workshop есть — daedalus-<задача> в ~/ai/workshop/<задача>",
-          r.returncode == 0 and c["argv"][2:5] == ["workshop", "--name", "daedalus-avito-new"]
-          and c["cwd"] == os.path.join(tmp, "ai", "workshop", "avito-new"))
+          r.returncode == 0 and c["argv"][2:5] == ["workshop", "--name", "daedalus-bazar-new"]
+          and c["cwd"] == os.path.join(tmp, "ai", "workshop", "bazar-new"))
     r = run("start", "zeus", "--dry-run")
     check("start zeus: интерактивная сессия hq с окном hq.json (без --bg)",
           r.returncode == 0 and "--agent hq --name zeus --settings" in r.stdout and "hq.json" in r.stdout
@@ -1456,15 +1456,15 @@ def main():
     open(agents_file, "w").write("[]")
 
     # approve (DONE-11)
-    r = run("approve", "add", "--site", "avito.ru", "--allow", "поднимать объявления", "--limits", "не чаще раза в день")
+    r = run("approve", "add", "--site", "ads.test", "--allow", "поднимать объявления", "--limits", "не чаще раза в день")
     ap = os.path.join(tmp, ".claude", "pantheon", "approvals.toml")
     body = open(ap).read() if os.path.exists(ap) else ""
     check("approve add: запись в ~/.claude/pantheon/approvals.toml, читается как TOML",
-          r.returncode == 0 and 'site = "avito.ru"' in body and "1. avito.ru: поднимать объявления" in r.stdout)
+          r.returncode == 0 and 'site = "ads.test"' in body and "1. ads.test: поднимать объявления" in r.stdout)
     r = run("approve", "add", "--site", "x", "--allow", "оплата заказа")
-    check("approve: деньги заранее не разрешаются", r.returncode == 2 and "x" not in open(ap).read().split("avito")[0][-5:])
+    check("approve: деньги заранее не разрешаются", r.returncode == 2 and "x" not in open(ap).read().split("ads.test")[0][-5:])
     r = run("approve", "remove", "1")
-    check("approve remove: убрано", r.returncode == 0 and "avito" not in open(ap).read() and "нет" in r.stdout)
+    check("approve remove: убрано", r.returncode == 0 and "ads.test" not in open(ap).read() and "нет" in r.stdout)
 
     # heavy (MEM-03): два места, третья команда ждёт
     locks = os.path.join(state, "locks")

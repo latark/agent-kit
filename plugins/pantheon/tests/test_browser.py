@@ -22,6 +22,8 @@ delete; metis-0765) — tests/test_browser_acts.py. Проверяется:
   отказ; kick — проход только при заявках.
 """
 import atexit
+import contextlib
+import io
 import json
 import os
 import re
@@ -65,7 +67,8 @@ def check(name, ok, detail=""):
     print(("ok   " if ok else "FAIL ") + name + ("" if ok else f"  [{detail}]"))
 
 
-AVITO = "https://www.avito.ru/x"
+SITES = ("ads.test", "forms.yandex.ru")   # известные сайты: в коде списка нет, у владельца — policy.toml (metis-1112)
+LISTED = "https://www.ads.test/x"
 
 
 class Daemon:
@@ -73,11 +76,11 @@ class Daemon:
 
     def __init__(self):
         self.up, self.tab, self.calls = True, "about:blank", []
-        self.pages = {AVITO: {"title": "Сайт-1", "text": "объявления", "links": [["Ещё", "https://www.avito.ru/y"]]},
-                      "https://m.avito.ru/z": {"title": "м", "text": "м", "links": []},
+        self.pages = {LISTED: {"title": "Сайт-1", "text": "объявления", "links": [["Ещё", "https://www.ads.test/y"]]},
+                      "https://m.ads.test/z": {"title": "м", "text": "м", "links": []},
                       "https://forms.yandex.ru/u/abc/": {"title": "Анкета", "text": "поля анкеты", "links": []},
                       "https://example.com/a": {"title": "Пример", "text": "пример", "links": []}}
-        self.redirect = {"https://www.avito.ru/go": "https://example.com/a"}
+        self.redirect = {"https://www.ads.test/go": "https://example.com/a"}
         self.open_no_url = False      # A4: /open без поля url
         self.read_url = None          # A5: READ_JS вернёт этот адрес ("" — без поля url)
         self.eval_goes = None         # A6: выражение eval уводит вкладку сюда
@@ -153,11 +156,11 @@ def req(op, **kw):
 
 # metis-1120: чтение — любой сайт, кроме закрытого списка. Старые проверки отказа «не из списка» идут на хостах,
 # закрытых здесь ключом closed (как в reads.toml владельца); открытый сайт — open-site.org и подобные.
-TEST_CLOSED = (("example.com", "le.com", "example.org", "example.net", "evilavito.ru", "mail-words.ru", "readme.md",
+TEST_CLOSED = (("example.com", "le.com", "example.org", "example.net", "evilads.test", "mail-words.ru", "readme.md",
                 "uslugi.ru", "i.ru", "slugi.ru", "evil.com", "tail-forged.org", "tail-real.org")
                + tuple(f"{w}-said.org" for w in ("zeus", "task", "board", "label", "chat", "var", "sugg", "odd", "note",
                                                  "verb", "none", "free", "future")))
-TEST_CFG = (B.DEFAULT_DOMAINS, B.DEFAULT_WINDOWS, True, TEST_CLOSED)
+TEST_CFG = (SITES, B.DEFAULT_WINDOWS, True, TEST_CLOSED)
 
 
 def run(r, win=None, cfg=None):
@@ -195,67 +198,66 @@ check("health: демон не слушает — «не запущен», ко�
 D.up = True
 
 D.calls.clear()
-res = run(req("eval", url=AVITO, expr="document.title"))
+res = run(req("eval", url=LISTED, expr="document.title"))
 evals = [c[3] for c in D.calls if c[2] == "/eval"]
-check("eval на сайте списка (www.avito.ru): открыт, выражение в рабочей вкладке, изолированный мир (без world)",
+check("eval на сайте списка (www.ads.test): открыт, выражение в рабочей вкладке, изолированный мир (без world)",
       res["state"] == "done" and "ок:document.title" in res["text"] and "/open" in D.paths()
       and evals and evals[0].get("target") == "work" and "world" not in evals[0], res)
-res = run(req("read", url="https://m.avito.ru/z"))
-check("read: поддомен m.avito.ru — можно", res["state"] == "done", res)
-res = run(req("read", url=AVITO))
-check("read: текст и ссылки", res["state"] == "done" and "объявления" in res["text"] and "https://www.avito.ru/y" in res["text"], res)
+res = run(req("read", url="https://m.ads.test/z"))
+check("read: поддомен m.ads.test — можно", res["state"] == "done", res)
+res = run(req("read", url=LISTED))
+check("read: текст и ссылки", res["state"] == "done" and "объявления" in res["text"] and "https://www.ads.test/y" in res["text"], res)
 
 D.calls.clear()
 res = run(req("read", url="https://example.com/a"))
 check("чужой сайт без задачи — отказ, демон не зван", res["state"] == "refused" and "закрытый сайт" in res["why"]
       and "/open" not in D.paths(), res)
 res = run(req("read", url="https://forms.yandex.ru/u/abc/"))
-check("forms.yandex.ru — в списке по умолчанию (metis-0760): read без задачи и без reads.toml",
-      "forms.yandex.ru" in B.DEFAULT_DOMAINS and res["state"] == "done" and "поля анкеты" in res["text"], res)
-res = run(req("read", url="https://evilavito.ru/a"))
-check("evilavito.ru — не поддомен avito.ru, отказ", res["state"] == "refused", res)
-for bad in ("http://127.0.0.1/", "https://user:pw@avito.ru/", "file:///etc/passwd", "https://avito.ru:8443/",
-            "http://localhost/", "javascript:alert(1)", "https://avito.ru/ a", "http://0x7f.1/", "http://2130706433/",
+check("forms.yandex.ru — известный сайт (metis-0760): read без задачи", res["state"] == "done" and "поля анкеты" in res["text"], res)
+res = run(req("read", url="https://evilads.test/a"))
+check("evilads.test — не поддомен ads.test, отказ", res["state"] == "refused", res)
+for bad in ("http://127.0.0.1/", "https://user:pw@ads.test/", "file:///etc/passwd", "https://ads.test:8443/",
+            "http://localhost/", "javascript:alert(1)", "https://ads.test/ a", "http://0x7f.1/", "http://2130706433/",
             "http://127.1/", "http://intranet/"):
     got = refused(bad)
     check(f"адрес {bad} — отказ самого разбора адреса", got, got)
 
 # --- A: адрес и хост ------------------------------------------------------------------------------------------------
-for bad in ("https://evil.com\\.avito.ru/", "https://evil.com\\@avito.ru/", "https://avito.ru\\evil.com/",
-            "https://avito.ru/a\\b"):
+for bad in ("https://evil.com\\.ads.test/", "https://evil.com\\@ads.test/", "https://ads.test\\evil.com/",
+            "https://ads.test/a\\b"):
     got = refused(bad)
     check(f"[A1] «\\» в адресе {bad!r} — отказ (браузер читает «\\» как «/», хост другой)", got and "\\" in got, got)
-for bad in ("https://аvito.ru/", "https://avito。ru/", "https://avito．ru/", "https://avito.ru/путь", "https://avito.ru/\ta",
-            "https://avito.ru/\x00", "https://xn--80ak6aa92e.com\u200b/"):
+for bad in ("https://аds.test/", "https://ads。test/", "https://ads．test/", "https://ads.test/путь", "https://ads.test/\ta",
+            "https://ads.test/\x00", "https://xn--80ak6aa92e.com\u200b/"):
     got = refused(bad)
     check(f"[A2] не-ASCII, пробел или управляющий знак {bad!r} — отказ", got and "ASCII" in got, got)
 check("[A2] IDN в punycode — разбирается как обычное имя", B.url_host("https://xn--d1acufc.xn--p1ai/") == "xn--d1acufc.xn--p1ai")
-for bad in ("https://avito.ru%2eevil.com/", "https://evil.com%5c.avito.ru/", "https://[::1]/", "https://avito.ru@evil.com/",
-            "https://a_b.avito.ru/", "https://avito.ru:/"):
+for bad in ("https://ads.test%2eevil.com/", "https://evil.com%5c.ads.test/", "https://[::1]/", "https://ads.test@evil.com/",
+            "https://a_b.ads.test/", "https://ads.test:/"):
     got = refused(bad)
     check(f"[A3] «хост:порт» не по шаблону {bad!r} — отказ", got, got)
-check("[A3] имя прописными и порт 443 — можно", B.url_host("https://WWW.AVITO.RU:443/x") == "www.avito.ru")
+check("[A3] имя прописными и порт 443 — можно", B.url_host("https://WWW.ADS.TEST:443/x") == "www.ads.test")
 
 D.open_no_url = True
 D.calls.clear()
-res = run(req("read", url=AVITO))
+res = run(req("read", url=LISTED))
 D.open_no_url = False
 check("[A4] /open без адреса в ответе — отказ и about:blank, запрошенный адрес не подставлен, чтения нет",
       res["state"] == "refused" and "неизвестен" in res["why"] and D.tab == "about:blank"
       and not any(c[2] == "/eval" for c in D.calls), res)
 
 D.read_url = "https://example.com/a"
-res = run(req("read", url=AVITO))
+res = run(req("read", url=LISTED))
 check("[A5] чтение: страница на чужом сайте (переход скриптом до чтения) — отказ, текста нет, about:blank",
       res["state"] == "refused" and "при чтении" in res["why"] and "объявления" not in json.dumps(res, ensure_ascii=False)
       and D.tab == "about:blank", res)
 D.read_url = ""
-res = run(req("read", url=AVITO))
+res = run(req("read", url=LISTED))
 check("[A5] чтение без адреса в ответе — отказ", res["state"] == "refused" and "неизвестен" in res["why"], res)
 D.read_url = None
 
 D.eval_goes = "https://example.com/a"
-res = run(req("eval", url=AVITO, expr="document.title"))
+res = run(req("eval", url=LISTED, expr="document.title"))
 D.eval_goes = None
 check("[A6] eval увёл вкладку на чужой сайт — отказ, итога eval нет, about:blank",
       res["state"] == "refused" and "после eval" in res["why"] and "ок:" not in json.dumps(res, ensure_ascii=False)
@@ -312,7 +314,7 @@ def notes():
 for h in ("words.example.org", "path.example.org", "old.example.org", "mail-words.ru", "zeus-said.org",
           "task-said.org", "board-said.org"):
     D.pages[f"https://{h}/"] = {"title": h, "text": f"страница {h}", "links": []}
-D.tab = AVITO
+D.tab = LISTED
 owner_says(T0 - 3600, "глянь https://Words.Example.org/x?y=1 и скажи цену", win="hephaestus-x")
 said = time.strftime("%H:%M", time.localtime(T0 - 3600))
 before = notes()
@@ -421,14 +423,14 @@ for h, ok in (("tail-forged.org", False), ("tail-real.org", True)):
                            "обрезок «## время» из середины строки — не запись владельца, отказ"),
           (res["state"] == "done") == ok, res)
 os.remove(os.path.join(STATE, "owner-log", "tailwin.md"))
-D.tab = AVITO
+D.tab = LISTED
 
 D.calls.clear()
-res = run(req("open", url="https://www.avito.ru/go"))
+res = run(req("open", url="https://www.ads.test/go"))
 check("[A7] редирект /open на чужой сайт — отказ и about:blank", res["state"] == "refused" and "увёл" in res["why"]
       and D.tab == "about:blank", res)
 
-D.tab = AVITO
+D.tab = LISTED
 res = run(req("read", here=True))
 check("read --here на сайте списка", res["state"] == "done" and "объявления" in res["text"], res)
 D.tab = "https://example.com/a"
@@ -488,12 +490,12 @@ DENY = {
 }
 for mark, exprs in DENY.items():
     for expr in exprs:
-        res = run(req("eval", url=AVITO, expr=expr))
+        res = run(req("eval", url=LISTED, expr=expr))
         check(f"{mark}eval «{expr}» — отказ", res["state"] == "refused" and "только чтение" in res["why"], res)
 for expr, name in (("document.body.style.setProperty('color', 'red')", "setProperty"),
                    ("document.styleSheets[0].insertRule('a{}')", "insertRule"),
                    ("document.body.animate([], 1)", "animate"), ("document.adoptNode(x)", "adoptNode")):
-    res = run(req("eval", url=AVITO, expr=expr))
+    res = run(req("eval", url=LISTED, expr=expr))
     check(f"[E7] отказ называет вызов: «вызов {name} нет в списке разрешённого (EVAL_CALLS)»",
           f"вызов {name} нет в списке разрешённого (EVAL_CALLS)" in res.get("why", ""), res)
 for expr in ("Array.from(document.querySelectorAll('h2'), h => h.textContent.trim())",
@@ -509,7 +511,7 @@ for expr in ("Array.from(document.querySelectorAll('h2'), h => h.textContent.tri
              "document.querySelector('details').toggle", "document.querySelector('video').load",
              "document.querySelector('a').download", "document.querySelector('input[type=checkbox]').checked",
              "document.body.style.backgroundImage"):
-    res = run(req("eval", url=AVITO, expr=expr))
+    res = run(req("eval", url=LISTED, expr=expr))
     check(f"[E7] eval «{expr}» — чтение по списку EVAL_CALLS или свойство без вызова, можно", res["state"] == "done",
           res)
 for expr in ("[...document.querySelectorAll('a')].map(a => a.href)", "document.title === 'x'", "const n = 5; n",
@@ -521,11 +523,11 @@ for expr in ("[...document.querySelectorAll('a')].map(a => a.href)", "document.t
              "new Date().toString()", "new Set([1, 2]).size", "new Map().size", "new RegExp('a').test('b')",
              "new Intl.NumberFormat('ru').format(5)", "document.querySelectorAll('.new-badge').length",
              "document.querySelector('[class*=\"new Audio\"]')", "item.renew"):
-    res = run(req("eval", url=AVITO, expr=expr))
+    res = run(req("eval", url=LISTED, expr=expr))
     check(f"{'[E6] ' if 'new' in expr else ''}eval «{expr}» — чтение, можно", res["state"] == "done", res)
 
 # --- click, type, submit, delete — только по поручению (metis-0765); нет сырых /cmd и /close ------------------------
-D.tab = AVITO
+D.tab = LISTED
 for op, kw in (("click", {"selector": "#agree"}), ("type", {"selector": "#q", "text": "x"}),
                ("submit", {"selector": "#send"}), ("delete", {"selector": "#del"})):
     D.calls.clear()
@@ -547,14 +549,14 @@ check("в browser.py нет вызовов /close, /events, /console демон�
 os.makedirs(os.path.join(HOME, ".claude", "pantheon"), exist_ok=True)
 READS = os.path.join(HOME, ".claude", "pantheon", "reads.toml")
 with open(READS, "w") as fh:
-    fh.write('domains = ["example.com"]\nwindows = ["hq", "charon-x"]\nclosed = ["avito.ru"]\n')
+    fh.write('domains = ["example.com"]\nwindows = ["hq", "charon-x"]\nclosed = ["ads.test"]\n')
 cfg = B.load_config()
 check("reads.toml: свой список сайтов, окон и закрытых (closed), без ключа eval — eval разрешён",
-      cfg == (("example.com",), ("hq", "charon-x"), True, ("avito.ru",)), cfg)
+      cfg == (("example.com",), ("hq", "charon-x"), True, ("ads.test",)), cfg)
 res = run(req("read", url="https://example.com/a"), "charon-x", cfg)
 check("сайт из reads.toml — можно, окно из windows — можно", res["state"] == "done", res)
-res = run(req("read", url=AVITO), "hq", cfg)
-check("[R3] closed = [avito.ru] в reads.toml — отказ «закрытый сайт»",
+res = run(req("read", url=LISTED), "hq", cfg)
+check("[R3] closed = [ads.test] в reads.toml — отказ «закрытый сайт»",
       res["state"] == "refused" and "закрытый сайт" in res["why"], res)
 res = run(req("health"), "metis-pantheon", cfg)
 check("окно не из windows — отказ «задачей Харону через Зевса»", res["state"] == "refused" and "Харону" in res["why"], res)
@@ -568,21 +570,52 @@ except B.Fail as e:
 check("битый reads.toml — сбой, а не список по умолчанию", got and "не читается" in got, got)
 os.remove(READS)
 # переключатель eval (решение владельца 03.11 22:06): reads.toml владельца, окну роли на запись закрыт
-check("[E10] reads.toml нет — eval разрешён", B.load_config() == (B.DEFAULT_DOMAINS, B.DEFAULT_WINDOWS, True, ()),
+check("[E10] reads.toml нет — eval разрешён", B.load_config() == ((), B.DEFAULT_WINDOWS, True, ()),
       B.load_config())
-D.tab = AVITO
+# metis-1112: известные сайты — [browser] read_sites в policy.toml владельца, в коде списка нет
+POLICY = os.path.join(HOME, ".claude", "pantheon", "policy.toml")
+
+
+def sites_said(quiet=False):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        B.check_sites(quiet)
+    return out.getvalue()
+
+
+check("[1112] policy.toml нет — check предупреждает, --quiet молчит",
+      "предупреждение · в policy.toml нет [browser] read_sites" in sites_said() and sites_said(True) == "", sites_said())
+for text, want, word in (('[browser]\nread_sites = ["Ads.test", "forms.yandex.ru"]\n', SITES, ""),
+                         ("[browser]\nread_sites = []\n", (), ""),
+                         ("[browser]\n", (), "нет [browser] read_sites"),
+                         ('[browser]\nread_sites = "ads.test"\n', (), "не список непустых строк"),
+                         ("[browser\n", (), "не читается")):
+    with open(POLICY, "w") as fh:
+        fh.write(text)
+    said = sites_said()
+    check(f"[1112] policy.toml {text!r}: сайты {want}, check {'предупреждает' if word else 'молчит'}",
+          B.load_config()[0] == want and (word in said if word else said == ""), (B.load_config(), said))
+with open(READS, "w") as fh:
+    fh.write('domains = ["example.com"]\n')
+check("[1112] domains в reads.toml главнее policy.toml, check молчит",
+      B.load_config()[0] == ("example.com",) and sites_said() == "", (B.load_config(), sites_said()))
+os.remove(READS)
+os.remove(POLICY)
+check("[1112] закрытые сайты закрыты и без списка: почта, банк, госкабинет",
+      all(B.closed(h) for h in ("mail.ru", "sberbank.ru", "gosuslugi.ru", "lk.nalog.gov.ru")))
+D.tab = LISTED
 for val, on in (("true", True), ("false", False)):
     with open(READS, "w") as fh:
-        fh.write(f'domains = ["avito.ru"]\neval = {val}\n')
+        fh.write(f'domains = ["ads.test"]\neval = {val}\n')
     cfg = B.load_config()
     check(f"[E10] eval = {val} в reads.toml — переключатель {on}", cfg[2] is on, cfg)
-    res = run(req("eval", url=AVITO, expr="document.title"), "hq", cfg)
+    res = run(req("eval", url=LISTED, expr="document.title"), "hq", cfg)
     want = res["state"] == "done" if on else (res["state"] == "refused" and "eval запрещён настройкой" in res["why"]
                                                and "reads.toml" in res["why"])
     check(f"[E10] eval = {val}: eval {'выполняется' if on else 'отказ «eval запрещён настройкой … reads.toml»'}",
           want, res)
     for op in ("health", "read"):
-        res = run(req(op, url=AVITO) if op == "read" else req(op), "hq", cfg)
+        res = run(req(op, url=LISTED) if op == "read" else req(op), "hq", cfg)
         check(f"[E10] eval = {val}: {op} работает", res["state"] == "done", res)
 with open(READS, "w") as fh:
     fh.write('eval = "no"\n')
@@ -594,10 +627,10 @@ except B.Fail as e:
 check("[E10] eval не true/false — сбой, а не догадка", got and "true" in got, got)
 os.remove(READS)
 
-res = run(req("read", url=AVITO, t=P.now() - 400))
+res = run(req("read", url=LISTED, t=P.now() - 400))
 check("[metis-1447] чтение старше 5 мин, но моложе 15 — выполнено (тик под нагрузкой не успел)",
       res["state"] == "done", res)
-res = run(req("read", url=AVITO, t=P.now() - 1000))
+res = run(req("read", url=LISTED, t=P.now() - 1000))
 check("заявка на чтение старше 15 мин — сбой", res["state"] == "failed" and "старше 15" in res["why"], res)
 res = run(req("click", selector="#x", task="metis-0999", t=P.now() - 400))
 check("[metis-1447] нажатие старше 5 мин — сбой «старше 5 мин»: действие, опоздавшее к роли, не выполняется",
@@ -627,19 +660,19 @@ OLD_LOG = B.root("daemon.log")
 open(OLD_LOG, "w").close()
 D.up = False
 open(NOTIFY, "w").close()
-res = run(req("read", url=AVITO, task="metis-0999"), "hq")
+res = run(req("read", url=LISTED, task="metis-0999"), "hq")
 note = open(NOTIFY, encoding="utf-8").read()
 argv = spawned[0][0] if spawned else ["", "", ""]
 check("демон не отвечает: уведомление владельцу (кто, что, сайт, задача, «Разрешить») до запуска, затем запуск",
       res["state"] == "done" and argv[1].endswith(os.path.join(".claude", "tools", "cdp-daemon.mjs"))
-      and argv[2] == "comet" and "Разрешить" in note and "hq" in note and "www.avito.ru" in note
+      and argv[2] == "comet" and "Разрешить" in note and "hq" in note and "www.ads.test" in note
       and "metis-0999" in note, (res, spawned, note))
 out_name = getattr(spawned[0][1].get("stdout"), "name", "") if spawned else ""
 check("[O1] вывод демона — в папке пароля (окнам закрыта на чтение), не в STATE/browser; старый daemon.log удалён",
       out_name == B.daemon_log() == os.path.join(TOKEN_DIR, "pantheon-daemon.log") and os.path.isfile(out_name)
       and not os.path.exists(OLD_LOG), (out_name, os.listdir(B.root())))
 D.up = False
-res = run(req("read", url=AVITO))
+res = run(req("read", url=LISTED))
 check("повторный запуск раньше 10 мин — нет, сбой «запуск был»", res["state"] == "failed" and "запуск был" in res["why"]
       and len(spawned) == 1, res)
 D.up = True
@@ -651,7 +684,7 @@ base_env = {"HOME": HOME, "PANTHEON_HOME": PAN, "PANTHEON_STATE": STATE, "PANTHE
 HQ_TMP = os.path.join(CACHES, "hq", "tmp")
 os.makedirs(HQ_TMP)
 win_env = dict(base_env, PANTHEON_TMP=HQ_TMP, PANTHEON_ROLE="charon")
-r = subprocess.run([PY311, "-I", RUN_PY, "browser", "read", AVITO, "--wait", "0"],
+r = subprocess.run([PY311, "-I", RUN_PY, "browser", "read", LISTED, "--wait", "0"],
                    env=win_env, capture_output=True, text=True, timeout=60)
 qd = os.path.join(CACHES, "hq", "browser")
 for argv in (["click", "#agree"], ["type", "#q", "текст"], ["submit", "#send"], ["delete", "#d"]):
@@ -746,13 +779,13 @@ def sess_calls():
 
 D.sessions_mode, D.tab, D.stabs = True, "about:blank", {}
 D.calls.clear()
-res = run(req("read", url=AVITO), win="hq")
+res = run(req("read", url=LISTED), win="hq")
 sc = sess_calls()
 check("[S1] окно hq: read — /open и /eval с session == имя окна",
       res["state"] == "done" and [c[2] for c in sc] == ["/open", "/eval"] and all(c[3].get("session") == "hq" for c in sc)
-      and D.stabs == {"hq": AVITO} and D.tab == "about:blank", (res, sc))
+      and D.stabs == {"hq": LISTED} and D.tab == "about:blank", (res, sc))
 D.calls.clear()
-res = run(req("open", url=AVITO), win="hq")
+res = run(req("open", url=LISTED), win="hq")
 check("[S1] окно: open — /open с session", res["state"] == "done" and sess_calls()[0][3].get("session") == "hq", res)
 D.calls.clear()
 res = run(req("eval", here=True, expr="document.title"), win="hq")
@@ -763,7 +796,7 @@ D.tab = "https://example.com/a"       # общая вкладка на чужо�
 res = run(req("read", here=True), win="hq")
 check("[S1] окно: read --here смотрит свою вкладку, а не общую", res["state"] == "done" and "Сайт-1" in res["text"], res)
 D.stabs.pop("hq")
-D.tab = AVITO
+D.tab = LISTED
 D.calls.clear()
 res = run(req("eval", here=True, expr="document.title"), win="hq")
 check("[S1] окно без своей вкладки: eval --here — отказ «пуста», общая вкладка не подставляется",
@@ -772,15 +805,15 @@ check("[S1] окно без своей вкладки: eval --here — отка�
 D.calls.clear()
 D.stabs.clear()
 D.tab = "about:blank"
-res = run(req("read", url=AVITO), win=None)
+res = run(req("read", url=LISTED), win=None)
 sc = sess_calls()
 check("[S2] сессия владельца (win None): в /open и /eval поля session нет",
       res["state"] == "done" and [c[2] for c in sc] == ["/open", "/eval"] and all("session" not in c[3] for c in sc)
-      and D.tab == AVITO and not D.stabs, (res, sc))
+      and D.tab == LISTED and not D.stabs, (res, sc))
 
 D.calls.clear()
 D.tab = "about:blank"
-res = run(req("open", url="https://www.avito.ru/go"), win="hq")
+res = run(req("open", url="https://www.ads.test/go"), win="hq")
 bl = [c for c in D.calls if c[2] == "/open"]
 check("[S3] увод на чужой сайт: about:blank тоже с session окна, общая вкладка не тронута",
       res["state"] == "refused" and len(bl) == 2 and bl[1][3] == {"url": "about:blank", "console": False, "session": "hq"}
@@ -809,7 +842,7 @@ check("[S4] session_of: имена окон — как есть, None — None",
 # metis-0812: 429 (предел вкладок) — окно получает понятный отказ без совета «POST /close-tab», который ему не выполнить
 D.sessions_mode, D.tab, D.stabs, D.limit429 = True, "about:blank", {}, True
 D.calls.clear()
-res = run(req("read", url=AVITO), win="hq")
+res = run(req("read", url=LISTED), win="hq")
 check("[S6] 429 от демона: отказ с понятным текстом, без «/close-tab»; состояние не done",
       res["state"] != "done" and "слишком много вкладок" in str(res.get("why", "")) and "close-tab" not in str(res.get("why", "")),
       res)
@@ -818,9 +851,9 @@ D.limit429 = False
 # старый демон: поля session не знает, игнорирует; /health без sessions — адрес общей вкладки
 D.sessions_mode, D.tab, D.stabs = False, "about:blank", {}
 D.calls.clear()
-res = run(req("read", url=AVITO), win="hq")
+res = run(req("read", url=LISTED), win="hq")
 check("[S5] старый демон: read из окна работает через общую вкладку (session игнорируется, откат не нужен)",
-      res["state"] == "done" and D.tab == AVITO and "Сайт-1" in res["text"], res)
+      res["state"] == "done" and D.tab == LISTED and "Сайт-1" in res["text"], res)
 res = run(req("eval", here=True, expr="document.title"), win="hq")
 check("[S5] старый демон: eval --here читает адрес общей вкладки", res["state"] == "done", res)
 D.sessions_mode = False
@@ -831,16 +864,16 @@ OPEN = "https://open-site.org/list"
 D.pages[OPEN] = {"title": "Открытый", "text": "реестр", "links": []}
 open(NOTIFY, "w").close()
 D.calls.clear()
-res = run(req("read", url=OPEN), win="hq", cfg=(B.DEFAULT_DOMAINS, B.DEFAULT_WINDOWS, True))
+res = run(req("read", url=OPEN), win="hq", cfg=(SITES, B.DEFAULT_WINDOWS, True))
 note = open(NOTIFY, encoding="utf-8").read()
 check("[R1] сайт не из списка и не закрытый — read без allow; владельцу «Харон (hq) читает open-site.org»",
       res["state"] == "done" and "реестр" in res["text"] and "Харон (hq) читает open-site.org" in note, (res, note))
 open(NOTIFY, "w").close()
-res = run(req("read", url=OPEN), win="hq", cfg=(B.DEFAULT_DOMAINS, B.DEFAULT_WINDOWS, True))
+res = run(req("read", url=OPEN), win="hq", cfg=(SITES, B.DEFAULT_WINDOWS, True))
 check("[R1] второе чтение того же сайта тем же окном за 6 ч — без нового уведомления",
       res["state"] == "done" and "читает" not in open(NOTIFY, encoding="utf-8").read(), res)
 open(NOTIFY, "w").close()
-res = run(req("read", url=AVITO), win="hq", cfg=(B.DEFAULT_DOMAINS, B.DEFAULT_WINDOWS, True))
+res = run(req("read", url=LISTED), win="hq", cfg=(SITES, B.DEFAULT_WINDOWS, True))
 check("[R1] сайт из domains — без уведомления «Харон … читает»",
       res["state"] == "done" and "Харон (hq) читает" not in open(NOTIFY, encoding="utf-8").read(), res)
 
@@ -853,12 +886,12 @@ for url in ("https://e.mail.ru/inbox", "https://online.sberbank.ru/", "https://w
             "https://vk.com/feed", "https://web.telegram.org/a/", "https://lk.some-shop.ru/orders",
             "https://mail.some-corp.ru/"):
     D.calls.clear()
-    res = run(req("read", url=url), win="hq", cfg=(B.DEFAULT_DOMAINS, B.DEFAULT_WINDOWS, True))
+    res = run(req("read", url=url), win="hq", cfg=(SITES, B.DEFAULT_WINDOWS, True))
     check(f"[R2] {url} — закрытый сайт: отказ, демон не зван", res["state"] == "refused" and "закрытый сайт" in res["why"]
           and "/open" not in D.paths(), res)
 before = cards()
 res = run(req("read", url="https://e.mail.ru/inbox", task="metis-0760", why="найти письмо суда"), win="hq",
-          cfg=(B.DEFAULT_DOMAINS, B.DEFAULT_WINDOWS, True))
+          cfg=(SITES, B.DEFAULT_WINDOWS, True))
 made = {k: v for k, v in cards().items() if k not in before}
 got = re.search(r"отправлен вопрос \[([^\]]+)\]", res.get("why", ""))
 card = made.get(got.group(1)) if got else None
@@ -866,14 +899,14 @@ check("[Q1] блок сверх прав — карточка владельцу
       res["state"] == "refused" and card is not None and "mail.ru" in card[1].get("question", "")
       and card[1].get("waiting_on") == "human" and card[1].get("owner") == "zeus", (res, made))
 res2 = run(req("read", url="https://e.mail.ru/inbox", task="metis-0760", why="найти письмо суда"), win="hq",
-           cfg=(B.DEFAULT_DOMAINS, B.DEFAULT_WINDOWS, True))
+           cfg=(SITES, B.DEFAULT_WINDOWS, True))
 check("[Q1] тот же отказ ещё раз — та же карточка, новой нет",
       got and f"[{got.group(1)}]" in res2.get("why", "") and len(cards()) == len(before) + 1, (res2, len(cards())))
 q = card[1]["question"] if card else ""
 answer(P.now() - 5, q, "Да — разрешить чтение")
 D.pages["https://e.mail.ru/inbox"] = {"title": "Почта", "text": "письма", "links": []}
 res = run(req("read", url="https://e.mail.ru/inbox", task="metis-0760"), win="hq",
-          cfg=(B.DEFAULT_DOMAINS, B.DEFAULT_WINDOWS, True))
+          cfg=(SITES, B.DEFAULT_WINDOWS, True))
 check("[Q1] «да» окном вопросов на вопрос карточки — закрытый сайт по задаче читается", res["state"] == "done", res)
 
 for expr in ("[...document.querySelectorAll('a')].forEach(a => a.href)", "document.hasFocus()",

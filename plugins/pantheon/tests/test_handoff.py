@@ -170,7 +170,7 @@ def clear_log():
 # ===================================================================================================================
 ROUTE_CASES = [
     ("Bash curl -s 127.0.0.1:9333/health Operation not permitted", "browser", "Харон"),
-    ("Bash curl 127.0.0.1:9334/open — открыть avito в Chrome", "browser", "Харон"),
+    ("Bash curl 127.0.0.1:9334/open — открыть сайт в Chrome", "browser", "Харон"),
     ("Bash launchctl kickstart gui/501/com.pantheon.tick — denied", "hestia", "Гестия"),
     ("Bash osascript -e 'tell application \"iTerm\"'", "hestia", "Гестия"),
     ("Bash pnpm dev listen EPERM: operation not permitted 127.0.0.1:3000", "outside", "outside"),

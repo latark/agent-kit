@@ -52,8 +52,8 @@ allowLocalBinding не открываем (отказ 15.10). Поэтому о�
 - Чтение (open, read, eval, net) — любой сайт, кроме закрытого списка (metis-1120, «Все 5, срочно»): почта, банки, Госуслуги и госкабинеты, соцсети,
   мессенджеры (CLOSED_DOMAINS, поддомены mail./lk./cabinet./bank. и сайты входа IMPORTANT_HOST_PREFIX), плюс `closed = [...]` в reads.toml. Сайт не из
   `domains` — владельцу уведомление «Харон (<окно>) читает <сайт>» раз в 6 ч на окно и сайт. Закрытый сайт — отказ и карточка владельцу с вопросом
-  (Blocked, owner_card: «отправлен вопрос [id]»); «да» на этот вопрос по --task открывает его. Сайты `domains` (файла нет — 15 сайтов решения 15.10 и
-  forms.yandex.ru, DEFAULT_DOMAINS) — без уведомления, если не закрыты. Закрытый сайт ещё — если его хост есть в словах владельца за 24 ч (решение
+  (Blocked, owner_card: «отправлен вопрос [id]»); «да» на этот вопрос по --task открывает его. Сайты `domains` (ключа нет — [browser] read_sites
+  policy.toml владельца, policy_sites; в коде списка нет, metis-1112) — без уведомления, если не закрыты. Закрытый сайт ещё — если его хост есть в словах владельца за 24 ч (решение
   03.11, owner_said: журнал owner-log/*.md всех окон, его пишет хук; из ответа окном вопросов и в чате — только «заметка:» и «дословно:», а вопрос,
   метка варианта, принятая подсказка Claude, задачи, сообщения, страницы и доска — не слова владельца; ivan@mail.ru, путь адреса, README.md и 0.5.52 —
   не хост), первое чтение окном сайта за 6 ч — уведомление «<окно> читает <сайт> — по вашим словам ЧЧ:ММ». Или по задаче: «да» владельца окном
@@ -174,12 +174,6 @@ def O():
 
 BROWSERS = {"comet": 9333, "chrome": 9334}   # порты демона по умолчанию (шапка cdp-daemon.mjs)
 FALLBACK_BROWSER = "chrome"                 # metis-1472
-DEFAULT_DOMAINS = (
-    "avito.ru", "disk.yandex.ru", "app.krisp.ai", "consultant.ru", "api.duma.gov.ru", "nalog.gov.ru", "minfin.gov.ru",
-    "wordstat.yandex.ru", "tbankrot.ru", "nspd.gov.ru", "cian.ru", "domclick.ru", "old.bankrot.fedresurs.ru",
-    "tgstat.ru", "telemetr.me",
-    "forms.yandex.ru",                        # формы владельца (metis-0760, «Готово, когда» шага В)
-)                                             # решение владельца 15.10 (BROW-09): 15 сайтов чтения + forms.yandex.ru
 DEFAULT_WINDOWS = ("hq",)
 # Закрытый список чтения (metis-1120, решение владельца 13.11 «Все 5»): почта, банки, Госуслуги и госкабинеты,
 # соцсети, мессенджеры. Остальные сайты Харон читает сам, с уведомлением «Харон читает <сайт>»; владелец дополняет
@@ -519,22 +513,49 @@ def daemon_log():
     return os.path.join(os.path.dirname(token_path()), "pantheon-daemon.log")
 
 
+def site_list(raw):
+    return isinstance(raw, list) and all(isinstance(d, str) and d.strip() for d in raw)
+
+
+def policy_sites():
+    """([browser] read_sites из policy.toml владельца, None) или ((), почему) — metis-1112: известные сайты владельца
+    в коде не лежат. Пустой список ничего не открывает и не закрывает: о чтении каждого сайта идёт уведомление."""
+    data, why = P.private_extract_mod().load_policy()
+    sec = data.get("browser")
+    raw = sec.get("read_sites") if isinstance(sec, dict) else None
+    if why or raw is None:
+        return (), why or "в policy.toml нет [browser] read_sites"
+    if not site_list(raw):
+        return (), "policy.toml [browser] read_sites — не список непустых строк"
+    return tuple(d.strip().lower().strip(".") for d in raw), None
+
+
+def check_sites(quiet):
+    """`pantheon check`: списка известных сайтов нет или он негодный — предупреждение. В reads.toml есть domains —
+    policy.toml не нужен."""
+    why = None if quiet else policy_sites()[1]
+    with contextlib.suppress(OSError, tomllib.TOMLDecodeError), open(config_path(), "rb") as fh:
+        why = None if "domains" in tomllib.load(fh) else why
+    if why:
+        print(f"предупреждение · {why}: Харон уведомляет о чтении каждого сайта; закрытые сайты закрыты как прежде. "
+              "Задать: pantheon policy set browser read_sites <сайт>... --list --task ID; список не нужен — read_sites = []")
+
+
 def load_config():
     """(domains, windows, eval_on, closed): из reads.toml владельца, без файла — по умолчанию (eval разрешён,
-    закрыт только встроенный CLOSED_DOMAINS). domains — известные сайты (без уведомления о чтении), closed —
-    дополнение закрытого списка. Битый файл или `eval` не true/false — Fail: списки и переключатель не угадываем."""
+    закрыт только встроенный CLOSED_DOMAINS, domains — policy_sites). domains — известные сайты (без уведомления
+    о чтении), closed — дополнение закрытого списка. Битый файл или `eval` не true/false — Fail: списки и переключатель не угадываем."""
     try:
         with open(config_path(), "rb") as fh:
             data = tomllib.load(fh)
     except FileNotFoundError:
-        return DEFAULT_DOMAINS, DEFAULT_WINDOWS, True, ()
+        return policy_sites()[0], DEFAULT_WINDOWS, True, ()
     except (OSError, tomllib.TOMLDecodeError) as e:
         raise Fail(f"reads.toml не читается ({type(e).__name__}: {e}) — список сайтов неизвестен")
-    doms, wins = data.get("domains", list(DEFAULT_DOMAINS)), data.get("windows", list(DEFAULT_WINDOWS))
+    doms, wins = data.get("domains", list(policy_sites()[0])), data.get("windows", list(DEFAULT_WINDOWS))
     shut = data.get("closed", [])
-    if not (isinstance(doms, list) and all(isinstance(d, str) and d.strip() for d in doms)
-            and isinstance(shut, list) and all(isinstance(d, str) and d.strip() for d in shut)
-            and isinstance(wins, list) and all(isinstance(w, str) and WINDOW_RE.fullmatch(w) for w in wins)):
+    if not (site_list(doms) and site_list(shut) and isinstance(wins, list)
+            and all(isinstance(w, str) and WINDOW_RE.fullmatch(w) for w in wins)):
         raise Fail("reads.toml: domains, closed и windows — списки строк")
     eval_on = data.get("eval", True)
     if not isinstance(eval_on, bool):

@@ -8,7 +8,7 @@ always = ["~/.claude/agent-memory"]
 # Координатор с привилегией: роль domain-coordinator, запущенная в одной из этих папок.
 [coordinators]
 mnemo-brain = ["~/ai/knowledge"]
-metis-pantheon = ["~/ai/agent-kit", "~/projects/mac-setup", "~/projects/pixel-agents", "~/.claude"]
+metis-pantheon = ["~/ai/agent-kit", "~/projects/example-tool", "~/.claude"]
 
 # Куда ещё пишет роль (правило domain).
 [agent_extra]
@@ -121,3 +121,9 @@ paths = ["~/.config/example-keys", "~/keys/backup.age"]
 # направления — отказ. Вносит владелец: `pantheon policy set services.<направление> <имя> <метка> --task ID`.
 [services.hermes-site]
 site-bot = "com.example.site-bot"
+
+# Известные сайты Харона (metis-1112): о чтении сайта из списка (и его поддоменов) уведомления «Харон читает <сайт>» нет.
+# Доступа список не даёт и не закрывает: почта, банки, госкабинеты, соцсети и мессенджеры закрыты в коде при любом
+# списке, свои закрытые сайты — `closed` в reads.toml. Ключа нет — список пуст, `pantheon check` предупреждает.
+[browser]
+read_sites = []
