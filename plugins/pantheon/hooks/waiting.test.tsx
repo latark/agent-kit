@@ -23,7 +23,7 @@ const TOUCH = { kind: 'touchid', id: '1', text: 'PR #1 готов к слиян�
 const PERM = { kind: 'perm', id: '2', text: 'Запись в папку', where: 'окно Зевса' }
 const SESSION = { kind: 'session', id: '3', text: 'Окно ждёт ответа', where: 'demo' }
 const ASK = { kind: 'ask', id: 'demo-0001', text: 'Какой вариант?', where: 'окно Зевса или доска' }
-const DO = { kind: 'do', id: 'demo-0002', text: 'Нажать кнопку', where: 'окно Зевса или доска' }
+const DO = { kind: 'do', id: 'demo-0002', text: 'Включить доступ', where: 'окно Зевса или доска' }
 
 /** Движок под плагином: панели открываются и закрываются по-настоящему, чтения снимка считаются. */
 const engine = async ($: any, on: any, body: () => any, isThere = true) => {
@@ -72,7 +72,7 @@ test('на старте сессии и со временем панель не 
   expect(seen.reads).toBe(0)
 })
 
-test('сразу видно только срочное, вопросы — под кнопкой, на каждой поверхности', async ($, on) => {
+test('сразу видно только срочное, вопросы свёрнуты, на каждой поверхности', async ($, on) => {
   await engine($, on, snapshot([TOUCH, PERM, SESSION, ASK, DO]))
   await waiting($)
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile']) {
@@ -87,7 +87,7 @@ test('сразу видно только срочное, вопросы — по
   }
 })
 
-test('кнопка раскрывает и сворачивает вопросы, новое открытие — снова свёрнуто', async ($, on) => {
+test('вопросы раскрываются и сворачиваются нажатием, новое открытие — снова свёрнуто', async ($, on) => {
   await engine($, on, snapshot([TOUCH, ASK, DO]))
   await waiting($)
   const ui = await mount($)
@@ -106,7 +106,7 @@ test('кнопка раскрывает и сворачивает вопросы
   await ui.unmount()
 })
 
-test('срочного нет — так и сказано, вопросы остаются под кнопкой', async ($, on) => {
+test('срочного нет — так и сказано, вопросы остаются свёрнутыми', async ($, on) => {
   await engine($, on, snapshot([ASK]))
   await waiting($)
   const ui = await mount($)
@@ -115,7 +115,7 @@ test('срочного нет — так и сказано, вопросы ос�
   await ui.unmount()
 })
 
-test('список целиком в одной прокручиваемой части, заголовок и кнопки вне её', async ($, on) => {
+test('список целиком в одной прокручиваемой части, заголовок и управление вне её', async ($, on) => {
   const many = Array.from({ length: 78 }, (_, n) => ({ ...TOUCH, text: `строка-${n}.` }))
   await engine($, on, snapshot([...many, ASK]))
   await waiting($)
@@ -131,7 +131,7 @@ test('список целиком в одной прокручиваемой ч�
   await ui.unmount()
 })
 
-test('кнопка «Закрыть» закрывает панель и останавливает чтение снимка', async ($, on) => {
+test('«Закрыть» закрывает панель и останавливает чтение снимка', async ($, on) => {
   const { seen, clock } = await engine($, on, snapshot([TOUCH]))
   await waiting($)
   expect(seen.opened).toHaveLength(1)
