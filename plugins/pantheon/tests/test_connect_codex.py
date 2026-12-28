@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""pantheon connect codex [--off|--status] — lib/connect.py (metis-1710).
+
+Запуск: python3 -I plugins/pantheon/tests/test_connect_codex.py  (код выхода 0 — все прошли)
+Временный HOME с чужими хуками: подключение дописывает свои записи в конец, отключение убирает только их, копия
+прежнего файла — рядом, config.toml не меняется; испорченный файл не трогается; из-под агента — отказ; --status видит
+подтверждение по хешу Codex (образцы сняты с codex app-server 0.179, hooks/list). Настоящие ~/.codex и ~/.claude не
+читаются и не пишутся."""
+import importlib.util
+import json
+import os
+import pty
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LIB = os.path.join(os.path.dirname(HERE), "lib")
+ROOT = os.path.realpath(tempfile.mkdtemp(prefix="connect-codex-"))
+HOME, BIN = os.path.join(ROOT, "home"), os.path.join(ROOT, "bin")
+CODEX = os.path.join(HOME, ".codex")
+FILE, CONFIG = os.path.join(CODEX, "hooks.json"), os.path.join(CODEX, "config.toml")
+GUARD = os.path.join(HOME, ".claude/plugins/marketplaces/agent-kit/plugins/guard/hooks")
+results = []
+
+
+def check(name, cond, extra=""):
+    results.append(bool(cond))
+    print(("ok   " if cond else "FAIL ") + name + ("" if cond else f"  {extra}"))
+
+
+def write(path, text):
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def read(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+for d in (CODEX, GUARD, BIN):
+    os.makedirs(d)
+for n in ("python.sh", "codex_gate.py", "hooks.json"):
+    write(os.path.join(GUARD, n), "x")
+write(os.path.join(BIN, "codex"), "#!/bin/sh\necho codex-cli 0.179.0\n")
+os.chmod(os.path.join(BIN, "codex"), 0o755)
+ENV = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "PANTHEON", "CODEX"))} \
+    | {"HOME": HOME, "PATH": BIN + ":/usr/bin:/bin"}
+CMD = [sys.executable, "-I", os.path.join(LIB, "pantheon.py"), "connect", "codex"]
+
+
+def run(*args, tty=False, **env):
+    """Команда → (код, вывод); tty — терминал на вводе, как у владельца."""
+    fds = pty.openpty() if tty else ()
+    try:
+        r = subprocess.run([*CMD, *args], env={**ENV, **env}, stdin=fds[1] if tty else subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=60)
+    finally:
+        for fd in fds:
+            os.close(fd)
+    return r.returncode, r.stdout + r.stderr
+
+
+def backups():
+    return sorted(f for f in os.listdir(CODEX) if f.endswith(".bak"))
+
+
+spec = importlib.util.spec_from_file_location("connect_t", os.path.join(LIB, "connect.py"))
+C = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(C)
+
+FOREIGN = {"description": "мои хуки", "hooks": {
+    "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo чужой"}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "echo стоп"}]}]}}
+write(FILE, json.dumps(FOREIGN, ensure_ascii=False))
+os.chmod(FILE, 0o640)
+write(CONFIG, 'model = "m"\n')
+before = read(FILE)
+
+code, out = run("--status")
+check("--status до подключения: не подключён, версия Codex", code == 0 and "не подключён" in out and "0.179.0" in out, out)
+for mark in ("CLAUDECODE", "PANTHEON_ROLE", "CODEX_THREAD_ID", "CODEX_SESSION_ID"):
+    for args in ((), ("--off",)):
+        code, out = run(*args, tty=True, **{mark: "1"})
+        check(f"из-под агента ({mark}) {' '.join(args) or 'подключение'} — отказ", code == 2 and "только владелец" in out, out)
+check("--status из-под агента можно", run("--status", CLAUDECODE="1")[0] == 0)
+check("отказы и --status файл не меняли", read(FILE) == before and not backups())
+
+code, out = run()
+data = json.loads(read(FILE))
+check("подключение: код 0, говорит нажать /hooks и что не проверяется", code == 0 and "/hooks" in out and "WebSearch" in out, out)
+check("чужие записи целы и на прежних местах", data["description"] == "мои хуки" and data["hooks"]["Stop"] == FOREIGN["hooks"]["Stop"]
+      and data["hooks"]["PreToolUse"][0] == FOREIGN["hooks"]["PreToolUse"][0], data)
+pre = data["hooks"]["PreToolUse"][1]
+check("своя запись: на всё, с onFailure=block и сроком", pre["matcher"] == "*" and pre["hooks"][0]["onFailure"] == "block"
+      and pre["hooks"][0]["timeout"] == 15, pre)
+check("PostToolUse и UserPromptSubmit — без onFailure",
+      all("onFailure" not in data["hooks"][e][0]["hooks"][0] for e in ("PostToolUse", "UserPromptSubmit")))
+command = pre["hooks"][0]["command"]
+check("путь переходника — из копии маркетплейса от $HOME, без версии и без имени пользователя",
+      command.count("$HOME/.claude/plugins/marketplaces/agent-kit/plugins/guard/hooks/") == 2 and HOME not in command, command)
+check("прежний файл — рядом копией, права сохранены", len(backups()) == 1 and read(os.path.join(CODEX, backups()[0])) == before
+      and os.stat(FILE).st_mode & 0o777 == 0o640, backups())
+after = read(FILE)
+code, out = run()
+check("повтор ничего не меняет", code == 0 and read(FILE) == after and len(backups()) == 1, out)
+
+# подтверждение: хеши записи — те, что посчитал сам Codex 0.179
+HASHES = {"PreToolUse": "ef443eccf7f2592fb7c6ec55e31807e5d19613d6d773060fd88f4fa2a178b598",
+          "PostToolUse": "9890d3096c6dc81cf6c4eccfa780a71c5b2a0cc5d432737712fb794955c28636",
+          "UserPromptSubmit": "c0641bc342559220cc0ec954ad2d51098a5c90aeea9dfae24413b2359458fba7"}
+check("хеш записи совпадает с хешем Codex", {e: C.entry_hash(e, g) for e, g in C.ours().items()}
+      == {e: "sha256:" + h for e, h in HASHES.items()})
+check("--status: не подтверждён — так и сказано", "не работает — хуки не подтверждены" in run("--status")[1])
+trust = 'model = "m"\n' + "".join(f'[hooks.state."{FILE}:{label}:{i}:0"]\ntrusted_hash = "sha256:{HASHES[e]}"\n' for e, label, i in (
+    ("PreToolUse", "pre_tool_use", 1), ("PostToolUse", "post_tool_use", 0), ("UserPromptSubmit", "user_prompt_submit", 0)))
+write(CONFIG, trust)
+check("--status: подтверждён", "хуки подтверждены" in run("--status")[1], run("--status")[1])
+write(CONFIG, trust.replace(HASHES["PreToolUse"], "0" * 64))
+check("--status: подтверждена другая запись — не работает", "не подтверждены" in run("--status")[1])
+write(CONFIG, trust.replace("[hooks.state", "enabled = false\n[hooks.state", 2).replace("enabled = false\n", "", 1))
+check("--status: хук выключен в Codex — не работает", "не подтверждены" in run("--status")[1])
+write(CONFIG, trust)
+os.rename(os.path.join(GUARD, "codex_gate.py"), os.path.join(GUARD, "x"))
+check("--status: файла проверки нет — сказано", "файла проверки нет" in run("--status")[1])
+os.rename(os.path.join(GUARD, "x"), os.path.join(GUARD, "codex_gate.py"))
+
+# старая своя запись обновляется на месте, чужая после неё не сдвигается
+data["hooks"]["PreToolUse"][1]["hooks"][0]["timeout"] = 3
+data["hooks"]["PreToolUse"].append({"hooks": [{"type": "command", "command": "echo поздний"}]})
+write(FILE, json.dumps(data, ensure_ascii=False))
+check("--status: старая запись — предлагает обновить", "старой записью" in run("--status")[1])
+run()
+groups = json.loads(read(FILE))["hooks"]["PreToolUse"]
+check("старая запись обновлена на своём месте", len(groups) == 3 and groups[1] == C.ours()["PreToolUse"]
+      and groups[2]["hooks"][0]["command"] == "echo поздний", groups)
+
+now = read(FILE)
+code, out = run("--off")
+check("--off без терминала — отказ", code == 2 and read(FILE) == now and "терминал" in out, out)
+code, out = run("--off", tty=True)
+left = json.loads(read(FILE))
+check("--off убирает только свои записи", code == 0 and [g["hooks"][0]["command"] for g in left["hooks"]["PreToolUse"]]
+      == ["echo чужой", "echo поздний"] and left["hooks"]["Stop"] == FOREIGN["hooks"]["Stop"]
+      and set(left["hooks"]) == {"PreToolUse", "Stop"} and left["description"] == "мои хуки", left)
+check("--off: копия прежнего файла есть", now in [read(os.path.join(CODEX, b)) for b in backups()])
+check("--off повторно — нечего убирать", run("--off", tty=True)[0] == 0 and json.loads(read(FILE)) == left)
+check("config.toml команда не меняла", read(CONFIG) == trust)
+
+for name, text in {"не JSON": "{", "список": "[]", "группы не списком": '{"hooks": {"Stop": {}}}'}.items():
+    write(FILE, text)
+    code, out = run()
+    check(f"испорченный hooks.json ({name}) — отказ, файл цел", code == 1 and read(FILE) == text and "не менял" in out, out)
+os.remove(FILE)
+check("файла нет — создаётся со своими записями", run()[0] == 0 and json.loads(read(FILE)) == {"hooks": {e: [g] for e, g in C.ours().items()}})
+os.remove(FILE)
+os.remove(os.path.join(GUARD, "codex_gate.py"))
+check("переходника ещё нет в установленном плагине — отказ, ничего не записано", run()[0] == 1 and not os.path.exists(FILE))
+check("нет папки Codex — отказ", run(CODEX_HOME=os.path.join(ROOT, "nope"))[0] == 1)
+check("неизвестный ключ — код 2", run("--force")[0] == 2)
+
+shutil.rmtree(ROOT, ignore_errors=True)
+print(f"\n{sum(results)}/{len(results)}")
+sys.exit(0 if all(results) else 1)

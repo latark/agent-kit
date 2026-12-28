@@ -1702,6 +1702,8 @@
   «Ночной полный набор: <файл> красный на main» и тревога, падения из карантина раннера называются, но задач не дают.
   Прогона нет или он идёт — ждёт; нового итога дольше 48 ч или части не стартовали — тревога. Итог — строка
   `nightly-tick:` в `logs/tick.log`.
+- `plugins/pantheon/lib/connect.py` — `pantheon connect codex [--off|--status]`: проверки guard в вольных сессиях Codex,
+  запись в личный `hooks.json` Codex без правки чужих записей; подключает и отключает владелец (metis-1710).
 - `plugins/pantheon/lib/logs_backup.py` — местные копии журналов владельца и шлюза (metis-1028).
   - Что: `~/.local/state/pantheon/owner-log/*.md`, `*.jsonl`, `*.log` (без `unconfirmed/`: это не ваши слова) и
     `~/.local/state/pantheon/merge-gate/records.jsonl`, `carry.jsonl`.
@@ -1919,6 +1921,7 @@
     python3 -I .github/scripts/test_release.py    # выпуск Action: номер от прошлого выпуска, releases.json, гонка push, права
     python3 -I plugins/pantheon/tests/test_baseline.py   # замер «как сейчас»: задачи по git commit, сообщения, возвраты, цена
     python3 -I plugins/pantheon/tests/test_hooks.py   # хуки контекста и owner-log
+    python3 -I plugins/pantheon/tests/test_connect_codex.py   # connect codex: чужие хуки целы, копия, --off, подтверждение, отказ агенту
     python3 -I plugins/pantheon/tests/test_logs_backup.py   # копии owner-log и записей шлюза: снимок, порча, ротация, восстановление
     python3 -I plugins/project-tools/tests/test_project_tools.py   # карта стеков, apply, одобрения, Codex, подсказка
     claude plugin validate .  &&  claude plugin validate plugins/guard  &&  claude plugin validate plugins/pantheon  &&  claude plugin validate plugins/project-tools

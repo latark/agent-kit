@@ -509,6 +509,20 @@ maint-pre pantheon это значит: сбой ctx.py при maintenance.json 
 
 `hooks/python.sh` при пропавшем файле даёт код 2 только на PreToolUse, на остальных событиях — код 0 и строку в журнале.
 
+### Вольные сессии Codex (metis-1710)
+
+`pantheon connect codex` (владелец, в своём терминале) пишет в личный `hooks.json` Codex три хука — PreToolUse
+(`onFailure: "block"`), PostToolUse, UserPromptSubmit. Все зовут `hooks/codex_gate.py`: своих правил в нём нет, он
+переводит событие Codex в события Claude Code и прогоняет их через обработчики `hooks.json` этого плагина (guard, taint,
+mcp_gate). `apply_patch` — отдельное событие на каждый файл; удаление судится и как правка, и как `rm`. Ответ — самый
+строгий; «ask» — отказ с просьбой обратиться к владельцу: Codex на «ask» действие пропускает. Непонятное событие,
+неразобранный патч, сбой или таймаут на PreToolUse — отказ; на остальных событиях — строка в журнале. Роли у такой
+сессии нет: правила — как у сессии Claude без роли.
+
+Не покрыто: WebSearch и ввод в уже открытую команду (`write_stdin`) — Codex 0.179 не шлёт о них событий; `spawn_agent`
+идёт как Agent. Хуки работают только после подтверждения человеком в Codex (`/hooks`); `pantheon connect codex --status`
+говорит, подтверждены ли они.
+
 ### Демон хуков guard (metis-0330, ступень 2)
 
 **Демон держит правила guard загруженными; включается флагом `PANTHEON_HOOKD=1`.** Без флага всё как раньше: хук
@@ -2246,6 +2260,7 @@ config роли на выкладку не влияют. В коммите `.git
     python3 -I tests/test_web_private.py  # web-private: роль с вебом и личное владельца, слово владельца, grant read,
                                           # путь внутри слова и heredoc, браузер chrome-devtools, особые пути macOS
     python3 -I tests/test_owner_copy.py   # owner-copy: файл из вашего сообщения — копией в кэш окна, запреты, уборка
+    python3 -I tests/test_codex_gate.py   # переходник Codex: разбор apply_patch, самый строгий ответ, ask и сбой — отказ
     python3 -I tests/test_mcp_gate.py     # список разрешённых MCP окна: сервер, шаблон, плохой вход, записи карты; Upstash и Vast
     python3 -I tests/test_spend_gate.py   # spend: vastai и upstash с тратой или удалением — вопрос; чтение и запуск — без вопроса
     python3 -I tests/test_shell_diff.py   # живая сверка разбора Bash с настоящими zsh и bash; guard внутри процесса (metis-1148)
