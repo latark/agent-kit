@@ -33,6 +33,7 @@ TICK_STALE = 180  # с без планового прохода — стоит (
 ALERT_RE = re.compile(r"(\d{4}-\d\d-\d\d \d\d:\d\d) · (.*?) · (.*)")
 WHY_RE = re.compile(r'Зачем: "(.*?)"\. Совет')  # поле вопроса perm.question; команду из вопроса не берём
 COPY_RE = re.compile(r" \(\d+\)$")
+ALERT_WINDOW_RE = re.compile(r"\bокн\w* ([A-Za-z][\w-]*)|([A-Za-z][\w-]*)(?: \(\d+\))? \([0-9a-f]{8}\)")
 
 
 # --- общее со `pantheon status` -----------------------------------------------------------------------------------
@@ -71,17 +72,29 @@ def alerts_day(core, t):
 # --- личное и чистка текста ---------------------------------------------------------------------------------------
 
 class Privacy:
-    """Чьи тексты можно показать: направление есть в domains.json и его папки не личные."""
+    """Чьи тексты можно показать: направление есть в domains.json и его папки не личные. policy.toml или domains.json не
+    прочитать — исключение: раздел отдаёт ошибку, а не текст без проверки."""
 
     def __init__(self, core):
-        m = core.private_extract_mod()
-        policy = m.load_policy()[0]
-        closed = m.closed_dirs(policy)
+        policy, err = core.private_extract_mod().load_policy()
         doms = core.board_domains()
-        coords = set(core.private_conf(policy)["coordinators"])
+        if err or not doms:
+            raise ValueError(err or "domains.json пуст или не читается")
+        conf = core.private_conf(policy)
+        self.closed = {self._real(core, x) for x in conf["paths"] + conf["web_paths"]}
+        self.closed |= {os.path.realpath(os.path.join(core.AI_HOME, "knowledge", x)) for x in core.moved_mod().PERSONAL}
+        coords = set(conf["coordinators"])
         self.public = {d for d, dirs in doms.items() if d not in coords and isinstance(dirs, list)
-                       and not any(self._touches(x, closed) for x in dirs)}
+                       and not any(self._touches(x, self.closed) for x in dirs)}
         self.personal = set(doms) - self.public
+        self.home = os.path.realpath(core.HOME)
+
+    @staticmethod
+    def _real(core, x):
+        p = os.path.join(core.HOME, x[2:]) if x.startswith("~/") else x
+        if not os.path.isabs(p) or "\0" in p:
+            raise ValueError("[private] policy.toml: путь не «~/…» и не абсолютный")
+        return os.path.realpath(p)
 
     @staticmethod
     def _touches(folder, closed):
@@ -94,10 +107,20 @@ class Privacy:
         return base if base in self.public else None
 
     def hidden_rx(self, names):
-        """Шаблон, по которому строка тревоги — о личном: направление, его карточки, входящие, чужие окна (names)."""
+        """Шаблон, по которому строка тревоги — о личном: направление, его карточки, входящие, закрытые папки, чужие
+        окна (names). Имя внутри пути или ветки (feat/plutus-0012-x) — тоже оно."""
         words = {re.escape(x) for x in self.personal | {n for n in names if len(n) > 3}}
-        ids = {re.escape(d.split("-")[0]) + r"-\d{3,}" for d in self.personal} | {r"inbox-\d{3,}", r"daedalus-[\w-]+"}
-        return re.compile(r"(?<![\w-])(?:" + "|".join(sorted(words | ids)) + r")(?![\w-])")
+        for p in self.closed:
+            words.add(re.escape(p))
+            if p.startswith(self.home + os.sep):
+                words.add(re.escape("~" + p[len(self.home):]))
+        ids = {re.escape(d.split("-")[0]) + r"-\d{3,}" for d in self.personal} | {r"inbox-\d{3,}", r"daedalus-\w+"}
+        return re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(sorted(words | ids)) + r")(?![A-Za-z0-9])")
+
+    def alert_hidden(self, line, rx):
+        """Строка о личном или об окне, которого нет среди открытых направлений (в agents.json его уже может не быть)."""
+        names = (a or b for a, b in ALERT_WINDOW_RE.findall(line))
+        return bool(rx.search(line)) or any(n != "zeus" and not self.window(n) for n in names)
 
 
 class Ctx:
@@ -195,6 +218,11 @@ def s_perms(c):
     return c.t, out
 
 
+def asked_for(why):
+    """Чего ждёт окно, без цели: «Bash → команда» — «Bash» (команд и путей из запросов в снимке нет)."""
+    return str(why or "").split(" → ", 1)[0]
+
+
 def s_windows(c):
     rows, at = c.agents
     out = []
@@ -206,7 +234,7 @@ def s_windows(c):
               "direction": d or (base if base in c.privacy.personal else None)}
         if a.get("waitingFor"):
             if d:
-                it["waiting_for"] = c.text(a["waitingFor"], 200)
+                it["waiting_for"] = c.text(asked_for(a["waitingFor"]), 200)
             else:
                 it["private"] = True
         out.append(it)
@@ -235,15 +263,15 @@ def s_alerts(c):
     try:
         names = {COPY_RE.sub("", str(a.get("name") or "")) for a in c.agents[0]}
     except (OSError, ValueError, KeyError, TypeError):
-        names = set()
-    rx = c.privacy.hidden_rx({n for n in names if n not in c.privacy.public and n != "zeus"})
+        names = None  # чьи окна — неизвестно: текст тревог не показываем
+    rx = c.privacy.hidden_rx({n for n in names or () if n not in c.privacy.public and n != "zeus"})
     out = []
     for ln in alerts_day(c.core, c.t)[0]:
         m = ALERT_RE.fullmatch(ln)
         if not m:
             continue
         it = {"at": m.group(1), "from": c.text(m.group(2), 60)}
-        if rx.search(ln):
+        if names is None or c.privacy.alert_hidden(ln, rx):
             it.update(text="о личном или о входящих — полностью в alerts.md", private=True)
         else:
             it["text"] = c.text(m.group(3), 300)
@@ -340,7 +368,7 @@ def waiting_windows(c, merges, perms):
         cards |= {g["card"] for g in ghosts if sid in (g.get("sids") or [])}
         if sid in asked or touchid_covered(c, why, queued):
             continue
-        text = f"Окно {name} ждёт ответа" + (f": {why}" if why and c.privacy.window(name) else "")
+        text = f"Окно {name} ждёт ответа" + (f": {asked_for(why)}" if why and c.privacy.window(name) else "")
         out.append({"kind": "session", "id": sid, "text": text, "where": f"claude attach {sid}"})
     return out, cards
 

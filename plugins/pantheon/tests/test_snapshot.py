@@ -98,8 +98,10 @@ put(st("agents.json"), {"time": NOW, "agents": [
     agent("22222222", "metis-pantheon (2)", "какой вариант"),
     agent("33333333", "plutus-money", "ЛИЧНОЕ окно"),
     agent("44444444", "athena-proja", "подтвердить #7 по Touch ID"),  # уже строкой touchid
-    agent("66666666", "athena-proja (2)", None, "working")]})
-put(st("wait-cards.json"), {"metis-pantheon (2)": {"since": NOW, "sid": "22222222", "known": "", "card": "metis-0002"}})
+    agent("66666666", "athena-proja (2)", None, "working"),
+    agent("77777777", "athena-proja (3)", None, "failed")]})
+put(st("wait-cards.json"), {"metis-pantheon (2)": {"since": NOW, "sid": "22222222", "known": "", "card": "metis-0002"},
+                           "athena-proja (3)": {"since": NOW, "sid": "77777777", "known": "Bash → СЕКРЕТНАЯ-КОМАНДА"}})
 put(st("last-tick"), str(NOW - 10))
 put(os.path.join(PAN, "schedule.toml"), '[[job]]\nname = "board"\ncommand = "pantheon board"\nevery = "tick"\n\n'
                                         '[[job]]\nname = "scout"\ncommand = "pantheon scout"\nevery = "tick"\n')
@@ -108,7 +110,9 @@ P.save_job_state("board", {"last_rc": 0, "last_start": NOW - 100})
 line = P.stamp(NOW - 60)[:16].replace("T", " ")
 put(os.path.join(PAN, "alerts.md"), "".join(f"{x}\n" for x in (
     "2020-01-01 10:00 · watch · старая тревога", f"{line} · watch · обычная тревога для вас",
-    f"{line} · watch · plutus-money (33333333): ЛИЧНОЕ — ждёт вашего ответа")))
+    f"{line} · watch · plutus-money (33333333): ЛИЧНОЕ — ждёт вашего ответа",
+    f"{line} · watch · ветка feat/plutus-0012-x: ЛИЧНОЕ", f"{line} · watch · копия ~/ai/life/money/x: ЛИЧНОЕ",
+    f"{line} · watch · ushedshee-okno (99999999) ждёт вас: ЛИЧНОЕ", f"{line} · board · metis-0001: открытая тревога")))
 put(st("owner-log", "zeus.md"), "СЛОВА-ВЛАДЕЛЬЦА [metis-0001]\n")
 
 
@@ -142,7 +146,8 @@ check("1. windows: as_of — время файла agents.json", sec["windows"][
 check("1. jobs: проход и только нездоровое", [(x["name"], (x["problem"] or "")[:12]) for x in sec["jobs"]["items"]]
       == [("плановый проход", ""), ("scout", "упала, код 3")], sec["jobs"])
 check("1. alerts: за сутки", [x["text"] for x in sec["alerts"]["items"]]
-      == ["обычная тревога для вас", "о личном или о входящих — полностью в alerts.md"], sec["alerts"])
+      == ["обычная тревога для вас", *["о личном или о входящих — полностью в alerts.md"] * 4,
+          "metis-0001: открытая тревога"], sec["alerts"])
 check("1. merges и prs: короткий head, заголовок карточки", sec["merges"]["items"][0]["head"] == "aaaaaaa"
       and sec["merges"]["items"][0]["title"] == "Заголовок metis-0001" and sec["prs"]["items"][0]["core"] is True, sec["prs"])
 check("1. tasks: счётчики", {"by": "status", "name": "waiting", "count": 5} in sec["tasks"]["items"], sec["tasks"])
@@ -151,7 +156,7 @@ check("1. tasks: счётчики", {"by": "status", "name": "waiting", "count":
 W = [(x["kind"], x["id"]) for x in D["waiting"]]
 check("2. порядок touchid, perm, session, ask, do; вопрос окна не повторён заявкой и карточкой", W == [
     ("touchid", "latark/agent-kit#7"), ("perm", "perm-0000000a"), ("perm", "perm-0000000c"), ("session", "22222222"),
-    ("session", "33333333"), ("ask", "metis-0001"), ("ask", "inbox-0001"), ("ask", "mnemo-0001"),
+    ("session", "33333333"), ("session", "77777777"), ("ask", "metis-0001"), ("ask", "inbox-0001"), ("ask", "mnemo-0001"),
     ("ask", "plutus-0001"), ("do", "metis-0003")], W)
 check("2. поля и длина строки", all(set(x) == {"kind", "id", "text", "where"} and 0 < len(x["text"]) <= 160
                                     for x in D["waiting"]), D["waiting"])
@@ -173,6 +178,17 @@ os.rename(st("agents.bak"), st("agents.json"))
 check("4. нет agents.json — ошибка только в windows, остальное цело", E["sections"]["windows"]["items"] == []
       and E["sections"]["windows"]["error"].startswith("FileNotFoundError") and E["sections"]["asks"] == sec["asks"]
       and ("ask", "metis-0001") in [(x["kind"], x["id"]) for x in E["waiting"]], E["sections"]["windows"])
+
+check("4. окна неизвестны — текста тревог нет", all(x.get("private") for x in E["sections"]["alerts"]["items"]),
+      E["sections"]["alerts"])
+policy = os.path.join(HOME, ".claude", "pantheon", "policy.toml")
+good = open(policy, encoding="utf-8").read()
+for name, bad in (("битый policy.toml", "[private\n"), ("непонятный путь", '[private]\npaths = ["ai/life"]\n')):
+    put(policy, bad)
+    X = S.collect(P, NOW)["sections"]
+    check(f"4. {name} — ошибка, а не текст", all(X[k]["error"] and not X[k]["items"]
+                                                 for k in ("asks", "perms", "windows", "alerts")), X)
+put(policy, good)
 
 # --- 5. запись ----------------------------------------------------------------------------------------------------------
 out = os.path.join(ROOT, "out")
