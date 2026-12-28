@@ -5667,11 +5667,13 @@ def agents_timeout():
 
 
 def agents_all():
-    """Список сессий `claude agents --json --all`; None — ответ не JSON. Таймаут и незапуск — исключение, как раньше
+    """Список сессий `claude agents --json --all`; None — ответ не JSON или код не 0 (metis-1629). Таймаут и незапуск — исключение, как раньше
     (metis-1175): вызов внутри запуска окна при таймауте должен упасть, а не решить «сессий нет» и поднять дубль.
     Первый вызов планового прохода ловит их сам (watch._watch)."""
     r = subprocess.run([claude_bin(), "agents", "--json", "--all"], env=claude_env(), capture_output=True, text=True,
                        timeout=agents_timeout())
+    if r.returncode:
+        return None
     try:
         data = json.loads(r.stdout or "[]")
     except ValueError:
@@ -5703,9 +5705,12 @@ def _roster_snapshot_read(meta):
 
 def roster_snapshot():
     """Тик (вне окон): снимок реестра без ключей для окон ролей (metis-1026). Реестра нет — снимок снимается, чтобы окна
-    не видели старых воркеров. Пишет, только если снимок изменился или ему больше трети ROSTER_SNAPSHOT_TTL."""
-    snap = path(ROSTER_SNAPSHOT)
-    r = roster_safe()
+    не видели старых воркеров. Пишет, только если снимок изменился или ему больше трети ROSTER_SNAPSHOT_TTL. Реестр
+    закрыт и проходу — свой же снимок не переписывается: он устаревает по TTL (metis-1276)."""
+    snap, meta = path(ROSTER_SNAPSHOT), {}
+    r = roster_safe(meta)
+    if "snapshot" in meta:
+        return
     if r is None:
         with contextlib.suppress(FileNotFoundError):
             os.remove(snap)
@@ -8111,10 +8116,10 @@ def outside_kick():
     """Проверки вне окна роли ([sb-simplify] п. 7, lib/outside.py) — отдельные процессы со своими замками: две
     дорожки тестов (metis-1081: `outside run` — полный набор, `outside run --quick` — узкие и другие проекты; тесты идут
     минутами и часами, дорожки — параллельно, в каждой один прогон) и проход серверов (`outside run --serve`, сторож
-    живёт, пока есть серверы). Сервер и «стоп» не ждут тестов (metis-0614). Блокировка занята — второй проход не зовётся. `outside run --env-pass` — скрипты с ключами (metis-1287), `--migrate-pass` — миграции Supabase (metis-1133), `--watch` — сторож зависших заходов обеих дорожек (metis-1093)."""
+    живёт, пока есть серверы). Сервер и «стоп» не ждут тестов (metis-0614). Блокировка занята — второй проход не зовётся. `outside run --env-pass` — скрипты с ключами (metis-1287), `--migrate-pass` — миграции Supabase (metis-1133), `--probe-pass` — живые пробы (metis-1548), `--watch` — сторож зависших заходов обеих дорожек (metis-1093)."""
     for name, flag, due in (("outside-run", [], "pending_test"), ("outside-quick", ["--quick"], "pending_quick"),
                             ("outside-serve", ["--serve"], "pending_serve"), ("outside-run-env", ["--env-pass"], "pending_env"),
-                            ("outside-migrate", ["--migrate-pass"], "pending_migrate"), ("outside-watch", ["--watch"], "pending_watch")):
+                            ("outside-migrate", ["--migrate-pass"], "pending_migrate"), ("outside-probe", ["--probe-pass"], "pending_probe"), ("outside-watch", ["--watch"], "pending_watch")):
         try:
             if locked(name) or not getattr(outside_mod(), due)():
                 continue

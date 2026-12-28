@@ -10,6 +10,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta
 
 __all__ = [
@@ -56,11 +57,21 @@ def view_inbox_check():
 def view(quiet=False):
     if not os.path.isdir(P.PANTHEON):
         return 0
+    asked, mark = time.time(), P.path("view-done.json")
     with P.lock("view"):
+        # metis-1442: проход, начатый после этой просьбы, пока она ждала lock, уже всё скопировал — серия правок подряд
+        # даёт два прохода (по 1,7 с процессора), а не по одному на правку
+        done = P.read_json(mark, {}).get("started")
+        if isinstance(done, (int, float)) and asked <= done <= time.time():
+            return 0
+        started = time.time()
         rc = subprocess.run(["/bin/zsh", os.path.join(P.LIB, "view-sync.sh"), P.PANTHEON, P.VIEW, VIEW_INBOX],
                             capture_output=quiet).returncode
         with contextlib.suppress(OSError):
             view_inbox_check()
+        if rc == 0:
+            with contextlib.suppress(OSError):
+                P.write_json(mark, {"started": started})
     return rc
 
 

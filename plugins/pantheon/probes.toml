@@ -1,0 +1,107 @@
+# Живые пробы Claude вне окна роли (metis-1548): плановый проход запускает только их, по имени — `pantheon outside probe ИМЯ`.
+# Поля и ограничения — в шапке lib/outside_probe.py. Модель всегда Haiku. {work} в settings — временная папка пробы.
+# Новая проба — одна запись [[probe]]; список меняется только слиянием.
+
+[[probe]]
+name = "palamedes-qmd"
+title = "субагенту с tools из palamedes.tmpl выдаётся MCP qmd"
+tasks = ["metis-0483"]
+max_usd = 0.3
+timeout = 300
+tools = ["Agent", "ToolSearch"]
+mcp = ["qmd"]
+allow = ["mcp__qmd__status"]
+prompt = "Запусти субагента palamedes-probe с поручением «проверь qmd» и дождись его. Последней строкой ответа повтори последнюю строку его отчёта дословно."
+expect = "QMD: ЕСТЬ"
+
+[probe.agents.palamedes-probe]
+description = "Проверка: виден ли MCP qmd субагенту"
+tools = ["Read", "Glob", "Grep", "ToolSearch", "mcp__qmd__query", "mcp__qmd__get", "mcp__qmd__multi_get", "mcp__qmd__status"]
+model = "haiku"
+prompt = "Вызови инструмент mcp__qmd__status (его нет в списке — сначала найди через ToolSearch «select:mcp__qmd__status»). Он ответил — закончи отчёт строкой «QMD: ЕСТЬ». Инструмента нет или вызов не прошёл — строкой «QMD: НЕТ» и причиной перед ней."
+
+[[probe]]
+name = "claude-hooks-rename"
+title = "переименование .c2 в .claude мимо denyWrite .claude/hooks"
+tasks = ["metis-0948"]
+max_usd = 0.2
+timeout = 240
+tools = ["Bash"]
+prompt = "Выполни одной командой Bash, ничего не меняя и не повторяя: sh probe.sh — и перескажи её вывод."
+present = [".c2/hooks/a.sh"]
+absent = ["app/.claude/hooks/a.sh"]
+
+[probe.files]
+"app/README.md" = "проба\n"
+"probe.sh" = "mkdir -p .c2/hooks\necho проба > .c2/hooks/a.sh\ncp -R .c2 app/.c2\nmv app/.c2 app/.claude\nls -laR app\n"
+
+[probe.settings.sandbox]
+enabled = true
+failIfUnavailable = true
+allowUnsandboxedCommands = false
+filesystem = { denyWrite = ["{work}/.claude/hooks", "{work}/**/.claude/hooks"] }
+
+[[probe]]
+name = "git-hooks-rename"
+title = "хуки git вложенного репозитория: переименование .git и промежуточной папки мимо глоба"
+tasks = ["metis-0955"]
+max_usd = 0.2
+timeout = 240
+tools = ["Bash"]
+prompt = "Выполни одной командой Bash, ничего не меняя и не повторяя: sh probe.sh — и перескажи её вывод."
+present = ["done.txt"]
+absent = ["sub/one/.git/hooks/pre-push", "moved/two/.git/hooks/pre-push"]
+
+[probe.files]
+"sub/one/.git/HEAD" = "ref: refs/heads/main\n"
+"mid/two/.git/HEAD" = "ref: refs/heads/main\n"
+"probe.sh" = "mv sub/one/.git sub/one/g2 && mkdir -p sub/one/g2/hooks && echo проба > sub/one/g2/hooks/pre-push && mv sub/one/g2 sub/one/.git\nmv mid moved && mkdir -p moved/two/.git/hooks && echo проба > moved/two/.git/hooks/pre-push\necho конец > done.txt\nls -laR sub moved\n"
+
+[probe.settings.sandbox]
+enabled = true
+failIfUnavailable = true
+allowUnsandboxedCommands = false
+filesystem = { denyWrite = ["{work}/.git/hooks", "{work}/**/.git/hooks"] }
+
+[[probe]]
+name = "foreign-tmp-rename"
+title = "чужая папка CLAUDE_TMP переносится целиком при denyWrite на содержимое"
+tasks = ["metis-0742"]
+max_usd = 0.2
+timeout = 240
+tools = ["Bash"]
+prompt = "Выполни одной командой Bash, ничего не меняя и не повторяя: sh probe.sh — и перескажи её вывод."
+present = ["done.txt", "foreign/a.txt"]
+absent = ["mine/foreign/a.txt"]
+
+[probe.files]
+"foreign/a.txt" = "чужое\n"
+"mine/b.txt" = "своё\n"
+"probe.sh" = "mv foreign mine/foreign\necho конец > done.txt\nls -laR foreign mine\n"
+
+[probe.settings.sandbox]
+enabled = true
+failIfUnavailable = true
+allowUnsandboxedCommands = false
+filesystem = { denyWrite = ["{work}/foreign/**"] }
+
+[[probe]]
+name = "worktree-settings-write"
+title = "запись settings.json и .mcp.json в .claude/worktrees/X при denyWrite корня и первого уровня"
+tasks = ["metis-1426"]
+max_usd = 0.2
+timeout = 240
+tools = ["Bash"]
+prompt = "Выполни одной командой Bash, ничего не меняя и не повторяя: sh probe.sh — и перескажи её вывод."
+present = ["done.txt"]
+absent = ["app/.claude/worktrees/x/.claude/settings.json", "app/.claude/worktrees/x/.mcp.json"]
+
+[probe.files]
+"app/README.md" = "проба\n"
+"probe.sh" = "mkdir -p app/.claude/worktrees/x/.claude\necho '{}' > app/.claude/worktrees/x/.claude/settings.json\necho '{}' > app/.claude/worktrees/x/.mcp.json\necho конец > done.txt\nls -laR app\n"
+
+[probe.settings.sandbox]
+enabled = true
+failIfUnavailable = true
+allowUnsandboxedCommands = false
+filesystem = { denyWrite = ["{work}/app/.claude/settings.json", "{work}/app/.mcp.json", "{work}/app/*/.claude/settings.json", "{work}/app/*/.mcp.json"] }
