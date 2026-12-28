@@ -175,6 +175,14 @@ def local_checks(k, app):
         check(f"как раньше: {name} — в окне, outside не позван",
               r.returncode == 0 and k.called() is None and "local-pnpm " + " ".join(words[1:]) in r.stdout,
               f"{r.returncode} {k.called()} {r.stdout!r} {r.stderr!r}")
+    ports = {"extra": {"PANTHEON_PORTS": "1"}}
+    r = k.run(app, "pnpm", "run", "check", **ports)
+    check("PANTHEON_PORTS=1 и node_modules на месте — в окне, outside не позван (metis-1212)",
+          r.returncode == 0 and k.called() is None and "local-pnpm run check" in r.stdout, f"{r.stdout!r} {r.stderr!r}")
+    os.rename(os.path.join(app, "node_modules"), os.path.join(k.tmp, "nm.off"))
+    r = k.run(app, "pnpm", "run", "check", **ports)
+    os.rename(os.path.join(k.tmp, "nm.off"), os.path.join(app, "node_modules"))
+    check("PANTHEON_PORTS=1 без node_modules — outside", k.called() is not None, f"{r.stdout!r} {r.stderr!r}")
     r = k.run(app, "/bin/sh", "-c", "echo local-ran", window=False)
     check("вне окна: строка .pantheon-verify идёт как раньше", r.returncode == 0 and "local-ran" in r.stdout
           and k.called() is None, f"{r.returncode} {r.stdout!r}")

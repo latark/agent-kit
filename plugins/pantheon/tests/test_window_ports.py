@@ -117,6 +117,9 @@ def main():
     for name, text in (("не список", 'windows = "athena-shop"'), ("не направления", 'windows = ["workshop", "hq", 1, ["athena-shop"]]')):
         got = ports(f"[local_ports]\n{text}\n")
         check(f"{name}: портов нет ни у кого, тревога {got}", got == (True, [], [], True))
+    ports("")
+    got = ports('[local_ports]\nwindow = ["athena-shop"]\n')
+    check(f"опечатка в ключе (window): портов нет, тревога {got}", got == (True, [], [], True))
 
 
 if __name__ == "__main__":

@@ -3900,7 +3900,8 @@ def _git_out_as_git(name, texts):
 def check_owner_merge(event, tool_input):
     """Сессия без роли (окно владельца): из правил push — только CI перед слиянием PR (решение владельца 01.11,
     metis-0633, merge_gate.owner_ci_problem): gh pr merge и gh api с записью на …/pulls/N/merge — те же проверки
-    (metis-0663, merge_gate.api_merge_args) и git push в принятый PR (push_accepted, metis-0794). Остальное в этой
+    (metis-0663, merge_gate.api_merge_args) и git push в принятый PR (push_accepted, metis-0794). `pantheon merge
+    request` не судим, только пишем сверку кода прошлых head (request_decisions, metis-0966). Остальное в этой
     сессии не судим. Слово merge ищется в словах gh после
     разбора bash, а не в сыром тексте: `gh pr mer''ge` слова merge в тексте не содержит (фоновая проверка 02.11);
     сырой текст — только для отказа, когда подкоманду gh не вычислить. У gh api — только слова этой gh, кроме фильтров
@@ -3935,6 +3936,11 @@ def check_owner_merge(event, tool_input):
             why = push_accepted(texts, cwd, moved)
             if why:
                 return why
+            continue
+        if name and os.path.basename(name.rstrip("/")) == "pantheon":
+            # `pantheon merge request` из окна без роли: та же сверка кода прошлых head, что у ролей (metis-0966). Без неё
+            # старое «вернуть» не снималось, и заявка владельца отклонялась всегда. Команду не судит: только запись
+            _mg().request_decisions(event, texts, None if moved else cwd)
             continue
         if name != "gh":
             continue
