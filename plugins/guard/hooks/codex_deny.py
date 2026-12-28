@@ -33,7 +33,9 @@ SCRIPT_FIRST = {"sed", "gsed", "awk", "gawk", "jq", "yq"}   # первое сл�
 _SED, _AWK = re.compile(r"-[a-zA-Z]*[ef]|--(?:expression|file)"), re.compile(r"-[ef]|--(?:file|source|exec)")
 _JQ = re.compile(r"-[a-zA-Z]*f|--from-file")   # -e у jq — код выхода, а не программа
 SCRIPT_GIVEN = {"sed": _SED, "gsed": _SED, "awk": _AWK, "gawk": _AWK, "jq": _JQ, "yq": _JQ}
-TEXT_NEXT = re.compile(r"-[a-zA-Z]*e|--expression|--regexp")   # sed, grep: следующее слово — программа или образец
+# sed, grep, rg: следующее слово — программа или образец. Перед e — только флаги без значения: в -ename образец уже дан
+TEXT_NEXT = re.compile(r"-[nEsuzabcFGHhIiLloPqRrUVvwxZN]*e|--expression|--regexp")
+FILTERS = {"--exclude", "--exclude-dir", "--include", "--glob", "--iglob", "-g"}   # шаблон отбора файлов, а не файл
 MAX_GLOB = 500
 
 
@@ -169,9 +171,12 @@ def _operands(name, args):
     skip = {C.G._search_pattern_at(name, args)}
     script = name in SCRIPT_FIRST and not any(a and SCRIPT_GIVEN[name].match(a) for a in args)
     text_next = name in ("sed", "gsed") or name in C.G.SEARCHERS
+    filters = FILTERS if name in C.G.SEARCHERS or name == "rsync" else ()
     out = []
     for i, a in enumerate(args):
         if not a or i in skip or (i and text_next and TEXT_NEXT.fullmatch(args[i - 1] or "")):
+            continue
+        if a.partition("=")[0] in filters or (i and args[i - 1] in filters):
             continue
         if a.startswith("-"):
             a = a.partition("=")[2]
