@@ -678,6 +678,23 @@ check("@sentry/nextjs → sentry; typescript → typescript-lsp; next → contex
       {"sentry", "typescript-lsp", "context7"} <= set(miss) and "vercel" not in miss, r.stdout)
 ver = project(home, "vercelapp", {"package.json": pkg(react="19"), "vercel.json": "{}"})
 check("vercel.json → vercel", "vercel" in missing_of(ver)[1])
+# metis-1045: Upstash и Vast.ai — плагины из маркетплейсов вендоров
+gpu = project(home, "gpuapp", {"app/package.json": pkg(**{"@upstash/redis": "^1.37.0"}),
+                               "worker/Dockerfile": "FROM python:3.12 AS b\nFROM vastai/pytorch:2.6.0\n"})
+r, miss = missing_of(gpu)
+check("@upstash/redis → upstash; FROM vastai/… → vastai",
+      miss.get("upstash") == "Upstash" and miss.get("vastai") == "Vast.ai", r.stdout)
+run(home, "apply", "--dir", gpu)
+sh = load(os.path.join(gpu, ".claude", "settings.json"))
+check("apply: upstash@upstash и vastai@vast-ai с маркетплейсами вендоров",
+      sh["enabledPlugins"].get("upstash@upstash") is True and sh["enabledPlugins"].get("vastai@vast-ai") is True
+      and sh["extraKnownMarketplaces"]["upstash"]["source"]["repo"] == "upstash/skills"
+      and sh["extraKnownMarketplaces"]["vast-ai"]["source"]["repo"] == "vast-ai/vast-claude-plugin", json.dumps(sh))
+cpu = project(home, "cpuapp", {"requirements.txt": "vastai\n", "Dockerfile": "# FROM vastai/x\nFROM python:3.12\n"})
+check("пакет vastai → vastai; upstash без зависимости не нужен",
+      "vastai" in missing_of(cpu)[1] and "upstash" not in missing_of(cpu)[1])
+plaindock = project(home, "plaindock", {"Dockerfile": "# FROM vastai/x\nFROM python:3.12\n"})
+check("Dockerfile без образа Vast.ai: vastai не нужен", "vastai" not in missing_of(plaindock)[1])
 nothing = project(home, "bare", {"README.md": "x"})
 check("проект без признаков: пусто", missing_of(nothing)[1] == {})
 skipped = project(home, "refused", {"pyproject.toml": PYPROJECT, ".claude/settings.json":
