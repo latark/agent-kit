@@ -691,17 +691,17 @@ try:
     real_ss = G["_start_session"]
     started = []
     G["_start_session"] = lambda *a, **k: started.append(a) or 0
-    wreq = os.path.join(qdir, "daedalus-vietnam-evisa.req")
+    wreq = os.path.join(qdir, "daedalus-example-evisa.req")
     wdir = os.path.join(P.PANTHEON, "workshop")
     try:
-        rc, out, err = call(["workshop", "vietnam-evisa"])
+        rc, out, err = call(["workshop", "example-evisa"])
         wdata = [json.loads(x) for x in open(wreq).read().splitlines()] if os.path.exists(wreq) else []
         check("1037 start workshop <задача> из hq → заявка без текста, код 0, _start_session не зван",
               rc == 0 and "заявка принята" in out and not started and len(wdata) == 1
-              and set(wdata[0]) == {"target", "time", "by", "workshop"} and wdata[0]["workshop"] == "vietnam-evisa"
-              and wdata[0]["target"] == "daedalus-vietnam-evisa" and wdata[0]["by"] == "zeus", (rc, out, err, wdata))
+              and set(wdata[0]) == {"target", "time", "by", "workshop"} and wdata[0]["workshop"] == "example-evisa"
+              and wdata[0]["target"] == "daedalus-example-evisa" and wdata[0]["by"] == "zeus", (rc, out, err, wdata))
         os.unlink(wreq)
-        rc, out, err = call(["workshop", "vietnam-evisa", "подай анкету"])
+        rc, out, err = call(["workshop", "example-evisa", "подай анкету"])
         wdata = [json.loads(x) for x in open(wreq).read().splitlines()] if os.path.exists(wreq) else []
         ofiles = sorted(os.listdir(wdir)) if os.path.isdir(wdir) else []
         check("1037 с поручением → файл в workshop/ и ключ order в заявке, текста в заявке нет",
@@ -714,14 +714,14 @@ try:
             rc, out, err = call(argv)
             check(f"1037 {why} → отказ код 2, заявки нет", rc == 2 and not os.path.exists(wreq) and not started,
                   (rc, out, err))
-        rc, out, err = call(["workshop", "vietnam-evisa", "--dry-run"])
+        rc, out, err = call(["workshop", "example-evisa", "--dry-run"])
         check("1037 --dry-run → заявки нет", rc == 0 and "была бы принята" in out and not os.path.exists(wreq), (rc, out, err))
-        rc, out, err = call(["workshop", "vietnam-evisa", "--restart"])
+        rc, out, err = call(["workshop", "example-evisa", "--restart"])
         check("1037 --restart → не заявка (прежний путь)", not os.path.exists(wreq) and "заявка принята" not in out,
               (rc, out, err))
 
         # плановый проход: заявка → pantheon start workshop <задача> "Прочитай …/workshop/<order>…" --from tick
-        call(["workshop", "vietnam-evisa", "подай анкету"])
+        call(["workshop", "example-evisa", "подай анкету"])
         order = [json.loads(x) for x in open(wreq).read().splitlines()][0]["order"]
 
         class WSub:
@@ -741,14 +741,14 @@ try:
             G["subprocess"] = real_sub
         argv, env = WSub.seen[0] if WSub.seen else ([], {})
         check("1037 проход: заявка → pantheon start workshop <задача> с текстом поручения --from tick, без роли окна",
-              argv[1:4] == ["start", "workshop", "vietnam-evisa"] and order in argv[4] and argv[-2:] == ["--from", "tick"]
-              and "PANTHEON_ROLE" not in env and got.get("daedalus-vietnam-evisa") == "поднята" and not os.path.exists(wreq),
+              argv[1:4] == ["start", "workshop", "example-evisa"] and order in argv[4] and argv[-2:] == ["--from", "tick"]
+              and "PANTHEON_ROLE" not in env and got.get("daedalus-example-evisa") == "поднята" and not os.path.exists(wreq),
               (WSub.seen, got))
         # подложенная заявка: чужой target/ключ → отклонена, запуска нет
-        for bad_line in ({"target": "daedalus-other", "time": P.stamp(P.now()), "by": "zeus", "workshop": "vietnam-evisa"},
-                         {"target": "daedalus-vietnam-evisa", "time": P.stamp(P.now()), "by": "zeus", "workshop": "vietnam-evisa",
+        for bad_line in ({"target": "daedalus-other", "time": P.stamp(P.now()), "by": "zeus", "workshop": "example-evisa"},
+                         {"target": "daedalus-example-evisa", "time": P.stamp(P.now()), "by": "zeus", "workshop": "example-evisa",
                           "text": "rm -rf"},
-                         {"target": "daedalus-vietnam-evisa", "time": P.stamp(P.now()), "by": "zeus", "workshop": "vietnam-evisa",
+                         {"target": "daedalus-example-evisa", "time": P.stamp(P.now()), "by": "zeus", "workshop": "example-evisa",
                           "order": "../../x.md"}):
             fname = bad_line["target"] + ".req"
             with open(os.path.join(qdir, fname), "w") as fh:

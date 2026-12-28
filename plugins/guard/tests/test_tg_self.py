@@ -81,7 +81,7 @@ BLOCK = [
     ("тело heredoc для Python — один сегмент",
      f"python3 - <<'EOF'\nS = '{TG}'\nsubprocess.run(['security', '{FGP}', '-s', S, '-w'])\nEOF"),
     ("-m с подстановкой — код, не текст", f'git commit -m "$(security {FGP} -s {TG} -w)"'),
-    ("кавычка не закрыта — прежний широкий блок", f'echo "{TG}; security {FGP} -s krisp'),
+    ("кавычка не закрыта — прежний широкий блок", f'echo "{TG}; security {FGP} -s vnote'),
     # argus metis-1480: $ в одинарных кавычках раскроет sh -c / eval; служба в другом сегменте через интерпретатор
     ("export, новой строкой sh -c '…$S…'", f"export S={TG}\nsh -c 'security {FGP} -w -s \"$S\"'"),
     ("sed собирает команду, sh исполняет", f"echo {TG} | sed 's/^/security {FGP} -w -s /' | sh"),
@@ -99,7 +99,7 @@ BLOCK = [
     ("bash -c '…$1…' -m 'tg-read' — аргумент sh -c, не сообщение", f"bash -c 'security {FGP} -w -s \"$1\"' -m '{TG}'"),
     ("dump-keychain без флага службы", f"security dump-keychain -d | grep {TG}"),
     ("watch '…$S…' — только $ в одинарных кавычках", f"export S={TG}; watch -n1 'security {FGP} -w -s \"$S\"'"),
-    ("heredoc: « EOF» с пробелом — ещё тело", f"ssh h <<'EOF'\nS={TG}\n EOF\nsecurity {FGP} -w -s krisp\nEOF"),
+    ("heredoc: « EOF» с пробелом — ещё тело", f"ssh h <<'EOF'\nS={TG}\n EOF\nsecurity {FGP} -w -s vnote\nEOF"),
     # argus круг 3: << где угодно — широкий блок, тела heredoc к сегментам не приклеиваем
     ("<< в двойных кавычках, служба через xargs",
      f'echo {TG} > s\necho "use <<EOF"\nxargs security {FGP} -w -s < s'),
@@ -107,24 +107,24 @@ BLOCK = [
     ("<< в одинарных кавычках, служба через $S",
      f"export S={TG}\ngrep -c '<<' notes.txt\nsecurity {FGP} -w -s \"$S\""),
     ("<< в двойных кавычках, служба через $S", f'export S={TG}\necho "<<"\nsecurity {FGP} -w -s "$S"'),
-    ("ложный блок принят: grep '<<' f", f"grep '<<' f; security {FGP} -s krisp >/dev/null; echo {TG}"),
+    ("ложный блок принят: grep '<<' f", f"grep '<<' f; security {FGP} -s vnote >/dev/null; echo {TG}"),
     ("heredoc-текст про tg-read, ключ другой службы ниже",
-     f"cat > notes.md <<'EOF'\nпро {TG}\nEOF\nsecurity {FGP} -s krisp >/dev/null"),
-    ("<<-'EOF': тело не разбираем", f"ssh h <<-'EOF'\n\tx\n\tEOF\necho {TG}; security {FGP} -s krisp >/dev/null"),
-    ("here-string <<<", f"cat <<< {TG}; security {FGP} -s krisp >/dev/null"),
+     f"cat > notes.md <<'EOF'\nпро {TG}\nEOF\nsecurity {FGP} -s vnote >/dev/null"),
+    ("<<-'EOF': тело не разбираем", f"ssh h <<-'EOF'\n\tx\n\tEOF\necho {TG}; security {FGP} -s vnote >/dev/null"),
+    ("here-string <<<", f"cat <<< {TG}; security {FGP} -s vnote >/dev/null"),
 ]
 PASS = [
     ("git commit про tg-read && проверка ключа другой службы",
-     f'git commit -m "fix {TG} docs" && security {FGP} -s krisp >/dev/null 2>&1'),
+     f'git commit -m "fix {TG} docs" && security {FGP} -s vnote >/dev/null 2>&1'),
     ("pantheon task new с текстом, описывающим правило",
      f"pantheon task new metis-pantheon \"guard tg-secret: сузить\" --why 'блок на security {FGP} -s {TG} -w "
      f"где угодно в команде' --option \"А — сегменты: security {FGP} -s {TG} блок\""),
     ("--why=… с текстом правила", f"pantheon task set metis-1 --why='security {FGP} -s {TG}'"),
-    ("апостроф в двойных кавычках не ломает разбор", f'echo "it\'s"; security {FGP} -s krisp -w; echo {TG}'),
-    ("&> вплотную к слову — разбор не сбивается", f"security {FGP} -s krisp -w&>/dev/null; echo {TG}"),
-    ("комментарий про tg-read на соседней строке", f"# ключ {TG} не трогаем\nsecurity {FGP} -s krisp >/dev/null"),
-    ("комментарий со словом bash — не интерпретатор", f"# через bash не надо, {TG}\nsecurity {FGP} -s krisp >/dev/null"),
-    ("перенаправление < — не heredoc", f"cat < notes.md; echo {TG}; security {FGP} -s krisp >/dev/null"),
+    ("апостроф в двойных кавычках не ломает разбор", f'echo "it\'s"; security {FGP} -s vnote -w; echo {TG}'),
+    ("&> вплотную к слову — разбор не сбивается", f"security {FGP} -s vnote -w&>/dev/null; echo {TG}"),
+    ("комментарий про tg-read на соседней строке", f"# ключ {TG} не трогаем\nsecurity {FGP} -s vnote >/dev/null"),
+    ("комментарий со словом bash — не интерпретатор", f"# через bash не надо, {TG}\nsecurity {FGP} -s vnote >/dev/null"),
+    ("перенаправление < — не heredoc", f"cat < notes.md; echo {TG}; security {FGP} -s vnote >/dev/null"),
 ]
 
 
@@ -150,7 +150,7 @@ SOURCE_PASS = [
 def near_file(gap):
     """.py: tg-read, затем через gap строк поиск пароля."""
     return "\n".join([f'SERVICE = "{TG}"'] + ["x = 1"] * (gap - 1)
-                     + [f'subprocess.run(["security", "{FGP}", "-s", "krisp"])']) + "\n"
+                     + [f'subprocess.run(["security", "{FGP}", "-s", "vnote"])']) + "\n"
 
 
 def tg_secret_cases(mod, path):

@@ -1259,7 +1259,7 @@ def wt_env(root, wt):
 
 def _hooks_inside(wt, env, root=None):
     """Все core.hooksPath конфигурации репозитория (не system, global и не -c команды — там GIT_SAFE с /dev/null) —
-    папки внутри рабочего дерева wt (P.hooks_inside, metis-1473: .githooks english-coach). Не прочиталось — нет."""
+    папки внутри рабочего дерева wt (P.hooks_inside, metis-1473: .githooks demo-app). Не прочиталось — нет."""
     # metis-1468: или, абсолютным путём, внутри основной копии root — у части проектов значение абсолютное
     # (<основная копия>/.githooks), а конфиг у копий общий: из-за этого 83 копии одного проекта стояли с
     # «core.hookspath». Относительный путь git берёт от рабочего дерева копии — его сверяем только с wt.

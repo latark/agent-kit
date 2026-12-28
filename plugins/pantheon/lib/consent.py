@@ -720,7 +720,7 @@ def consent(rest):
     if (sub := consent_sub(rest)) is not None:
         return sub
     if not rest or not CONSENT_ID.fullmatch(rest[0]) or rest[0] in SUBCOMMANDS:
-        print("pantheon consent <id> [--days N] — id задачи вида metis-0032 или tbankrot-8057746", file=sys.stderr)
+        print("pantheon consent <id> [--days N] — id задачи вида metis-0032 или shop-0001", file=sys.stderr)
         return 2
     qid, days = rest[0], 7.0
     if "--days" in rest:

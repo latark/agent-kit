@@ -74,10 +74,10 @@ def main():
     run = lambda *a: subprocess.run([PY311, "-I", RUN_PY, *a], env=env, capture_output=True, text=True)
 
     # старые папки на месте; файлы со старыми путями во всех видах
-    for rel in (AK, f"{WS}/avito", FIN):
+    for rel in (AK, f"{WS}/bazar", FIN):
         os.makedirs(os.path.join(tmp, rel))
     task = os.path.join(tmp, "ai", "pantheon", "directions", "metis-pantheon", "tasks", "metis-0001.md")
-    write(task, f"---\nstatus: done\ntouches: [~/{AK}/plugins/x.py]\n---\nсм. ~/{AK}. И $HOME/{WS}/avito, "
+    write(task, f"---\nstatus: done\ntouches: [~/{AK}/plugins/x.py]\n---\nсм. ~/{AK}. И $HOME/{WS}/bazar, "
                 f"/Users/someone/{FIN}/a.csv и {tmp}/{AK}/README.md.\nНе путь: ~/{AK}-old, ~/{AK}.git, ~/{P}/workshopx\n")
     agent = os.path.join(tmp, ".claude", "agents", "x.md")
     write(agent, f"папка ~/{WS}/<задача>\n")
@@ -88,7 +88,7 @@ def main():
     write(transcript, json.dumps({"cwd": f"{tmp}/{AK}"}) + "\n")
     wt_hist = os.path.join(tmp, ".claude", "projects", key(AK) + "--claude-worktrees-a1", "s2.jsonl")
     write(wt_hist, "{}\n")
-    ws_hist = os.path.join(tmp, ".claude", "projects", key(f"{WS}/avito"), "s3.jsonl")
+    ws_hist = os.path.join(tmp, ".claude", "projects", key(f"{WS}/bazar"), "s3.jsonl")
     write(ws_hist, "{}\n")
     write(os.path.join(tmp, ".claude", "history.jsonl"), f'{{"project": "{tmp}/{AK}"}}\n')
     write(os.path.join(tmp, ".claude", "plugins", "cache", "c.py"), f"~/{AK}\n")
@@ -121,7 +121,7 @@ def main():
     os.symlink(ext, os.path.join(tmp, "ai", "link.md"))
     cj = os.path.join(tmp, ".claude.json")
     write(cj, json.dumps({"projects": {f"{tmp}/{AK}": {"hasTrustDialogAccepted": True, "allowedTools": ["x"]},
-                                       f"{tmp}/{WS}/avito": {"hasTrustDialogAccepted": True},
+                                       f"{tmp}/{WS}/bazar": {"hasTrustDialogAccepted": True},
                                        "/other": {"lastCwd": f"{tmp}/{FIN}/sub"}}, "n": 1}, indent=2))
 
     r = run("migrate-paths")
@@ -141,7 +141,7 @@ def main():
           "~/ai/pantheon/directions/metis-pantheon/tasks/metis-0001.md: 5" in out and "~/.claude/agents/x.md: 1" in out
           and "MEMORY.md: 2" in out and f"~/{AK}/README.md" not in out and "plugins/guard" not in out
           and f"история {key(AK)} → {key('ai/agent-kit')}" in out and "~/.claude.json: 3" in out
-          and f"история {key(f'{WS}/avito')} → {key('ai/workshop/avito')}" in out)
+          and f"история {key(f'{WS}/bazar')} → {key('ai/workshop/bazar')}" in out)
     check("--dry-run: транскрипты, history.jsonl, .git, плагины, worktree, личное, двоичное — вне плана",
           "s1.jsonl" not in out and "history.jsonl" not in out and ".git" not in out and "plugins/cache" not in out
           and "worktrees/a1" not in out and "money.md" not in out and "bin.dat" not in out)
@@ -179,7 +179,7 @@ def main():
     check("pantheon check: старые пути — строкой «предупреждение», на код выхода не влияют",
           "предупреждение · старый путь" in r.stdout)
 
-    new_av = os.path.join(tmp, ".claude", "projects", key("ai/workshop/avito"))
+    new_av = os.path.join(tmp, ".claude", "projects", key("ai/workshop/bazar"))
     write(os.path.join(new_av, "keep.jsonl"), "{}\n")
     write(os.path.join(new_av, "s3.jsonl"), "другой\n")   # одноимённый файл: конфликт, прежний остаётся
     tr_before = read(transcript)
@@ -192,14 +192,14 @@ def main():
     r = run("migrate-paths", "agent-kit", "workshop", "finances")
     out = r.stdout
     check("слияние истории: одноимённый файл — конфликт, код 1, файл и старая папка на месте, остальное сделано",
-          r.returncode == 1 and f"конфликт файл {key('ai/workshop/avito')}/s3.jsonl" in out
+          r.returncode == 1 and f"конфликт файл {key('ai/workshop/bazar')}/s3.jsonl" in out
           and read(os.path.join(new_av, "s3.jsonl")) == "другой\n" and os.path.isfile(ws_hist)
           and os.path.isfile(os.path.join(new_av, "keep.jsonl"))
           and os.path.isdir(os.path.join(tmp, ".claude", "projects", key("ai/agent-kit"))))
     text = read(task)
     check("карточка: все виды путей заменены, похожие — нет",
           "touches: [~/ai/agent-kit/plugins/x.py]" in text and "см. ~/ai/agent-kit." in text
-          and "$HOME/ai/workshop/avito" in text and "/Users/someone/ai/life/finances/a.csv" in text
+          and "$HOME/ai/workshop/bazar" in text and "/Users/someone/ai/life/finances/a.csv" in text
           and f"{tmp}/ai/agent-kit/README.md" in text and f"~/{AK}-old" in text and f"~/{AK}.git" in text
           and f"~/{P}/workshopx" in text)
     check("роль заменена; код agent-kit на новом месте — нет (его меняет PR)",
@@ -233,7 +233,7 @@ def main():
     data = json.load(open(cj, encoding="utf-8"))
     check("~/.claude.json: записи под новым ключом с доверием и allowedTools, строки заменены, прочее как было",
           data["projects"].get(f"{tmp}/ai/agent-kit") == {"hasTrustDialogAccepted": True, "allowedTools": ["x"]}
-          and data["projects"].get(f"{tmp}/ai/workshop/avito") == {"hasTrustDialogAccepted": True}
+          and data["projects"].get(f"{tmp}/ai/workshop/bazar") == {"hasTrustDialogAccepted": True}
           and data["projects"]["/other"]["lastCwd"] == f"{tmp}/ai/life/finances/sub" and data["n"] == 1
           and f"{tmp}/{AK}" not in data["projects"])
     r = run("migrate-paths", "agent-kit", "finances")
