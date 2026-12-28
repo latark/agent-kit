@@ -876,7 +876,9 @@ def tests():
                 'OTHER = [\n    "a",\n    "b",\n]\n\n\ndef f():\n    out = {\n        "permissions": [\n'
                 '            "x",\n        ],\n    }\n    return out\n'
                 '\n\ndef g(data):\n    if (data.get("a") or\n            "permissions" in data):\n        data["x"] = 1\n'
-                '    if data.get("b"):\n        data["y"] = 2\n    return data\n')
+                '    if data.get("b"):\n        data["y"] = 2\n    return data\n'
+                '\n\ndef h(a,\n      permissions=None):\n    return a + 1\n'
+                '\n\n@dec(\n    "denyRead")\ndef k():\n    return 7\n')
     pan = os.path.join(fresh, "plugins", "pantheon", "lib", "pantheon.py")
     with open(pan, "w") as fh:
         fh.write(base_src)
@@ -891,6 +893,9 @@ def tests():
             # Д3 argus R2-1 и Д4 argus R2-2 PR #394: составная инструкция со словом окна в заголовке
             ("многострочное условие if, слово на другой строке — защита", '    if (data.get("a") or\n',
              '    if (data.get("c") or\n', True),
+            # metis-0998: у аргументов def своих номеров строк нет; слово окна в декораторе
+            ("тело def со словом окна в аргументах — защита", "    return a + 1\n", "    return a + 2\n", True),
+            ("тело def со словом окна в декораторе — защита", "    return 7\n", "    return 8\n", True),
             ("тело if со словом окна в условии — защита", '        data["x"] = 1\n', '        data["x"] = 0\n', True),
             ("тело if без слов окон — не защита", '        data["y"] = 2\n', '        data["y"] = 3\n', False)):
         with open(pan, "w") as fh:
