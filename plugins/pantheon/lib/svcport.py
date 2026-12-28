@@ -4,6 +4,8 @@
 слушает и молчит. Поэтому до bootstrap ждём, пока порт освободится, после — что он занят, то есть слушается.
 Проба — bind, а не подключение: подключение к сокету launchd само запустило бы службу. bind не дал ответа (песочница
 окна — EPERM) — «проверить нельзя», а не «занят»: служба поднимается, как без проверки. Тесты: test_svc_port.py.
+Загруженную службу смотрит svc_check (metis-1695): сокет из plist держит сам launchd, пока служба загружена, — и у
+прокси по требованию, погашенного простоем. Поэтому свободный порт — сбой у любой службы с сокетом.
 """
 import errno
 import os
@@ -14,8 +16,8 @@ import time
 
 # P — модуль pantheon: его ставит загрузчик pantheon._attach до выполнения файла, «P = None» здесь затёр бы его.
 
-__all__ = ["svc_start"]
-FREE_WAIT = 10    # с: столько прежняя служба отдаёт порт после bootout
+__all__ = ["svc_check", "svc_start"]
+FREE_WAIT = 15    # с: столько прежняя служба отдаёт порт после bootout; прокси (ondemand.py) — до 12 с после SIGTERM
 LISTEN_WAIT = 2   # с: столько launchd ставит сокет после bootstrap
 STEP = 0.2
 
@@ -59,6 +61,19 @@ def _port_fail(name, port, why):
             else "служба не поднята, повтор на следующем проходе")
     return _fail(name, f"port-{port}", f"порт 127.0.0.1:{port} {why}; {tail}; кто держит порт: "
                  f"lsof -nP -iTCP:{port} -sTCP:LISTEN")
+
+
+def svc_check(name, port, state):
+    """Загруженная служба (state — ответ svc_running; None — не загружена, её поднимет svc_start): порт сокета
+    слушается или сокета нет — отметка тревоги снята, иначе — тревога. Проверить порт нельзя — отметка как была."""
+    if state is None:
+        return
+    heard = port is None or _wait(port, False, LISTEN_WAIT)
+    if heard:
+        P.clear_once("svc-" + name)
+    elif heard is False:
+        _fail(name, f"port-{port}", f"загружена, но порт 127.0.0.1:{port} не слушается; поднять заново — "
+              f"pantheon jobs pause {name}, затем resume")
 
 
 def svc_start(name, plist, port):

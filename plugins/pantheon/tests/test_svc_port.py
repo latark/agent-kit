@@ -83,7 +83,7 @@ class Mac:
         self.t += s
 
 
-def sync(mac, svc=QMD, ns=LIVE, fresh=True):
+def sync(mac, svc=QMD, ns=LIVE, fresh=True, pid=4242):
     """Один проход сверки. fresh — plist прежний, другой: служба заменяется. → (вывод, строки тревог)."""
     if fresh:
         shutil.rmtree(os.path.join(STATE, "once"), ignore_errors=True)
@@ -92,9 +92,11 @@ def sync(mac, svc=QMD, ns=LIVE, fresh=True):
         with open(os.path.join(AGENTS, f"pantheon.svc.{svc['name']}.plist"), "w") as fh:
             fh.write("<plist/>")
     M._launchctl = mac.launchctl
-    M.svc_running = lambda name: 4242 if mac.loaded else None
-    M.svc_start = ns["svc_start"]
-    ns["port_free"], ns["time"] = mac.free, mac
+    M.svc_running = lambda name: pid if mac.loaded else None
+    M.svc_last_exit = lambda name: 0
+    M.svc_start, M.svc_check = ns["svc_start"], ns.get("svc_check", LIVE["svc_check"])
+    for names in (ns, LIVE):  # svc_check берётся из LIVE, когда подменён только svc_start
+        names["port_free"], names["time"] = mac.free, mac
     err = io.StringIO()
     with contextlib.redirect_stderr(err):
         M._services_sync({"service": [svc]}, svc["name"])
@@ -110,15 +112,22 @@ def s_wait(ns):
     return mac.listening and mac.calls == ["bootout", "bootstrap"] and 3 <= mac.t < 4 and not out and not alerts
 
 
+def s_proxy(ns):
+    """Порт занят 12 с — столько прокси qmd закрывает его после SIGTERM: дождались, тревоги нет."""
+    mac = Mac(busy=12)
+    out, alerts = sync(mac, ns=ns)
+    return mac.listening and mac.calls == ["bootout", "bootstrap"] and not out and not alerts
+
+
 def s_busy(ns):
-    """Порт занят и через 10 с: bootstrap не зовётся, причина в выводе на каждом проходе, тревога одна; освободился —
+    """Порт занят и через 15 с: bootstrap не зовётся, причина в выводе на каждом проходе, тревога одна; освободился —
     следующий проход поднимает."""
     mac = Mac(busy=1000)
     out, alerts = sync(mac, ns=ns)
-    good = (mac.calls == ["bootout"] and 10 <= mac.t < 11 and f"порт 127.0.0.1:{PORT} занят дольше 10 с" in out
+    good = (mac.calls == ["bootout"] and 15 <= mac.t < 16 and f"порт 127.0.0.1:{PORT} занят дольше 15 с" in out
             and "повтор на следующем проходе" in out and alerts == 1)
     out, alerts = sync(mac, ns=ns, fresh=False)
-    good = good and "занят дольше 10 с" in out and alerts == 1 and "bootstrap" not in mac.calls
+    good = good and "занят дольше 15 с" in out and alerts == 1 and "bootstrap" not in mac.calls
     mac.t = 2000
     out, alerts = sync(mac, ns=ns, fresh=False)
     return good and mac.listening and not out and alerts == 1 and not os.path.exists(M.once_path("svc-qmd"))
@@ -175,10 +184,54 @@ def s_refuse(ns):
     return mac.calls == ["bootout", "bootstrap"] and "launchd не принял (Bootstrap failed: 5)" in out and alerts == 1
 
 
-SCENES = [s_wait, s_busy, s_retry, s_silent, s_stuck, s_blind, s_ok, s_plain, s_refuse]
+def s_deaf(ns):
+    """Загружена, порт не слушается: тревога одна, причина в выводе на каждом проходе, служба не трогается."""
+    mac = Mac()
+    sync(mac, ns=ns)
+    mac.listening, mac.calls = False, []
+    out, alerts = sync(mac, ns=ns, fresh=False)
+    good = f"загружена, но порт 127.0.0.1:{PORT} не слушается" in out and alerts == 1
+    out, alerts = sync(mac, ns=ns, fresh=False)
+    return good and "не слушается" in out and alerts == 1 and not mac.calls
+
+
+def s_healed(ns):
+    """Службу подняли мимо svc_start (вход в систему): отметка снята — и с сокетом, и без; такой же сбой позже — снова
+    тревога; исправную проход не ждёт. Порт проверить нельзя — отметка остаётся."""
+    good = True
+    for svc in (QMD, PLAIN):
+        mac = Mac()
+        sync(mac, svc, ns)
+        mark = "svc-" + svc["name"]
+        M.alert_once(mark, f"port-{PORT}", "служба x: прежний сбой")
+        mac.blind = True
+        out, _ = sync(mac, svc, ns, fresh=False)
+        good = good and os.path.exists(M.once_path(mark)) == (svc is QMD) and not out
+        mac.blind = False
+        out, _ = sync(mac, svc, ns, fresh=False)
+        good = good and not os.path.exists(M.once_path(mark)) and not out and mac.t == 0
+    mac = Mac()
+    sync(mac, ns=ns)
+    M.alert_once("svc-qmd", f"port-{PORT}", "служба x: прежний сбой")
+    sync(mac, ns=ns, fresh=False)
+    mac.listening = False
+    return good and sync(mac, ns=ns, fresh=False)[1] == 2
+
+
+def s_idle(ns):
+    """Служба по требованию погашена простоем: процесса нет, сокет держит launchd — ни тревоги, ни ожидания."""
+    mac = Mac()
+    svc = {**QMD, "idle_min": 20}
+    sync(mac, svc, ns)
+    mac.calls = []
+    out, alerts = sync(mac, svc, ns, fresh=False, pid=0)
+    return not out and not alerts and not mac.calls and mac.t == 0
+
+
+SCENES = [s_wait, s_proxy, s_busy, s_retry, s_silent, s_stuck, s_blind, s_ok, s_plain, s_refuse, s_deaf, s_healed, s_idle]
 MUTANTS = [
     ("_wait(port, True, FREE_WAIT) is False", "False", s_wait),
-    ("FREE_WAIT = 10 ", "FREE_WAIT = 1 ", s_wait),
+    ("FREE_WAIT = 15 ", "FREE_WAIT = 10 ", s_proxy),
     ("_wait(port, False, LISTEN_WAIT) is not False", "True", s_retry),
     ("range(2)", "range(1)", s_retry),
     ("range(2)", "range(3)", s_silent),
@@ -188,7 +241,13 @@ MUTANTS = [
     ("if not ok and P.svc_running(name) is None:", "if False:", s_refuse),
     ("left = P.svc_running(name) is not None", "left = False", s_stuck),
     ("except (OSError, subprocess.SubprocessError)", "except ZeroDivisionError", s_stuck),
-    ('P.clear_once("svc-" + name)', "pass", s_busy),
+    ('            P.clear_once("svc-" + name)', "            pass", s_busy),
+    ('    if heard:\n        P.clear_once("svc-" + name)', "    if heard:\n        pass", s_healed),
+    ("    if state is None:\n        return\n", "", s_ok),
+    ("heard = port is None or _wait", "heard = _wait", s_healed),
+    ("    if heard:", "    if heard is not False:", s_healed),
+    ("elif heard is False:", "elif False:", s_deaf),
+    ("elif heard is False:", "else:", s_healed),
     ("    print(f\"pantheon: служба {name}: {why}\", file=sys.stderr)\n", "", s_busy),
 ]
 
@@ -205,6 +264,13 @@ def test_revert():
         check(f"откат на прежний код роняет {scene.__name__}", not scene({"svc_start": old_start}))
     for scene in (s_ok, s_plain, s_blind):
         check(f"{scene.__name__}: поведение то же, что у прежнего кода", scene({"svc_start": old_start}))
+
+
+def test_check_revert():
+    """Откат metis-1695: загруженную службу _services_sync не смотрит."""
+    for scene in (s_deaf, s_healed):
+        ns = {**LIVE, "svc_check": lambda name, port, state: None}
+        check(f"откат svc_check роняет {scene.__name__}", not scene(ns))
 
 
 def test_mutants():
@@ -258,6 +324,7 @@ if __name__ == "__main__":
     for scene in SCENES:
         check(" ".join(scene.__doc__.split()), scene(LIVE), scene.__name__)
     test_revert()
+    test_check_revert()
     test_mutants()
     print(f"{len(OK)} из {len(OK) + len(FAIL)} прошли")
     sys.exit(1 if FAIL else 0)
