@@ -68,6 +68,8 @@ hosts = "primary" идут только на главном Mac (primary_host).
   pantheon board archive [--days N]     датированные блоки board.md («Сейчас», «Сессии и хозяйство») старше N дней
                                         (по умолчанию 7) — в archive/ГГГГ-ММ.md без потерь; check следит за board.md
   pantheon status                       один экран для отладки: плановый проход, сессии, вопросы к вам, тревоги, защиты, sync, места heavy, версии
+  pantheon snapshot [--json]            что ждёт вас, строками; --json — снимок всех разделов для панелей (lib/snapshot.py,
+                                        metis-1705), его же проход доски пишет в STATE/snapshot.json; только чтение
   pantheon night [status|report]        недельный лимит: неделя, линия, запас, зона, ночь, снимок; report — блок
                                         «Лимит» для сводки (lib/night.py)
   pantheon night ask <id> <направление> [ГГГГ-ММ-ДД]   вопрос о ночной пачке для окна вопросов Зевса: ночь
@@ -1407,6 +1409,7 @@ def _fp_board_inputs():
     out += _fp_files([os.path.join(PANTHEON, "directions.toml"), os.path.join(PANTHEON, "schedule.toml")])
     out += _fp_files([os.path.join(PANTHEON, "board.md")])  # строка встраивания ![[board-auto]] (metis-0397)
     out += _fp_files([path("agents.json")]) + _fp_dir(path("stopped"), 1)  # хозяева задач (metis-0868)
+    out += _fp_files([path("wait-cards.json"), path("paused")]) + _fp_dir(path("perm"), 1)  # snapshot.json (metis-1705)
     out += _fp_board_auto()
     try:  # следы работы для статусов (metis-0397, п. 7): записи worktree и живые копии, PR, закрывающие задачи
         S = boardstatus_mod()
@@ -2207,6 +2210,7 @@ def _plugin_version(name):
 def status():
     t = now()
     warn, sections = [], []
+    snap = _plugin_map_mod("snapshot")
 
     def section(title, lines):
         sections.append((title, lines or ["—"]))
@@ -2229,23 +2233,10 @@ def status():
         lines.append(f"schedule.toml не прочитать: {type(e).__name__}")
         warn.append("schedule.toml")
     for job in jobs_list:
-        st = job_state(job["name"])
-        if job.get("enabled") is False or st.get("disabled"):
-            continue
-        if direction_job(job) is not None and direction_job_problem(job):
-            bad = f"окно направления не поднять: {direction_job_problem(job)}"
-        elif direction_job(job) is None and parse_command(job.get("command")) is None:
-            bad = "команда не разрешена"
-        elif job_window_problem(parse_command(job.get("command"))):
-            bad = job_window_problem(parse_command(job.get("command")))
-        elif st.get("paused"):
-            bad = "на паузе"
-        elif st.get("last_rc") not in (None, 0):
-            bad = f"упала, код {st['last_rc']} ({ago(st.get('last_start'))})"
-        else:
-            continue
-        lines.append(f"{job['name']}: {bad}")
-        warn.append(f"задача {job['name']}")
+        bad = snap.job_problem(sys.modules[__name__], job, job_state(job["name"]))
+        if bad:
+            lines.append(f"{job['name']}: {bad}")
+            warn.append(f"задача {job['name']}")
     with contextlib.suppress(OSError, ValueError):
         sched_s = load_schedule()
         for svc in sched_s.get("service") or []:
@@ -2329,14 +2320,8 @@ def status():
 
     # тревоги за сутки
     lines = []
-    day = stamp(t - 86400)[:16].replace("T", " ")
     with contextlib.suppress(OSError):
-        recent = [ln.strip() for ln in open(os.path.join(PANTHEON, "alerts.md"), encoding="utf-8")
-                  if re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d · ", ln) and ln[:16] >= day]
-        N = notify_mod()  # план трения 1.6: пометка журнала — в самой строке, просьбы координатору — по виду
-        jr = [ln for ln in recent if N.journal_line(ln.split(" · ", 2)[-1])]
-        zeus = [ln for ln in recent if N.alert_route(ln.split(" · ", 2)[-1])[0] == "zeus"]
-        own = [ln for ln in recent if ln not in jr and ln not in zeus]
+        own, jr, zeus = snap.alerts_day(sys.modules[__name__], t)
         lines = [f"за сутки: {len(own)} вам, {len(jr)} в журнал" + (f", {len(zeus)} Зевсу" if zeus else "")] + [ln[:110] for ln in own[-3:]]
     section("Тревоги", lines)
 
@@ -8861,6 +8846,7 @@ PROC_T0 = None  # monotonic начала процесса (ставит run.py �
 BOARD_NOTIFY_WAIT = 20.0  # с ждать блокировку notify: занята дольше — проход идёт без уведомлений, а не до таймаута
 BOARD_HARD_GRACE = 5.0  # с сверх бюджета до жёсткого SIGALRM: мягкие пропуски (замок, сводка) успевают раньше
 BOARD_AUTO_MIN = 8.0  # с: осталось меньше — сводку board-auto.md этого прохода пропускаем, соберёт следующий
+SNAPSHOT_MIN = 4.0  # с: осталось меньше — снимок snapshot.json этого прохода пропускаем
 
 
 class BoardClock:
@@ -8989,6 +8975,7 @@ def _board(clock):
             else:
                 with clock.phase("сводка"):
                     board_auto_sync(T)
+            snapshot_sync(clock)
     for ln in status_lines + lines:
         print(ln)
     if primary and os.environ.get("PANTHEON_METRICS") != "0":
@@ -9463,6 +9450,22 @@ def board_auto_sync(T):
     clear_once("board-waiting")
     if made:
         print("waiting-auto.md: «Ждёт владельца» обновлено — " + ", ".join(made))
+
+
+def snapshot_sync(clock):
+    """Снимок для панелей STATE/snapshot.json (metis-1705, lib/snapshot.py) — в проходе доски, после сводки и независимо от
+    её исхода. Карточки уже в кэше чтения tasks.py. Сбой — тревога, проход доски идёт дальше."""
+    if clock.left() < SNAPSHOT_MIN:
+        clock.skipped.append("снимок (бюджет)")
+        return
+    with clock.phase("снимок"):
+        try:
+            m = _plugin_map_mod("snapshot")
+            m.write(STATE, m.collect(sys.modules[__name__]))
+        except Exception as e:  # noqa: BLE001 — сбой снимка не ломает проход доски
+            alert_once("snapshot", type(e).__name__, f"snapshot.json: снимок не записан ({type(e).__name__}: {e})", "board")
+            return
+    clear_once("snapshot")
 
 
 def board_auto_watch(t, sched):
@@ -10832,6 +10835,8 @@ def main(argv):
         return batch_suggest_run(rest)
     if cmd == "status":
         return status()
+    if cmd == "snapshot":
+        return _plugin_map_mod("snapshot").main(rest, sys.modules[__name__])
     if cmd == "check" and "--moved" in rest:
         return 1 if check_moved(force=True) else 0
     if cmd == "migrate-paths":
