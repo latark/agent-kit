@@ -7636,9 +7636,16 @@ def direction_check(name):
 
 def project_tools_cmd():
     """Команда project-tools: соседний плагин рядом (клон репозитория — тот же код, что у этого pantheon), иначе в
-    PATH (установленный плагин; версия без --json даст код 2 — предупреждения не будет). Нет — None."""
+    PATH (версия без --json даст код 2 — предупреждения не будет), иначе установленный плагин по installPath
+    (metis-1699: в PATH планового прохода его нет) — только проверенное дерево (installed_dir), свой исполняемый файл
+    внутри него. Нет — None."""
     near = os.path.join(os.path.dirname(PLUGIN), "project-tools", "bin", "project-tools")
-    return near if os.access(near, os.X_OK) else shutil.which("project-tools")
+    found = near if os.access(near, os.X_OK) else shutil.which("project-tools")
+    if found or not verified_record("project-tools"):   # записи нет — плагин не ставили: без тревоги installed_dir
+        return found
+    cmd = os.path.join(installed_dir("project-tools") or "/nonexistent", "bin", "project-tools")
+    own = os.path.realpath(cmd) == cmd and os.path.isfile(cmd) and os.stat(cmd).st_uid == os.getuid()
+    return cmd if own and os.access(cmd, os.X_OK) else None
 
 
 def direction_warnings(name):

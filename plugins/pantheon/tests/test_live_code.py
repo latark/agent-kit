@@ -254,6 +254,29 @@ check("кэш хеша: подмена файла + os.utime на старый m
 got = py(h, "P.verified_write('x', sys.argv[2], 'digest-сверки', '1', 't'); print(P.verified_record('x')['hash'])", groot)
 check("verified_write пишет переданный хеш сверки, а не пересчитанный", got == ["digest-сверки"], got)
 
+# metis-1699: project-tools ни рядом, ни в PATH (плановый проход) — берётся из installPath проверенного дерева
+h, clone, cache = home()
+plugins = os.path.join(h, ".claude", "plugins")
+ptree = os.path.join(plugins, "cache", "agent-kit", "project-tools", "0.1.0")
+pbin = os.path.join(ptree, "bin", "project-tools")
+write(os.path.join(ptree, ".claude-plugin", "plugin.json"), "{}")
+write(pbin, "#!/bin/sh\n")
+os.chmod(pbin, 0o755)
+data = json.load(open(os.path.join(plugins, "installed_plugins.json")))
+data["plugins"]["project-tools@agent-kit"] = [{"scope": "user", "installPath": ptree}]
+write(os.path.join(plugins, "installed_plugins.json"), json.dumps(data))
+PTC = "import os; P.PLUGIN = '/nonexistent/pantheon/1'; os.environ['PATH'] = '/nonexistent'; print(P.project_tools_cmd())"
+got = py(h, PTC)
+check("project-tools: установлен, но не проверен (verified.json) — команды нет, тревоги нет",
+      got == ["None"] and "project-tools" not in alerts(h), f"{got} {alerts(h)[-300:]}")
+verify(h, "project-tools", ptree)
+got = py(h, PTC)
+check("project-tools: рядом и в PATH нет — команда из installPath установленного плагина", got == [os.path.realpath(pbin)], got)
+os.chmod(pbin, 0o644)
+verify(h, "project-tools", ptree)
+got = py(h, PTC)
+check("project-tools: файл не исполняемый — команды нет", got == ["None"], got)
+
 
 # тест-страж: installed_dir без сверки (checked=False) — только в plugins_accept; current ведут только известные
 # места, и никогда — копия, из которой запущен (PLUGIN)
