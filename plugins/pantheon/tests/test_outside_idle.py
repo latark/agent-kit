@@ -120,7 +120,8 @@ res, dt = run("while :; do echo tick; sleep 0.5; done", timeout=12,
 check("строка раз в 0,5 с — не гасится по тишине (стоп только по общему сроку)",
       res.get("state") == "done" and "дольше" in res.get("why", "") and "тишина" not in res.get("why", ""), res)
 
-res, dt = run("echo busy; " + SPIN, timeout=6)
+# 1 % окна в 1–4 с — 10–40 мс: libproc и /proc такой прирост видят и под нагрузкой, целые секунды ps — нет (metis-1696)
+res, dt = run("echo busy; " + SPIN, timeout=12, idle=4)
 check("молчит, но жжёт CPU — не гасится по тишине",
       res.get("state") == "done" and "тишина" not in res.get("why", ""), res)
 
@@ -175,6 +176,13 @@ check("ни libproc, ни ps — CPU не узнать — не гасим, то
 check("tree_cpu узнаёт время процессов дерева (иначе тест «считает» ничего не доказывает)",
       O.tree_cpu(os.getpgid(0)) is not None)
 
+_proc, O.PROC = O.PROC, os.path.join(_ROOT, "proc")
+os.makedirs(os.path.join(O.PROC, "7"))
+with open(os.path.join(O.PROC, "7", "stat"), "w") as fh:
+    fh.write("7 (a) b (c) R 1 7 7 0 -1 0 0 0 0 0 150 27 9 9 20 0 1 0 5\n")
+check("/proc: доли секунды, имя со скобками; ушедший процесс пропущен; ни одного — None",
+      O._cpu_procfs({7, 8}) == 177 / os.sysconf("SC_CLK_TCK") and O._cpu_procfs({8}) is None)
+O.PROC = _proc
 check("разбор времени ps", O._cpu_secs("1:02.50") == 62.5 and O._cpu_secs("1:00:00") == 3600
       and O._cpu_secs("1-00:00:01") == 86401 and O._cpu_secs("x") is None)
 

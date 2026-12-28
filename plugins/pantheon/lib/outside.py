@@ -207,7 +207,7 @@ LOAD_PER_CORE на ядро ждёт спада в итоге queued; красн
 Ждёт только полный набор (решение владельца 12.11, metis-1057): пока он ждёт, другие заявки test его дорожки идут вперёд — заявка
 набора возвращается в очередь, срок ожидания считается от первого начала: его помнит проход, а не заявка роли (Defer). Сторож тишины (metis-0770): лог прогона не
 растёт IDLE_TIMEOUT (900 с) и CPU дерева процессов (user+sys: на macOS по libproc, без setuid /bin/ps, который под
-sandbox-exec не запускается; на Linux по ps) за окно вырос меньше IDLE_CPU (1 % ядра) → группа
+sandbox-exec не запускается; на Linux по /proc) за окно вырос меньше IDLE_CPU (1 % ядра) → группа
 гасится SIGKILL, итог failed «тишина N мин, последний вывод: <строка>» (меньше минуты — «N с»; у прогона с ключами тестов —
 только «гашение по тишине N мин», без строки и хвоста), в журнал — запись test-silent; считающий без
 вывода прогон не гасится. CPU не узнать (ни libproc, ни ps) — не гасим, одна запись test-silent-nocpu за прогон. Профиль:
@@ -1334,12 +1334,33 @@ def _tree_cpu_libproc(pid):
     return total * scale if got else None
 
 
+PROC = "/proc"
+
+
+def _cpu_procfs(pids):
+    """CPU-секунды процессов pids из /proc/<pid>/stat (Linux: тики по 10 мс, а ps даёт целые секунды — metis-1696) или
+    None: /proc нет или ни одного ответа. utime и stime — 12-е и 13-е поля после «)»: в имени бывают пробелы и скобки."""
+    total, got = 0, False
+    for p in pids:
+        try:
+            with open(os.path.join(PROC, str(p), "stat"), "rb") as fh:
+                f = fh.read().rpartition(b")")[2].split()
+            total, got = total + int(f[11]) + int(f[12]), True
+        except (OSError, ValueError, IndexError):
+            continue
+    return total / os.sysconf("SC_CLK_TCK") if got else None
+
+
 def _tree_cpu_ps(pid):
-    """CPU-секунды группы pid и её потомков по ps (Linux; на macOS — если libproc не ответил) или None."""
+    """CPU-секунды группы pid и её потомков или None: дерево по ps, время — из /proc (Linux), нет его — тоже по ps
+    (macOS, если libproc не ответил)."""
     table = ps_table()
     pids = _tree(pid, table) if table else set()
     if not pids:
         return None
+    cpu = _cpu_procfs(pids)
+    if cpu is not None:
+        return cpu
     try:
         out = subprocess.run([PS, "-axo", "pid=,time="], capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
