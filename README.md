@@ -989,6 +989,12 @@
   строка: имя Mac из PANTHEON_HOST, scutil или имени ядра, «Unknown» — не имя; нет ни в одном — причина по каждому;
   пауза всего планировщика входит в итог (metis-1030). `claude` нет, не запустился или молчит дольше срока — строка с
   причиной в разделе «Сессии», остальной экран цел (metis-1247). Тест — `plugins/pantheon/tests/test_status_words.py`.
+- `plugins/pantheon/lib/snapshot.py` — `pantheon snapshot [--json]` (metis-1705): снимок для панелей, только чтение, без
+  сети. `waiting` — что ждёт владельца (Touch ID, разрешения, окна, вопросы, «руками») готовыми строками; разделы asks,
+  merges, perms, windows, jobs, alerts, prs, tasks, limit — каждый со своими `as_of` и `error`: сбой одного не роняет
+  остальные, код 0. Проход доски пишет то же в `STATE/snapshot.json` (атомарно, 0600). Личные направления (папки из
+  `[private]` policy.toml), входящие, мастерская и окна вне реестра — только номером или именем, `"private": true`; слов
+  владельца и команд из запросов разрешения в снимке нет. Тест — `plugins/pantheon/tests/test_snapshot.py`.
 - Документы из факта и что остаётся руками (metis-0828, 0829, 1005). Собирает код, руками внутри не править: `board-auto.md`
   (сводка прохода; первая строка `**Сейчас ДД.ММ ЧЧ:ММ**` — время сборки, три направления с самой свежей строкой
   журнала STATUS.md, имена живых окон по снимку сессий `STATE/agents.json` не старше 30 мин, номера заявок merge в
@@ -1876,6 +1882,7 @@
     python3 -I plugins/pantheon/tests/test_board.py   # задачи и доска владельца
     python3 -I plugins/pantheon/tests/test_board_text.py   # сводка доски board-auto.md, тревога свежести, archive STATUS
     python3 -I plugins/pantheon/tests/test_status_words.py # слова экрана pantheon status: карантин sync, имя Mac
+    python3 -I plugins/pantheon/tests/test_snapshot.py     # pantheon snapshot: форма, сбой раздела, 0600, личное, порядок
     python3 -I plugins/pantheon/tests/test_board_md.py     # «PR слит, задача открыта», проверка и archive board.md
     python3 -I plugins/pantheon/tests/test_board_status.py # статусы задач и пачек по worktree, PR и составу
     python3 -I plugins/pantheon/tests/test_config_check.py   # правила карантина правок ~/.claude (SEC-15)
