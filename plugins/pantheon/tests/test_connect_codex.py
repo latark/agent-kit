@@ -63,6 +63,15 @@ def run(*args, tty=False, **env):
     return r.returncode, r.stdout + r.stderr
 
 
+def warn(**env):
+    """Строка pantheon check о Codex ('' — молчит)."""
+    code = "import sys, importlib.util as u; s = u.spec_from_file_location('c', sys.argv[1]); m = u.module_from_spec(s); " \
+           "s.loader.exec_module(m); m.check()"
+    r = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(LIB, "connect.py")], env={**ENV, **env}, capture_output=True,
+                       text=True, timeout=60)
+    return r.stdout + r.stderr
+
+
 def backups():
     return sorted(f for f in os.listdir(CODEX) if f.endswith(".bak"))
 
@@ -81,6 +90,7 @@ before = read(FILE)
 
 code, out = run("--status")
 check("--status до подключения: не подключён, версия Codex", code == 0 and "не подключён" in out and "0.179.0" in out, out)
+check("check: не подключён — молчит", warn() == "" and warn(CODEX_HOME=os.path.join(ROOT, "nope")) == "", warn())
 for mark in ("CLAUDECODE", "PANTHEON_ROLE", "CODEX_THREAD_ID", "CODEX_SESSION_ID"):
     for args in ((), ("--off",)):
         code, out = run(*args, tty=True, **{mark: "1"})
@@ -114,17 +124,21 @@ HASHES = {"PreToolUse": "ef443eccf7f2592fb7c6ec55e31807e5d19613d6d773060fd88f4fa
 check("хеш записи совпадает с хешем Codex", {e: C.entry_hash(e, g) for e, g in C.ours().items()}
       == {e: "sha256:" + h for e, h in HASHES.items()})
 check("--status: не подтверждён — так и сказано", "не работает — хуки не подтверждены" in run("--status")[1])
+check("check: не подтверждён — строка", warn().startswith("предупреждение · Codex:") and "не подтверждены" in warn(), warn())
 trust = 'model = "m"\n' + "".join(f'[hooks.state."{FILE}:{label}:{i}:0"]\ntrusted_hash = "sha256:{HASHES[e]}"\n' for e, label, i in (
     ("PreToolUse", "pre_tool_use", 1), ("PostToolUse", "post_tool_use", 0), ("UserPromptSubmit", "user_prompt_submit", 0)))
 write(CONFIG, trust)
 check("--status: подтверждён", "хуки подтверждены" in run("--status")[1], run("--status")[1])
+check("check: подключён и подтверждён — молчит", warn() == "", warn())
 write(CONFIG, trust.replace(HASHES["PreToolUse"], "0" * 64))
 check("--status: подтверждена другая запись — не работает", "не подтверждены" in run("--status")[1])
 write(CONFIG, trust.replace("[hooks.state", "enabled = false\n[hooks.state", 2).replace("enabled = false\n", "", 1))
 check("--status: хук выключен в Codex — не работает", "не подтверждены" in run("--status")[1])
+check("check: хук выключен — строка", "выключены" in warn(), warn())
 write(CONFIG, trust)
 os.rename(os.path.join(GUARD, "codex_gate.py"), os.path.join(GUARD, "x"))
 check("--status: файла проверки нет — сказано", "файла проверки нет" in run("--status")[1])
+check("check: файла проверки нет — строка", "файла проверки нет" in warn(), warn())
 os.rename(os.path.join(GUARD, "x"), os.path.join(GUARD, "codex_gate.py"))
 
 # старая своя запись обновляется на месте, чужая после неё не сдвигается
@@ -132,6 +146,7 @@ data["hooks"]["PreToolUse"][1]["hooks"][0]["timeout"] = 3
 data["hooks"]["PreToolUse"].append({"hooks": [{"type": "command", "command": "echo поздний"}]})
 write(FILE, json.dumps(data, ensure_ascii=False))
 check("--status: старая запись — предлагает обновить", "старой записью" in run("--status")[1])
+check("check: старая запись — строка", "старой записью" in warn(), warn())
 run()
 groups = json.loads(read(FILE))["hooks"]["PreToolUse"]
 check("старая запись обновлена на своём месте", len(groups) == 3 and groups[1] == C.ours()["PreToolUse"]
@@ -149,6 +164,11 @@ check("--off: копия прежнего файла есть", now in [read(os.
 check("--off повторно — нечего убирать", run("--off", tty=True)[0] == 0 and json.loads(read(FILE)) == left)
 check("config.toml команда не меняла", read(CONFIG) == trust)
 
+write(FILE, "{ " + C.MARK)
+check("check: испорчен файл с нашей записью — строка, а не падение", warn().startswith("предупреждение · Codex:"), warn())
+write(FILE, "{")
+check("check: испорчен чужой файл — молчит", warn() == "", warn())
+check("pantheon check зовёт эту проверку", '_plugin_map_mod("connect").check()' in read(os.path.join(LIB, "pantheon.py")))
 for name, text in {"не JSON": "{", "список": "[]", "группы не списком": '{"hooks": {"Stop": {}}}'}.items():
     write(FILE, text)
     code, out = run()

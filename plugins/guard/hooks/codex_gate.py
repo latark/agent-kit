@@ -7,8 +7,10 @@
 
 Перевод (по исходникам Codex 0.179):
   Bash                 — как есть: tool_input.command, cwd — папка вызова;
+  Bash с apply_patch   — отказ (codex_rules.py): патч в оболочке не разбирается;
   apply_patch          — на каждый файл патча своё событие, путь — от cwd: Add → Write; Update → Edit с изменённым
                          куском (Move to — ещё Write нового пути и удаление старого); Delete → удаление;
+                         кусок не лёг на файл, файла нет или файл назван дважды — отказ;
                          удаление → Write с пустым текстом и Bash «rm -- путь»: его судят и как правку, и как rm;
   mcp__…, прочие имена — как есть; spawn_agent → Agent (так же его зовёт matcher Codex).
 Ответ — самый строгий из всех: отказ — код 2 и причина в stderr; «ask» — тоже отказ (Codex на «ask» пропускает
@@ -16,9 +18,9 @@
 PostToolUse (Bash) и UserPromptSubmit идут так же, но не отказывают: они ставят и снимают метку tg-taint, а код 2 на них
 глотал бы сообщение владельца. Их сбой — строка в guard-failures.log.
 
-Окружение не меняется (PANTHEON_ROLE не ставится и не убирается), кроме двух имён для обработчиков:
-CLAUDE_PLUGIN_ROOT и GUARD_BRANCH=1 — без него хук плагина молчал бы, полагаясь на управляемые настройки Claude Code,
-которых у Codex нет.
+Окружение не меняется (PANTHEON_ROLE не ставится и не убирается), кроме трёх имён для обработчиков: CLAUDE_PLUGIN_ROOT,
+GUARD_BRANCH=1 — без него хук плагина молчал бы, полагаясь на управляемые настройки Claude Code, которых у Codex нет, — и
+GUARD_CODEX=1: protect-config добавляет проверки codex_rules.py (патч в оболочке, файлы самой этой защиты).
 
 Не видит: hosted WebSearch и ввод в уже открытую команду (write_stdin) — Codex не шлёт о них событий.
 """
@@ -30,6 +32,7 @@ import signal
 import subprocess
 import sys
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 
 HOOKS = os.path.dirname(os.path.abspath(__file__))
@@ -72,24 +75,34 @@ def header(line):
     return None
 
 
+def chunk(context=None):
+    return {"context": context, "old": [], "new": [], "same": [], "eof": False}
+
+
 def update_line(op, line):
-    """Строка внутри Update File: перенос, начало куска или строка куска."""
+    """Строка внутри Update File: перенос, начало куска или строка куска. same — пары номеров строк контекста."""
     bare, chunks = line.rstrip(), op["chunks"]
+    ended = bool(chunks) and chunks[-1]["eof"]
     if not chunks and op["move"] is None and bare.startswith(MOVE):
         op["move"] = bare[len(MOVE):]
     elif bare == "@@" or bare.startswith("@@ "):
-        chunks.append({"context": bare[3:] or None, "old": [], "new": []})
-    elif bare == EOF_MARK and chunks:
+        chunks.append(chunk(bare[3:] or None))
+    elif ended and not bare:
         pass
-    elif line[:1] in ("", " ", "+", "-"):
-        if not chunks:
-            chunks.append({"context": None, "old": [], "new": []})
-        if line[:1] != "+":
-            chunks[-1]["old"].append(line[1:])
-        if line[:1] != "-":
-            chunks[-1]["new"].append(line[1:])
-    else:
+    elif ended or line[:1] not in ("", " ", "+", "-", "*") or (line[:1] == "*" and (bare != EOF_MARK or not chunks)):
         raise Refuse(f"патч не разобран: строка «{line[:80]}»")
+    elif bare == EOF_MARK:
+        chunks[-1]["eof"] = True
+    else:
+        if not chunks:
+            chunks.append(chunk())
+        c = chunks[-1]
+        if line[:1] in ("", " "):
+            c["same"].append((len(c["old"]), len(c["new"])))
+        if line[:1] != "+":
+            c["old"].append(line[1:])
+        if line[:1] != "-":
+            c["new"].append(line[1:])
 
 
 def parse_patch(text):
@@ -116,21 +129,28 @@ def parse_patch(text):
     return ops
 
 
-def find(lines, want, start):
-    """Место want в lines не раньше start: точно, затем без пробелов в конце, затем без пробелов по краям; иначе None."""
-    for norm in (str, str.rstrip, str.strip):
-        w = [norm(x) for x in want]
+# как normalise в seek_sequence.rs: типографские тире, кавычки и пробелы → ASCII
+PLAIN = str.maketrans({**dict.fromkeys("\u2010\u2011\u2012\u2013\u2014\u2015\u2212", "-"),
+                       **dict.fromkeys("\u2018\u2019\u201a\u201b", "'"), **dict.fromkeys("\u201c\u201d\u201e\u201f", '"'),
+                       **dict.fromkeys("\u00a0\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000", " ")})
+
+
+def find(lines, want, start, eof=False):
+    """Место want в lines не раньше start (eof — в самом конце): точно, без пробелов в конце, без пробелов по краям,
+    с приведением Unicode-знаков; иначе None. Порядок проходов — seek_sequence.rs Codex 0.179."""
+    if eof:
+        start = max(start, len(lines) - len(want))
+    for norm in (str, str.rstrip, str.strip, lambda x: x.strip().translate(PLAIN)):
+        w, have = [norm(x) for x in want], [norm(x) for x in lines]
         for i in range(start, len(lines) - len(w) + 1):
-            if [norm(x) for x in lines[i:i + len(w)]] == w:
+            if have[i:i + len(w)] == w:
                 return i
     return None
 
 
-def patched(text, chunks):
-    """Текст файла после кусков патча или None — кусок на файл не лёг."""
-    lines, pos = text.split("\n"), 0
-    if lines[-1] == "":
-        lines.pop()
+def replacements(lines, chunks):
+    """Замены [(с какой строки, сколько строк, новые строки)] по исходным строкам файла или None — кусок не лёг."""
+    out, pos = [], 0
     for c in chunks:
         if c["context"] is not None:
             at = find(lines, [c["context"]], pos)
@@ -138,15 +158,41 @@ def patched(text, chunks):
                 return None
             pos = at + 1
         old, new = c["old"], c["new"]
-        at = find(lines, old, pos) if old else len(lines)
+        if not old:
+            out.append((len(lines), 0, new))
+            continue
+        at = find(lines, old, pos, c["eof"])
         if at is None and old[-1] == "":   # пустая последняя строка куска — конец файла
             old, new = old[:-1], new[:-1] if new[-1:] == [""] else new
-            at = find(lines, old, pos)
+            at = find(lines, old, pos, c["eof"])
         if at is None:
             return None
-        lines[at:at + len(old)] = new
-        pos = at + len(new)
-    return "\n".join(lines) + "\n"
+        i = j = 0
+        # строки контекста остаются как в файле, хотя совпали неточно
+        for a, b in [s for s in c["same"] if s[0] < len(old) and s[1] < len(new)] + [(len(old), len(new))]:
+            if (i, j) != (a, b):
+                out.append((at + i, a - i, new[j:b]))
+            i, j = a + 1, b + 1
+        pos = at + len(old)
+    return sorted(out, key=lambda r: r[0])
+
+
+def patched(text, chunks):
+    """Текст файла после кусков патча (концы строк — как в файле) или None — кусок на файл не лёг."""
+    parts = re.split(r"(\r\n|\r|\n)", text)
+    lines, ends = parts[::2], parts[1::2]
+    if lines[-1] == "":
+        lines.pop()
+    nl = ends[0] if ends else "\n"
+    ends += [nl] * (len(lines) - len(ends))
+    todo = replacements(lines, chunks)
+    if todo is None:
+        return None
+    out, at = [], 0
+    for start, count, new in todo:
+        out += [a + b for a, b in zip(lines[at:start], ends[at:start], strict=True)] + [x + nl for x in new]
+        at = start + count
+    return "".join(out + [a + b for a, b in zip(lines[at:], ends[at:], strict=True)])
 
 
 def read_file(path):
@@ -178,29 +224,35 @@ def removal(path):
     return [("Write", {"file_path": path, "content": ""}), ("Bash", {"command": f"rm -- {shlex.quote(path)}"})]
 
 
+def same_file(path):
+    """Ключ файла: настоящий путь без учёта регистра и формы Юникода."""
+    return unicodedata.normalize("NFC", os.path.realpath(path)).casefold()
+
+
 def patch_calls(text, cwd):
     """Патч → [(инструмент Claude Code, вход)]."""
-    calls = []
+    calls, seen = [], set()
     for op in parse_patch(text):
         paths = [op["path"]] + ([op["move"]] if op["move"] is not None else [])
         if any(not p.strip() or "\0" in p for p in paths):
             raise Refuse("патч не разобран: пустой путь")
-        path = os.path.join(cwd, op["path"])
+        path, *moved = (os.path.join(cwd, p) for p in paths)
+        for key in map(same_file, (path, *moved)):
+            if key in seen:   # второе действие судилось бы по старому тексту с диска
+                raise Refuse("разбейте патч: один файл — одно действие")
+            seen.add(key)
         if op["kind"] == "add":
             calls.append(("Write", {"file_path": path, "content": "".join(x + "\n" for x in op["lines"])}))
         elif op["kind"] == "delete":
             calls += removal(path)
         else:
             before = read_file(path)
-            after = patched(before, op["chunks"]) if before else None
-            if after is None:   # файла нет или кусок не лёг: судим строки патча как есть
-                old, new = ("\n".join(x for c in op["chunks"] for x in c[k]) for k in ("old", "new"))
-                calls.append(("Edit", {"file_path": path, "old_string": old, "new_string": new}))
-                after = new
-            else:
-                calls.append(("Edit", edit_input(path, before, after)))
-            if op["move"] is not None:
-                calls.append(("Write", {"file_path": os.path.join(cwd, op["move"]), "content": after}))
+            after = None if before is None else patched(before, op["chunks"])
+            if after is None:
+                raise Refuse(f"патч не ложится на файл {op['path']}: прочитайте файл заново и повторите правку")
+            calls.append(("Edit", edit_input(path, before, after)))
+            for target in moved:
+                calls.append(("Write", {"file_path": target, "content": after}))
                 calls += removal(path)
     return calls
 
@@ -314,7 +366,7 @@ def judge(event):
     if not todo:
         return []
     deadline = time.monotonic() + TOTAL
-    env = {**os.environ, "CLAUDE_PLUGIN_ROOT": ROOT, "GUARD_BRANCH": "1"}
+    env = {**os.environ, "CLAUDE_PLUGIN_ROOT": ROOT, "GUARD_BRANCH": "1", "GUARD_CODEX": "1"}
     with ThreadPoolExecutor(min(WORKERS, len(todo))) as pool:
         return list(pool.map(lambda j: run_job(j, deadline, env), todo))
 

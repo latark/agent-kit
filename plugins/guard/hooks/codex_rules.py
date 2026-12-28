@@ -1,0 +1,99 @@
+"""Две проверки protect-config только для сессии Codex (metis-1710, 1714). Зовёт protect_config.check_protect_config,
+когда codex_gate.py поставил обработчикам GUARD_CODEX=1; сессии Claude Code сюда не попадают.
+
+1. Патч через оболочку (`apply_patch <<EOF`, `sh -c 'apply_patch …'`) — отказ. Тело не разбирается: Codex перехватывает
+   только простую форму, а остальные запускают программу apply_patch, о правках которой хукам не сообщают.
+2. Своя защита — hooks.json и config.toml Codex и папка обработчиков guard в копии маркетплейса — агенту закрыта: без
+   записи, её подтверждения или обработчика Codex молча перестаёт проверять. Роли у вольной сессии нет, поэтому общий
+   список protect-config её не касается; разбор целей Bash — тот же, что у него.
+Это защита от ошибки агента, а не от намеренного обхода: запись из скрипта (python, make) не видна, как и в Claude.
+"""
+import os
+import re
+
+import protect_config as C
+
+APPLY = re.compile(r"(?<![\w.-])apply_?patch(?![\w.-])", re.I)
+APPLY_NAMES = {"apply_patch", "applypatch"}
+SELF_FLAG = "--codex-run-as-apply-patch"   # так сам Codex запускает себя вместо программы apply_patch
+LOOKUP = {"which", "type", "command", "whence"}   # отдают путь программы: их операнд может стать именем команды
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+# после этих программ слово apply_patch — текст. Нужны только под обёрткой (`time grep apply_patch x`): её разбор
+# считает командой каждый операнд
+TEXT_TOOLS = {"grep", "egrep", "fgrep", "ggrep", "rg", "ag", "ack", "git", "gh", "echo", "printf", "which", "type", "man",
+              "cat", "sed", "awk", "find", "fd", "ls", "head", "tail", "wc", "pytest", "python", "python3", "node",
+              "vitest", "jest"}
+PATCH_REASON = ("правьте файлы инструментом apply_patch, не через оболочку: патч внутри команды проверка Пантеона "
+                "не видит")
+# чем в тексте команды названы защищённые файлы, если саму цель записи разбор не вычислил
+WORDS = re.compile(r"\.codex(?![\w-])|marketplaces/agent-kit", re.I)
+
+
+def _wrapped_text(name, args):
+    """Под обёрткой слово apply_patch — операнд текстовой программы (`time rg apply_patch`) или `command -v`."""
+    if name not in C.G._WRAPPERS and name != "xargs":
+        return False
+    at = next((i for i, x in enumerate(args) if x and os.path.basename(x).lower() in APPLY_NAMES), None)
+    if at is None:
+        return False
+    return (any(x and os.path.basename(x) in TEXT_TOOLS for x in args[:at])
+            or (name == "command" and args[0] in ("-v", "-V")))
+
+
+def shell_patch(cmd, cwd):
+    """Команда запускает apply_patch — или может запустить, а разбор этого не вычислил."""
+    if SELF_FLAG in cmd:
+        return True
+    targets, cmds = C.G.bash_analysis(cmd, cwd)
+    calls = sum(name in APPLY_NAMES for name, _ in cmds)
+    if calls > sum(_wrapped_text(name, args) for name, args in cmds):
+        return True
+    if not APPLY.search(cmd):
+        return False
+    if not cmds and C.G.UNRESOLVED in targets:   # команда не разобрана
+        return True
+    fed = {name for name, _ in C.G._STDINS.get((cmd, cwd), ())}
+    for name, args in cmds:
+        if name in SHELLS and (None in args or (name not in fed and all(x.startswith("-") for x in args))):
+            return True   # код оболочке — из переменной или конвейера
+        if name == "?" and not any(x and APPLY.search(x) for n, rest in cmds if n not in LOOKUP for x in rest):
+            return True   # apply_patch — в самом имени команды: $(which apply_patch)
+    return False
+
+
+def guarded():
+    """Файлы, без которых Codex перестаёт проверять: его хуки и настройки, обработчики guard."""
+    return C.codex_files() + [os.path.realpath(os.path.dirname(C.G.MARKET_GUARD))]
+
+
+def own_guard(event, tool, tool_input):
+    """Цели записи среди guarded(): сам файл или папка над ним (не выше домашней: `cp a ~/` — обычное дело)."""
+    G, prot = C.G, guarded()
+    cwd, targets = G.write_targets(event, tool, tool_input)
+    cmd = tool_input.get("command") or ""
+    # ~/.codex, папка guard и вторая папка Codex; $CODEX_HOME роли codex-dev сюда не входит (codex_files)
+    named = WORDS.search(cmd) or (len(prot) > 3 and "CODEX_HOME" in cmd)
+    if G.UNRESOLVED in targets and named:
+        return ["цель записи не разобрать, а в команде названы настройки Codex или файлы guard"]
+    for d in C._logical_dirs(tool, tool_input, cwd):
+        targets += G.write_targets({**event, "cwd": d}, tool, tool_input)[1]
+    targets = C._cd_then(event, tool, tool_input, [p for p in targets if p != G.UNRESOLVED])
+    if tool == "Bash":
+        cmds = G.bash_analysis(cmd, cwd)[1]
+        targets += (C._tree_dests(cmds, cwd, targets) + C._unpack_dests(cmds, cwd, targets)
+                    + C._mirror_dests(cmds, cwd, targets) + C._git_targets(cmds, cwd) + C._clone_dests(cmds, cwd))
+    home = os.path.realpath(G.HOME)
+    return [p for p in dict.fromkeys(targets) if G._inside(p, prot)
+            or (any(G._inside(x, [p]) for x in prot) and not G._inside(home, [p]))]
+
+
+def problem(event, tool, tool_input):
+    """Причина отказа или None."""
+    if tool == "Bash" and shell_patch(tool_input.get("command") or "", os.path.realpath(event.get("cwd") or os.getcwd())):
+        return PATCH_REASON
+    bad = own_guard(event, tool, tool_input)
+    if bad:
+        return (f"Правило protect-config: hooks.json и config.toml Codex и файлы guard ({C._tilde(bad[0])}) агент не "
+                "меняет — на них держится проверка этой сессии. Нужна правка — попросите владельца; хуки он ставит и "
+                "снимает сам: pantheon connect codex.")
+    return None

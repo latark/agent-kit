@@ -10123,6 +10123,7 @@ def check(paths=None, quiet=False):
         check_layout(quiet)  # папка вне карты «что где» — предупреждение (metis-0899)
         check_private_cover(quiet)  # личная папка вне [private] paths — предупреждение (metis-0894)
         check_excluded()
+        _plugin_map_mod("connect").check()   # Codex подключён, а хуки не подтверждены, выключены или устарели (metis-1714)
         browser_mod().check_sites(quiet)  # нет [browser] read_sites в policy.toml — предупреждение (metis-1112)
         coord_errs = check_coordinators(quiet)
         coord_errs += check_task_projects(T, quiet)

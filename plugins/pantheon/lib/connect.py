@@ -184,22 +184,39 @@ def gate_missing():
                  if not os.path.isfile(p)), None)
 
 
-def status():
+def trouble():
+    """→ (подключён ли, что не так или None)."""
     path = hooks_file()
     hooks = load(path).get("hooks", {})
-    found = {e: places(hooks, e) for e in LABELS}
-    current = with_ours(hooks) == hooks
-    if not any(found.values()):
-        print("Codex: не подключён. Подключить — pantheon connect codex")
-    elif not current:
-        print("Codex: подключён не полностью или старой записью. Обновить — pantheon connect codex")
-    elif gate_missing():
-        print(f"Codex: подключён, но файла проверки нет ({gate_missing()}) — Codex будет отказывать во всём. "
-              "Обновите плагины: pantheon plugins update")
-    elif not trusted(path, hooks):
-        print("Codex: записан, но не работает — хуки не подтверждены. " + TRUST)
-    else:
-        print("Codex: подключён, хуки подтверждены.")
+    if not any(places(hooks, e) for e in LABELS):
+        return False, None
+    if with_ours(hooks) != hooks:
+        return True, "подключён не полностью или старой записью. Обновить — pantheon connect codex"
+    if gate_missing():
+        return True, (f"подключён, но файла проверки нет ({gate_missing()}) — Codex будет отказывать во всём. "
+                      "Обновите плагины: pantheon plugins update")
+    if not trusted(path, hooks):
+        return True, "записан, но не работает — хуки не подтверждены или выключены. " + TRUST
+    return True, None
+
+
+def check():
+    """Строка для pantheon check: Codex подключён, а проверка в нём не работает. Не подключён — молчит."""
+    try:
+        _, why = trouble()
+    except Refused as e:
+        with contextlib.suppress(OSError), open(hooks_file(), encoding="utf-8", errors="replace") as fh:
+            if MARK in fh.read():   # файл испорчен вместе с нашей записью
+                print(f"предупреждение · Codex: {e}")
+        return
+    if why:
+        print(f"предупреждение · Codex: {why}")
+
+
+def status():
+    connected, why = trouble()
+    print("Codex: " + (why or ("подключён, хуки подтверждены." if connected else
+                               "не подключён. Подключить — pantheon connect codex")))
     print(f"Версия Codex: {codex_version() or 'не установлен'} (проверено на 0.179)")
     print("Уровень: команды, правки файлов и MCP проверяются до выполнения по правилам guard, как в сессии Claude без "
           "роли, и при полном доступе тоже. Где Claude спросил бы вас, Codex получает отказ; сбой проверки — отказ.")
