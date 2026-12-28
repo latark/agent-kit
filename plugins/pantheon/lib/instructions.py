@@ -46,7 +46,7 @@ def instructions_check(quiet=False):
             if os.path.isdir(r) and not any(r == x or r.startswith(x.rstrip("/") + "/") for x in roots):
                 roots = [x for x in roots if not x.startswith(r.rstrip("/") + "/")] + [r]
     here, limit, glob_size = P.codex_setup()
-    short = lambda p: p.replace(P.HOME, "~")
+    short = P.tilde
     cut, long_ = [], []
     for root in sorted(roots):
         for d, chain, lines in P.instruction_files(root):

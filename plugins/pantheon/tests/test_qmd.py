@@ -287,7 +287,7 @@ def test_embed_cleanup_time():
             clock[0] += spent
             return 0
 
-        qmd.run = fake
+        qmd.run, qmd.rebuild_vectors = fake, lambda timeout: 0  # перекладка — test_qmd_rebuild.py
         spent = qmd.EMBED_LIMIT - qmd.CLEANUP_MIN + 1
         with contextlib.redirect_stdout(io.StringIO()) as out:
             code = qmd.embed()
@@ -296,7 +296,7 @@ def test_embed_cleanup_time():
         spent, calls[:] = 100, []
         with contextlib.redirect_stderr(io.StringIO()) as err:
             code = qmd.embed()
-        check("зависшая уборка: остаток срока, код 1 и причина", code == 1 and "не уложился" in err.getvalue()
+        check("зависшая уборка: остаток срока, код 1 и причина", code == 1 and "(qmd cleanup) не уложилась" in err.getvalue()
               and calls == [("embed", qmd.EMBED_LIMIT), ("cleanup", qmd.EMBED_LIMIT - 100)], f"{code} {calls}")
 
 

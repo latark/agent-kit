@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Архив уборки копий STATE/wt-archive: что в него попадает, сколько хранится и что бывает, когда git молчит
-(metis-1654, metis-1649).
+"""Архив уборки копий STATE/wt-archive: что в него попадает, сколько хранится, предел места и что бывает, когда git
+молчит (metis-1654, metis-1649, metis-1583).
 
 Запуск: python3.14 -I plugins/pantheon/tests/test_wt_archive.py  (код выхода 0 — все прошли)
 Обвязка (репозиторий, копия, возраст) — из test_wt_cleanup.py: всё во временных папках. Значения .env* — подставные.
 """
 import contextlib
+import errno
 import json
 import os
 import stat
@@ -13,11 +14,16 @@ import subprocess
 import sys
 import tarfile
 import time
+import types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_wt_cleanup as C  # noqa: E402  — repo, copy, age, in_process; Env и check — из test_watch
 
+sys.path.insert(0, os.path.join(C.W.ROOT, "lib"))
+import notify  # noqa: E402
+
 W, T0, check = C.W, C.T0, C.check
+GB = 1024 ** 3
 H4, DAY = 4 * 3600, 86400
 
 
@@ -272,6 +278,278 @@ def test_archive_doubt_keeps_1649():
         finally:
             os.chmod(os.path.join(base, "patches"), 0o700)
         check(gone == 0 and bad and "w-locked.patch" in bad[0], f"1649: сбой удаления не назван: {gone} {bad}")
+
+
+def big(e, rel, days, now, gb):
+    """Файл архива в gb ГБ (разреженный: места на диске не берёт) возрастом days дней."""
+    aged(e, rel, days, now)
+    p = os.path.join(e.st("wt-archive"), rel)
+    os.truncate(p, int(gb * GB))
+    os.utime(p, (now - days * DAY, now - days * DAY))
+    return p
+
+
+def told(e, now, ok=True):
+    """expire_told прохода now → [(ключ, строка тревоги)]; ok — часы идут ровно."""
+    said = []
+    if ok:
+        steady(e, now)
+    with C.in_process(e) as watch:
+        P = watch.P
+        P.clear_once, P.write_json = lambda key: None, lambda p, data: None
+        P.alert_once = lambda key, value, text, who="": said.append((key, text))
+        watch.WS.expire_told(e.st("wt-archive"), now, P)
+    return said
+
+
+def test_cap_removes_oldest_1583():
+    """Сверх 10 ГБ уходят самые старые до предела, из обеих папок; журнал дня и чужое имя целы. Убранное — строкой в
+    журнал. Часам верить нельзя — ничего не удаляется, а выход за предел назван."""
+    e, _, _ = C.repo()
+    now = time.time() + 400 * DAY
+    a, b = big(e, "untracked/a.tar.gz", 5, now, 4), big(e, "patches/b.patch", 4, now, 4)
+    c, d = big(e, "untracked/c.tar.gz", 3, now, 4), big(e, "untracked/d.tar.gz", 2, now, 4)
+    keep = [big(e, "removed-2026-01-01.txt", 80, now, 9), big(e, "patches/notes.txt", 80, now, 9)]
+    said = told(e, now, ok=False)
+    check(all(map(os.path.exists, (a, b, c, d, *keep))), "1583: часы неясны, а архив удалён")
+    check([k for k, _ in said] == ["watch-wt-archive-over"] and "16384 МБ при пределе 10240 МБ" in said[0][1],
+          f"1583: часы неясны — выход за предел не назван: {said}")
+    said = told(e, now)
+    check(not os.path.exists(a) and not os.path.exists(b), "1583: старое сверх предела цело")
+    check(all(map(os.path.exists, (c, d, *keep))), "1583: удалено лишнее")
+    check(len(said) == 1 and "сверх предела 10240 МБ убрано — 2 (8192 МБ)" in said[0][1], f"1583: нет строки: {said}")
+    check(said and notify.alert_route(said[0][1])[0] == "journal", f"1583: строка не в журнал: {said}")
+    check(told(e, now) == [], "1583: архив в пределе, а строка есть")
+
+
+def test_cap_keeps_doubt_1583():
+    """Моложе суток, нулевое время, время из будущего и ссылка — целы и сверх предела; строка — Зевсу."""
+    e, _, _ = C.repo()
+    now = time.time() + 400 * DAY
+    files = [big(e, "untracked/fresh.tar.gz", 0.5, now, 6), big(e, "untracked/future.tar.gz", -2, now, 6),
+             big(e, "patches/zero.patch", 5, now, 6)]
+    os.utime(files[2], (0, 0))
+    victim = big(e, "../victim", 50, now, 6)
+    os.symlink(victim, os.path.join(e.st("wt-archive"), "patches", "link.patch"))
+    said = told(e, now)
+    check(all(map(os.path.lexists, (*files, victim))), "1583: удалён файл с неясным возрастом или моложе суток")
+    check([k for k, _ in said] == ["watch-wt-archive-over"] and "18432 МБ" in said[0][1], f"1583: нет строки: {said}")
+    check(said and notify.alert_route(said[0][1])[0] == "zeus", f"1583: превышение не Зевсу: {said}")
+
+
+def test_cap_undeletable_1583():
+    """Файл не удаляется — остаётся в счёте: названы и сбой, и выход за предел, а удаление не названо."""
+    e, _, _ = C.repo()
+    now = time.time() + 400 * DAY
+    p = big(e, "untracked/a.tar.gz", 5, now, 11)
+    os.chmod(os.path.dirname(p), 0o500)
+    try:
+        said = told(e, now)
+    finally:
+        os.chmod(os.path.dirname(p), 0o700)
+    check([k for k, _ in said] == ["watch-wt-archive-over", "watch-wt-archive"] and "a.tar.gz" in said[1][1]
+          and os.path.exists(p), f"1583: сбой удаления не назван: {said}")
+
+
+def test_cap_pair_together_1591():
+    """Сверх предела патч и tar.gz одной копии уходят вместе; половина моложе суток держит обе."""
+    e, _, _ = C.repo()
+    now = time.time() + 400 * DAY
+    young = [big(e, "patches/y.patch", 9, now, 1), big(e, "untracked/y.tar.gz", 0.5, now, 1)]
+    pair = [big(e, "patches/a.patch", 5, now, 1), big(e, "untracked/a.tar.gz", 3, now, 6)]
+    other = big(e, "untracked/b.tar.gz", 4, now, 6)
+    told(e, now)
+    check(all(map(os.path.exists, pair + young)) and not os.path.exists(other), "1591: возраст пары не по новейшему")
+    big(e, "untracked/c.tar.gz", 2, now, 3)
+    said = told(e, now)
+    check(not any(map(os.path.exists, pair)), "1591: от пары осталась половина")
+    check(all(map(os.path.exists, young)), "1591: половина пары моложе суток, а удалено")
+    check("убрано — 2 (7168 МБ)" in said[0][1], f"1591: счёт пары: {said}")
+
+
+def test_expire_pair_together_1591():
+    """Срок: пара уходит, когда стары обе половины; чужие имена и чужие расширения в папках архива целы; половину не
+    удалить или папку не прочитать — целы обе."""
+    e, _, _ = C.repo()
+    now = time.time() + 400 * DAY
+    with C.in_process(e) as watch:
+        expire, shrink = watch.WS.expire, watch.WS.shrink
+        foreign = [big(e, rel, 200, now, 0) for rel in ("patches/x.tar.gz", "patches/n.txt", "untracked/x.patch",
+                                                        "untracked/n.zip")]
+        half = [big(e, "patches/h.patch", 200, now, 0), big(e, "untracked/h.tar.gz", 1, now, 0)]
+        check(expire(base := e.st("wt-archive"), now) == (0, []) and all(map(os.path.exists, half)),
+              "1591: удалена старая половина пары")
+        check(shrink(base, now, cap=0)[0] == 0 and all(map(os.path.exists, foreign + half)), "1591: предел тронул чужое или половину")
+        pair = [big(e, "patches/p.patch", 200, now, 0), big(e, "untracked/p.tar.gz", 200, now, 0)]
+        for sub, mode in (("untracked", 0o500), ("patches", 0o500), ("untracked", 0o000)):
+            os.chmod(os.path.join(base, sub), mode)
+            try:
+                gone, bad = expire(base, now)
+            finally:
+                os.chmod(os.path.join(base, sub), 0o700)
+            check(gone == 0 and bad and all(map(os.path.exists, pair)), f"1591: {sub} {mode:o}: {gone} {bad}")
+        check(expire(base, now) == (2, []) and not any(map(os.path.exists, pair)), "1591: старая пара цела")
+        check(all(map(os.path.exists, foreign)), "1591: чужой файл удалён сроком")
+        pair = [big(e, "patches/q.patch", 200, now, 0), big(e, "untracked/q.tar.gz", 200, now, 0)]
+        real, calls = os.listdir, []
+
+        def listdir(path):
+            calls.append(path)
+            if len(calls) == 3:   # третья папка — untracked
+                raise OSError(5, "сбой чтения")
+            return real(path)
+
+        os.listdir = listdir
+        try:
+            gone, bad = expire(base, now)
+        finally:
+            os.listdir = real
+        check(gone == 0 and bad == ["untracked: сбой чтения"] and all(map(os.path.exists, pair)),
+              f"1591: список не прочитан, а половина удалена: {gone} {bad}")
+
+
+def old_pair(e, stem):
+    now = time.time() + 400 * DAY
+    return now, [big(e, f"patches/{stem}.patch", 200, now, 0), big(e, f"untracked/{stem}.tar.gz", 200, now, 0)]
+
+
+def test_open_error_keeps_pair_1679():
+    """Любой сбой открытия untracked оставляет пару; файл или ссылка вместо папки — не наша, патч уходит по сроку."""
+    e, _, _ = C.repo()
+    now, pair = old_pair(e, "p")
+    base = e.st("wt-archive")
+    with C.in_process(e) as watch:
+        for code in (errno.EIO, errno.EMFILE, errno.EACCES):
+            real = os.open
+
+            def fail(path, *args, code=code, real=real, **kw):
+                if path == "untracked":
+                    raise OSError(code, "сбой открытия")
+                return real(path, *args, **kw)
+
+            os.open = fail
+            try:
+                got = watch.WS.expire(base, now), watch.WS.shrink(base, now, cap=0)[0]
+            finally:
+                os.open = real
+            check(got == ((0, ["untracked: сбой открытия"]), 0) and all(map(os.path.exists, pair)),
+                  f"1679: errno {code}: {got}")
+        os.remove(pair[1])
+        folder = os.path.dirname(pair[1])
+        os.rmdir(folder)
+        for make in (lambda: put(base, "untracked"), lambda: os.symlink("patches", folder)):
+            make()
+            put(base, "patches/p.patch")
+            gone, _bad = watch.WS.expire(base, time.time() + 400 * DAY)
+            check(gone == 1 and not os.path.exists(pair[0]), f"1679: чужое вместо папки держит патч: {gone}")
+            os.remove(folder)
+
+
+def test_flag_keeps_pair_1679():
+    """Флаг, не дающий удалить, на любой половине или на её папке — до первого удаления, пара цела (подставной st_flags:
+    на Linux chflags нет)."""
+    e, _, _ = C.repo()
+    now, pair = old_pair(e, "p")
+    base = e.st("wt-archive")
+    fields = ("st_ino", "st_ctime_ns", "st_size", "st_mode", "st_mtime", "st_ctime")
+    with C.in_process(e) as watch:
+        for target in (*pair, os.path.dirname(pair[1])):
+            for flag in (stat.UF_IMMUTABLE, stat.UF_APPEND, stat.SF_IMMUTABLE, stat.SF_APPEND):
+                real, realf, ino = os.stat, os.fstat, os.stat(target).st_ino
+
+                def flagged(st, ino=ino, flag=flag):
+                    return types.SimpleNamespace(**{k: getattr(st, k) for k in fields},
+                                                 st_flags=flag if st.st_ino == ino else 0)
+
+                os.stat = lambda *a, real=real, flagged=flagged, **kw: flagged(real(*a, **kw))
+                os.fstat = lambda fd, realf=realf, flagged=flagged: flagged(realf(fd))
+                try:
+                    gone, bad = watch.WS.expire(base, now)
+                finally:
+                    os.stat, os.fstat = real, realf
+                check(gone == 0 and len(bad) == 1 and all(map(os.path.exists, pair)),
+                      f"1679: флаг {flag} на {os.path.basename(target)}: {gone} {bad}")
+        if not hasattr(os, "chflags"):
+            print("пропущено: нужен macOS — настоящий chflags uchg")
+            return
+        for target in pair:
+            os.chflags(target, stat.UF_IMMUTABLE)
+            try:
+                gone, bad = watch.WS.expire(base, now)
+            finally:
+                os.chflags(target, 0)
+            check(gone == 0 and bad and all(map(os.path.exists, pair)), f"1679: uchg: {gone} {bad}")
+
+
+def test_cap_skips_flagged_1680():
+    """Самая старая пара с флагом uchg остаётся в счёте: уходят следующие по старшинству до предела, более новые целы
+    (подставной st_flags: на Linux chflags нет)."""
+    e, _, _ = C.repo()
+    now = time.time() + 400 * DAY
+    pair = [big(e, "patches/a.patch", 9, now, 100 / GB), big(e, "untracked/a.tar.gz", 9, now, 200 / GB)]
+    b, c, d = [big(e, f"untracked/{n}.tar.gz", days, now, 100 / GB) for n, days in (("b", 5), ("c", 4), ("d", 3))]
+    fields = ("st_ino", "st_ctime_ns", "st_size", "st_mode", "st_mtime", "st_ctime")
+    ino = os.stat(pair[0]).st_ino
+    with C.in_process(e) as watch:
+        real = os.stat
+
+        def flagged(*a, **kw):
+            st = real(*a, **kw)
+            return types.SimpleNamespace(**{k: getattr(st, k) for k in fields},
+                                         st_flags=stat.UF_IMMUTABLE if st.st_ino == ino else 0)
+
+        os.stat = flagged
+        try:
+            got = watch.WS.shrink(e.st("wt-archive"), now, cap=500)
+        finally:
+            os.stat = real
+    check(got[:3] == (1, 100, 500) and len(got[3]) == 1 and "a.patch" in got[3][0], f"1680: счёт: {got}")
+    check(all(map(os.path.exists, (*pair, c, d))) and not os.path.exists(b), "1680: удалено не то")
+
+
+def test_cap_stuck_flag_1680():
+    """Пара с флагом сама больше предела — предел недостижим: не удалено ничего, причина названа."""
+    e, _, _ = C.repo()
+    now = time.time() + 400 * DAY
+    pair = [big(e, "patches/a.patch", 9, now, 300 / GB), big(e, "untracked/a.tar.gz", 9, now, 300 / GB)]
+    rest = [big(e, f"untracked/{n}.tar.gz", days, now, 100 / GB) for n, days in (("b", 5), ("c", 4), ("d", 3))]
+    fields = ("st_ino", "st_ctime_ns", "st_size", "st_mode", "st_mtime", "st_ctime")
+    ino = os.stat(pair[0]).st_ino
+    with C.in_process(e) as watch:
+        real = os.stat
+
+        def flagged(*a, **kw):
+            st = real(*a, **kw)
+            return types.SimpleNamespace(**{k: getattr(st, k) for k in fields},
+                                         st_flags=stat.UF_IMMUTABLE if st.st_ino == ino else 0)
+
+        os.stat = flagged
+        try:
+            got = watch.WS.shrink(e.st("wt-archive"), now, cap=500)
+        finally:
+            os.stat = real
+    check(got[:3] == (0, 0, 900) and len(got[3]) == 1 and "a.patch" in got[3][0], f"1680: флаг сверх предела: {got}")
+    check(all(map(os.path.exists, pair + rest)), "1680: предел недостижим, а копии стёрты")
+
+
+def test_cap_stuck_folder_1680():
+    """untracked заперта и сама больше предела — патчи целы. Моложе суток в этот счёт не входит: патчи уходят."""
+    e, _, _ = C.repo()
+    now = time.time() + 400 * DAY
+    locked = big(e, "untracked/a.tar.gz", 9, now, 600 / GB)
+    patches = [big(e, f"patches/{n}.patch", days, now, 100 / GB) for n, days in (("b", 5), ("c", 4))]
+    folder = os.path.dirname(locked)
+    with C.in_process(e) as watch:
+        os.chmod(folder, 0o500)
+        try:
+            got = watch.WS.shrink(e.st("wt-archive"), now, cap=500)
+            check(got[:3] == (0, 0, 800) and len(got[3]) == 1 and "a.tar.gz" in got[3][0], f"1680: папка: {got}")
+            check(all(map(os.path.exists, patches)), "1680: папка заперта сверх предела, а патчи стёрты")
+            os.utime(locked, (now - 0.5 * DAY, now - 0.5 * DAY))
+            got = watch.WS.shrink(e.st("wt-archive"), now, cap=500)
+        finally:
+            os.chmod(folder, 0o700)
+    check(got == (2, 200, 600, []) and os.path.exists(locked), f"1680: молодая вошла в неудаляемое: {got}")
 
 
 @contextlib.contextmanager

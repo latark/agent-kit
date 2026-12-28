@@ -5,7 +5,8 @@
 
 После удачного embed раз в сутки идёт `qmd cleanup` (metis-1643): старые версии документов оставляют в индексе свои
 векторы, сам qmd их не убирает, а поиск по смыслу перебирает все. Без уборки за месяцы накопилось 1 025 282 лишних
-куска, 97 % индекса.
+куска, 97 % индекса. Столько `qmd cleanup` не успевает удалить за срок задачи, поэтому перед ним идёт
+lib/qmd_rebuild.mjs (metis-1675): старых больше, чем живых, — живые векторы перекладываются в новую таблицу.
 
 Коллекции описаны в ~/ai/pantheon/qmd.toml (правит только штаб: файла нет в карте guard → только hq). Конфиг
 самого qmd (~/.config/qmd/index.yml) pantheon пересобирает из qmd.toml перед каждым запуском qmd и никогда не
@@ -50,6 +51,8 @@ MD_GLOB = re.compile(r"[^{}()|@+!]*\.md")
 EMBED_LIMIT = 3500  # с на всю задачу qmd-embed: у неё в schedule.toml timeout 3600
 CLEANUP_EVERY = 20 * 3600  # меньше суток: задача идёт раз в час, и срок не сползает на час каждый день
 CLEANUP_MIN = 1500  # с: осталось меньше — уборку делает следующий запуск, у которого новых кусков мало
+REBUILD = os.path.join(os.path.dirname(os.path.realpath(__file__)), "qmd_rebuild.mjs")
+REBUILD_UNFAMILIAR = 20  # код qmd_rebuild.mjs: версия qmd или схема незнакомы, индекс не тронут — прежний путь
 
 
 STOP_GRACE = 2  # с от SIGTERM до SIGKILL группе qmd; дважды — меньше 5 с, которые даёт jobs.py
@@ -309,7 +312,9 @@ def run_group(argv, env, cwd, timeout):
     `qmd` — обёртка, работу делает её дочерний node: kill одной обёртки оставлял его работать дальше. Но своя сессия
     выводит обоих из группы задачи, и killpg из jobs.py (предел задачи) их не достаёт. Поэтому SIGTERM, который jobs.py
     шлёт нам, передаём дальше: гасим группу qmd и выходим с 128+сигнал. На это уходит до 2×STOP_GRACE — меньше 5 с,
-    через которые jobs.py шлёт SIGKILL. Остаток: SIGKILL сразу нам, без SIGTERM, — тогда передать некому."""
+    через которые jobs.py шлёт SIGKILL. Остаток: SIGKILL сразу нам, без SIGTERM, — тогда передать некому.
+    Срок — по monotonic: сон Mac в него не входит, поэтому по часам задача бывает дольше (metis-1675: 7882 с при
+    сроке 3500 с, около 4390 с Mac спал)."""
     got, waiting = [], False
 
     def on_signal(signum, _frame):
@@ -354,22 +359,40 @@ def cleanup_due():
     return not 0 <= age < CLEANUP_EVERY  # отметка из будущего (сбились часы) уборку не запирает
 
 
+def index_path():
+    return os.path.join(P.HOME, ".cache", "qmd", "index.sqlite")  # XDG_CACHE_HOME и INDEX_PATH снимает qmd_env
+
+
 def vec_blocks():
     """Блоков в индексе векторов (строк vectors_vec_chunks) или причина, почему не узнать.
 
     Поиск по смыслу читает все блоки, а sqlite-vec освобождает блок, только когда живых векторов в нём не осталось:
     число до и после уборки показывает, могла ли она вернуть скорость. Таблица обычная, расширение vec0 не нужно; база
     открывается только на чтение, плановый проход и так работает с ней вне песочницы."""
-    path = os.path.join(P.HOME, ".cache", "qmd", "index.sqlite")  # XDG_CACHE_HOME и INDEX_PATH снимает qmd_env
     try:
-        with contextlib.closing(sqlite3.connect(f"file:{urllib.parse.quote(path)}?mode=ro", uri=True, timeout=5)) as db:
+        with contextlib.closing(sqlite3.connect(f"file:{urllib.parse.quote(index_path())}?mode=ro", uri=True, timeout=5)) as db:
             return str(db.execute("SELECT count(*) FROM vectors_vec_chunks").fetchone()[0])
     except sqlite3.Error as e:
         return f"неизвестно ({e})"
 
 
+def rebuild_vectors(timeout):
+    """Перекладка живых векторов, если старых больше (metis-1675) → код; REBUILD_UNFAMILIAR — индекс не тронут.
+
+    node — тот же, что запустит обёртка qmd: первый в PATH qmd_env; его better-sqlite3 собран под этот node.
+    Без P.background: перекладка редкая и всё своё время не даёт писать в индекс — фоновый диск её растянул бы."""
+    binary = qmd_bin()
+    env = qmd_env(binary)
+    node = shutil.which("node", path=env["PATH"])
+    if not node:
+        print("векторы qmd: перекладка пропущена, дальше обычная уборка: node не найден")
+        return REBUILD_UNFAMILIAR
+    package = os.path.dirname(os.path.dirname(os.path.realpath(binary)))
+    return run_group([node, REBUILD, package, index_path()], env, workdir(), timeout)
+
+
 def embed():
-    """Векторы новых кусков, затем раз в сутки — уборка векторов старых версий (metis-1643)."""
+    """Векторы новых кусков, затем раз в сутки — уборка векторов старых версий (metis-1643, 1675)."""
     end = time.monotonic() + EMBED_LIMIT
     code = run(["embed"], timeout=EMBED_LIMIT)
     if code or not cleanup_due():
@@ -381,10 +404,19 @@ def embed():
     # Отметка — до запуска: неудачная уборка повторится завтра, а не займёт тяжёлую задачу каждый час.
     P.write_atomic(cleanup_stamp(), f"{int(P.now())}\n")
     before = vec_blocks()
+    step = "перекладка векторов qmd"
+    limit = left  # срок идущего шага: его и называет отказ по времени (metis-1679)
     try:
-        code = run(["cleanup"], timeout=left)
+        code = rebuild_vectors(limit)
+        if code not in (0, REBUILD_UNFAMILIAR):  # миллион старых cleanup за остаток срока не удалит — не держим базу
+            print(f"{step}: код {code}; векторы посчитаны, уборка не прошла, повтор — через сутки", file=sys.stderr)
+            return code
+        step = "qmd cleanup"
+        limit = max(end - time.monotonic(), 1)
+        code = run(["cleanup"], timeout=limit)
     except subprocess.TimeoutExpired:
-        print(f"qmd cleanup не уложился в {int(left)} с и остановлен; повтор — через сутки", file=sys.stderr)
+        print(f"уборка индекса ({step}) не уложилась в {int(limit)} с и остановлена; повтор — через сутки",
+              file=sys.stderr)
         return 1
     if code:
         print(f"qmd cleanup: код {code}; векторы посчитаны, уборка не прошла, повтор — через сутки", file=sys.stderr)

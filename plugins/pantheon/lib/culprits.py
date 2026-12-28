@@ -424,12 +424,12 @@ def place_owner(p, ctx):
             rel = os.path.relpath(rp, _real(P.workshop_root())).split(os.sep)
             return f"мастерская {rel[0]}", "ask", "мастерская"
         if _under(rp, _real(sandbox_root())):
-            return f"песочница окна, {place.replace(P.HOME, '~')}", "ask", SANDBOX_WHY
+            return f"песочница окна, {P.tilde(place)}", "ask", SANDBOX_WHY
         for root, who in ((P.STATE, "состояние Пантеона"),
                           (os.path.join(P.HOME, ".claude", "plugins", "cache", "agent-kit"), "плагины agent-kit")):
             if _under(rp, _real(root)):
-                return f"{who}, {place.replace(P.HOME, '~')}", "ask", "служебная папка Пантеона"
-    return (cwd.replace(P.HOME, "~") or "cwd не прочитан"), "foreign", "вне папок Пантеона"
+                return f"{who}, {P.tilde(place)}", "ask", "служебная папка Пантеона"
+    return (P.tilde(cwd) or "cwd не прочитан"), "foreign", "вне папок Пантеона"
 
 
 def fmt_mem(p):
