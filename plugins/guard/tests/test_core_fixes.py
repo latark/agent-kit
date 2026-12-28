@@ -319,6 +319,40 @@ try:
     check("0684 N21: -iX get — чтение", not g._gh_api_writes(["-iX", "get", a]))
     expect("0684 n26: роль — gh api -iiX PUT …/merge — отказ", "deny",
            bash("gh api -iiX PUT repos/o/r/pulls/7/merge", role="hephaestus-shop"), "Правило push")
+
+    # metis-0934: после `cd X &&` папка только X; cd, который мог не сработать, прежнюю папку не снимает
+    os.makedirs(j("tmpd"), exist_ok=True)
+    acl = {"role": "prometheus", "pdir": "ai/pantheon", "penv": {"TMPDIR": j("tmpd")}}
+    for cmd in ("cd $TMPDIR && echo x > f.txt", 'mkdir -p "$TMPDIR/s" && cd "$TMPDIR/s" && cat f > g',
+                'cd "$TMPDIR"; python3 x.py > out.log 2>&1', 'D="$TMPDIR/q"; cd "$D" && echo x > f',
+                "cd /tmp &&\n echo x > f", "cd /tmp || exit 1; echo x > f"):
+        expect(f"0934: {cmd!r} — можно", "allow", bash(cmd, **acl))
+    for cmd in ("cd /tmp/no-0934; rm alerts.md", "cd /tmp/no-0934 && a; rm alerts.md",
+                "cd /tmp/no-0934 && a || rm alerts.md", "cd /tmp & rm alerts.md", "cd /tmp && a & rm alerts.md",
+                "(cd /tmp); rm alerts.md", "true | cd /tmp && rm alerts.md", "cd /tmp && cd - && rm alerts.md",
+                "pushd /usr && cd /tmp && popd && rm alerts.md", "if x; then\ncd /tmp\nfi; rm alerts.md",
+                "true || cd /tmp && rm alerts.md", "true ||\ncd /tmp && rm alerts.md",
+                "true ||\n\ncd /tmp && rm alerts.md", "false && cd /tmp; rm alerts.md", "f() { cd /tmp; }\nrm alerts.md", "cd $X && rm alerts.md",
+                "cd /tmp && rm ~/ai/pantheon/alerts.md", "cd ~/ai/pantheon && rm alerts.md"):
+        expect(f"0934: {cmd!r} — отказ", "deny", bash(cmd, **acl))
+
+    # metis-0279: имя сокета Telegram в тексте — не подключение
+    tg = {"role": "domain-coordinator", "sub": False, "penv": win("shop")}
+    for cmd in ("echo tg-readd.sock | wc -c", "grep -rn tg-readd.sock README.md", "git commit -m 'tg-readd.sock: срок'"):
+        expect(f"0279: {cmd} — можно", "allow", bash(cmd, **tg))
+    for cmd in ("nc -U ~/x/tg-readd.sock", "echo tg-readd.sock | xargs nc -U", "S=tg-readd.sock; nc -U $S",
+                "nc -U < tg-readd.sock", "cat < tg-readd.sock", "echo 'nc -U tg-readd.sock' | sh",
+                "echo $(nc -U tg-readd.sock)", "python3 - <<'E'\nopen('tg-readd.sock')\nE",
+                "git -c alias.x='!nc -U tg-readd.sock' x", "GIT_SSH_COMMAND='nc -U tg-readd.sock' git fetch",
+                "GIT_EXTERNAL_DIFF='nc -U tg-readd.sock' git diff", "GH_PAGER='nc -U tg-readd.sock' gh pr view 1",
+                "X=tg-readd.sock; echo $X; GH_PAGER=\"nc -U $X\" gh pr view 1", "echo tg-readd.sock > $(date)"):
+        expect(f"0279: {cmd!r} — отказ", "deny", bash(cmd, **tg), "Правило tg-role")
+
+    # metis-0197: codex-dev — роль Пантеона и главной сессией (`--agent codex-dev`, без agent_id)
+    for rel, want in (("ai/pantheon/board.md", "deny"), (".claude/agent-memory/clio/x.md", "deny"),
+                      (".claude/agent-memory/codex-dev/x.md", "allow"), (SHOP + "/x.md", "allow")):
+        expect(f"0197: главная сессия codex-dev, Write {rel} — {want}", want,
+               ask("Write", {"file_path": j(rel), "content": "x"}, role="codex-dev", sub=False))
 finally:
     shutil.rmtree(home, ignore_errors=True)
 

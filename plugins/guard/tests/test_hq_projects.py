@@ -73,7 +73,7 @@ try:
     check("7 ссылка в проект — отказ (realpath)", bool(r) and "hermes-siteb" in r, r)
     for cmd in ("pantheon outside status", "pantheon merge status 290", "pantheon board", f"git -C {P} log -3",
                 f"git -C {P} rev-parse HEAD", f"cat {P}/.git/HEAD", f"ls {P}", f"grep {P}/docs/x.md ai/log",
-                f"echo cat {P}/docs/x.md", f"cat {root}/projects/solo/x.py", f"cat {root}/ai/knowledge/note.md"):
+                f"echo cat {P}/docs/x.md", f"rg -tweb {P}/docs/x.md ai/log", f"cat {root}/projects/solo/x.py", f"cat {root}/ai/knowledge/note.md"):
         r = run("Bash", {"command": cmd})
         check(f"9 Bash не судится правилом: {cmd.replace(root, '~')}", not r, r)
     # metis-0795 Д2: простое чтение файла проекта из Bash — подсказка с именем координатора, а не голый отказ песочницы
