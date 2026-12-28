@@ -513,7 +513,7 @@ def repo_dirs():
 def criteria_api():
     """Функции merge.py для правила отметок review_rules (metis-1260): ядро берёт их параметром, а не через P."""
     return types.SimpleNamespace(base_counts=base_counts, returned_lie=returned_lie, pr_files=pr_files,
-                                 window_core=window_core, repo_dirs=repo_dirs)
+                                 window_core=window_core, repo_dirs=repo_dirs, code_facts=code_facts)
 
 
 def policy_doc(quiet=(OSError, ValueError)):

@@ -20,6 +20,7 @@ merge.py (base_counts, returned_lie, pr_files, window_core, repo_dirs) прав�
 import json
 import os
 import re
+from datetime import datetime
 
 __all__ = ["REVIEW_CHECKLIST", "OPUS_RAN", "RAN_MODEL", "review_accept_full", "review_accept_counts", "review_records",
            "carry_records", "review_decisions", "criteria_accepted", "criteria_probes", "criteria_tasks",
@@ -109,8 +110,12 @@ def review_decisions(repo, pr):
     """Решения шлюза guard о коде head PR repo#pr (metis-0966): записи kind "decision" (carry_records) по порядку
     записи. Их пишет только хук guard при `pantheon merge request` (merge_gate.request_decisions); записи без списков
     строк same и differs пропускаются."""
-    return [r for r in carry_records(repo, pr) if r.get("kind") == "decision"
-            and all(isinstance(r.get(k), list) and all(isinstance(x, str) for x in r[k]) for k in ("same", "differs"))]
+    return [r for r in carry_records(repo, pr) if _is_decision(r)]
+
+
+def _is_decision(r):
+    return r.get("kind") == "decision" \
+        and all(isinstance(r.get(k), list) and all(isinstance(x, str) for x in r[k]) for k in ("same", "differs"))
 
 
 # --- разбор тела и ветки PR: какие задачи PR закрывает (metis-0308, 0583, 1193; ядро — metis-1260) -----------------
@@ -280,19 +285,31 @@ CRITERION_PROBE, CRITERION_OK = "проба", ("да", "проба")
 _SHA = re.compile(r"[0-9a-f]{40}")
 
 
-def same_code_heads(repo, pr, head):
-    """Прошлые head PR с тем же кодом, что head, по журналу carry.jsonl хука guard (metis-1263): перенос «принять» при
-    слиянии (kind "carry", поле from) и решение при заявке (kind "decision", same без differs). Дельта — не тот же код."""
-    out = set()
-    for r in carry_records(repo, pr):
-        if r.get("sha") != head:
+def same_code_heads(repo, pr, head, base, merged_at):
+    """Прошлые head слитого PR с тем же кодом, что head слияния, по журналу carry.jsonl хука guard (metis-1263). Берётся
+    одна запись — последняя на head не позже слияния merged_at (mergedAt): перенос «принять» (kind "carry", поле from)
+    или решение при заявке на ветку base (kind "decision", same без differs). Более ранние записи не в счёт: позднее
+    differs снимает прежнее same. Дельта — не тот же код. Времени слияния нет или не разобрать — пусто (строже).
+    До слияния правило другое, со сроком и живой вершиной base, — merge.code_facts (review_criteria_gap)."""
+    end = _stamp(merged_at)
+    for r in reversed(carry_records(repo, pr)) if end is not None else ():
+        at = _stamp(r.get("time"))
+        if r.get("sha") != head or at is None or at > end:
             continue
         if r.get("kind") == "carry":
-            out |= {f["sha"] for f in r.get("from") or [] if isinstance(f, dict) and isinstance(f.get("sha"), str)}
-    for r in review_decisions(repo, pr):
-        if r.get("sha") == head:
-            out |= set(r["same"]) - set(r["differs"])
-    return frozenset(out - {head})
+            old = r.get("from") if isinstance(r.get("from"), list) else []
+            return frozenset(f["sha"] for f in old if isinstance(f, dict) and isinstance(f.get("sha"), str)) - {head}
+        if _is_decision(r) and base and r.get("base") == base:
+            return frozenset(r["same"]) - set(r["differs"]) - {head}
+    return frozenset()
+
+
+def _stamp(iso):
+    """Время записи или слияния (ISO, с «Z» тоже) → секунды; не разобрать — None."""
+    try:
+        return datetime.fromisoformat(str(iso).replace("Z", "+00:00")).timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
 
 
 def criteria_accepted(recs, pr, head, base, core, M, same=frozenset()):
@@ -302,8 +319,8 @@ def criteria_accepted(recs, pr, head, base, core, M, same=frozenset()):
     base записи — base PR (base_counts), без лживого поля «вернули» (returned_lie), позже каждого «вернуть» PR, кроме
     снятого «принять» того же рецензента на том же head (как _floor шлюза). Последний вердикт какого-нибудь
     рецензента на head — «вернуть» — не в счёт ничего. Пункт принят, если в засчитанных «принять» он есть, у всех —
-    «да» или «проба» (T.CRITERION_OK, metis-1260) и один хеш. same — прошлые head с тем же кодом (same_code_heads,
-    metis-1263): вердикты на них считаются вердиктами на head; запись остальных head не отмечает ничего. M — модуль merge или его функции (base_counts, returned_lie): ядро берёт их параметром."""
+    «да» или «проба» (T.CRITERION_OK, metis-1260) и один хеш. same — прошлые head с тем же кодом (до слияния
+    merge.code_facts, после — same_code_heads, metis-1263): вердикты на них считаются вердиктами на head; запись остальных head не отмечает ничего. M — модуль merge или его функции (base_counts, returned_lie): ядро берёт их параметром."""
     return {tid: {n: h for n, (h, _) in items.items()} for tid, items in _criteria_ok(recs, pr, head, base, core, M, same).items()}
 
 
@@ -415,14 +432,15 @@ def review_criteria_gap(repo, pr, sha, view, M):
     """Для `pantheon merge request` (metis-1260): у пунктов задач PR (criteria_required по телу и ветке view) нет
     отметки «да»/«проба» в засчитанных «принять» на head sha (criteria_accepted, хеш — нынешнего текста) → ("fail",
     причина) или None. Ядро — по файлам PR (window_core), файлы не получить — как ядро (строже). M — функции merge.py
-    (base_counts, returned_lie, pr_files, window_core, repo_dirs): зовёт merge.py, файл ядра."""
+    (base_counts, returned_lie, pr_files, window_core, repo_dirs, code_facts — head с тем же кодом по правилам
+    шлюза, metis-1263): зовёт merge.py, файл ядра."""
     need = criteria_required(repo, view.get("headRefName") or "", view.get("body") or "", criteria_dirs(repo, M))
     if not need:
         return None
     files = M.pr_files(repo, pr, view)
     core = files is None or any(M.window_core(f) for f in files)
     miss = criteria_unmarked(need, criteria_accepted(review_records(repo, pr), pr, sha, view.get("baseRefName"), core, M,
-                                                     same_code_heads(repo, pr, sha)))
+                                                     M.code_facts(repo, pr, sha, view)[0]))
     return miss and ("fail", f"у пунктов «Готово, когда» {miss} нет отметки argus да|проба на head {sha[:12]} "
                              "(metis-1260) — нужен круг argus с --criteria на каждый")
 
