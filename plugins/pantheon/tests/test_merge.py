@@ -164,14 +164,23 @@ def test_ci_billing_narrow():
     b = box()
     check("лимит, узкая запись от merge-base, карта head → окно и слияние", len(b.merges()) == 1
           and "узкий прогон" in b.windows()[0][0], (b.outs[-1], b.alerts()))
-    for name, setup, rec in (("merge-base другая", (("gh-mb", "d" * 40),), None),
-                             ("сбой gh на compare", (("gh-mb-fail", ""),), None),
-                             ("вершина base не получена", (("gh-tip-fail", ""),), None),
+    for name, setup, rec in (("merge-base другая", (("gh-mb", "d" * 40), ("gh-cmp.json", json.dumps(
+                                 {"c" * 40 + "..." + SHA: {"status": "diverged"}}))), None),
+                             ("карты в дереве head нет (404)", (("gh-map-404", ""),), None),
                              ("карта в записи не та", (), {"map": "0" * 64}),
                              ("без files", (), {"files": []})):
         b = box(rec, setup)
         check(f"лимит, узкая запись — {name} → окна нет, заявка снята", not b.windows() and not b.merges()
               and b.req() is None and "годной узкой" in b.alerts(), b.alerts())
+    # metis-1070: gh не ответил — сверки не было: ждёт, следующий проход сливает
+    for name, fail in (("compare", "gh-mb-fail"), ("вершина base", "gh-tip-fail"), ("карта", "gh-map-fail")):
+        b = box(None, ((fail, ""),))
+        check(f"1070: лимит, узкая запись, сбой gh ({name}) → окна нет, заявка ждёт без тревоги",
+              not b.windows() and not b.merges() and b.req() is not None and not b.alerts()
+              and "узкая запись тестов не сверена" in b.outs[-1], (b.outs[-1], b.alerts()))
+        os.remove(os.path.join(b.rec, fail))
+        b.run(t=T0 + 60)
+        check(f"1070: {name}, сбой прошёл → окно и слияние", len(b.merges()) == 1, (b.outs[-1], b.alerts()))
 
 
 def test_gate_other_heads():
@@ -572,7 +581,6 @@ def test_ci_billing_delta():
               (b.outs[-1], b.alerts()))
     gate_file = dict(small, filename="plugins/guard/hooks/merge_gate.py")
     for name, kw in (("на прошлом head записи нет", {"prev": None}),
-                     ("сравнение не получено (gh)", {"cmp": None}),
                      ("прошлый head не предок (diverged)", {"cmp": dict(good, status="diverged")}),
                      ("merge-base сравнения — не прошлый head", {"cmp": dict(good, merge_base_commit={"sha": SHA3})}),
                      ("дельта задевает файл шлюза", {"cmp": dict(good, files=[gate_file])}),
@@ -590,6 +598,9 @@ def test_ci_billing_delta():
         b = box(**kw)
         check(f"0784: лимит, узкая от прошлого head — {name} → окна нет, заявка снята",
               not b.windows() and not b.merges() and "годной узкой" in b.alerts(), (b.outs[-1], b.alerts()))
+    b = box(cmp=None)
+    check("1070: сравнение с прошлым head не получено (gh) → окна нет, заявка ждёт без тревоги",
+          not b.windows() and not b.merges() and b.req() is not None and not b.alerts(), (b.outs[-1], b.alerts()))
     b = box(cmp=dict(good, files=[{"filename": f"f{i}", "additions": 0, "deletions": 0, "patch": ""}
                                   for i in range(299)]))
     check("0784: 299 файлов без строк — дельта годится, слияние", len(b.merges()) == 1, (b.outs[-1], b.alerts()))

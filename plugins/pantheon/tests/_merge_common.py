@@ -172,9 +172,12 @@ if sys.argv[1] == "api" and "/compare/" in sys.argv[2]:
     print(open(t).read().strip() if os.path.exists(t) else "c" * 40)
     sys.exit(0)
 if sys.argv[1] == "api" and "/contents/" in sys.argv[2]:
-    # сырой файл карты в дереве head (narrow_gh_problem, metis-1050): rec/gh-map; нет файла — код 1
+    # сырой файл карты в дереве head (narrow_gh_problem, metis-1050): rec/gh-map; нет файла — код 1;
+    # gh-map-fail — сбой, gh-map-404 — файла в дереве нет
     t = os.path.join(rec, "gh-map")
-    if not os.path.exists(t):
+    if os.path.exists(os.path.join(rec, "gh-map-404")):
+        sys.exit("gh: Not Found (HTTP 404)")
+    if not os.path.exists(t) or os.path.exists(os.path.join(rec, "gh-map-fail")):
         sys.exit(1)
     sys.stdout.write(open(t).read())
     sys.exit(0)
