@@ -171,6 +171,14 @@ for word in ("ЛИЧНОЕ", "СЛОВА-ВЛАДЕЛЬЦА", "СЕКРЕТНА�
 check("3. личное — номером с пометкой", ask["plutus-0001"] == {"id": "plutus-0001", "kind": "ask", "private": True,
                                                               "direction": "plutus-money", "priority": 2}, ask["plutus-0001"])
 
+for sep in (" → К", ": К", "(К)", " (К)"):
+    check(f"3. вопрос окна без команды: {sep!r}", S.asked_for("Bash" + sep) == "Bash", S.asked_for("Bash" + sep))
+check("3. обычный вопрос окна цел", S.asked_for("1116: разрешить? А — да") == "1116: разрешить? А — да")
+for src, want in (("окно metis-pantheon просит разрешение — «Bash»: «К». Зачем: «К»", "окно metis-pantheon просит разрешение — «Bash»"),
+                  ("окно metis-pantheon просит разрешение: К", "окно metis-pantheon просит разрешение"),
+                  ("metis-pantheon (30b1182d) ждёт вас: Bash → К", "metis-pantheon (30b1182d) ждёт вас: Bash")):
+    check(f"3. тревога без команды: {src[:45]}", S.alert_text(src) == want, S.alert_text(src))
+
 # --- 4. сбой раздела ----------------------------------------------------------------------------------------------------
 os.rename(st("agents.json"), st("agents.bak"))
 E = S.collect(P, NOW)

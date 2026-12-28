@@ -33,6 +33,9 @@ TICK_STALE = 180  # с без планового прохода — стоит (
 ALERT_RE = re.compile(r"(\d{4}-\d\d-\d\d \d\d:\d\d) · (.*?) · (.*)")
 WHY_RE = re.compile(r'Зачем: "(.*?)"\. Совет')  # поле вопроса perm.question; команду из вопроса не берём
 COPY_RE = re.compile(r" \(\d+\)$")
+TOOL_RE = re.compile(r"(Bash|Read|Edit|MultiEdit|Write|NotebookEdit|Glob|Grep|Agent|Task|Skill|Monitor|Web(?:Fetch|Search)|mcp__[\w-]+)"
+                     r"\s*(?:→|[:(]).*", re.S)
+PERM_ASK_RE = re.compile(r"(просит разрешение)(?:( — «[\w-]+»))?.*", re.S)  # тревога хука wait-owner: дальше — команда
 ALERT_WINDOW_RE = re.compile(r"\bокн\w* ([A-Za-z][\w-]*)|([A-Za-z][\w-]*)(?: \(\d+\))? \([0-9a-f]{8}\)")
 
 
@@ -219,8 +222,15 @@ def s_perms(c):
 
 
 def asked_for(why):
-    """Чего ждёт окно, без цели: «Bash → команда» — «Bash» (команд и путей из запросов в снимке нет)."""
-    return str(why or "").split(" → ", 1)[0]
+    """Чего ждёт окно, без цели: «Bash → команда», «Bash: команда» — «Bash» (команд и путей из запросов в снимке нет)."""
+    return TOOL_RE.sub(r"\1", str(why or "").split(" → ", 1)[0].strip())
+
+
+def alert_text(s):
+    """Текст тревоги без команды из запроса разрешения: остаются окно и инструмент."""
+    s = PERM_ASK_RE.sub(lambda m: m.group(1) + (m.group(2) or ""), s)
+    head, sep, why = s.partition("ждёт вас: ")
+    return head + sep + asked_for(why) if sep else s
 
 
 def s_windows(c):
@@ -274,7 +284,7 @@ def s_alerts(c):
         if names is None or c.privacy.alert_hidden(ln, rx):
             it.update(text="о личном или о входящих — полностью в alerts.md", private=True)
         else:
-            it["text"] = c.text(m.group(3), 300)
+            it["text"] = c.text(alert_text(m.group(3)), 300)
         out.append(it)
     return os.path.getmtime(os.path.join(c.core.PANTHEON, "alerts.md")), out
 
