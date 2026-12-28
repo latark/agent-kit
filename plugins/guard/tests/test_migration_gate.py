@@ -119,6 +119,11 @@ def t_loss(h):
             ("правка: «--» в имени в двойных кавычках", {
                 "filename": FILE, "status": "modified", "additions": 1, "deletions": 0,
                 "patch": "@@ -1,1 +1,2 @@\n it's an old note */\n+select 'x' as \"--\"; drop table a;"}, True),
+            ("правка: «--» — имя в двойных кавычках без строк рядом (metis-1696)", {
+                "filename": FILE, "status": "modified", "additions": 1, "deletions": 0,
+                "patch": "@@ -1,1 +1,2 @@\n it's an old note */\n+select 1 as \"--\"; drop table a;"}, True),
+            ("правка: DROP в комментарии после имени в кавычках (metis-1696)",
+             _file('select 1 as "a"; -- drop table b', status="modified"), False),
             ("правка: DROP после /* -- */", _file("values ('x') /* -- */; drop table a;", status="modified"), True),
             ("правка: публикация", _file("alter publication p drop table a;", status="modified"), False),
             ("правка: публикация в комментарии, а таблица настоящая",
