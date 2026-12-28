@@ -3936,6 +3936,11 @@ def check_owner_merge(event, tool_input):
             if why:
                 return why
             continue
+        if name and os.path.basename(name.rstrip("/")) == "pantheon":
+            # `pantheon merge request` из окна без роли: та же сверка кода прошлых head, что у ролей (metis-0966). Без неё
+            # старое «вернуть» не снималось, и заявка владельца отклонялась всегда. Команду не судит: только запись
+            _mg().request_decisions(event, texts, None if moved else cwd)
+            continue
         if name != "gh":
             continue
         if _gh_parse(texts)[0]:

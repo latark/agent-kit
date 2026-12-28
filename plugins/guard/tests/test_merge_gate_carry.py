@@ -258,7 +258,7 @@ def t_request_decision(h):
     req = "pantheon merge request 7 -R latark/agent-kit"
     rej = lambda sha, aid="argus2", session="s-b": opus(sha, aid, "reject", checklist=None, session=session)
 
-    def case(name, head, base, recs, cmd=req, cwd=None, view=None, extra_env=None):
+    def case(name, head, base, recs, cmd=req, cwd=None, view=None, extra_env=None, role="domain-coordinator"):
         h.reset()
         kit_pr(h, head, base)
         if view:
@@ -267,7 +267,7 @@ def t_request_decision(h):
                 del h.view["agent-kit"][k]
             h.write_view("agent-kit")
         h.seed(*recs)
-        got = h.pre(cmd, pdir=kit, cwd=cwd, extra_env=extra_env)
+        got = h.pre(cmd, pdir=kit, cwd=cwd, extra_env=extra_env, role=role)
         check(f"решение, {name}: команда пропущена", got[0] == "allow", got)
         return [x for x in carry_lines(h) if x.get("kind") == "decision"]
 
@@ -361,6 +361,12 @@ def t_request_decision(h):
     got = case("два номера одного PR", qdm, bd2, [opus(qd)], cmd="pantheon merge request 7 7 -R Latark/Agent-Kit")
     check("решение: номер дважды — одна запись, repo в нижнем регистре", len(got) == 1
           and got[0]["repo"] == ["latark/agent-kit"], got)
+    # окно без роли (сессия владельца): запись та же — иначе старое «вернуть» не снять и заявка отклоняется всегда
+    got = case("окно без роли", qx, bd, [rej(qd), opus(qx)], role=None)
+    check("решение: окно без роли — запись есть, differs=[qd]", len(got) == 1 and got[0]["same"] == []
+          and got[0]["differs"] == [qd], got)
+    got = case("окно без роли, cd в команде", qx, bd, [rej(qd), opus(qx)], cmd=f"cd {p} && {req}", role=None)
+    check("решение: окно без роли, cd в команде — записи нет", got == [], got)
     # metis-1153: окно для перезапуска после слияния (--restart <окно>) — не номер PR, решение пишется как без него
     for where in ("pantheon merge request 7 -R latark/agent-kit --restart athena-shop",
                   "pantheon merge request --restart athena-shop 7 -R latark/agent-kit"):
