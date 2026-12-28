@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Большие файлы плана (metis-1544): плановый коммит берёт изменённый файл больше 300 КБ не чаще раза в сутки,
-последняя версия не теряется и не мешает слиянию; `pantheon check` называет такой файл.
+"""Большие файлы плана (metis-1544): плановый коммит берёт изменённый файл больше 300 КБ не чаще раза в сутки, больше
+100 КБ и alerts.md — не чаще раза в 3 часа; последняя версия не теряется и не мешает слиянию; `pantheon check` называет такой файл.
 
 Запуск: python3 -I plugins/pantheon/tests/test_big_files.py  (код выхода 0 — все прошли)
 Настоящий git во временной папке (remote — голый репозиторий там же); настоящий ~/ai/pantheon не трогается.
@@ -111,22 +111,60 @@ put(pan, BIG, body("v3"))
 commit(pan, NOW + 86400 + 3600)
 check("через сутки коммитится последняя версия и уходит в remote", head(bare, BIG, "main") == "v3", head(bare, BIG, "main"))
 
-# новый большой файл — сразу; файл меньше порога — как раньше
+# новый большой и средний файл — сразу; файл меньше 100 КБ — каждый проход
 bare, pan = fresh()
 put(pan, "handoff/new.md", body("n1"))
 put(pan, "mid.md", body("m1", 200 * KB))
+put(pan, "small.md", body("k1", 90 * KB))
 commit(pan)
 check("первый коммит нового большого файла не откладывается", head(bare, "handoff/new.md", "main") == "n1")
-put(pan, "mid.md", body("m2", 200 * KB))
+check("первый коммит нового среднего файла не откладывается", head(bare, "mid.md", "main") == "m1")
+put(pan, "small.md", body("k2", 90 * KB))
 commit(pan)
-check("файл меньше порога коммитится каждый раз", head(bare, "mid.md", "main") == "m2")
+check("файл меньше 100 КБ коммитится каждый раз", head(bare, "small.md", "main") == "k2")
 
-# alerts.md — своя ротация, не откладывается
-put(pan, "alerts.md", body("al1"))
+# 100–300 КБ: второй раз за 3 часа не коммитится, после 3 часов — коммитится
+put(pan, "mid.md", body("m2", 200 * KB))
+commit(pan, NOW + 3 * 3600 - 600)
+check("средний файл в пределах 3 часов не коммитится, версия в копии",
+      head(pan, "mid.md") == "m1" and open(os.path.join(pan, "mid.md")).read().startswith("m2\n"), head(pan, "mid.md"))
+commit(pan, NOW + 3 * 3600 + 600)
+check("средний файл через 3 часа коммитится и уходит в remote", head(bare, "mid.md", "main") == "m2",
+      head(bare, "mid.md", "main"))
+
+# alerts.md — только средняя ступень, и выше 300 КБ тоже
+for label, size in (("200 КБ", 200 * KB), ("400 КБ", 400 * KB)):
+    bare, pan = fresh()
+    put(pan, "alerts.md", body("al1", size))
+    commit(pan)
+    put(pan, "alerts.md", body("al2", size))
+    commit(pan, NOW + 3 * 3600 - 600)
+    check(f"alerts.md {label}: в пределах 3 часов не коммитится", head(pan, "alerts.md") == "al1", head(pan, "alerts.md"))
+    commit(pan, NOW + 3 * 3600 + 600)
+    check(f"alerts.md {label}: через 3 часа коммитится и уходит", head(bare, "alerts.md", "main") == "al2",
+          head(bare, "alerts.md", "main"))
+
+# больше 300 КБ — прежние сутки, а не 3 часа
+bare, pan = fresh()
+put(pan, BIG, body("v2"))
+commit(pan, NOW + 4 * 3600)
+check("больше 300 КБ: через 4 часа всё ещё отложен", head(pan, BIG) == "v1", head(pan, BIG))
+
+# другой Mac изменил отложенный средний файл — правки обеих сторон сливаются
+bare, pan = fresh()
+put(pan, "mid.md", body("m1", 200 * KB))
 commit(pan)
-put(pan, "alerts.md", body("al2"))
+other_mid = body("m1", 200 * KB) + "remote\n"
+other = os.path.join(ROOT, f"othermid{n[0]}")
+subprocess.run(["git", "clone", "-q", bare, other], env=GENV, capture_output=True, check=True)
+put(other, "mid.md", other_mid)
+git(other, "commit", "-q", "-am", "other")
+git(other, "push", "-q")
+put(pan, "mid.md", body("lc", 200 * KB))
 commit(pan)
-check("alerts.md не откладывается", head(bare, "alerts.md", "main") == "al2")
+merged = git(bare, "show", "main:mid.md")
+check("отложенный средний изменён на обоих Mac: обе правки в remote",
+      merged.startswith("lc\n") and merged.endswith("remote\n"), (merged[:20], merged[-20:]))
 
 
 def other_side(bare, rel, text):
@@ -185,6 +223,15 @@ r = run(pan, "p.check_big_files(True)", NOW)
 check("тик: ни строки, ни тревоги", r.returncode == 0 and r.stdout == ""
       and not os.path.exists(os.path.join(pan, "alerts.md")), (r.stdout, r.stderr))
 
+
+
+# alerts.md check не называет и выше 300 КБ
+bare, pan = fresh()
+put(pan, "alerts.md", body("al1"))
+git(pan, "add", "-A")
+git(pan, "commit", "-q", "-m", "alerts")
+r = run(pan, "p.check_big_files(False)", NOW)
+check("check: alerts.md не называет", BIG in r.stdout and "alerts.md" not in r.stdout, (r.stdout, r.stderr))
 
 
 def remote_files(bare):
@@ -287,16 +334,20 @@ check("пробел и кириллица в имени: отложен", head(p
 r = run(pan, "p.check_big_files(False)", NOW)
 check("пробел и кириллица в имени: check называет как есть", f"большой файл · {ODD}: " in r.stdout, (r.stdout, r.stderr))
 
-# вплотную к порогу: ровно 300 КБ коммитится, на байт больше — ждёт
+# вплотную к порогам: ровно 100 КБ — каждый проход, на байт больше и ровно 300 КБ — 3 часа, 300 КБ и байт — сутки
+EDGES = (("low.md", 100 * KB), ("low1.md", 100 * KB + 1), ("edge.md", 300 * KB), ("over.md", 300 * KB + 1))
 bare, pan = fresh()
-for rel, size in (("edge.md", 300 * KB), ("over.md", 300 * KB + 1)):
+for rel, size in EDGES:
     put(pan, rel, "e1\n" + "y" * (size - 3))
 commit(pan)
-for rel, size in (("edge.md", 300 * KB), ("over.md", 300 * KB + 1)):
+for rel, size in EDGES:
     put(pan, rel, "e2\n" + "y" * (size - 3))
 commit(pan)
-check("ровно 300 КБ — коммитится", head(pan, "edge.md") == "e2", head(pan, "edge.md"))
-check("300 КБ и байт — отложен", head(pan, "over.md") == "e1", head(pan, "over.md"))
+got = [head(pan, rel) for rel, _ in EDGES]
+check("ровно 100 КБ — коммитится, остальные отложены", got == ["e2", "e1", "e1", "e1"], got)
+commit(pan, NOW + 3 * 3600 + 600)
+got = [head(pan, rel) for rel, _ in EDGES]
+check("через 3 часа: до 300 КБ включительно коммитятся, 300 КБ и байт ждёт", got == ["e2", "e2", "e2", "e1"], got)
 
 
 def broken(cond):
