@@ -141,12 +141,22 @@ check("ожидания не сошлись — код 1 и обе причин�
       and "есть made.txt" in res["note"], res)
 
 rid = "20261228-100000-abcdef"
-P.write_json(M.live_file(), {"id": rid, "qdir": Q, "name": "good"})
+left = os.path.realpath(tempfile.mkdtemp(prefix=M.TMP_PREFIX))
+P.write_json(M.live_file(), {"id": rid, "qdir": Q, "name": "good", "tmp": left})
 os.unlink(ARGV)
 check("прерванная проба видна тику", M.pending())
 quiet(M.main, [])
 check("прерванной пробе — итог, повтора нет", (P.read_json(O.root("runs", rid + ".json")) or {}).get("code") == 1
       and not os.path.exists(ARGV) and not M.pending())
+check("временная папка прерванной пробы удалена", not os.path.exists(left), left)
+
+rid = "20261228-100001-abcdef"
+alien = os.path.realpath(tempfile.mkdtemp(prefix="alien-"))
+P.write_json(M.live_file(), {"id": rid, "qdir": Q, "name": "gone", "tmp": alien})
+quiet(M.main, [])
+check("пробы нет в списке — итог есть, метка снята, чужая папка цела",
+      (P.read_json(O.root("runs", rid + ".json")) or {}).get("code") == 1 and not M.pending() and os.path.isdir(alien))
+os.rmdir(alien)
 
 P.write_json(M.spend_file(), [[P.now(), M.DAY_USD - 0.1]])
 rid = ask("good")[2]

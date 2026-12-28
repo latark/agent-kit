@@ -39,6 +39,7 @@ MODEL = "haiku"
 DAY_USD = 3.0
 MAX_USD, MAX_TIMEOUT = 1.0, 1800
 ROUNDS = 20
+TMP_PREFIX = "pantheon-probe-"
 KEEP = 100                      # путей временной папки в итоге
 TEXT_MAX = 20000
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{1,60}")
@@ -326,9 +327,9 @@ def handle(qdir, window, rid, req):
         O.save_result(qdir, rid, {"kind": KIND, "state": "failed", "why": why})
         O.log_event(id=rid, kind=KIND, event="refused", window=window, why=why)
         return
-    P.write_json(live_file(), {"id": rid, "qdir": qdir, "name": p["name"]})
+    tmp = os.path.realpath(tempfile.mkdtemp(prefix=TMP_PREFIX))
+    P.write_json(live_file(), {"id": rid, "qdir": qdir, "name": p["name"], "tmp": tmp})
     O.save_result(qdir, rid, {"kind": KIND, "state": "running"})
-    tmp = os.path.realpath(tempfile.mkdtemp(prefix="pantheon-probe-"))
     try:
         code, res, bad = run_claude(p, tmp)
     except (OSError, ValueError) as e:
@@ -345,13 +346,22 @@ def pending():
 
 
 def recover():
-    """Прежний проход убит: его пробе — итог, но не повтор."""
+    """Прежний проход убит: его пробе — итог, но не повтор; её временную папку удалить. Пробы в списке уже нет или
+    список не прочитан — итог без карточек: метка снимается всегда, иначе проход падал бы каждый раз."""
     if not os.path.lexists(live_file()):
         return
     live = P.read_json(live_file(), None)
     rid = str(live.get("id")) if isinstance(live, dict) else ""
-    p = probes().get(live.get("name")) if rid else None
-    if p and O.ID_RE.fullmatch(rid) and (P.read_json(O.root("runs", rid + ".json"), None) or {}).get("state") not in O.FINAL:
+    tmp = str(live.get("tmp") or "") if rid else ""
+    if os.path.basename(tmp).startswith(TMP_PREFIX) and \
+            os.path.dirname(tmp) == os.path.realpath(tempfile.gettempdir()) and not os.path.islink(tmp):
+        shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        p = probes().get(live.get("name")) if rid else None
+    except ValueError:
+        p = None
+    p = p or {"name": str(live.get("name")) if rid else "", "tasks": []}
+    if O.ID_RE.fullmatch(rid) and (P.read_json(O.root("runs", rid + ".json"), None) or {}).get("state") not in O.FINAL:
         finish(live.get("qdir"), None, rid, p, {"exit": None, "code": 1, "bad": ["проход прерван — подай заявку заново"]})
     os.unlink(live_file())
 

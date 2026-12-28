@@ -330,6 +330,8 @@ try:
     for cmd in ("cd /tmp/no-0934; rm alerts.md", "cd /tmp/no-0934 && a; rm alerts.md",
                 "cd /tmp/no-0934 && a || rm alerts.md", "cd /tmp & rm alerts.md", "cd /tmp && a & rm alerts.md",
                 "(cd /tmp); rm alerts.md", "true | cd /tmp && rm alerts.md", "cd /tmp && cd - && rm alerts.md",
+                "cd /tmp/x-0934/.. && rm alerts.md", "cd /tmp && cd .. && rm alerts.md",
+                "cd /tmp && env -C ~/ai/pantheon rm alerts.md", "cd /tmp && eval 'cd ..' && rm alerts.md",
                 "pushd /usr && cd /tmp && popd && rm alerts.md", "if x; then\ncd /tmp\nfi; rm alerts.md",
                 "true || cd /tmp && rm alerts.md", "true ||\ncd /tmp && rm alerts.md",
                 "true ||\n\ncd /tmp && rm alerts.md", "false && cd /tmp; rm alerts.md", "f() { cd /tmp; }\nrm alerts.md", "cd $X && rm alerts.md",
@@ -343,7 +345,7 @@ try:
     for cmd in ("nc -U ~/x/tg-readd.sock", "echo tg-readd.sock | xargs nc -U", "S=tg-readd.sock; nc -U $S",
                 "nc -U < tg-readd.sock", "cat < tg-readd.sock", "echo 'nc -U tg-readd.sock' | sh",
                 "echo $(nc -U tg-readd.sock)", "python3 - <<'E'\nopen('tg-readd.sock')\nE",
-                "git -c alias.x='!nc -U tg-readd.sock' x", "GIT_SSH_COMMAND='nc -U tg-readd.sock' git fetch",
+                "git -c alias.x='!nc -U tg-readd.sock' x", "GIT_SSH_COMMAND='nc -U tg-readd.sock' git log",
                 "GIT_EXTERNAL_DIFF='nc -U tg-readd.sock' git diff", "GH_PAGER='nc -U tg-readd.sock' gh pr view 1",
                 "X=tg-readd.sock; echo $X; GH_PAGER=\"nc -U $X\" gh pr view 1", "echo tg-readd.sock > $(date)"):
         expect(f"0279: {cmd!r} — отказ", "deny", bash(cmd, **tg), "Правило tg-role")

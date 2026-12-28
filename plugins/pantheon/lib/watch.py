@@ -1606,7 +1606,9 @@ def merged_why(root, head, branch, base, ctx):
     if base:
         c = _git("-C", root, "cherry", base, head)
         if c.returncode == 0 and c.stdout.strip() and not any(ln.startswith("+") for ln in c.stdout.splitlines()):
-            return IN_BASE
+            # merge-коммитов cherry не показывает: в них может быть своя правка — такую ветку с копией не убираем
+            m = _git("-C", root, "rev-list", "--merges", "--count", f"{base}..{head}")
+            return IN_BASE if m.returncode == 0 and m.stdout.strip() == "0" else IN_BASE + ", кроме слияний"
     return None
 
 

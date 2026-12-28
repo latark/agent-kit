@@ -2227,13 +2227,21 @@ def _linear_cd(lex, st, depth):
 
 
 def _cd_target(st, items):
-    """Папка сегмента, который целиком — `cd <абсолютный путь>` с одним значением; иначе None."""
+    """Папка сегмента, который целиком — `cd <абсолютный путь>` с одним значением; иначе None. Звено `..` не сужает:
+    оболочка считает его по тексту пути, а realpath — от цели ссылки (как CD_THEN в protect_config, metis-1580)."""
     if len(items) != 2 or not all(isinstance(x, _Word) for x in items) or items[0].bare() != "cd" or \
             st.opaque or st.opts or st.cdable:
         return None
     x = _text(st, items[1])
-    dirs = _targets(st, items[1]) if x and x.startswith("/") else []
+    dirs = _targets(st, items[1]) if x and x.startswith("/") and ".." not in x.split("/") else []
     return dirs[0] if len(dirs) == 1 and dirs[0] != UNRESOLVED else None
+
+
+def _moves(items):
+    """Сегмент меняет папку не так, как _cd_target (`cd ..` после ссылки, pushd, eval, env -C): прежняя папка снова в счёт."""
+    names = [x.bare() or "" for x in items if isinstance(x, _Word)]
+    return any(n in ("cd", "chdir", "pushd", "popd", "eval") for n in names) or (
+        any(n.rsplit("/", 1)[-1] == "env" for n in names) and any(n.startswith(("-", "--chdir")) for n in names))
 
 
 def _analyze(lex, st, depth):
@@ -2250,7 +2258,7 @@ def _analyze(lex, st, depth):
         else:
             cur.append(t)
     segs.append((cur, prev))
-    linear = _linear_cd(lex, st, depth)
+    linear, start = _linear_cd(lex, st, depth), set(st.cwds)
     for si, (items, prev) in enumerate(segs):
         op, back = prev, si  # перевод строки после `&&`, `||`, `|` команду не кончает: берём сам оператор
         while op == "\n" and back > 1 and not segs[back - 1][0]:
@@ -2259,6 +2267,9 @@ def _analyze(lex, st, depth):
         if linear and op in ("||", ";", "\n"):
             st.cwds = set(st.after)  # цепочка `&&` кончилась: cd в ней мог не сработать
         goal = _cd_target(st, items) if linear and op not in ("|", "|&", "||") else None
+        if linear and goal is None and _moves(items):
+            st.cwds |= start
+            st.after |= start
         # metis-0823 (Б1 ревью #330): дальше в строке есть «|» — вывод этой команды может уйти в конвейер. Без учёта
         # скобок и групп: `{ find …; } | xargs cat` тоже конвейер, лишний отказ на `find …; ls | head` безвреден
         feeds = st.in_sub > 0 or any(p in ("|", "|&") for _, p in segs[si + 1:])

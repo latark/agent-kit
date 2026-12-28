@@ -1914,6 +1914,7 @@ AREA_FILES = {
     "plugins/pantheon/lib/review_rules.py": "правила ревью", "plugins/pantheon/lib/answers.py": "ответы владельца",
     "plugins/pantheon/lib/supabase_migrate.py": "миграции Supabase", "plugins/pantheon/lib/outside_migrate.py":
     "миграции Supabase", "plugins/pantheon/lib/packs_local.py": "пакеты окон",
+    "plugins/pantheon/lib/outside_probe.py": "живые пробы", "plugins/pantheon/probes.toml": "живые пробы",
     ".claude-plugin/marketplace.json": "список плагинов",
     "plugins/pantheon/lib/pantheon.py": "сборка окон", "plugins/pantheon/lib/sessions.py": "сборка окон"}
 AREA_DIRS = (("plugins/guard", "guard (защиты)"), ("plugins/pantheon/roles", "правила ролей"),
