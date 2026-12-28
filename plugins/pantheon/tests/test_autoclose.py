@@ -307,7 +307,8 @@ def test_tick():
         hc = T.read(pc)[0]
         check("PR с plugin.json: release — версия плагина и PR", hc.get("release") == "pantheon 0.11.50 (PR #10 → 1234567)",
               str(hc.get("release")))
-        check("нет метрики — actual «нет замера»", hc.get("actual") == "нет замера", str(hc.get("actual")))
+        # metis-1702: журналы сессий тик не читает — строки учёта ещё нет, actual ждёт фоновый учёт
+        check("строки учёта ещё нет — actual «учёт считается»", hc.get("actual") == "учёт считается", str(hc.get("actual")))
         hd = T.read(pd)[0]
         check("задача направления demo закрыта PR из репозитория demo", hd.get("status") == "done" and hd.get("release") == "PR #3 → 9999999"
               and hd.get("closed") == day(merged_at), str(hd))
@@ -1367,6 +1368,15 @@ def test_backfill_actual():
     check("backfill_actual: пустой actual дописан из учёта или «нет замера», остальные не тронуты (metis-1401)",
           [(c[0], c[1]["actual"]) for c in calls] == [("d-1", "$1.00"), ("d-5", "нет замера")] and not errs
           and all(c[2].get("keep_updated") for c in calls), str(calls))
+    # metis-1702: «учёт считается» — ждёт, пока строки нет; появилась — число; уже не появится — «нет замера»
+    for given, want in ((A.PENDING, []), ("$3.00", ["$3.00"]), (None, [A.NO_METRIC])):
+        got = []
+        wait = {"w-1": ("w", {"status": "done", "closed": "2026-11-08", "actual": A.PENDING}, "- закрыта по слиянию PR #9\n")}
+        Tw = types.SimpleNamespace(load_tasks=lambda p, w, wait=wait: wait, WORK_TYPES=(), CLOSED_BY_MERGE=T.CLOSED_BY_MERGE,
+                                   RELEASE_FIELDS_FROM=T.RELEASE_FIELDS_FROM,
+                                   task_set=lambda p, t, tid, ch, got=got, **kw: got.append(ch["actual"]))
+        A.backfill_actual("pan", T0, Tw, lambda tid, given=given: given, [], {})
+        check(f"backfill_actual: «учёт считается» → {given} (metis-1702)", got == want, str(got))
     # metis-1419: статус не done — не трогаем (мутант без проверки status допишет actual открытой задаче)
     rows2 = {"o-1": ("q1", {"status": "doing", "closed": "2026-11-08"}, "- закрыта по слиянию PR #1\n"),
              "o-2": ("q2", {"status": "review", "closed": "2026-11-08"}, "- закрыта по слиянию PR #2\n")}

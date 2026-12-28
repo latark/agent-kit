@@ -72,6 +72,7 @@ KEEP = 500             # отметок обработанных PR в сост�
 LIMIT = 100
 BODY_MAX = 65536  # тело PR в кэше — целиком (предел GitHub): «часть» и «Closes» после обрезки терялись (metis-0701)
 NO_METRIC = "нет замера"
+PENDING = "учёт считается"   # metis-1702: строку расхода ещё не написал фоновый учёт; заменит backfill_actual
 REVIEW_MARK = "открыт → review"  # строка журнала задачи, которой открытый PR поставил review (тот же текст в boardstatus.py)
 VERSION_RE = re.compile(r'^\+\s*"version"\s*:\s*"([^"]+)"')
 DIFF_RE = re.compile(r"^diff --git a/(\S+) b/(\S+)")
@@ -863,9 +864,11 @@ def close_done(pantheon, t, tid, task, repo, pr, T, actual_for, why=""):
 def backfill_actual(pantheon, t, T, actual_for, log, errors):
     """metis-1401: закрытая по слиянию задача без actual — дописать из учёта или «нет замера». close_done пишет release и
     actual двумя правками, и сбой второй (задача изменилась, блокировка) оставлял actual пустым навсегда: журнальная
-    отметка закрытия не даёт close_done вернуться. Идемпотентно: правит только пустое поле, updated не двигает."""
+    отметка закрытия не даёт close_done вернуться. Идемпотентно: правит только пустое поле и PENDING (metis-1702), updated
+    не двигает."""
     for tid, (_, head, body) in sorted(T.load_tasks(pantheon, T.WORK_TYPES).items()):
-        if (head.get("status") != "done" or head.get("actual") or T.CLOSED_BY_MERGE not in (body or "")
+        was = head.get("actual")
+        if (head.get("status") != "done" or was not in (None, "", PENDING) or T.CLOSED_BY_MERGE not in (body or "")
                 or str(head.get("closed") or "") < T.RELEASE_FIELDS_FROM):
             continue
         try:
@@ -874,6 +877,8 @@ def backfill_actual(pantheon, t, T, actual_for, log, errors):
                 val = actual_for(tid) if actual_for else None
             except Exception:  # noqa: BLE001 — учёт не должен мешать
                 val = None
+            if val == PENDING == was:   # строки ещё нет — карточку не трогаем
+                continue
             T.task_set(pantheon, t, tid, {"actual": val or NO_METRIC}, actor="плановый проход", keep_updated=True)
             log.append(f"{tid}: actual дописан ({val or NO_METRIC})")
         except ValueError as e:  # повторим на следующем проходе
