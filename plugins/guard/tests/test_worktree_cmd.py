@@ -72,10 +72,10 @@ try:
           # metis-1530 (часть metis-1572): --repo с путём от / или ~/, все четыре флага
           "pantheon worktree add x --repo /srv/repo", "pantheon worktree add x --repo ~/ai/agent-kit",
           "pantheon worktree add x --branch b --base origin/main --repo ~/r --detach",
-          # metis-1592: --repo и у remove, с --force в любом порядке
-          "pantheon worktree remove x --repo /srv/repo", "pantheon worktree remove tmp-1 --force --repo ~/r",
-          "pantheon worktree remove tmp-1 --repo ~/r --force",
-          "git worktree list", "echo worktree", "pantheon merge request 5 -R o/r",
+           # metis-1592: --repo и у remove, с --force в любом порядке
+           "pantheon worktree remove x --repo /srv/repo", "pantheon worktree remove tmp-1 --force --repo ~/r",
+           "pantheon worktree remove tmp-1 --repo ~/r --force",
+           "git worktree list", "echo $'a\\tb' worktree (", "echo worktree", "pantheon merge request 5 -R o/r",
           "pantheon task set metis-1 --note 'pantheon worktree add x — сделано'")
     for cmd in OK:
         r = run(cmd)
@@ -102,6 +102,10 @@ try:
            # продолжение строки и обратные слэши (фоновая проверка #488): нормализация до сырой проверки
            "pantheon \\\nworktree add x", "pantheon \\\nworktree add x (", "pantheon worktree \\\nadd x; id",
            "pan\\theon worktree add x (", "p'ant'heon worktree add x (",
+           # $'…' и $"…" — тоже кавычки: значение раскрывается до сырой проверки
+           "pan$'the'on worktree add x (", "$'\\x70antheon' worktree add x (", "$'\\160antheon' worktree add x (",
+           "pan$\"the\"on worktree add x (", "pantheon $'work\\x74ree' add x (", "$'pantheon\\0z' worktree add x (",
+           "echo \"$'\"; pantheon worktree add x (",
            # разбор упал целиком, а пульт не первым словом — слова pantheon и worktree в тексте
            "for w in a b; do pantheon worktree remove $w; done\ncat > n.md <<'EOF'\ntext\nEOF\necho (x",
            "git worktree list\necho a; pantheon \\\nworktree add x (",

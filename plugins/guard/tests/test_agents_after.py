@@ -411,6 +411,18 @@ try:
               and "bad.md" in why and word in note
               and out.get("hookSpecificOutput") == {"hookEventName": "PostToolUse", "additionalContext": note},
               (rc, dec, why, out))
+        flog = os.path.join(h, ".local/state/pantheon/logs/guard-failures.log")
+        rows = [r.split("\t")[2:] for r in open(flog, encoding="utf-8").read().splitlines()] \
+            if os.path.isfile(flog) else []
+        check(f"{label} + находка — сбой record в журнале одной строкой",
+              [r[0] for r in rows] == ([] if extra is None else ["record"]), rows)
+    h = fresh()
+    rc, dec, why = post(h, APP, COORD, cmd="cd . && pantheon review test -- x",
+                        extra={"GUARD_SHIM_HANG": "merge_gate.record", "GUARD_SHIM_DEADLINE": "1"})
+    with open(os.path.join(h, ".local/state/pantheon/logs/guard-failures.log"), encoding="utf-8") as fh:
+        rows = [r.split("\t")[2:] for r in fh.read().splitlines()]
+    check("record не уложился в срок, находки нет — код 2, в журнале одна строка record",
+          rc == 2 and len(rows) == 1 and rows[0][0] == "record" and rows[0][1].startswith("HookTimeout"), (rc, rows))
 
     # --- GUARD_BRANCH=1: правила плагина не выходят раньше при управляемых настройках (metis-1227) -----------------
     h = fresh()

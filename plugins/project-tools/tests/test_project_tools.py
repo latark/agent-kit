@@ -6,6 +6,7 @@
 Обёртка bin/project-tools: при /usr/bin/python3 (3.9) первым в PATH берёт 3.11+; без 3.11+ подсказка молчит (код 0),
 команда — код 2 с причиной (metis-0571).
 """
+import atexit
 import contextlib
 import glob as _glob
 import json
@@ -43,6 +44,7 @@ def check_mac(name, ok):
 
 def make_home():
     home = os.path.realpath(tempfile.mkdtemp(prefix="project-tools-test-"))
+    atexit.register(shutil.rmtree, home, True)   # убрать и при падении теста (metis-0089)
     os.makedirs(os.path.join(home, ".claude"))
     return home
 
@@ -895,6 +897,5 @@ got = json.loads(broken_probe.stdout or "{}")
 check("1200 check --json --probe: сбой пробы — без поля servers, причина в servers_error",
       "servers" not in got and "RuntimeError" in got.get("servers_error", ""), (broken_probe.stdout, broken_probe.stderr))
 
-shutil.rmtree(home)
 print(f"\n{sum(results)}/{len(results)}")
 sys.exit(0 if all(results) else 1)

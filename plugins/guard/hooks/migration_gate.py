@@ -31,10 +31,18 @@ CONSENT_LABEL = re.compile(r"(?:\((?:[а-яёa-z]|\d{1,2})\)\s*[—–.:-]?|(?:[
 
 MIGRATION_FILE = re.compile(r"(?:.*/)?supabase/migrations/.+\.sql", re.I | re.S)
 # незакрытое тянется до конца: иначе поиск конца шёл бы заново с каждого начала
-SQL_TOKEN = re.compile(r"""--[^\n]*|/\*.*?(?:\*/|\Z)|\be'(?:\\.|''|[^'\\])*(?:'|\Z)|'(?:''|[^'])*(?:'|\Z)"""
+SQL_TOKEN = re.compile(r"""--[^\n]*|/\*|\be'(?:\\.|''|[^'\\])*(?:'|\Z)|'(?:''|[^'])*(?:'|\Z)"""
                        r"""|"(?:""|[^"])*(?:"|\Z)|(?<![\w$])\$((?:[^\W\d]\w*)?)\$.*?(?:\$\1\$|\Z)""", re.I | re.S)
+SQL_COMMENT = re.compile(r"/\*|\*/")
+# в куске правки «--» и /* … */ — комментарий, только если раньше в строке нет кавычки или $: `select '--'; drop …` остаётся
+SQL_EDIT_NOTE = re.compile(r"^([^'$\n]*?)(?:--[^\n]*|/\*[^'$\n]{0,300}?\*/)", re.M)
 SQL_DO = re.compile(r"\bdo(?:\s+language\s+(?:\w+|''))?(?:\s+u&)?\s*$", re.I)
 SQL_UPDATE = re.compile(r"\bupdate\s+(?:only\s+)?[\w.]+(?:\s*\*)?(?:\s+(?:as\s+)?\w+)?\s+set\b", re.I)
+SQL_UPDATE_PART = re.compile(r"[()]|\b(?:where|update)\b", re.I)
+# ALTER PUBLICATION … DROP TABLE убирает таблицу из публикации, а не из базы. Только целиком и до конца выражения:
+# чужой DROP TABLE рядом остаётся в счёт. Пробелы к этому месту уже одиночные
+SQL_PUBLICATION = re.compile(r"^ ?alter publication \w+ drop table (?:only )?[\w.]+(?: ?\*)?"
+                             r"(?: ?, ?(?:table )?(?:only )?[\w.]+(?: ?\*)?)* ?$", re.I)
 # узкий список (metis-1438): строки или таблица пропадают. DROP POLICY, FUNCTION, TRIGGER, INDEX, VIEW, CONSTRAINT,
 # DEFAULT, NOT NULL данных не удаляют. Второе выражение ищем после первого
 SQL_LOSS = (
@@ -50,13 +58,24 @@ SQL_LOSS = (
 )
 
 
+def sql_comment_end(sql, pos):
+    """Конец комментария /* … */, открытого перед pos: в Postgres они вложенные. Не закрыт — конец текста."""
+    depth = 1
+    for m in SQL_COMMENT.finditer(sql, pos):
+        depth += 1 if m.group(0) == "/*" else -1
+        if not depth:
+            return m.end()
+    return len(sql)
+
+
 def sql_plain(sql, code=False):
     """SQL без комментариев, строк и тел функций; имя в кавычках — слово q_…. Тело DO выполняется сразу, поэтому
     остаётся со строками (code): в них бывает EXECUTE 'drop table …'. DO ищется в уже очищенном тексте перед телом."""
     out, tail, last, joined = [], "", 0, False
-    for m in SQL_TOKEN.finditer(sql):
+    uescape = "uescape" in sql.lower()   # do U&'…' UESCAPE '!' — знак экранирования любой
+    while m := SQL_TOKEN.search(sql, last):
         t, gap = m.group(0), sql[last:m.start()]
-        last = m.end()
+        last = sql_comment_end(sql, m.end()) if t == "/*" else m.end()
         tail = re.sub(r"\s+", " ", tail + gap)[-300:]
         do = not code and SQL_DO.search(tail)
         cut = joined and not gap.strip()   # do 'начало' 'конец' — одна строка, слово может быть разорвано
@@ -70,7 +89,7 @@ def sql_plain(sql, code=False):
             new = f" {sql_plain(t[n:-n], True)} " if code or do else " '' "
         elif t[0] in "'eE":
             new = f" {t} " if code else " '' "
-            if cut or do and "\\" in t:
+            if cut or do and ("\\" in t or uescape and tail.rstrip().lower().endswith("u&")):
                 new = " ; delete from q_do ; "   # тело DO с экранированием не прочитать — считаем, что удаляет
             elif do:
                 new = " " + sql_plain(t[t.index("'") + 1:-1].replace("''", "'"), True) + " "
@@ -81,31 +100,47 @@ def sql_plain(sql, code=False):
     return "".join(out) + sql[last:]
 
 
+def sql_update_all(st):
+    """Есть ли в выражении UPDATE без своего WHERE. Один проход: opened — уровни скобок, где UPDATE ещё ждёт WHERE.
+    Скобка запроса с UPDATE закрылась или на том же уровне начался другой UPDATE — дальше чужой WHERE."""
+    ends = {m.start(): m.end() for m in SQL_UPDATE.finditer(st)}
+    depth, skip, opened = 0, 0, set()
+    for w in SQL_UPDATE_PART.finditer(st) if ends else ():
+        t = w.group(0).lower()
+        if w.start() < skip:
+            continue
+        if t == "(":
+            depth += 1
+        elif t == "where":
+            opened.discard(depth)
+        elif depth in opened:
+            return True
+        elif t == ")":
+            depth -= 1
+        elif w.start() in ends:
+            opened.add(depth)
+            skip = ends[w.start()]
+    return bool(opened)
+
+
 def sql_loss(text):
     """Что удаляет данные в тексте SQL (sql_plain) — подписи SQL_LOSS и «UPDATE без WHERE»."""
     out = []
     for st in re.sub(r"\s+", " ", text).split(";"):
+        st = SQL_PUBLICATION.sub(" ", st)
         for label, first, *then in SQL_LOSS:
             m = first.search(st)
             if m and (not then or then[0].search(st, m.end())):
                 out.append(label)
-        for m in SQL_UPDATE.finditer(st):
-            depth, where = 0, False
-            for w in re.compile(r"[()]|\b(?:where|update)\b", re.I).finditer(st, m.end()):
-                depth += {"(": 1, ")": -1}.get(w.group(0), 0)
-                where = where or depth == 0 and w.group(0).lower() == "where"
-                # скобка запроса с UPDATE закрылась или начался другой UPDATE — дальше чужой WHERE
-                if depth < 0 or where or depth == 0 and w.group(0).lower() == "update":
-                    break
-            if not where:
-                out.append("UPDATE без WHERE")
+        if sql_update_all(st):
+            out.append("UPDATE без WHERE")
     return list(dict.fromkeys(out))
 
 
 def migration_loss(files):
     """Миграции PR, которые удаляют данные (metis-1438) → [«<файл>: DROP TABLE, DELETE»] по записям REST pulls/N/files.
     Новый файл виден целиком, и комментарии, строки и тела функций в нём не в счёт; у правки видны куски — смотрим их
-    как есть. Дифф не показан или файл переименован — тоже в списке: что внутри, неизвестно. Удалённый файл базу не меняет."""
+    как есть, без явных комментариев (SQL_EDIT_NOTE). Дифф не показан или файл переименован — тоже в списке: что внутри, неизвестно. Удалённый файл базу не меняет."""
     out = []
     for f in files:
         name, patch, plus = f.get("filename"), f.get("patch"), f.get("additions")
@@ -120,8 +155,11 @@ def migration_loss(files):
             out.append(f"{name}: дифф не виден")
             continue
         new = "\n".join(";" if r.startswith("@@") else r[1:] for r in rows if r[:1] in ("+", " ", "@"))
-        text = sql_plain(new) if f.get("status") == "added" else re.sub(r'--[^\n]*|"', " ", new)
-        got = sql_loss(re.sub(r"\s*\.\s*", ".", text))
+        # у правки — все чтения: как у нового файла, «--» всегда комментарий, «--» бывает в строке. Находки складываются:
+        # WHERE из комментария или строки находку другого чтения не снимет
+        texts = [sql_plain(new)] + ([] if f.get("status") == "added" else [
+            t.replace('"', " ") for t in (re.sub(r"--[^\n]*", " ", new), SQL_EDIT_NOTE.sub(r"\1 ", new))])
+        got = list(dict.fromkeys(x for t in texts for x in sql_loss(re.sub(r"\s*\.\s*", ".", t))))
         if got:
             out.append(f"{name}: {', '.join(got)}")
     return out
@@ -146,7 +184,7 @@ def owner_said_yes(state_dir, repo, pr, sha, now=None):
     named = re.compile(r"(?<![\w./-])" + re.escape(repo) + "#" + str(int(pr)) + r"(?!\d)", re.I)
     asks = re.compile(r"вопрос:\s*\[[a-z0-9][a-z0-9-]{0,40}\]\s*Слить\s+" + re.escape(repo) + "#" + str(int(pr))
                        + r"(?!\d)", re.I)
-    last = None
+    last, frees = None, set()
     for path in [] if os.path.islink(root) else sorted(glob.glob(os.path.join(glob.escape(root), "*.md"))):
         try:
             with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as fh:
@@ -159,8 +197,12 @@ def owner_said_yes(state_dir, repo, pr, sha, now=None):
             body = text[m.end():after].strip()
             q, cut, _ = body.partition("\nответ:")
             note = m.group(2).strip()
-            # «свой текст» в окне пишется без вопроса: снимает согласие из этого же журнала
-            free = note == ANSWER_HEADS[0] + ", свой текст" and last is not None and last[2] == path
+            # «свой текст» в окне пишется без вопроса: снимает согласие из этого же журнала — позднее или той же секунды
+            # (порядок записей внутри секунды не говорит, что сказано последним)
+            free = note == ANSWER_HEADS[0] + ", свой текст"
+            if free:
+                frees.add((m.group(1), path))
+            free = free and last is not None and last[2] == path
             if not note.startswith(ANSWER_HEADS) or not (named.search(body) or free):
                 continue
             # согласие — только ответ на вопрос о слиянии этого SHA; любой более поздний ответ об этом PR его снимает
@@ -168,6 +210,8 @@ def owner_said_yes(state_dir, repo, pr, sha, now=None):
                 and any(sha.startswith(x) for x in re.findall(r"(?<!\w)[0-9a-f]{7,40}(?!\w)", q))
             if last is None or m.group(1) >= last[0]:
                 last = m.group(1), text[m.end():after] if fits else "", path
+    if last is not None and (last[0], last[2]) in frees:
+        return False
     # заметка к варианту — слова владельца: в ней бывает условие («только после копии»), а не простое «да»
     if last is None or not consent_is_yes(last[1]) or re.search(r"^заметка:[ \t]*\S", last[1], re.M):
         return False
@@ -192,4 +236,5 @@ def problem(repo, pr, sha, files, count, approved):
             "«да» владельца до слияния, «принять» argus и Зевса его не заменяет (metis-1438). Спроси вопросом с [id]: "
             f"«[<id>] Слить {repo}#{pr} ({sha[:12]}) — миграция удалит данные: <что именно и есть ли копия>?», варианты "
             "«Да, слить» и «Нет». После «да» повтори слияние (ответ действует сутки и только на этот коммит). "
-            f"Репозиторий из [merge_repos] — можно и `pantheon merge request {pr} -R {repo}`: Touch ID")
+            f"Репозиторий из списка metis-pantheon в [merge_repos] (policy.toml) — можно и "
+            f"`pantheon merge request {pr} -R {repo}`: Touch ID")

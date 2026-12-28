@@ -161,6 +161,7 @@ pass_env (PANTHEON_PYTHON — найденный тиком интерпрета
 тика: целиком это закрывает только запрет ролям launchctl setenv (metis-0298).
 """
 import contextlib
+import fnmatch
 import hashlib
 import importlib.util
 import io
@@ -209,7 +210,8 @@ CORE_FILES = ("plugins/guard/hooks/merge_gate.py", "plugins/guard/hooks/protect_
               "plugins/pantheon/lib/merge_stuck.py", "plugins/pantheon/lib/plugin_map.py",
               "plugins/pantheon/plugins-by-role.toml", "plugins/pantheon/lib/review_rules.py",
               "plugins/pantheon/lib/answers.py", "plugins/pantheon/lib/supabase_migrate.py",
-              "plugins/pantheon/lib/outside_migrate.py", ".claude-plugin/marketplace.json")
+              "plugins/pantheon/lib/outside_migrate.py", "plugins/pantheon/lib/packs_local.py",
+              ".claude-plugin/marketplace.json")
 CORE_DIR = ("plugins/guard", "plugins/pantheon/roles", ".github", "plugins/pantheon/packs")
 # файлы, где ядро — сборка и запуск окон по AST (BUILD_ROOTS шлюза, metis-0404, 0552): окно Touch ID называет их
 # среди ядра, как только PR их правит, — шлюз уже счёл PR ядром или не смог проверить (metis-0551); совпадение
@@ -943,7 +945,7 @@ FULL_TESTS = {"agent-kit": ("heavy python3.14 -I plugins/pantheon/scripts/run-te
 CI_FULL_TESTS = {"sha256:c129d5351fda6914367cfb5dad1f34db32d2d3d4d78e01d8057e4ed318541e35": (
     "metis-1305: обязательный job tests/checks гоняет `pnpm check` — тот же полный набор, что FULL_TESTS "
     "(`pnpm run check`)", ("scripts", ".npmrc", ".pnpmfile.cjs", "pnpm-workspace.yaml", "pnpm-lock.yaml"),
-    ("package.json",))}
+    ("package.json", ".npmrc", "tsconfig*.json"))}
 
 
 def repo_entry(table, repo, default=None):
@@ -988,7 +990,7 @@ def ci_full_files_problem(repo, paths):
     """Почему зелёный CI не засчитан вместо записи tests (metis-1306, Д1 argus #523), или None. paths — пути файлов PR
     (и previous_filename) или None — список не получен или неполон. Workflow PR из того же репозитория GitHub берёт с
     head PR: PR, который меняет .github/, пути из строки CI_FULL_TESTS (файл или папка от корня) или файл с именем из
-    неё в любой папке (без учёта регистра и ведущих «./» и «/»), мог подменить проверку пустым шагом — тогда нужна
+    неё (`*` — любые знаки) в любой папке (без учёта регистра и ведущих «./» и «/»), мог подменить проверку пустым шагом — тогда нужна
     запись tests."""
     entry = repo_entry(CI_FULL_TESTS, repo)
     if not entry:
@@ -1002,7 +1004,7 @@ def ci_full_files_problem(repo, paths):
         n = p.strip("/").casefold()
         while n.startswith("./"):
             n = n[2:].lstrip("/")
-        if n.rsplit("/", 1)[-1] in names or any(n == g or n.startswith(g + "/") for g in guarded):
+        if any(fnmatch.fnmatchcase(n.rsplit("/", 1)[-1], x) for x in names) or any(n == g or n.startswith(g + "/") for g in guarded):
             return f"PR меняет {p} — CI не засчитан"
     return None
 
@@ -1180,7 +1182,8 @@ DELTA_DEPTH = 4
 DELTA_RENAME = "в дельте переименование — дельтой не засчитать (git и GitHub считают его по-разному): нужен полный круг"
 DELTA_GATE_FILES = ("plugins/guard/hooks/merge_gate.py", "plugins/guard/hooks/guard_rules.py",
                     "plugins/pantheon/lib/merge.py", "plugins/pantheon/lib/merge_stuck.py",
-                    "plugins/pantheon/lib/review_rules.py")
+                    "plugins/pantheon/lib/review_rules.py", "plugins/guard/hooks/tg_secret.py",
+                    "plugins/guard/hooks/protect_config.py")
 
 
 def delta_problem(rows, core=None):
@@ -1909,7 +1912,8 @@ AREA_FILES = {
     "plugins/pantheon/lib/plugin_map.py": "плагины ролей", "plugins/pantheon/plugins-by-role.toml": "плагины ролей",
     "plugins/pantheon/lib/review_rules.py": "правила ревью", "plugins/pantheon/lib/answers.py": "ответы владельца",
     "plugins/pantheon/lib/supabase_migrate.py": "миграции Supabase", "plugins/pantheon/lib/outside_migrate.py":
-    "миграции Supabase", ".claude-plugin/marketplace.json": "список плагинов",
+    "миграции Supabase", "plugins/pantheon/lib/packs_local.py": "пакеты окон",
+    ".claude-plugin/marketplace.json": "список плагинов",
     "plugins/pantheon/lib/pantheon.py": "сборка окон", "plugins/pantheon/lib/sessions.py": "сборка окон"}
 AREA_DIRS = (("plugins/guard", "guard (защиты)"), ("plugins/pantheon/roles", "правила ролей"),
              (".github", "CI GitHub"), ("plugins/pantheon/packs", "пакеты окон"))

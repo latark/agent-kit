@@ -374,11 +374,19 @@ def t_force(h):
     for cmd in (f"git push --force-with-lease origin {BRANCH}", f"git push origin +{BRANCH}",
                 f"git push -f origin {BRANCH}", f"git push --force origin HEAD:{BRANCH}",
                 f"git push --force-with-lease={BRANCH} origin {BRANCH}", f"git push -uf origin {BRANCH}",
+                # metis-0884: -o в конце связки берёт следующее слово — ветка не оно
+                f"git push -fo ci.skip origin {BRANCH}", f"git push -qo ci.skip origin +{BRANCH}",
+                f"git push -foci.skip origin {BRANCH}",
                 "git push --force-with-lease", f"git push --force-if-includes --force-with-lease origin +HEAD:{BRANCH}"):
         stopped(f"окно без роли, «{cmd}»: push остановлен", s.push(cmd, role=None))
     got = s.push(f"git push --force-with-lease origin {BRANCH}")
     check("роль, --force-with-lease: отказ правилом push (флаг)", got[0] == "deny" and "--force-with-lease" in got[1],
           got)
+    got = s.push(f"git push -fo ci.skip origin {BRANCH}")
+    check("роль, -fo <значение>: отказ правилом push (флаг)", got[0] == "deny" and "-fo" in got[1], got)
+    for cmd in (f"git push -qo x origin {BRANCH}:main", "git push -qo x origin +main"):
+        got = s.push(cmd)
+        check(f"роль, «{cmd}»: main не спрятан за -o", got[0] == "deny" and "main" in got[1], got)
     passed("окно без роли, удаление ветки (-d) — не судим: push идёт", s.push(f"git push -d origin {BRANCH}", role=None))
     tm.git(s.p, "commit", "-q", "--amend", "--allow-empty", "-m", "правка PR\n\nБ: argus Б1 — красный тест")
     passed("окно без роли, amend со строкой «Б: …» и --force-with-lease: push идёт",
@@ -630,7 +638,8 @@ def t_core_count_same():
 
 CASES = [t_accepted_core, t_core_one, t_core_not_opus, t_non_core_one, t_non_core_files_fail, t_reject, t_reject_floor,
          t_off_base_lie, t_no_verdicts, t_gh_fail, t_blocker_line, t_not_this_pr, t_same_commit, t_remote_url, t_force,
-         t_blocker_from_main, t_base_merge, t_two_bases, t_checklist, t_parse_fail_open, t_files_parallel, t_light_core, t_light_head_swap]
+         t_blocker_from_main, t_blocker_side_branch, t_blocker_rewrite, t_push_base_merged_unit, t_base_merge, t_two_bases, t_checklist, t_parse_fail_open, t_files_parallel, t_light_core,
+         t_light_head_swap]
 
 
 def main():

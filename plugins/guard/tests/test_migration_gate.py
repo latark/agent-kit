@@ -34,7 +34,16 @@ LOSS = (("drop table public.a;", "DROP TABLE"), ("DROP TABLE IF EXISTS\n  a", "D
         ("with x as (update a set b = 1 returning id) select * from x where id = 2;", "UPDATE без WHERE"),
         ("do $$ begin delete from a; end $$;", "DELETE"),
         ("do $x$ begin execute 'drop table a'; end $x$;", "DROP TABLE"),
-        ("select 'it''s'; drop table a;", "DROP TABLE"))
+        ("select 'it''s'; drop table a;", "DROP TABLE"),
+        # вложенный комментарий: апостроф внутри внешнего не открывает строку
+        ("/* /* x */ it's */ drop table a;", "DROP TABLE"), ("/* a /* b */ /* c */ it's */ truncate a;", "TRUNCATE"),
+        ("do U&'begin !0064elete from a; end' UESCAPE '!';", "DELETE"),
+        ("do u&'begin !0064elete from a; end'\n  uescape '!';", "DELETE"),
+        ("alter publication p drop table a; drop table b;", "DROP TABLE"),
+        ("alter table a drop column publication;", "DROP COLUMN"),
+        ("update a set b = 1 where id = 2; update c set d = 1;", "UPDATE без WHERE"),
+        ("with x as (update a set b = 1), y as (update c set d = 1 where e = 1) select 1;", "UPDATE без WHERE"),
+        ("update a set b = 1 from (select 1 where true) s;", "UPDATE без WHERE"))
 KEEP = ("create table a (id int);", "alter table a add column b int;", "drop policy p on a;", "drop function f();",
         "drop trigger t on a;", "drop index i;", "drop view v cascade;", "drop type mood;",
         "alter table a drop constraint c;", "alter table a alter column b drop not null;",
@@ -44,7 +53,10 @@ KEEP = ("create table a (id int);", "alter table a add column b int;", "drop pol
         "grant select, truncate on a to b;", "create trigger t before truncate on a execute function f();",
         "update a set b = 1 where id = 2;", "insert into a values (1) on conflict (id) do update set b = 1;",
         "create table a (b int references c on update set null on delete cascade);",
-        "select * from a for update;")
+        "select * from a for update;", "/* /* x */ drop table a; */ select 1;", "/* /* drop table a; */",
+        "alter publication p drop table a;", 'alter publication "p q" drop table only public.a, b, table c;',
+        "select U&'!0064elete from a' uescape '!';",
+        "with x as (update a set b = (select 1) where id = 1) update c set d = 1 where e = 1;")
 
 
 def _file(sql, status="added", name=FILE, **kw):
@@ -91,11 +103,31 @@ def t_loss(h):
             ("имя в кавычках без пробела", _file('drop table"a";'), True),
             ("схема и имя в кавычках", _file('update "public"."a" set b = 1;'), True),
             ("MERGE … THEN DELETE", _file("merge into a using b on a.i = b.i when matched then delete;"), True),
+            ("правка: «--» в строке не прячет DROP", _file("select '--'; drop table a;", status="modified"), True),
+            ("правка: комментарий внутри DROP TABLE", _file("drop /* x */ table a;", status="modified"), True),
+            ("правка: WHERE в комментарии после строки", _file("update a set b = 'x' -- where id = 1", status="modified"), True),
+            ("правка: WHERE в комментарии на несколько строк",
+             _file("update a set b = 1 /* x\n+where id = 1 */;", status="modified"), True),
+            ("правка: WHERE в строке", _file("update a set b = ' where ';", status="modified"), True),
+            ("правка: второй комментарий в DROP", _file("drop /* a */ /* b */ table a;", status="modified"), True),
+            ("правка: публикация в комментарии после строки",
+             _file("select 'x' -- alter publication p\n+drop table a;", status="modified"), True),
+            ("правка: DROP в комментарии", _file("select 1; -- drop table a", status="modified"), False),
+            ("правка: публикация", _file("alter publication p drop table a;", status="modified"), False),
+            ("правка: публикация в комментарии, а таблица настоящая",
+             _file("/* alter publication p */ drop table a;", status="modified"), True),
             ("пустой новый файл", {"filename": FILE, "status": "added", "additions": 0}, False),
             ("дифф не показан", {"filename": FILE, "status": "added", "additions": 9000}, True),
             ("дифф показан не весь", {**_file("select 1;"), "additions": 5}, True)):
         got = M.migration_loss([f])
         check(f"{name}: {'в счёт' if want else 'не в счёт'}", bool(got) is want, got)
+    # разбор линейный: раньше 2000 таких повторов шли секунды, а срок хука — 8 с
+    for name, sql, want in (("UPDATE без WHERE, скобки не закрыты", "update a set b=(" * 6000, ["UPDATE без WHERE"]),
+                            ("комментарии не закрыты", "/* " * 20000 + "drop table a;", [])):
+        at = time.monotonic()
+        got = M.sql_loss(M.sql_plain(sql))
+        took = time.monotonic() - at
+        check(f"линейно — {name}", got == want and took < 5, (got[:3], round(took, 1)))
 
 
 def _answer(h, text, note="окно вопросов", shift=0, name="zeus"):
@@ -145,6 +177,16 @@ def t_answer(h):
     check("свой текст до «да» — согласие в силе", said(("подожди", {**free, "shift": -60}), (yes, {})))
     check("после «да» — ответ о другом PR: согласие в силе",
           said((yes, {"shift": -60}), (q.replace("#5", "#6") + "\nответ: Нет", {"name": "a"})))
+    # та же секунда: порядок внутри неё не говорит, что сказано последним, — свой текст снимает согласие
+    real, now = time.time, time.time()
+    time.time = lambda: now
+    try:
+        for name, answers in (("после", ((yes, {}), ("подожди", free))), ("до", (("подожди", free), (yes, {})))):
+            check(f"свой текст в ту же секунду, запись {name} «да», — согласие снято", said(*answers) is False)
+        check("свой текст в ту же секунду в чужом окне — согласие в силе",
+              said((yes, {}), ("подожди", {**free, "name": "a"})))
+    finally:
+        time.time = real
     said((yes, {}))
     os.symlink("/nonexistent", os.path.join(state, "owner-log", "b.md"))
     check("журнал-ссылка — не согласие", M.owner_said_yes(state, repo, 5, sha) is False)
@@ -169,7 +211,8 @@ def t_gate(h):
     got = go(bad)
     merge_case("DROP TABLE без ответа владельца — отказ, хотя argus, talos и CI есть", got, False, "DROP TABLE")
     check("отказ: [id], номер PR, SHA и Touch ID", all(x in got[1] for x in (
-        "[<id>]", "latark/broker#5", sha[:12], "pantheon merge request 5 -R latark/broker")), got[1])
+        "[<id>]", "latark/broker#5", sha[:12], "pantheon merge request 5 -R latark/broker",
+        "из списка metis-pantheon в [merge_repos]")), got[1])
     merge_case("миграция без удаления — проходит", go([_file("create table a (id int);")]), True)
     merge_case("без миграций — проходит", go(["src/a.ts"]), True)
     merge_case("список файлов неполон — отказ", go(["src/a.ts"], count=2), False, "metis-1438")
@@ -195,8 +238,9 @@ def _parts(path, names):
 
 def t_copies(h):
     mine = os.path.join(HOOKS, "migration_gate.py")
-    for file, names in (("review_rules.py", ("MIGRATION_FILE", "SQL_TOKEN", "SQL_DO", "SQL_UPDATE", "SQL_LOSS",
-                                             "sql_plain", "sql_loss", "migration_loss")),
+    for file, names in (("review_rules.py", ("MIGRATION_FILE", "SQL_TOKEN", "SQL_COMMENT", "SQL_DO", "SQL_UPDATE",
+                                             "SQL_UPDATE_PART", "SQL_PUBLICATION", "SQL_LOSS", "SQL_EDIT_NOTE", "sql_comment_end",
+                                             "sql_update_all", "sql_plain", "sql_loss", "migration_loss")),
                         ("consent.py", ("CONSENT_ANSWER", "CONSENT_YES", "CONSENT_NO", "CONSENT_BUT", "CONSENT_LABEL",
                                         "consent_is_yes"))):
         a, b = _parts(mine, names), _parts(os.path.join(LIB, file), names)

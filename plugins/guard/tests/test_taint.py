@@ -696,6 +696,7 @@ def test_grep_debts():
 
     many = "".join(f"f{n}:1:x\n" for n in range(21000))
     words = " ".join(f"w{n}" for n in range(5000))
+    rows = "".join(f"строка заметки {n}\n" for n in range(19000))
     for name, cmd, out, want in (
             ("grep -rh над предком, строка заявки", "grep -rh Вера ~/.local", line, True),
             ("grep -rhn, номер строки в выводе", "grep -rhn Вера .", f"2:{line}", True),
@@ -710,6 +711,11 @@ def test_grep_debts():
             ("имя ссылки в тексте строки", "grep -n Вера *.md", "notes.md:3:chat-5-a.md: Вера", False),
             ("строк больше предела, заявка в первой", "grep -rn x .", "link/list.md:3:x\n" + many, True),
             ("строк больше предела, заметка в первой", "grep -rn x .", "plan-5-a.md:3:x\n" + many, False),
+            # строк вывода больше MAX_LINES (500): строка заявки последней не теряется
+            ("grep -rh, 19000 строк, заявка последней", "grep -rh Вера ~/.local", rows + line, True),
+            ("grep -rhn, 19000 строк, заявка последней", "grep -rhn Вера .", rows + f"2:{line}", True),
+            ("grep -rh, 19000 строк, след Telegram", "grep -rh Вера ~/.local", rows + "см. tg_read", True),
+            ("grep -rh, 19000 строк без заявки", "grep -rh Вера ~/.local", rows, False),
             ("слов больше предела, заявка первым", f"cat link/list.md {words}", "", True),
             ("длинная команда перед чтением заявки", f"cat {words}; cat link/list.md", "", True),
             ("длинный heredoc и xargs перед чтением заявки",

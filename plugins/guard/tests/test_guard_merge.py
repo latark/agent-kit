@@ -253,7 +253,7 @@ def policy_checks(home, cases):
         "защиты": run(home, ak, "domain-coordinator", "Bash", {"command": "gh pr merge 1 --auto"}, raw=True),
         "личное": run(home, "ai/knowledge", "domain-coordinator", "Bash", {"command": "gh pr merge 1"}, raw=True),
     }
-    want = {"закрыто": ("gh pr create", "отчёте лиду"), "внутреннее": ("argus", "--admin"),
+    want = {"закрыто": ("`pantheon pr create`", "отчёте лиду"), "внутреннее": ("argus", "--admin"),
             "продукт": ("talos", "откат", "--match-head-commit"), "защиты": ("шлюз слияния", "argus", "(Д3)"),
             "личное": ("личному",)}
     ok = all('"deny"' in texts[k] and all(w in texts[k] for w in ws) for k, ws in want.items()) \

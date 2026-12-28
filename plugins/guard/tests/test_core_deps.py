@@ -332,6 +332,11 @@ def main():
         check("review_rules.py — модуль ядра с правилом вердиктов, review.py его не копирует",
               names.get("review_accept_counts") == [PANTHEON_LIB + "/review_rules.py"]
               and names.get("review_records") == [PANTHEON_LIB + "/review_rules.py"], names.get("review_accept_counts"))
+        # metis-1084, 1131: сборка окна берёт пакеты направления из модуля, который грузит по имени
+        src = open(os.path.join(ROOT, PANTHEON_PY), encoding="utf-8").read()
+        for m in ("packs_local",):
+            check(f"{m}.py: pantheon.py грузит его при сборке окна, и он — ядро",
+                  f'_plugin_map_mod("{m}")' in src and in_core(f"{PANTHEON_LIB}/{m}.py", files, dirs))
     # исключения не стареют молча: файл есть, имя ещё определено там, где указано
     stale = [f for f in EXEMPT_FILES if not os.path.isfile(os.path.join(ROOT, f))]
     if names:

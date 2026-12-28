@@ -79,7 +79,11 @@ try:
     # metis-0795 Д2: простое чтение файла проекта из Bash — подсказка с именем координатора, а не голый отказ песочницы
     for cmd in (f"cat {P}/docs/x.md", "cat ~/projects/site-b/docs/x.md", f"head -5 {P}/docs/x.md | wc -l",
                 f"grep -rn отзыв {P}/docs", f"sed -n 1,5p {P}/docs/x.md", f"echo a; tail {P}/docs/x.md",
-                f"cat {root}/links/ab/docs/x.md"):
+                f"cat {root}/links/ab/docs/x.md",
+                # шаблон в одном слове с флагом — первое слово без флага уже файл
+                f"grep --regexp=отзыв {P}/docs/x.md", f"grep -eотзыв {P}/docs/x.md", f"grep -rne'о т' {P}/docs",
+                f"grep --file=/tmp/p {P}/docs/x.md", f"rg --regexp=отзыв {P}/docs", f"sed -n -e1,5p {P}/docs/x.md",
+                f"sed --expression=1p {P}/docs/x.md"):
         r = run("Bash", {"command": cmd})
         check(f"4 Bash, подсказка с именем: {cmd.replace(root, '~')}",
               bool(r) and "hermes-siteb" in r and "pantheon start hermes-siteb" in r, r)

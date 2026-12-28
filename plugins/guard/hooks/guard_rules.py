@@ -2799,6 +2799,7 @@ _PUSH_OPT_ARG = {"-o", "--push-option", "--receive-pack", "--exec", "--repo"}
 _PUSH_BAD = {"--all", "--branches", "--mirror", "--delete", "-d", "--prune", "--force", "-f", "--force-with-lease",
              "--force-if-includes"}
 _PUSH_FORCE = {"--force", "-f", "--force-with-lease", "--force-if-includes"}  # их судит push_accepted (metis-0809)
+_PUSH_O_LAST = re.compile(r"-[a-np-zA-Z0-9]+o")  # связка с -o последним (-fo X, -qo X): значение — следующее слово
 # git fetch/pull (metis-0983): флаги со значением отдельным словом; --update-head-ok (-u) сдвигает ветку под HEAD,
 # --stdin читает refspec мимо разбора
 _FETCH_OPT_ARG = {"--refmap", "-o", "--server-option", "--upload-pack", "--depth", "--deepen", "--shallow-since",
@@ -3629,7 +3630,7 @@ def window_push_judged(texts, cwd, moved=False, cmd=""):
             flag = val if eq else args[i + 1] if i + 1 < len(args) else None
             i += 1 if eq else 2
             continue
-        if a in _PUSH_OPT_ARG:
+        if a in _PUSH_OPT_ARG or _PUSH_O_LAST.fullmatch(a):
             i += 2
             continue
         if not a.startswith("-"):
@@ -3673,11 +3674,11 @@ def _push_parse(texts, cwd, moved, force=False):
     while i < len(args):
         a = args[i]
         if force and (_opt_in(a, _PUSH_FORCE) or re.fullmatch(r"-[a-ce-zA-Z0-9]*f[a-ce-zA-Z0-9]*", a)):
-            i += 1
+            i += 2 if _PUSH_O_LAST.fullmatch(a) else 1  # -fo X (metis-0884)
             continue
         if _opt_in(a, _PUSH_BAD) or re.fullmatch(r"-[a-zA-Z0-9]*[fd][a-zA-Z0-9]*", a):
             return f"флаг {a}"
-        if a in _PUSH_OPT_ARG:
+        if a in _PUSH_OPT_ARG or _PUSH_O_LAST.fullmatch(a):
             i += 2
             continue
         if not a.startswith("-"):
@@ -4297,6 +4298,8 @@ def check_hq_telegram(event, tool, tool_input):
 HQ_OWN_DIRECTION = "metis-pantheon"
 HQ_PROJECT_OPEN = {"readme.md", "agents.md"}
 HQ_BASH_READERS = {"cat": 0, "head": 0, "tail": 0, "less": 0, "grep": 1, "rg": 1, "sed": 1}  # сколько первых слов — не файлы
+# шаблон в том же слове, что флаг (grep --regexp=X, -eX, sed --expression=…): все слова без флага — файлы
+HQ_PATTERN_IN_FLAG = re.compile(r"--(?:reg|file|expr)[a-z]*=.*|-[A-Za-z0-9]*?[ef].+", re.S)
 
 
 def _hq_led_names():
@@ -4332,6 +4335,8 @@ def _hq_bash_reads(event, tool_input):
     for name, texts in bash_analysis(tool_input.get("command") or "", cwd)[1]:
         skip = HQ_BASH_READERS.get(os.path.basename(name or ""))
         if skip is not None:
+            if skip and any(HQ_PATTERN_IN_FLAG.fullmatch(w or "") for w in texts):
+                skip = 0
             words = [w for w in texts if not (w or "").startswith("-")][skip:]
             out += [(_expand(w, cwd), False) for w in words if w and not w.startswith("\0") and w != UNRESOLVED
                     and _pathlike(w)]
@@ -5080,9 +5085,26 @@ WORKTREE_RAW = re.compile(r"""\s*["']?(?:[^\s"']*/)?pantheon(?:\.py)?["']?\s+["'
 WORKTREE_WORDS = re.compile(r"(?<![\w-])pantheon(?:\.py)?(?![\w-])")
 
 
+def _wt_ansi(m):
+    """Значение $'…' для сырой проверки: в одну строку, до нулевого байта, как у bash. Не разобрать — как есть."""
+    lx = _Lexer(m.group(1) + "'")
+    try:
+        lx.ansi(0)
+    except (_ParseError, ValueError, OverflowError):
+        return m.group(0)
+    return re.sub(r"[\r\n]", " ", "".join(lx.lit).split("\0")[0])
+
+
 def _wt_norm(cmd):
-    """Текст для сырой проверки: продолжения строки склеены, кавычки и обратные слэши убраны."""
-    return re.sub(r"[\"'\\]", "", re.sub(r"\\\r?\n", "", cmd))
+    """Текст для сырой проверки: продолжения строки склеены, кавычки и обратные слэши убраны. Есть $'…' или $"…" —
+    ниже тот же текст с их значениями: `pan$'the'on` и `$'\\x70antheon'` — тоже имя пульта. Прежний текст остаётся:
+    «$'» внутри других кавычек прочлось бы неверно."""
+    def plain(s):
+        return re.sub(r"[\"'\\]", "", re.sub(r"\\\r?\n", "", s))
+    if "$'" not in cmd and '$"' not in cmd:
+        return plain(cmd)
+    named = re.sub(r"\$'((?:\\.|[^'\\])*)'", _wt_ansi, cmd, flags=re.S)
+    return plain(cmd) + "\n" + plain(re.sub(r'\$(?=")', "", named))
 
 
 def _wt_named(n, t):
@@ -6065,6 +6087,8 @@ def _post_bash(event):
         try:
             _mg().record(event, notes)
         except HookTimeout as e:
+            log_failure("record", e)
+            e.logged = True  # failure_code второй строки не пишет
             failure = e
             set_deadline(1)  # срок вышел — на роли секунда из запаса до таймаута хука
         except Exception as e:
