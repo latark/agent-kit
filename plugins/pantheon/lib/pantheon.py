@@ -5667,11 +5667,13 @@ def agents_timeout():
 
 
 def agents_all():
-    """Список сессий `claude agents --json --all`; None — ответ не JSON. Таймаут и незапуск — исключение, как раньше
+    """Список сессий `claude agents --json --all`; None — ответ не JSON или код не 0 (metis-1629). Таймаут и незапуск — исключение, как раньше
     (metis-1175): вызов внутри запуска окна при таймауте должен упасть, а не решить «сессий нет» и поднять дубль.
     Первый вызов планового прохода ловит их сам (watch._watch)."""
     r = subprocess.run([claude_bin(), "agents", "--json", "--all"], env=claude_env(), capture_output=True, text=True,
                        timeout=agents_timeout())
+    if r.returncode:
+        return None
     try:
         data = json.loads(r.stdout or "[]")
     except ValueError:

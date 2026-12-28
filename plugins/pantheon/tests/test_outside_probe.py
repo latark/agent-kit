@@ -34,11 +34,22 @@ BAD = {"Bash без песочницы": {"tools": ["Bash"]},
        "Bash с excludedCommands": {"tools": ["Bash"], "settings": {"sandbox": {**BOX, "excludedCommands": ["x"]}}},
        "Bash только в allow": {"allow": ["Bash(ls:*)"]}, "расход больше предела": {"max_usd": 1.5},
        "срок больше предела": {"timeout": 4000}, "файл вне папки": {"files": {"../x": "y"}},
-       "лишнее поле": {"model": "opus"}, "bench и prompt": {"bench": "x"}}
+       "лишнее поле": {"model": "opus"}, "bench": {"bench": "x"},
+       "запись файлов": {"tools": ["Write"]}, "запись у субагента": {"agents": {"a": {"tools": ["Edit"], "model": "haiku"}}},
+       "субагент без tools": {"agents": {"a": {"model": "haiku"}}},
+       "субагент не на Haiku": {"agents": {"a": {"tools": ["Read"], "model": "opus"}}},
+       "Bash у субагента без песочницы": {"agents": {"a": {"tools": ["Bash"], "model": "haiku"}}},
+       "чужой сервер MCP": {"mcp": ["chrome-devtools"]}, "хуки в settings": {"settings": {"hooks": {}}},
+       "песочница с allowWrite": {"tools": ["Bash"], "settings": {"sandbox": {**BOX, "filesystem": {"allowWrite": ["/"]}}}},
+       "песочница с сетью": {"tools": ["Bash"], "settings": {"sandbox": {**BOX, "network": {"allowedDomains": ["*"]}}}}}
 check("годная запись проходит", M.problem(OK) is None, M.problem(OK))
 check("Bash в песочнице проходит", M.problem({**OK, "tools": ["Bash"], "settings": {"sandbox": BOX}}) is None)
 for name, extra in BAD.items():
     check(f"отказ списка: {name}", bool(M.problem({**OK, **extra})))
+
+fs = M.box({"sandbox": {**BOX, "filesystem": {"denyWrite": ["x"]}}})["sandbox"]["filesystem"]
+check("Bash пробы: дом и STATE закрыты на чтение и запись, свои запреты целы", {HOME, STATE} <= set(fs["denyRead"])
+      and {"x", HOME, STATE, f"/private/tmp/claude-{os.getuid()}"} <= set(fs["denyWrite"]), fs)
 
 # --- свой список, подставной claude, карточка ------------------------------------------------------------------------
 LIST, ARGV = os.path.join(_ROOT, "probes.toml"), os.path.join(_ROOT, "argv.json")

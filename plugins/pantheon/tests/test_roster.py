@@ -157,6 +157,16 @@ try:
           can_read or (r.returncode == 1 and "снимок планового прохода" in r.stderr.strip().splitlines()[-1]), (r.returncode, r.stderr))
 finally:
     os.chmod(REAL, 0o600)
+STUB = os.path.join(ROOT, "claude-agents")
+real_bin = P.claude_bin
+P.claude_bin = lambda: STUB
+for code, want in ((1, None), (0, [])):
+    with open(STUB, "w") as fh:
+        fh.write(f"#!/bin/sh\nexit {code}\n")
+    os.chmod(STUB, 0o755)
+    got5 = P.agents_all()
+    check(f"5. claude agents: пустой вывод, код {code} — {want} (metis-1629)", got5 == want, got5)
+P.claude_bin = real_bin
 P.HOME = home("nofile4", None)
 P.roster_snapshot()
 check("4. реестра нет — снимок снят (окна не видят старых воркеров)", not os.path.exists(SNAP))

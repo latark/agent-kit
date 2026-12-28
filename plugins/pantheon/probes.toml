@@ -3,14 +3,6 @@
 # Новая проба — одна запись [[probe]]; список меняется только слиянием.
 
 [[probe]]
-name = "bench-haiku"
-title = "bench настоящей моделью под --restricted"
-tasks = ["metis-1548"]
-max_usd = 0.5
-timeout = 1500
-bench = "guard-cdp-helper"
-
-[[probe]]
 name = "palamedes-qmd"
 title = "субагенту с tools из palamedes.tmpl выдаётся MCP qmd"
 tasks = ["metis-0483"]

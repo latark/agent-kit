@@ -5,15 +5,15 @@
 из списка `probes.toml` плагина, то есть из слитого в main и выпущенного кода. Заявка окна несёт одно имя из списка:
 ни команды, ни текста, ни настроек в ней нет, лишнее поле — отказ. Без имени команда печатает список.
 
-Проход (`pantheon outside run --probe-pass`, замок outside-probe, по одной пробе), вид пробы — одно из полей:
-  bench  = "<id задачи bench/tasks.toml>" — `pantheon bench run` этой задачи;
-  prompt = "<поручение>" — `claude -p` в новой временной папке, без настроек, плагинов и хуков пользователя
-           (--setting-sources ""; управляемые настройки Mac действуют). Поля: tools — встроенные инструменты; settings —
-           таблица настроек на этот запуск; files — {путь: текст} во временной папке до запуска; agents — субагенты;
-           mcp — имена серверов из ~/.claude.json; allow — разрешённые инструменты MCP. Bash — только с песочницей
-           Claude Code: settings.sandbox enabled, failIfUnavailable и allowUnsandboxedCommands = false.
-Общие поля: name, title, tasks (карточки), max_usd (≤ 1), timeout (с, ≤ 1800), expect (регулярное выражение по ответу),
-present и absent (пути временной папки, которые после пробы должны быть или не быть).
+Проход (`pantheon outside run --probe-pass`, замок outside-probe, по одной пробе) зовёт `claude -p` в новой временной
+папке, без настроек, плагинов и хуков пользователя (--setting-sources ""; управляемые настройки Mac действуют). Поля
+записи: name, title, tasks (карточки), prompt, max_usd (≤ 1), timeout (с, ≤ 1800), expect (регулярное выражение по
+ответу), present и absent (пути временной папки, которые после пробы должны быть или не быть), files — {путь: текст}
+до запуска, tools — инструменты из TOOLS, agents — субагенты (AGENT_TOOLS, модель та же), mcp — серверы из MCP, allow —
+их инструменты, settings — только раздел sandbox (BOX_KEYS). Инструментов записи файлов у проб нет. Bash — только в
+песочнице Claude Code: без сети, запись — во временную папку пробы, домашняя папка (ключи, STATE, ~/.claude) закрыта и на
+чтение (box); песочница не поднялась — claude отказывает. Пробы bench нет: её тесты исполняют код, написанный моделью,
+вне песочницы.
 Модель — всегда Haiku (MODEL), её запись не меняет. За сутки пробам отдаётся не больше DAY_USD: считается предел
 пробы, а не факт. Папка пробы удаляется при любом исходе.
 
@@ -43,10 +43,14 @@ KEEP = 100                      # путей временной папки в и
 TEXT_MAX = 20000
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{1,60}")
 FIELDS = {"v", "id", "kind", "time", "by", "name"}
-TYPES = {"name": str, "title": str, "tasks": list, "max_usd": (int, float), "timeout": int, "bench": str, "prompt": str,
+TYPES = {"name": str, "title": str, "tasks": list, "max_usd": (int, float), "timeout": int, "prompt": str,
          "tools": list, "settings": dict, "files": dict, "agents": dict, "mcp": list, "allow": list, "expect": str,
          "present": list, "absent": list}
-CLAUDE_ONLY = {"tools", "settings", "files", "agents", "mcp", "allow", "expect", "present", "absent"}
+TOOLS = {"Agent", "ToolSearch", "Bash"}
+AGENT_TOOLS = {"Read", "Glob", "Grep", "ToolSearch", "Bash"}   # Read вне папки пробы — отказ: разрешения на него нет
+AGENT_KEYS = {"description", "prompt", "tools", "model"}
+MCP = {"qmd"}                                                  # серверы только для чтения
+BOX_KEYS = {"enabled", "failIfUnavailable", "allowUnsandboxedCommands", "filesystem"}
 P = O = None
 
 
@@ -69,6 +73,31 @@ def _inside(rel):
     return isinstance(rel, str) and bool(rel) and not os.path.isabs(rel) and ".." not in rel.split("/")
 
 
+def _rights(p):
+    """Права пробы шире списков модуля — причина отказа или None."""
+    lists = [p.get("tools", [])]
+    for a in p.get("agents", {}).values():
+        if not isinstance(a, dict) or set(a) - AGENT_KEYS or not isinstance(a.get("tools"), list) or a.get("model") != MODEL:
+            return f"agents: поля {', '.join(sorted(AGENT_KEYS))}, tools — список, model = {MODEL}"
+        lists.append(a["tools"])
+    inner = [t for ts in lists[1:] for t in ts]
+    mcp = [t for t in inner if str(t).startswith("mcp__")]
+    if not all(m in MCP for m in p.get("mcp", [])) or not all(
+            re.fullmatch(rf"mcp__({'|'.join(MCP)})__\w+", str(t)) for t in [*mcp, *p.get("allow", [])]):
+        return f"mcp и allow — только серверы {', '.join(sorted(MCP))} и их инструменты"
+    if not all(t in TOOLS for t in lists[0]) or not all(t in AGENT_TOOLS or t in mcp for t in inner):
+        return f"tools — из {', '.join(sorted(TOOLS))}, у субагента — из {', '.join(sorted(AGENT_TOOLS))} и инструментов mcp"
+    settings = p.get("settings", {})
+    sb = settings.get("sandbox", {})
+    if set(settings) - {"sandbox"} or not isinstance(sb, dict) or set(sb) - BOX_KEYS \
+            or not isinstance(sb.get("filesystem", {}), dict) or set(sb.get("filesystem", {})) - {"denyWrite", "denyRead"}:
+        return "settings — только sandbox с полями " + ", ".join(sorted(BOX_KEYS)) + "; filesystem — только запреты"
+    if any("Bash" in ts for ts in lists) and not (sb.get("enabled") is True and sb.get("failIfUnavailable") is True
+                                                  and sb.get("allowUnsandboxedCommands") is False):
+        return "Bash — только в песочнице: sandbox enabled и failIfUnavailable = true, allowUnsandboxedCommands = false"
+    return None
+
+
 def problem(p):
     """Что не так с записью списка или None."""
     for k, v in p.items():
@@ -80,18 +109,13 @@ def problem(p):
         return "tasks — id карточек"
     if not 0 < p.get("max_usd", 0) <= MAX_USD or not 0 < p.get("timeout", 0) <= MAX_TIMEOUT:
         return f"нужны max_usd (до {MAX_USD:g}) и timeout (до {MAX_TIMEOUT} с)"
-    if ("bench" in p) == ("prompt" in p):
-        return "нужно одно из полей: bench или prompt"
-    if "bench" in p:
-        return "у bench нет полей: " + ", ".join(sorted(CLAUDE_ONLY & set(p))) if CLAUDE_ONLY & set(p) else None
+    if not p.get("prompt"):
+        return "нужен prompt"
     if not all(map(_inside, [*p.get("files", {}), *p.get("present", []), *p.get("absent", [])])):
         return "files, present и absent — пути внутри временной папки"
-    box = p.get("settings", {}).get("sandbox") or {}
-    if any(str(t).startswith("Bash") for t in [*p.get("tools", []), *p.get("allow", [])]) and not (
-            box.get("enabled") is True and box.get("failIfUnavailable") is True
-            and box.get("allowUnsandboxedCommands") is False and not box.get("excludedCommands")):
-        return ("Bash — только в песочнице: settings.sandbox enabled и failIfUnavailable = true, "
-                "allowUnsandboxedCommands = false, без excludedCommands")
+    why = _rights(p)
+    if why:
+        return why
     try:
         re.compile(p.get("expect", ""))
     except re.error as e:
@@ -204,11 +228,22 @@ def mcp_config(names):
     return {"mcpServers": {n: have[n] for n in names}}
 
 
+def box(settings):
+    """Настройки пробы с запретами, которых запись не снимет: домашняя папка целиком и общие временные папки сессий."""
+    if not settings.get("sandbox"):
+        return settings
+    fs = settings["sandbox"].get("filesystem", {})
+    home = sorted({P.HOME, os.path.realpath(P.HOME), os.path.realpath(P.STATE), os.path.realpath(P.PANTHEON)})
+    shared = [f"{t}/claude{x}" for t in ("/tmp", "/private/tmp") for x in ("", f"-{os.getuid()}")]
+    return {"sandbox": {**settings["sandbox"], "filesystem": {
+        "denyRead": [*fs.get("denyRead", []), *home], "denyWrite": [*fs.get("denyWrite", []), *home, *shared]}}}
+
+
 def claude_cmd(p, cfg, work):
     """Команда claude; настройки и серверы — файлами в cfg (папка вне рабочей папки пробы); {work} в них — путь рабочей."""
     exe = shutil.which("claude", path=env()["PATH"]) or os.path.join(P.HOME, ".local", "bin", "claude")
     files = {}
-    for name, data in (("settings", p.get("settings", {})), ("mcp", mcp_config(p.get("mcp", [])))):
+    for name, data in (("settings", box(p.get("settings", {}))), ("mcp", mcp_config(p.get("mcp", [])))):
         files[name] = os.path.join(cfg, name + ".json")
         P.write_json(files[name], json.loads(json.dumps(data).replace("{work}", work)))
     tools, allow = p.get("tools", []), p.get("allow", [])
@@ -234,14 +269,16 @@ def run_claude(p, tmp):
     """→ (код claude или None — срок вышел, запись итога, [что не сошлось])."""
     bench = P._plugin_map_mod("bench")
     work, cfg = os.path.join(tmp, "work"), os.path.join(tmp, "cfg")
-    os.makedirs(work)
-    os.makedirs(cfg)
+    own = os.path.join(tmp, "t")   # своя временная папка: в общей /tmp/claude-<uid> — чужие сессии
+    for d in (work, cfg, own):
+        os.makedirs(d)
     for rel, text in p.get("files", {}).items():
         path = os.path.join(work, rel)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(text)
-    code, out, errtext, sec = bench.execute(claude_cmd(p, cfg, work), work, env(), p["timeout"], p["prompt"])
+    code, out, errtext, sec = bench.execute(
+        claude_cmd(p, cfg, work), work, {**env(), "CLAUDE_CODE_TMPDIR": own, "TMPDIR": own}, p["timeout"], p["prompt"])
     outcome, why, ans = bench.judge(code, out, errtext)
     text = str(ans.get("result") or "")
     files = tree(work)
@@ -253,15 +290,6 @@ def run_claude(p, tmp):
         bad += [f"есть {x}, а не должно" for x in p.get("absent", []) if os.path.lexists(os.path.join(work, x))]
     return code, {"answer": text[-TEXT_MAX:], "stderr": errtext[-2000:], "files": files[:KEEP], "seconds": round(sec, 1),
                   "usd": ans.get("total_cost_usd")}, bad
-
-
-def run_bench(p, tmp):
-    bench = P._plugin_map_mod("bench")
-    cmd = [os.path.join(P.PLUGIN, "bin", "pantheon"), "bench", "run", "--model", MODEL, "--task", p["bench"],
-           "--max-usd", f"{p['max_usd']:g}"]
-    code, out, errtext, sec = bench.execute(cmd, tmp, env(), p["timeout"])
-    bad = [] if code == 0 else ["срок вышел" if code is None else "прогон bench без вердикта"]
-    return code, {"answer": out[-TEXT_MAX:], "stderr": errtext[-2000:], "seconds": round(sec, 1)}, bad
 
 
 def journal(p, text):
@@ -302,7 +330,7 @@ def handle(qdir, window, rid, req):
     O.save_result(qdir, rid, {"kind": KIND, "state": "running"})
     tmp = os.path.realpath(tempfile.mkdtemp(prefix="pantheon-probe-"))
     try:
-        code, res, bad = (run_bench if "bench" in p else run_claude)(p, tmp)
+        code, res, bad = run_claude(p, tmp)
     except (OSError, ValueError) as e:
         code, res, bad = None, {}, [f"проба не запустилась: {e}"]
     finally:
