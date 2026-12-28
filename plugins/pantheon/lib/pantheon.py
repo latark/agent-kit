@@ -2136,10 +2136,7 @@ def _services_sync(sched, only):
             launch += "\n" + SVC_KEEPALIVE  # сокет у launchd и процесс всегда: поднят при загрузке, сбой — заново
         text = SVC_TMPL.format(label=SVC_PREFIX + name, bin=os.path.join(CURRENT, "bin", "pantheon"), name=name,
                                path=env_path, log=path("logs", f"svc-{name}.log"), launch=launch)
-        try:
-            same = open(plist).read() == text
-        except OSError:
-            same = False
+        same = _read_text(plist) == text
         state = svc_running(name)
         if svc_unknown(name, state):  # launchctl не ответил — сверка пропущена
             continue
@@ -2151,6 +2148,7 @@ def _services_sync(sched, only):
             if state is not None:
                 _launchctl("bootout", [f"gui/{uid}/{SVC_PREFIX}{name}"], name)
             state = None
+        svc_check(name, port, state)  # загружена: порт слушается — отметка тревоги снята, нет — тревога (metis-1695)
         if state is None:
             svc_start(name, plist, port)  # ждёт порт и проверяет, что он слушается; причина сбоя — тревогой (metis-0268)
         elif state == 0 and port is not None and svc_on_demand(want[name]):
