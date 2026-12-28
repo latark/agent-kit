@@ -2152,12 +2152,7 @@ def _services_sync(sched, only):
                 _launchctl("bootout", [f"gui/{uid}/{SVC_PREFIX}{name}"], name)
             state = None
         if state is None:
-            ok, err = _launchctl("bootstrap", [f"gui/{uid}", plist], name)
-            if not ok and svc_running(name) is None:
-                alert_once("svc-" + name, err[:80], f"служба {name}: launchd не принял ({err[:160]})", "pantheon-tick",
-                           note=f"Служба {name} не запустилась")
-                continue
-            clear_once("svc-" + name)
+            svc_start(name, plist, port)  # ждёт порт и проверяет, что он слушается; причина сбоя — тревогой (metis-0268)
         elif state == 0 and port is not None and svc_on_demand(want[name]):
             # служба по требованию ждёт соединения на сокете launchd — так и должно быть, если последний запуск
             # кончился чисто (прокси выходит по простою с кодом 0); ненулевой код — служба падает при запуске
@@ -10736,6 +10731,7 @@ _attach("cardcheck")      # check: задача без карточки и ка�
 _attach("bgrun")          # qmd и учёт метрик под taskpolicy -b (metis-0700)
 _attach("ticklog")        # длительность планового прохода целиком (metis-1629)
 _attach("hookd_svc")      # установщик демона хуков под следящим процессом и «всё совпало» (metis-0845, 1629)
+_attach("svcport")        # подъём службы launchd с проверкой её порта (metis-0268)
 _attach("dircheck")       # direction check: AGENTS.md проекта, project-tools, «не видно из окна» (metis-1046, 1318)
 
 

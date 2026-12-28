@@ -86,6 +86,7 @@ builtins = [
     "_hookd_pin_id",
     "background",
     "svc_forget",
+    "svc_start",
     "svc_unknown",
     "tail_hold",
 ]
