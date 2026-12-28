@@ -28,11 +28,11 @@ Closes — у каждой задачи PR и в любом репозитори
 Одна задача — один PR (владелец 02.11); задачи на одни файлы — одной веткой или в очередь за открытым PR, ядро —
 пачкой до ~400 строк диффа.
 
-Ядро защит в agent-kit — всё под `plugins/guard/` (там же шлюз слияния и protect-config) и
+Ядро защит в agent-kit — всё под `plugins/guard/` и
 `plugins/pantheon/roles/`, `.github/` (workflow release с правом записи в main), правила autoMode и
 permissions окон `plugins/pantheon/lib/window_rules.py`, `.claude-plugin/marketplace.json`, журнал ваших слов, хуки
 `plugins/pantheon/hooks/ctx.py`, `plugins/pantheon/hooks/hooks.json`, слияние по Touch ID
-`plugins/pantheon/lib/merge.py`, `plugins/pantheon/lib/merge_stuck.py`, карта плагинов
+`plugins/pantheon/lib/merge.py`, `plugins/pantheon/lib/merge_stuck.py`, `plugins/pantheon/lib/touchid.swift`, карта плагинов
 `plugins/pantheon/lib/plugin_map.py`, `plugins/pantheon/plugins-by-role.toml`, правила ревью
 `plugins/pantheon/lib/review_rules.py`, ответы `plugins/pantheon/lib/answers.py`, миграции
 `plugins/pantheon/lib/supabase_migrate.py` и `plugins/pantheon/lib/outside_migrate.py`, пакеты окон

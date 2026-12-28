@@ -1,0 +1,23 @@
+# Слитый или закрытый PR не держит раннеры macOS (metis-1670): этот запуск встаёт в группу concurrency прогона
+# tests.yml того же PR и отменяет его незаконченный набор. Прогоны других PR и ночной прогон main — в своих группах.
+# pull_request_target: проверка не садится на head PR, поэтому шлюз guard и job affected не задеты. Код PR не
+# берётся: без checkout и Action, прав нет, в run — постоянная строка.
+name: cancel-closed
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [closed]
+
+permissions: {}
+
+concurrency:
+  group: tests-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  cancel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo "PR закрыт — незаконченный прогон tests отменён"
