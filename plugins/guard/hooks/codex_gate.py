@@ -20,7 +20,7 @@ PostToolUse (Bash) и UserPromptSubmit идут так же, но не отка�
 
 Окружение не меняется (PANTHEON_ROLE не ставится и не убирается), кроме трёх имён для обработчиков: CLAUDE_PLUGIN_ROOT,
 GUARD_BRANCH=1 — без него хук плагина молчал бы, полагаясь на управляемые настройки Claude Code, которых у Codex нет, — и
-GUARD_CODEX=1: protect-config добавляет проверки codex_rules.py (патч в оболочке, файлы самой этой защиты).
+GUARD_CODEX=1: protect-config добавляет проверки codex_rules.py (патч в оболочке, файлы самой этой защиты, команды codex, permissions.deny владельца).
 
 Не видит: hosted WebSearch и ввод в уже открытую команду (write_stdin) — Codex не шлёт о них событий.
 """
@@ -236,7 +236,8 @@ def patch_calls(text, cwd):
         paths = [op["path"]] + ([op["move"]] if op["move"] is not None else [])
         if any(not p.strip() or "\0" in p for p in paths):
             raise Refuse("патч не разобран: пустой путь")
-        path, *moved = (os.path.join(cwd, p) for p in paths)
+        # `..` Codex сворачивает по тексту, до ссылок; дальше guard судит и этот путь, и настоящий
+        path, *moved = (os.path.normpath(os.path.join(cwd, p)) for p in paths)
         for key in map(same_file, (path, *moved)):
             if key in seen:   # второе действие судилось бы по старому тексту с диска
                 raise Refuse("разбейте патч: один файл — одно действие")

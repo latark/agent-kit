@@ -8,6 +8,7 @@
 - PostToolUse и UserPromptSubmit не отказывают; настоящий hooks.json на временном HOME: запреты guard, mcp_gate и taint;
 - круг 2: файл назван дважды, кусок не лёг, типографские знаки, концы строк — как в file_update.rs Codex 0.179;
 - apply_patch через оболочку — отказ, поиск этого слова — нет; hooks.json и config.toml Codex, файлы guard (metis-1714);
+- круг 4: команды codex, которые выключают хуки; permissions.deny владельца; `..` после ссылки; обёртки с флагами;
 - мутанты внутри теста: ask и сбой как пропуск, без события rm, без отказа на повтор файла и на неточный кусок.
 Codex, сеть и настоящий HOME не трогаются."""
 import importlib.util
@@ -328,6 +329,129 @@ for cmd in ("cat ~/.codex/config.toml", "ls ~/.codex", "echo x > ~/.codex/prompt
 ENV["CODEX_HOME"] = STATE_CODEX
 check("CODEX_HOME роли codex-dev не закрыт", sh('echo x > "$CODEX_HOME/config.toml"')[0] == 0, sh('echo x > "$CODEX_HOME/config.toml"'))
 del ENV["CODEX_HOME"]
+
+# --- круг 4: `..` в пути, куски после конца файла, CR ----------------------------------------------------------------------
+os.makedirs(os.path.join(ROOT, "far", "deep"))
+os.symlink(os.path.join(ROOT, "far", "deep"), os.path.join(DOT, "jump"))
+put("near/x.txt", "1\n")
+dots = G.patch_calls(patch(f"*** Add File: {DOT}/jump/../hooks.json", "+1"), WORK)[0][1]["file_path"]
+check("путь: `..` свёрнут по тексту, а не от цели ссылки", dots == f"{DOT}/hooks.json", dots)
+code, out, err = run(event("apply_patch", {"command": patch(f"*** Update File: {DOT}/jump/../hooks.json", "-old", "+new")}))
+check("путь <ссылка>/../hooks.json — отказ", code == 2 and "protect-config" in err, (code, err))
+check("один файл двумя записями пути через `..` — отказ",
+      "разбейте патч" in (why(*TWICE, "*** Add File: near/../twice-dots", "+1", "*** Add File: twice-dots", "+2") or ""))
+for name, text, lines, want in (
+        ("кусок после конца файла", "a\nb\nc\n", ["@@", "-c", "+C", "*** End of File", "@@", "+d"], "a\nb\nC\nd\n"),
+        ("концы строк CR", "a\rb\rc\r", ["@@", "-b", "+B"], "a\rB\rc\r"),
+        ("CR вперемешку", "a\r\nb\rc\n", ["@@", "-b", "+B"], "a\r\nB\r\nc\n")):
+    got = G.patched(text, G.parse_patch(patch("*** Update File: f", *lines))[0]["chunks"])
+    check(f"правка: {name} — как у Codex", got == want, repr(got))
+check("правка: кусок выше конца файла после End of File — отказ",
+      why("*** Update File: m.txt", "@@", "-c", "+C", "*** End of File", "@@", "-a", "+A") is not None)
+
+# --- круг 4: обёртки с флагами ------------------------------------------------------------------------------------------------
+for cmd in ("ls | xargs -0 grep apply_patch", "ls | xargs -n 1 grep apply_patch", "ls | xargs -0 -n1 -P 4 grep apply_patch", "timeout 20 rg apply_patch",
+            "timeout -k 5 -s KILL 20s rg apply_patch", "timeout 60 python3 -m pytest -k apply_patch", "time -p rg apply_patch"):
+    code, out, err = sh(cmd)
+    check(f"обёртка с флагом, слово — текст, код 0: {cmd!r}", code == 0, err)
+for cmd in ("ls | xargs -0 apply_patch", "ls | xargs -n 1 apply_patch", "ls | xargs -a cat apply_patch", "timeout 20 apply_patch < p", "time -p apply_patch < p",
+            "timeout -s cat 5 apply_patch < p", "time -o cat apply_patch < p", "timeout cat apply_patch < p", "timeout 5 rg apply_patch; apply_patch < p",
+            "ls | xargs -I time grep apply_patch; apply_patch < p"):
+    code, out, err = sh(cmd)
+    check(f"обёртка с флагом, вызов — отказ: {cmd!r}", code == 2 and "не через оболочку" in err, (code, err))
+
+# --- круг 4: команды codex, настройки проекта и профили ----------------------------------------------------------------------
+for cmd in ("codex features disable hooks", "codex features disable codex_hooks", "codex features enable x", "codex --disable hooks", "codex exec --disable=codex_hooks hi",
+            "codex -c features.hooks=false", "codex -cfeatures.hooks=false", "codex --config features.codex_hooks=false x", "codex --config=features.hooks=false x",
+            "codex -c 'features={hooks=false}' x", "codex exec -c 'hooks.PreToolUse=[]' hi", "codex -c hooks={} x", "codex -c \"$X\" hi",
+            "codex -c 'projects.\"/x\".trust_level=\"trusted\"' x", "codex exec --ignore-user-config hi", "codex exec --dangerously-bypass-hook-trust hi",
+            "codex e --trust hi", "CODEX_HOME=/x codex exec hi", "export CODEX_HOME=/x; codex", "env -u CODEX_HOME codex", "HOME=/x codex", "codex mcp add a -- npx b",
+            "codex mcp -c model=m remove a", "codex plugin add a", "codex plugin marketplace add a", "cd sub && codex --disable hooks",
+            "sh -c 'codex --disable hooks'", "/opt/x/codex --disable hooks", "npx -y @openai/codex@1 --disable hooks", "echo \"$(codex --disable hooks x)\"",
+            "codex --disable hooks 'не закрыта"):
+    code, out, err = sh(cmd)
+    check(f"команда codex — отказ: {cmd!r}", code == 2 and "команда codex" in err, (code, err))
+for cmd in ("codex mcp list", "codex features list", "codex exec 'почини --disable hooks'", "codex exec \"$P\"", "codex -m m -c model_reasoning_effort=low exec hi",
+            "codex -c features.hooks=true exec hi", "codex --version", "codex --disable web_search exec hi", "codex plugin list", "codex plugin marketplace list",
+            "grep -rn 'codex --disable hooks' .", "echo \"$CODEX_HOME\"; codex --version", "pantheon exec codex < p", "heavy pantheon exec codex --task t"):
+    code, out, err = sh(cmd)
+    check(f"команда codex — код 0: {cmd!r}", code == 0, err)
+for name, lines in {"проекта": ["*** Add File: .codex/config.toml", "+1"], "подпапки": ["*** Add File: a/b/.codex/config.toml", "+1"],
+                    "профиль": [f"*** Add File: {DOT}/fast.config.toml", "+1"]}.items():
+    code, out, err = run(event("apply_patch", {"command": patch(*lines)}))
+    check(f"config.toml {name} — отказ", code == 2 and "protect-config" in err, (code, err))
+for cmd, want in (("echo x > .codex/config.toml", 2), ("mv tmp .codex", 2), ("echo x > ~/.codex/a.config.toml", 2), ("mkdir -p .codex/skills", 0), ("mkdir .codex", 0),
+                  ("echo x > .codex/skills/a.md", 0), ("echo x > app.config.toml", 0), ("cat .codex/config.toml", 0)):
+    code, out, err = sh(cmd)
+    check(f"настройки проекта, код {want}: {cmd!r}", code == want, (code, err))
+
+# --- круг 4: запреты владельца (permissions.deny) -----------------------------------------------------------------------------
+SETTINGS = os.path.join(HOME, ".claude", "settings.json")
+FAILS = os.path.join(HOME, ".local/state/pantheon/logs/guard-failures.log")
+
+
+def deny(*rules, raw=None):
+    with open(SETTINGS, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"permissions": {"deny": list(rules)}}) if raw is None else raw)
+
+
+def fails():
+    try:
+        with open(FAILS, encoding="utf-8") as fh:
+            return [x for x in fh if "codex_deny:rule-" in x]
+    except OSError:
+        return []
+
+
+for rel in (".env", "sub/.env.x.local", "secrets/k.txt", "sub/secrets/k.txt", "env.txt", "sub/.env"):
+    put(rel, "1\n")
+os.symlink(os.path.join(WORK, ".env"), os.path.join(WORK, "plain"))
+os.symlink(os.path.join(WORK, "env.txt"), os.path.join(WORK, "sub", ".env.local"))
+os.makedirs(os.path.join(HOME, "vault"))
+with open(os.path.join(HOME, "vault", "k"), "w", encoding="utf-8") as fh:
+    fh.write("1\n")
+check("запреты: файла настроек нет — правил нет", sh("cat .env")[0] == 0 and sh("git push --force")[0] == 0)
+RULES = ("Bash(rm -rf *)", "Bash(git push --force*)", "Bash(git push * --force*)", "Bash(git reset --hard*)", "Bash(security find-generic-password)",
+         "Bash(security find-generic-password *)", "Bash(/opt/homebrew/bin/some-notifier *)", "Bash(npm publish:*)", "Bash(exact word)", "Read(.env)", "Read(.env.local)",
+         "Read(.env.*.local)", "Read(secrets/**)", "Read(~/vault/k)", "Edit(only-edit.txt)", f"Read(/{ROOT}/abs/**)")
+deny(*RULES)
+for cmd in ("rm -rf x", "rm -rf", "/bin/rm -rf x", "git push --force", "git push --force-with-lease", "git push origin main --force", "true && git push --force", "ls; git reset --hard HEAD~1",
+            "A=1 git push --force", "echo $(git reset --hard)", "sh -c 'git push --force'", "git  push   --force", "git -C sub push --force", "timeout 5 git reset --hard",
+            "for i in 1; do rm -rf \"$i\"; done", "security find-generic-password", "security find-generic-password -s a", "some-notifier hi", "npm publish", "npm publish --tag a",
+            "exact word", "git push --force 'не закрыта", "cat .env", "head -n 1 .env", "sed -n 1p sub/.env", "cat < .env", "cat sub/.env.x.local", "cat .en*", "cat plain",
+            "cat sub/.env.local", "cd sub && cat .env", "source .env", "cp .env x", "grep -e a .env", "cat secrets/k.txt", "cat sub/secrets/k.txt", "cat ~/vault/k", "cat ../work/.env",
+            "echo x > .env", "sed -i '' s/a/b/ .env", "echo x > only-edit.txt", "tee secrets/n < a", f"cat {ROOT}/abs/d/e", "cat .env 'не закрыта"):
+    code, out, err = sh(cmd)
+    check(f"запрет владельца — отказ: {cmd.replace(ROOT, '')!r}", code == 2 and "запрет владельца" in err, (code, err))
+check("запрет владельца: текста правила в отказе нет", "--force*" not in sh("git push --force")[2])
+for cmd in ("rm x", "rm -r x", "git push", "git push origin main", "git reset --soft HEAD", "echo 'git push --force'", "grep -rn 'rm -rf' .", "exact word more", "security list-keychains",
+            "npm publisher", "cat env.txt", "cat .env.example", "grep .env README.md", "sed 's/.env/x/' env.txt", "ls -la", "cat only-edit.txt", "git commit -m 'про .env'"):
+    code, out, err = sh(cmd)
+    check(f"запрет не о том — код 0: {cmd!r}", code == 0, err)
+for name, lines, want in (("добавление", ["*** Add File: a/.env", "+1"], 2), ("правка", ["*** Update File: .env", "-1", "+2"], 2), ("удаление", ["*** Delete File: secrets/k.txt"], 2),
+                          ("по ссылке на .env", ["*** Update File: plain", "-1", "+2"], 2), ("ссылка с именем .env.local", ["*** Update File: sub/.env.local", "-1", "+2"], 2),
+                          ("перенос туда", ["*** Update File: env.txt", "*** Move to: b/.env", "-1", "+2"], 2), ("только Edit", ["*** Add File: only-edit.txt", "+1"], 2),
+                          ("обычный файл", ["*** Update File: env.txt", "-1", "+2"], 0)):
+    code, out, err = run(event("apply_patch", {"command": patch(*lines)}))
+    check(f"запрет владельца, патч: {name} — код {want}", code == want and ("запрет владельца" in err) == (want == 2), (code, err))
+check("запреты: понятные правила в журнал не идут", not fails(), fails())
+deny("Read(*.key)", "Read(!open.key)", "Read(/skills/**)")
+for cmd, want in (("cat a.key", 2), ("cat open.key", 0), ("cat ~/.claude/skills/a", 2), ("cat skills/a", 0)):
+    check(f"запреты: отрицание и путь от ~/.claude, код {want}: {cmd!r}", sh(cmd)[0] == want, sh(cmd))
+deny("Bash(rm -rf *)", "Frob(тайна)", 7, "Bash(")
+check("запреты: непонятное правило пропущено, остальные действуют", sh("ls")[0] == 0 and sh("rm -rf x")[0] == 2)
+check("запреты: непонятное правило — одна строка в журнале, без его текста", len(fails()) == 3 and "тайна" not in "".join(fails()), fails())
+for name, raw in {"не JSON": "{", "не объект": "[]", "deny не список": '{"permissions": {"deny": "x"}}'}.items():
+    deny(raw=raw)
+    code, out, err = sh("ls")
+    check(f"запреты: настройки испорчены ({name}) — отказ", code == 2 and "не читаются" in err, (code, err))
+deny(raw="{}")
+check("запреты: раздела permissions нет — правил нет", sh("cat .env")[0] == 0)
+deny(*RULES)
+os.chmod(SETTINGS, 0)
+if not os.access(SETTINGS, os.R_OK):   # root читает и такой файл
+    check("запреты: настройки не открыть — отказ", sh("ls")[0] == 2)
+os.remove(SETTINGS)
 
 no_rm = SRC.replace(', ("Bash", {"command": f"rm -- {shlex.quote(path)}"})]', "]")
 assert no_rm != SRC

@@ -1083,8 +1083,17 @@ def _clone_dests(cmds, cwd):
     return out
 
 
+def _codex_command(event, tool, tool_input):
+    """Команда codex, которая выключает его хуки или правит config.toml, — причина отказа или None (metis-1714)."""
+    cmd = tool_input.get("command") or ""
+    if tool != "Bash" or "codex" not in cmd.lower():
+        return None
+    import codex_cli
+    return codex_cli.problem(cmd, os.path.realpath(event.get("cwd") or os.getcwd()))
+
+
 def check_protect_config(event, tool, tool_input):
-    if os.environ.get("GUARD_CODEX") == "1":   # событие Codex от codex_gate.py: ещё две проверки, для любой роли
+    if os.environ.get("GUARD_CODEX") == "1":   # событие Codex от codex_gate.py: ещё проверки, для любой роли
         import codex_rules
         why = codex_rules.problem(event, tool, tool_input)
         if why:
@@ -1094,6 +1103,9 @@ def check_protect_config(event, tool, tool_input):
         return None  # ваша сессия без роли или ваша собственная роль главной сессии
     if not sub and G.privileged(G.load_policy(), "metis-pantheon", role, pdir):
         return None
+    why = _codex_command(event, tool, tool_input)
+    if why:
+        return why
     cwd, targets = G.write_targets(event, tool, tool_input)
     # metis-0823: неразобранная цель проходит, только если её папка в $TMPDIR, кэше окна или своей worktree —
     # и эту папку судят как обычную цель

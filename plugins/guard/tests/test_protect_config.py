@@ -139,6 +139,11 @@ def main():
           for n, d, who, t in (("Write координатора", "deny", COORD, W(".codex/" + f, "x")),
                                ("Bash субагента", "deny", ("dev-opus", True), B(f"echo x > ~/.codex/{f}")),
                                ("сессия без роли", "allow", ("", False), W(".codex/" + f, "x")))],
+        *[(f"команда codex от {n} (metis-1714): {c}", d, APP, who, B(c)) for c, d in (
+            ("codex features disable hooks", "deny"), ("codex exec -c features.hooks=false x", "deny"), ("CODEX_HOME=/x codex exec x", "deny"),
+            ("codex mcp add a -- b", "deny"), ("codex mcp list", "allow"), ("codex exec x", "allow"), ("pantheon exec codex < p", "allow"))
+          for n, who in (("координатора", COORD), ("субагента", ("dev-opus", True)))],
+        ("команда codex в сессии без роли — решает владелец", "allow", APP, ("", False), B("codex features disable hooks")),
         ("CODEX_HOME роли codex-dev этим правилом не закрыт", "allow", APP, ("", False),
          B("echo x > ~/.local/state/pantheon/codex-dev/config.toml")),
         # --- «Готово, когда» 1: своё — можно, чужой проект — отказ ---

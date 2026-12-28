@@ -523,11 +523,27 @@ mcp_gate). `apply_patch` — отдельное событие на каждый
 названный в патче дважды (с учётом ссылок и регистра), — отказ. `apply_patch` внутри команды оболочки — отказ: такой
 патч не разбирается, править надо инструментом. Агент не меняет `hooks.json` и `config.toml` Codex (`~/.codex` и
 `$CODEX_HOME`) и папку `guard/hooks` копии маркетплейса (metis-1714): для сессии Codex это `hooks/codex_rules.py` внутри
-protect-config, для ролей Claude — его обычный список. CODEX_HOME роли codex-dev не закрыт. Хуки записаны, но не
-подтверждены, выключены или устарели — строка в `pantheon check`.
+protect-config, для ролей Claude — его обычный список. CODEX_HOME роли codex-dev не закрыт. Сессии Codex закрыты ещё профили
+`*.config.toml` рядом с личным и `.codex/config.toml` любого проекта: у доверенного проекта `[features] hooks = false`
+там действует (проба на 0.179). Хуки записаны, но не подтверждены, выключены (и через `features.hooks`,
+`features.codex_hooks` личного config.toml) или устарели — строка в `pantheon check`.
 
-Не покрыто: запись в эти файлы из скрипта или через MCP; WebSearch и ввод в уже открытую команду (`write_stdin`) — Codex 0.179 не шлёт о них событий; `spawn_agent`
-идёт как Agent. Хуки работают только после подтверждения человеком в Codex (`/hooks`); `pantheon connect codex --status`
+Команды `codex …` судит `hooks/codex_cli.py` — у сессии Codex и у ролей и субагентов Claude. Отказ: `--disable hooks`
+(и `codex_hooks`), `-c`/`--config` с `hooks…`, `features…hooks` (кроме `true`) и `projects…`, `--ignore-user-config`,
+`--dangerously-bypass-hook-trust`, `--trust`, `CODEX_HOME=` или `HOME=` в той же команде, `features enable|disable`,
+`mcp add|remove`, `plugin add|remove`, `plugin marketplace add|remove|upgrade`. Можно: `codex exec` без этих флагов,
+`mcp list`, `features list`; `pantheon exec codex` правило не задевает.
+
+Запреты владельца — `permissions.deny` из `~/.claude/settings.json` — действуют и в Codex (`hooks/codex_deny.py`): список
+читается на каждый вызов, своей копии нет. `Bash(…)` судится по каждой команде разбора с шаблонами Claude Code,
+`Read(…)` и `Edit(…)` — по патчам, целям записи, `< файл` и операндам явных команд чтения (cat, head, sed, grep, cp…); путь
+— и по тексту, и настоящий. Файла нет — правил нет; не читается — отказ; правило другого вида — пропуск и одна строка в
+`guard-failures.log` с хешем вместо текста.
+
+Не покрыто: запись и чтение из скрипта (python, make, `find -exec`), через MCP и `codex app-server`; флаг codex из
+переменной; `[features] hooks = false`, который уже лежит в config.toml доверенного проекта; список `permissions.ask`;
+запреты для других инструментов; WebSearch и ввод в уже открытую команду (`write_stdin`) — Codex 0.179 не шлёт о них
+событий; `spawn_agent` идёт как Agent. Хуки работают только после подтверждения человеком в Codex (`/hooks`); `pantheon connect codex --status`
 говорит, подтверждены ли они.
 
 ### Демон хуков guard (metis-0330, ступень 2)

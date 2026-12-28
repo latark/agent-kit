@@ -164,6 +164,17 @@ check("--off: копия прежнего файла есть", now in [read(os.
 check("--off повторно — нечего убирать", run("--off", tty=True)[0] == 0 and json.loads(read(FILE)) == left)
 check("config.toml команда не меняла", read(CONFIG) == trust)
 
+run()
+trust_all = trust
+for name, extra, off in (("hooks = false", "hooks = false", True), ("codex_hooks = false", "codex_hooks = false", True), ("hooks = true", "hooks = true", False),
+                         ("hooks важнее codex_hooks", "codex_hooks = false\nhooks = true", False)):
+    write(CONFIG, f"[features]\n{extra}\n")
+    code, out = run("--status")
+    check(f"[features] {name}: --status и check " + ("говорят, что хуки выключены" if off else "о выключении молчат"),
+          ("хуки выключены в config.toml" in out) == off and ("хуки выключены в config.toml" in warn()) == off, out + warn())
+check("--status: сказано, что проверяется и что нет", "permissions.deny" in out and "Не проверяется" in out and "app-server" in out, out)
+write(CONFIG, trust_all)
+
 write(FILE, "{ " + C.MARK)
 check("check: испорчен файл с нашей записью — строка, а не падение", warn().startswith("предупреждение · Codex:"), warn())
 write(FILE, "{")

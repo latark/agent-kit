@@ -35,7 +35,15 @@ AGENT_MARKS = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "PANTHEON_ROLE", "PANTHEO
                "CODEX_SESSION_ID", "CODEX_TOOL_CALL_ID", "CODEX_SANDBOX")
 TRUST = ("Осталось подтвердить: откройте Codex, наберите /hooks и разрешите три хука Пантеона "
          "(PreToolUse, PostToolUse, UserPromptSubmit). До этого Codex их не запускает.")
-GAPS = """Не проверяется: поиск Codex в интернете (WebSearch) и ввод в уже открытую команду — о них Codex хукам не сообщает."""
+COVERED = """Проверяется до выполнения: команды, правки файлов (apply_patch) и MCP — по правилам guard, как в сессии Claude без роли, и при
+полном доступе тоже. Ещё: патч внутри команды; запись в hooks.json и config.toml Codex (личные, профили, проекта) и в файлы
+guard; команды codex, которые выключают хуки или правят config.toml; ваши запреты из ~/.claude/settings.json
+(permissions.deny: Bash, Read, Edit) — для Read и Edit это патчи, перенаправления и явные команды вроде cat, head, sed, cp.
+Где Claude спросил бы вас, Codex получает отказ; сбой проверки — отказ."""
+GAPS = """Не проверяется: поиск Codex в интернете (WebSearch) и ввод в уже открытую команду — о них Codex хукам не сообщает; что
+делает скрипт или программа внутри (python, make, find -exec, codex app-server); чтение файлов через MCP; ваш список
+permissions.ask и запреты для других инструментов Claude. Хуки может выключить и сам config.toml доверенного проекта, если
+[features] hooks = false в нём уже есть: этого --status не видит."""
 
 
 class Refused(Exception):
@@ -167,6 +175,16 @@ def trusted(path, hooks):
     return True
 
 
+def switched_off():
+    """Хуки выключены в личном config.toml: [features] hooks = false; codex_hooks — прежнее имя, hooks важнее."""
+    try:
+        with open(os.path.join(codex_dir(), "config.toml"), "rb") as fh:
+            features = tomllib.load(fh).get("features", {})
+        return features.get("hooks", features.get("codex_hooks")) is False
+    except (OSError, ValueError, AttributeError):
+        return False   # нечитаемый файл назовёт trusted()
+
+
 def codex_version():
     exe = shutil.which("codex")
     if not exe:
@@ -195,6 +213,9 @@ def trouble():
     if gate_missing():
         return True, (f"подключён, но файла проверки нет ({gate_missing()}) — Codex будет отказывать во всём. "
                       "Обновите плагины: pantheon plugins update")
+    if switched_off():
+        return True, ("записан, но не работает — хуки выключены в config.toml Codex ([features] hooks = false). Уберите "
+                      "строку или выполните codex features enable hooks")
     if not trusted(path, hooks):
         return True, "записан, но не работает — хуки не подтверждены или выключены. " + TRUST
     return True, None
@@ -218,8 +239,7 @@ def status():
     print("Codex: " + (why or ("подключён, хуки подтверждены." if connected else
                                "не подключён. Подключить — pantheon connect codex")))
     print(f"Версия Codex: {codex_version() or 'не установлен'} (проверено на 0.179)")
-    print("Уровень: команды, правки файлов и MCP проверяются до выполнения по правилам guard, как в сессии Claude без "
-          "роли, и при полном доступе тоже. Где Claude спросил бы вас, Codex получает отказ; сбой проверки — отказ.")
+    print(COVERED)
     print(GAPS)
     return 0
 
