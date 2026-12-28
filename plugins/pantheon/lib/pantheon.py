@@ -9569,16 +9569,26 @@ def autoclose_mod():
     return m
 
 
-def autoclose_actual(T, tid):
-    """Расход по закрытой задаче из учёта (metrics/tasks.jsonl, metis-0294) → строка actual; нет замера — None."""
+def autoclose_actual(T):
+    """→ f(tid): расход по закрытой задаче из учёта (metrics/tasks.jsonl, metis-0294) строкой actual; нет замера — None.
+    Только готовые строки (metis-1702): их расчёт перебирает журналы всех сессий, и на пачке задач тик стоял больше
+    получаса вместе с окном Touch ID. Строку пишет фоновый учёт (metrics_pass → sync) закрытым за SYNC_DAYS дней; пока
+    она может появиться — PENDING, его заменит backfill_actual. Учёт и карточки читаются раз за проход: у закрытой
+    этим же проходом closed ещё не виден — тоже PENDING."""
     if os.environ.get("PANTHEON_METRICS") == "0":
-        return None
+        return lambda tid: None
     M, A = metrics_mod(), autoclose_mod()
-    ctx = metrics_ctx()
-    with contextlib.suppress(Exception):  # строки закрытия допишет плановый проход доски
-        M.record(ctx, T.load_tasks(PANTHEON, T.WORK_TYPES), tid)
-    rows = [r for r in M.read_rows(ctx.rows_path) if r.get("id") == tid]
-    return A.actual_text(rows[-1]) if rows else None
+    edge = time.strftime("%Y-%m-%d", time.localtime(now() - M.SYNC_DAYS * 86400))
+    rows, closed = {}, {}
+
+    def actual(tid):
+        if not closed:
+            rows.update((r.get("id"), r) for r in M.read_rows(metrics_ctx().rows_path))
+            closed.update((k, str(v[1].get("closed") or "")) for k, v in T.load_tasks(PANTHEON, T.WORK_TYPES).items())
+        if tid in rows:
+            return A.actual_text(rows[tid])
+        return A.PENDING if (closed.get(tid) or edge) >= edge else None
+    return actual
 
 
 def autoclose_repo_dirs():
@@ -9636,7 +9646,7 @@ def autoclose_tick(t, wait=0):
         if not got:
             return
         log, errors = A.run(PANTHEON, path("autoclose.json"), path("autoclose-prs.json"), t, repo_dirs, T, accepted=review_criteria_ticks,
-                            actual_for=lambda tid: autoclose_actual(T, tid), probes=review_criteria_probes, released=plugins_released)
+                            actual_for=autoclose_actual(T), probes=review_criteria_probes, released=plugins_released)
     for ln in log:
         print(f"автозакрытие · {ln}")
     if log or errors:
