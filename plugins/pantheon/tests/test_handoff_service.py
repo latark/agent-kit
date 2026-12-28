@@ -292,6 +292,17 @@ for i, (what, old, new, scenario) in enumerate(MUTANTS):
         print(f"     мутант «{what}» упал: {type(e).__name__}: {e}")
     check(f"мутант «{what}» убит: {scenario}", killed)
 
+# metis-1112: имена сайтов для маршрута «браузер» — из настроек пользователя, а не из кода
+H = load("handoff_words", CODE)
+READS = os.path.join(os.path.dirname(POLICY), "reads.toml")
+for body, key in ((None, "ask"), ('route_words = ["Example.com", 5, ""]\n', "browser"), ("route_words = 5\n", "ask"),
+                  ('route_words = "example"\n', "ask"), ("битый [", "ask")):
+    if body is not None:
+        with open(READS, "w", encoding="utf-8") as fh:
+            fh.write(body)
+    got = H.route("Bash curl https://www.example.com/x")[0]
+    check(f"маршрут: сайт из reads.toml ({body!r}) → {key}", got == key, got)
+
 if FAILS:
     print(f"\nупали: {', '.join(FAILS)}")
 print(f"\n{TOTAL[0] - len(FAILS)}/{TOTAL[0]} прошли")   # итог — последней строкой, с числа: так его читает run-tests.py

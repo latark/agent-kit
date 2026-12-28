@@ -9,7 +9,8 @@
   - строки со словами «на время», «временно», «пока так», «до пересмотра» (вне кавычек «») без строки
     пересмотра — предупреждение;
   - с --files: файлы строк «есть» и «проверено» существуют на диске — нынешнее место, до «→»
-    (для недельной сверки библиотекаря).
+    (для недельной сверки библиотекаря). Строки «ms/…» — только при заданной PANTHEON_MAC_SETUP (папка репозитория
+    установки Mac), без неё — предупреждение.
 
 Запуск: python3 -I decision-map-check.py [путь к decision-map.md] [--files] [--by-step]
 По умолчанию берёт ~/ai/pantheon/decision-map.md и revisits.toml рядом с ним.
@@ -32,6 +33,8 @@ QUOTED = re.compile(r"«[^»]*»")
 # клон маркетплейса с тем же main
 AGENT_KIT = "~/ai/agent-kit"
 AGENT_KIT_CLONE = "~/.claude/plugins/marketplaces/agent-kit"
+# «ms/…» — файл репозитория установки Mac; где он лежит, у каждого своё (metis-1112)
+MAC_SETUP_ENV = "PANTHEON_MAC_SETUP"
 
 
 def parse_rows(text):
@@ -54,10 +57,17 @@ def expand(path):
         kit = kit if os.path.isdir(kit) else os.path.expanduser(AGENT_KIT_CLONE)
         return os.path.join(kit, "plugins", parts[1], parts[2] if len(parts) > 2 else "")
     if path.startswith("ms/"):
-        return os.path.expanduser("~/projects/mac-setup/" + path[3:])
+        return os.path.join(os.path.expanduser(os.environ.get(MAC_SETUP_ENV) or ""), path[3:])
     if path.startswith("роль "):
         return os.path.expanduser(f"~/.claude/agents/{path[5:]}.md")
     return os.path.expanduser(path)
+
+
+def check_file(rid, path, errors, warnings):
+    if path.startswith("ms/") and not os.environ.get(MAC_SETUP_ENV):
+        warnings.append(f"{rid}: {path} не проверен — папка установки Mac не задана ({MAC_SETUP_ENV})")
+    elif not os.path.exists(expand(path)):
+        errors.append(f"{rid}: файла нет на диске — {path}")
 
 
 def main():
@@ -99,8 +109,7 @@ def main():
         if "--files" in sys.argv and state in ("есть", "проверено"):
             for p in re.findall(r"`([^`]+)`", file_.split("→")[0]):
                 if p.startswith(("~", "ak/", "ms/")) and "<" not in p and "*" not in p:
-                    if not os.path.exists(expand(p)):
-                        errors.append(f"{rid}: файла нет на диске — {p}")
+                    check_file(rid, p, errors, warnings)
 
     for r in revisits:
         if not r.get("decisions"):

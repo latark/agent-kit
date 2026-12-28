@@ -124,6 +124,12 @@ def t_loss(h):
                 "patch": "@@ -1,1 +1,2 @@\n it's an old note */\n+select 1 as \"--\"; drop table a;"}, True),
             ("правка: DROP в комментарии после имени в кавычках (metis-1696)",
              _file('select 1 as "a"; -- drop table b', status="modified"), False),
+            ("правка: кавычка открыта строкой выше, «--» — имя (metis-1700)", {
+                "filename": FILE, "status": "modified", "additions": 1, "deletions": 0,
+                "patch": "@@ -1,1 +1,2 @@\n it's an old note\n+\" */ select 1 as \"--\"; drop table a;"}, True),
+            ("правка: комментарий с «\"» внутри DROP (metis-1700)", {
+                "filename": FILE, "status": "modified", "additions": 1, "deletions": 0,
+                "patch": "@@ -1,1 +1,2 @@\n it's an old note\n+drop /* \" */ table a;"}, True),
             ("правка: DROP после /* -- */", _file("values ('x') /* -- */; drop table a;", status="modified"), True),
             ("правка: публикация", _file("alter publication p drop table a;", status="modified"), False),
             ("правка: публикация в комментарии, а таблица настоящая",
@@ -140,6 +146,14 @@ def t_loss(h):
         got = M.sql_loss(M.sql_plain(sql))
         took = time.monotonic() - at
         check(f"линейно — {name}", got == want and took < 5, (got[:3], round(took, 1)))
+    # правка: у прежнего выражения 40 КБ таких строк шли 6–45 с (metis-1700)
+    for row in ("'a'" + "-- " * 13000 + "'", "'a'-- " * 6500 + "'", "'a' " * 10000 + "'", '"a" ' * 10000 + '"',
+                "/* " * 13000):
+        at = time.monotonic()
+        M.sql_edit_plain(row)
+        M.sql_edit_plain(row, True)
+        took = time.monotonic() - at
+        check(f"правка: комментарий в строке 40 КБ ищется линейно — {row[:9]}…", took < 0.5, round(took, 2))
 
 
 def _answer(h, text, note="окно вопросов", shift=0, name="zeus"):
@@ -251,7 +265,8 @@ def _parts(path, names):
 def t_copies(h):
     mine = os.path.join(HOOKS, "migration_gate.py")
     for file, names in (("review_rules.py", ("MIGRATION_FILE", "SQL_TOKEN", "SQL_COMMENT", "SQL_DO", "SQL_UPDATE",
-                                             "SQL_UPDATE_PART", "SQL_PUBLICATION", "SQL_LOSS", "SQL_EDIT_NOTE", "sql_comment_end",
+                                             "SQL_UPDATE_PART", "SQL_PUBLICATION", "SQL_LOSS", "SQL_EDIT_MARK", "SQL_EDIT_BLOCK",
+                                             "SQL_EDIT_PAIR", "sql_edit_cut", "sql_edit_plain", "sql_comment_end",
                                              "sql_update_all", "sql_plain", "sql_loss", "migration_loss")),
                         ("consent.py", ("CONSENT_ANSWER", "CONSENT_YES", "CONSENT_NO", "CONSENT_BUT", "CONSENT_LABEL",
                                         "consent_is_yes"))):

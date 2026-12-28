@@ -426,8 +426,9 @@ CLOUD_NOT = {
 for label, ev in CLOUD_NOT.items():
     r = scenario(win(), ev=ev)
     check(f"MCP: {label} — «Разрешить» не allow", not_exact(r), r[:4] + (r[6],))
-r = scenario(win("Отказать"), ev=bash("vastai destroy instance 5"))
-check("Bash vastai: совет в вопросе — про деньги и удаление", "тратит деньги" in r[6].get("question", ""), r[6])
+for cmd in ("vastai destroy instance 5", "npx @upstash/cli redis delete --db-id 5", "upstash redis delete --db-id 5"):
+    r = scenario(win("Отказать"), ev=bash(cmd))
+    check(f"Bash {cmd}: совет в вопросе — про деньги и удаление", "тратит деньги" in r[6].get("question", ""), r[6])
 
 
 def other_input(req):
