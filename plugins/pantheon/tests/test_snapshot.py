@@ -100,6 +100,7 @@ put(st("agents.json"), {"time": NOW, "agents": [
     agent("44444444", "athena-proja", "подтвердить #7 по Touch ID"),  # уже строкой touchid
     agent("66666666", "athena-proja (2)", None, "working"),
     agent("77777777", "athena-proja (3)", None, "failed")]})
+os.utime(st("agents.json"), (NOW, NOW))
 put(st("wait-cards.json"), {"metis-pantheon (2)": {"since": NOW, "sid": "22222222", "known": "", "card": "metis-0002"},
                            "athena-proja (3)": {"since": NOW, "sid": "77777777", "known": "Bash → СЕКРЕТНАЯ-КОМАНДА"}})
 put(st("last-tick"), str(NOW - 10))
@@ -176,6 +177,7 @@ for sep in (" → К", ": К", "(К)", " (К)"):
 check("3. обычный вопрос окна цел", S.asked_for("1116: разрешить? А — да") == "1116: разрешить? А — да")
 for src, want in (("окно metis-pantheon просит разрешение — «Bash»: «К». Зачем: «К»", "окно metis-pantheon просит разрешение — «Bash»"),
                   ("окно metis-pantheon просит разрешение: К", "окно metis-pantheon просит разрешение"),
+                  ("окно metis-pantheon ждёт вас 7 мин: Bash → К, карточка", "окно metis-pantheon ждёт вас 7 мин: Bash"),
                   ("metis-pantheon (30b1182d) ждёт вас: Bash → К", "metis-pantheon (30b1182d) ждёт вас: Bash")):
     check(f"3. тревога без команды: {src[:45]}", S.alert_text(src) == want, S.alert_text(src))
 

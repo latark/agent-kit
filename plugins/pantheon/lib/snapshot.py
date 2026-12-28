@@ -33,6 +33,7 @@ TICK_STALE = 180  # с без планового прохода — стоит (
 ALERT_RE = re.compile(r"(\d{4}-\d\d-\d\d \d\d:\d\d) · (.*?) · (.*)")
 WHY_RE = re.compile(r'Зачем: "(.*?)"\. Совет')  # поле вопроса perm.question; команду из вопроса не берём
 COPY_RE = re.compile(r" \(\d+\)$")
+WAITS_RE = re.compile(r"(.*?ждёт вас(?: \d+ мин)?: )(.*)", re.S)
 TOOL_RE = re.compile(r"(Bash|Read|Edit|MultiEdit|Write|NotebookEdit|Glob|Grep|Agent|Task|Skill|Monitor|Web(?:Fetch|Search)|mcp__[\w-]+)"
                      r"\s*(?:→|[:(]).*", re.S)
 PERM_ASK_RE = re.compile(r"(просит разрешение)(?:( — «[\w-]+»))?.*", re.S)  # тревога хука wait-owner: дальше — команда
@@ -229,8 +230,8 @@ def asked_for(why):
 def alert_text(s):
     """Текст тревоги без команды из запроса разрешения: остаются окно и инструмент."""
     s = PERM_ASK_RE.sub(lambda m: m.group(1) + (m.group(2) or ""), s)
-    head, sep, why = s.partition("ждёт вас: ")
-    return head + sep + asked_for(why) if sep else s
+    m = WAITS_RE.fullmatch(s)
+    return m.group(1) + asked_for(m.group(2)) if m else s
 
 
 def s_windows(c):
@@ -327,7 +328,7 @@ def s_limit(c):
     N = c.core._plugin_map_mod("night")
     N.set_core(c.core)
     for part in N._PARTS:
-        for save in ("mark_max_save", "mark_jump_save"):
+        for save in ("mark_max_save", "mark_jump_save", "_mark_field_save"):
             if hasattr(part, save):
                 setattr(part, save, lambda *_: None)
     snap, m = N.snapshot(c.t), N.measure(c.t)
@@ -362,7 +363,7 @@ def touchid_covered(c, why, queued):
 def waiting_windows(c, merges, perms):
     """(строки окон, id карточек о тех же окнах). Окно ждёт, если у него blocked с вопросом или дежурный держит его в
     wait-cards.json (умершее окно с вопросом); запрос уже есть строкой perm или touchid — не повторяем."""
-    if not 0 <= c.t - c.agents[1] < c.core.AGENTS_FRESH:
+    if not -60 <= c.t - c.agents[1] < c.core.AGENTS_FRESH:
         return [], set()  # снимок окон старый — о них ничего не утверждаем
     held = {str(v.get("sid")): v for v in c.state("wait-cards.json").values() if isinstance(v, dict) and v.get("sid")}
     ghosts = [v for v in c.state("ghost-asks.json").values() if isinstance(v, dict) and v.get("card")]
