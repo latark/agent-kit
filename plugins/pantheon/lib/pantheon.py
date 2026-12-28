@@ -4922,11 +4922,13 @@ def auto_rules_missing(policy):
 
 def local_ports(policy, names):
     """Окна направлений с местными портами — policy.toml [local_ports] windows (metis-1212). Не список или имя, которого
-    нет среди names, — не берётся и тревога; раздела нет — ни у кого."""
+    нет среди names, — не берётся и тревога; незнакомый ключ раздела (опечатка window) — тревога; раздела нет — ни у
+    кого."""
     conf = policy.get("local_ports", {})
     want = conf.get("windows", []) if isinstance(conf, dict) else None
     good = [n for n in want if isinstance(n, str) and n in names] if isinstance(want, list) else []
     bad = [n for n in want if n not in good] if isinstance(want, list) else ["windows — не список"]
+    bad += [f"ключ {k}" for k in conf if k != "windows"] if isinstance(conf, dict) else []
     if bad:
         alert_once("local-ports-bad", repr(bad), f"policy.toml [local_ports]: не взято — {', '.join(map(str, bad))}; "
                    "нужно windows = [\"<направление>\"] с именами из directions.toml", "pantheon")

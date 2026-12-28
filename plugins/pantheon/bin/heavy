@@ -46,7 +46,8 @@ heavy) или `<pm> [run] <скрипт>` без аргументов, где с
 уменьшает), печатает его вывод и выходит с его кодом (код тестов; 75 — итога пока нет, строка «смотри pantheon
 outside status <ID>»). Незакоммиченные правки или неотслеживаемые файлы (кроме .claude/worktrees/ и ссылки
 node_modules) — отказ, код 2: прогон шёл бы на коммите без них. Нет коммитов — тоже 2. HEAVY_IN_WINDOW=1 — в окне,
-как раньше. Вне окна роли, --server, --probe и прочие команды — как раньше.
+как раньше. PANTHEON_PORTS=1 (порты окну открыл владелец, policy.toml [local_ports], metis-1212) — тоже в окне, если
+зависимости стоят: есть node_modules или в корне нет package.json. Вне окна роли, --server, --probe и прочие команды — как раньше.
   heavy --probe <команда>  проба одного мутанта для argus: в репозитории «только CI» — только один файл тестов
                            (python [флаги] <путь>/test_*.py [аргументы]); run-tests.py, pytest, -m, sh -c, второй
                            test_*.py — отказ, код 2. Предел — PROBE_MAX (120 с; HEAVY_PROBE_MAX может только уменьшить):
@@ -500,11 +501,15 @@ def check_script(words, top):
 def outside_plan(argv):
     """Окно роли, корень репозитория без строки ci:, команда — проверка проекта → (корень, ключи outside test):
     [] — первая строка .pantheon-verify, ["--script", имя] — скрипт package.json. Иначе None — команда идёт как раньше.
-    HEAVY_IN_WINDOW=1 — в окне, как раньше (проверке не нужны местные порты)."""
+    HEAVY_IN_WINDOW=1 — в окне, как раньше (проверке не нужны местные порты). Окно с портами (PANTHEON_PORTS=1) и
+    зависимостями на месте — тоже в окне: причин уходить наружу нет (metis-1212)."""
     if os.environ.get("HEAVY_IN_WINDOW") == "1" or not in_role_window():
         return None
     top = (_git(os.getcwd(), "rev-parse", "--show-toplevel") or "").strip()
     if not top or os.path.realpath(top) != os.path.realpath(os.getcwd()) or ci_only_repo(top):
+        return None
+    if os.environ.get("PANTHEON_PORTS") == "1" and (os.path.isdir(os.path.join(top, "node_modules"))
+                                                    or not os.path.exists(os.path.join(top, "package.json"))):
         return None
     words = list(argv)
     if words == verify_words(top):
