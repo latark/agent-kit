@@ -334,6 +334,7 @@ def test_cap_keeps_doubt_1583():
     said = told(e, now)
     check(all(map(os.path.lexists, (*files, victim))), "1583: удалён файл с неясным возрастом или моложе суток")
     check([k for k, _ in said] == ["watch-wt-archive-over"] and "18432 МБ" in said[0][1], f"1583: нет строки: {said}")
+    check("(моложе суток, возраст неясен или не удаляется)" in said[0][1], f"1682: прежний текст изменён: {said}")
     check(said and notify.alert_route(said[0][1])[0] == "zeus", f"1583: превышение не Зевсу: {said}")
 
 
@@ -349,6 +350,25 @@ def test_cap_undeletable_1583():
         os.chmod(os.path.dirname(p), 0o700)
     check([k for k, _ in said] == ["watch-wt-archive-over", "watch-wt-archive"] and "a.tar.gz" in said[1][1]
           and os.path.exists(p), f"1583: сбой удаления не назван: {said}")
+
+
+def test_cap_stuck_told_1682():
+    """Неудаляемое старше суток само больше предела — тревога говорит, что остальные копии оставлены намеренно, и они
+    целы. Неудаляемое в пределе, а лишнее держат молодые — текст прежний."""
+    for gb, kept in ((11, True), (6, False)):
+        e, _, _ = C.repo()
+        now = time.time() + 400 * DAY
+        stuck = big(e, "untracked/a.tar.gz", 5, now, gb)
+        other = big(e, "patches/b.patch", 4 if kept else 0.5, now, 1 if kept else 6)
+        os.chmod(os.path.dirname(stuck), 0o500)
+        try:
+            said = told(e, now)
+        finally:
+            os.chmod(os.path.dirname(stuck), 0o700)
+        over = [text for k, text in said if k == "watch-wt-archive-over"]
+        check(len(over) == 1 and ("остальные копии оставлены намеренно" in over[0]) == kept, f"1682: {gb} ГБ: {said}")
+        check(kept or "(моложе суток, возраст неясен или не удаляется)" in "".join(over), f"1682: прежний текст: {said}")
+        check(os.path.exists(stuck) and os.path.exists(other), f"1682: {gb} ГБ: копия удалена")
 
 
 def test_cap_pair_together_1591():
