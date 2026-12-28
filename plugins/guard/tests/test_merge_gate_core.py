@@ -145,7 +145,8 @@ def t_core_0598(h):
     h.seed(rec("tests", "latark/agent-kit", None, sha, "dev-opus"), rec("accept", "latark/agent-kit", 7, sha))
     cmd = f"gh pr merge 7 --match-head-commit {sha}"
     # merge_stuck: вынесен из merge.py (metis-1533); packs_local: пакеты окна направления (metis-1084, 1131)
-    for path in (*CORE_0598, "plugins/pantheon/lib/merge_stuck.py", "plugins/pantheon/lib/packs_local.py"):
+    for path in (*CORE_0598, "plugins/pantheon/lib/merge_stuck.py", "plugins/pantheon/lib/packs_local.py",
+                 "plugins/pantheon/lib/touchid.swift"):
         h.gh([path])
         merge_case(f"защиты: PR только с {path} — отказ", h.pre(cmd, pdir="projects/agent-kit"), False,
                    CORE + ": PR задевает " + path)

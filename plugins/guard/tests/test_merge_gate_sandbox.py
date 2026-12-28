@@ -516,6 +516,46 @@ def t_core_launch_names(h):
     check("ворота ролей и нового направления — в списке корней", set(ROLE_GATES) <= set(roots))
 
 
+def _shadowed(pan, mods):
+    """Подмены имён pantheon.py из других файлов lib (metis-1003): [(файл, имя)]. mods — {файл: исходник}. Имя из
+    __all__ подключаемого (_attach) модуля, которое уже есть в pantheon.py или у другого модуля, и запись P.имя = …
+    (merge.py переставляет так пути — это ядро)."""
+    import ast
+    import re
+    own = {n.name for n in ast.parse(pan).body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+    own |= {n.id for st in ast.parse(pan).body if isinstance(st, (ast.Assign, ast.AnnAssign)) for n in ast.walk(st)
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    attached = [m + ".py" for m in re.findall(r'^_attach\("(\w+)"\)', pan, re.M)]
+    out = []
+    for f in attached:
+        names = {c.value for st in ast.parse(mods[f]).body if not isinstance(st, (ast.FunctionDef, ast.ClassDef))
+                 and any(isinstance(n, ast.Name) and n.id == "__all__" for n in ast.walk(st))
+                 for c in ast.walk(st) if isinstance(c, ast.Constant) and isinstance(c.value, str)}
+        out += [(f, n) for n in sorted(names & own)]
+        own |= names
+    for f, src in mods.items():
+        if f != "merge.py":
+            out += [(f, n.attr) for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Attribute)
+                    and isinstance(n.ctx, (ast.Store, ast.Del)) and isinstance(n.value, ast.Name) and n.value.id == "P"]
+    return attached, out
+
+
+def t_core_names_shadow(h):
+    """metis-1003: модуль lib/ не подменяет имя pantheon.py (window_launch…) своим __all__ или P.имя = …: шлюз такую
+    правку не ядра не видит, её ловит этот тест (он сам — ядро) в обязательной проверке CI."""
+    lib = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(GUARD))), "pantheon", "lib")
+    mods = {f: open(os.path.join(lib, f), encoding="utf-8").read() for f in sorted(os.listdir(lib)) if f.endswith(".py")}
+    pan = mods.pop("pantheon.py")
+    attached, got = _shadowed(pan, mods)
+    check("подключаемые модули найдены", "sessions.py" in attached and "batch.py" in attached, attached)
+    check("lib/*.py: имён pantheon.py никто не подменяет", not got, got)
+    for title, add in (("__all__ с window_launch", '\n__all__ += ["window_launch"]\n'),
+                       ("__all__ с resume_session из sessions.py", '\n__all__ += ["resume_session"]\n'),
+                       ("P.window_launch = …", "\nP.window_launch = None\n")):
+        got = _shadowed(pan, dict(mods, **{"batch.py": mods["batch.py"] + add}))[1]
+        check(f"подмена имени видна: {title}", [f for f, _ in got] == ["batch.py"], got)
+
+
 def t_core_sandbox(h):
     """Шлюз: PR, который правит сборку окон в pantheon.py, — ядро, лид его не сливает; правка другой функции —
     проходит; сборку не проверить (не клон, нет коммита, переименование, другой регистр) — ядро; Touch ID — проходит."""
@@ -562,6 +602,9 @@ def t_core_sandbox(h):
     case("сборка окон: коммита head нет в git — отказ, подсказка git fetch", "other", False, "git fetch", sha="e" * 40)
     case("сборка окон: переименование в pantheon.py — отказ", "other", False, "переименован",
          files=[{"filename": SB, "status": "renamed", "previous_filename": "plugins/pantheon/lib/old.py"}])
+    case("запуск окон: sessions.py переименован — отказ (metis-0998)", "other", False, "переименован",
+         files=[{"filename": "plugins/pantheon/lib/runs.py", "status": "renamed",
+                 "previous_filename": "plugins/pantheon/lib/sessions.py"}])
     case("сборка окон: файла нет в head, хотя gh пишет modified — отказ", "gone", False, "файла нет до или после")
     case("сборка окон: путь в другом регистре — отказ", "other", False, "в другом регистре",
          files=["plugins/Pantheon/lib/pantheon.py"])
@@ -608,7 +651,7 @@ def t_core_sandbox(h):
                      pdir=kit), True)
 
 
-CASES = [t_core_sandbox_unit, t_core_lists_unit, t_core_os_calls, t_core_launch_names, t_core_sandbox]
+CASES = [t_core_sandbox_unit, t_core_lists_unit, t_core_os_calls, t_core_launch_names, t_core_names_shadow, t_core_sandbox]
 
 
 if __name__ == "__main__":

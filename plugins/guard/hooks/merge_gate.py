@@ -190,6 +190,8 @@ CORE_FILES = ("plugins/guard/hooks/merge_gate.py", "plugins/guard/hooks/protect_
               "plugins/pantheon/lib/supabase_migrate.py", "plugins/pantheon/lib/outside_migrate.py",
               # metis-1084, 1131: какие пакеты (хуки и серверы MCP) получит окно направления
               "plugins/pantheon/lib/packs_local.py",
+              # metis-1321: помощник окна Touch ID — его код выхода 0 и есть согласие владельца на слияние
+              "plugins/pantheon/lib/touchid.swift",
               ".claude-plugin/marketplace.json")  # откуда ставятся плагины: подмена источника guard (metis-0115)
 # и папки целиком: весь плагин guard (metis-0092) — код, тесты, README, настройки; общие роли Пантеона — в них
 # правила ролей, которые guard проверяет по agent_type (metis-0182). Папки может ещё не быть в main — путь всё равно ядро

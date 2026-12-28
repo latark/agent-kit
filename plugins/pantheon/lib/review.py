@@ -127,7 +127,7 @@ def review_criteria_ticks(repo, row, fn=None):
     if not isinstance(n, int) or isinstance(n, bool) or not REVIEW_SHA.fullmatch(head):
         return {}
     return (fn or P.criteria_accepted)(P.review_records(repo, n), n, head, row.get("base"),
-                                       row.get("core") is not False, P.merge_mod())
+                                       row.get("core") is not False, P.merge_mod(), P.same_code_heads(repo, n, head))
 
 
 def review_criteria_probes(repo, row):

@@ -342,6 +342,21 @@ def test_accepted_unit():
         write_records(state, [verdict("accept", H1, criteria=both, cl=OPUS)])
         check("review_criteria_ticks: строка кэша без core, «принять» на Opus — в счёт",
               P.review_criteria_ticks("latark/agent-kit", row) == want)
+        # metis-1263: «принять» перенесено с H2 на H1 (тот же код) — его отметки в счёт
+        write_records(state, [verdict("accept", H2, criteria=both)])
+        row = dict(row, core=False)
+        carry = os.path.join(state, "merge-gate", "carry.jsonl")
+        base = {"repo": ["latark/agent-kit"], "pr": 7, "sha": H1}
+        for title, rec, exp in (
+                ("перенос при слиянии", dict(base, kind="carry", **{"from": [{"sha": H2}]}), want),
+                ("решение same", dict(base, kind="decision", same=[H2], differs=[]), want),
+                ("решение differs", dict(base, kind="decision", same=[], differs=[H2]), {}),
+                ("дельта", dict(base, kind="decision", same=[], differs=[H2], delta=[H2]), {}),
+                ("перенос на другой head", dict(base, sha="3" * 40, kind="carry", **{"from": [{"sha": H2}]}), {})):
+            with open(carry, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec) + "\n")
+            got = P.review_criteria_ticks("latark/agent-kit", row)
+            check(f"review_criteria_ticks (metis-1263): {title}", got == exp, got)
     finally:
         shutil.rmtree(tmp, True)
 

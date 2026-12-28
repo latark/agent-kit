@@ -23,7 +23,7 @@ import re
 
 __all__ = ["REVIEW_CHECKLIST", "OPUS_RAN", "RAN_MODEL", "review_accept_full", "review_accept_counts", "review_records",
            "carry_records", "review_decisions", "criteria_accepted", "criteria_probes", "criteria_tasks",
-           "criteria_required", "criteria_dirs", "criteria_unmarked", "review_criteria_gap", "migration_loss"]
+           "criteria_required", "criteria_dirs", "same_code_heads", "criteria_unmarked", "review_criteria_gap", "migration_loss"]
 
 # перечень проверенного в «принять» (Б6, guard 0.5.6): у accept все три поля обязательны и непусты, у reject — по
 # желанию. Тот же разбор — в merge_gate.verdict_parse плагина guard (он и решает, будет ли запись)
@@ -236,10 +236,33 @@ ITEM_RE = re.compile(r"(?<!\w)пункт(?:ы|ов|ах)?\s+(" + _ITEM_NUM + r"(
                      + r")*)\s+(?:(?:задачи|в)\s+)?(" + ID_RE.pattern + r")", re.I)
 
 
+# metis-1669: «Не входит: пункт 3 metis-0700» — пункт не заявлен. Действует до конца фразы («.», «;», «, но», «, а») или
+# строки; у заголовка («## Не входит») и фразы с «:» в конце — ещё и на список сразу под ней
+_NOT_IN_RE = re.compile(r"^(#{1,6}[^\S\n]+)?(?:[^\n]*?(?<!\w))?не[^\S\n]+(?:вход(?:ит|ят)|вош(?:[её]л|ла|ло|ли))(?!\w)"
+                        r"((?:(?!(?:[.;]|,\s(?:но|а|зато))\s)[^\n])*)", re.I | re.M)
+_NOT_IN_LIST = re.compile(r"\n{1,2}(?:[ \t]*(?:[-*]|\d{1,2}[.)])[ \t][^\n]*(?:\n|$))+")
+
+
+def _not_in_spans(body):
+    """Куски тела (начало, конец), где пункты названы невходящими в PR."""
+    out = []
+    for m in _NOT_IN_RE.finditer(body):
+        end = m.end()
+        if m.group(1) or m.group(2).rstrip(" *_").endswith(":"):
+            more = _NOT_IN_LIST.match(body, end)
+            end = more.end() if more else end
+        out.append((m.start(2), end))
+    return out
+
+
 def named_items(body):
-    """Пункты чужих задач, названные в теле PR (metis-1193) → {id: {номера}}."""
-    out = {}
-    for m in ITEM_RE.finditer(_squeeze(body)):
+    """Пункты чужих задач, названные в теле PR (metis-1193) → {id: {номера}}; «Не входит: пункт N <id>» — не в счёт
+    (metis-1669)."""
+    out, body = {}, _squeeze(body)
+    skip = _not_in_spans(body)
+    for m in ITEM_RE.finditer(body):
+        if any(a <= m.start() < b for a, b in skip):
+            continue
         nums = out.setdefault(m.group(2), set())
         for lo, hi in re.findall(r"(\d+)(?:\s*[-–—]\s*(\d+))?", m.group(1)):
             nums.update(range(int(lo), max(int(lo), int(hi or lo)) + 1))
@@ -257,48 +280,63 @@ CRITERION_PROBE, CRITERION_OK = "проба", ("да", "проба")
 _SHA = re.compile(r"[0-9a-f]{40}")
 
 
-def criteria_accepted(recs, pr, head, base, core, M):
+def same_code_heads(repo, pr, head):
+    """Прошлые head PR с тем же кодом, что head, по журналу carry.jsonl хука guard (metis-1263): перенос «принять» при
+    слиянии (kind "carry", поле from) и решение при заявке (kind "decision", same без differs). Дельта — не тот же код."""
+    out = set()
+    for r in carry_records(repo, pr):
+        if r.get("sha") != head:
+            continue
+        if r.get("kind") == "carry":
+            out |= {f["sha"] for f in r.get("from") or [] if isinstance(f, dict) and isinstance(f.get("sha"), str)}
+    for r in review_decisions(repo, pr):
+        if r.get("sha") == head:
+            out |= set(r["same"]) - set(r["differs"])
+    return frozenset(out - {head})
+
+
+def criteria_accepted(recs, pr, head, base, core, M, same=frozenset()):
     """Пункты, которые argus принял на head слияния PR (metis-1004) → {id задачи: {номер пункта: хеш}}. recs — журнал
-    шлюза по PR (review_records). В счёт — «принять» argus на этот PR и ровно этот head, как у шлюза: последний вердикт
+    шлюза по PR (review_records). В счёт — «принять» argus на этот PR и этот head, как у шлюза: последний вердикт
     своего рецензента (пара session_id, agent_id), полный перечень, а у PR ядра (core) ещё Opus (review_accept_counts),
     base записи — base PR (base_counts), без лживого поля «вернули» (returned_lie), позже каждого «вернуть» PR, кроме
     снятого «принять» того же рецензента на том же head (как _floor шлюза). Последний вердикт какого-нибудь
     рецензента на head — «вернуть» — не в счёт ничего. Пункт принят, если в засчитанных «принять» он есть, у всех —
-    «да» или «проба» (T.CRITERION_OK, metis-1260) и один хеш. Переносов «принять» с прошлого head нет: запись другого
-    head не отмечает ничего. M — модуль merge или его функции (base_counts, returned_lie): ядро берёт их параметром."""
-    return {tid: {n: h for n, (h, _) in items.items()} for tid, items in _criteria_ok(recs, pr, head, base, core, M).items()}
+    «да» или «проба» (T.CRITERION_OK, metis-1260) и один хеш. same — прошлые head с тем же кодом (same_code_heads,
+    metis-1263): вердикты на них считаются вердиктами на head; запись остальных head не отмечает ничего. M — модуль merge или его функции (base_counts, returned_lie): ядро берёт их параметром."""
+    return {tid: {n: h for n, (h, _) in items.items()} for tid, items in _criteria_ok(recs, pr, head, base, core, M, same).items()}
 
 
-def criteria_probes(recs, pr, head, base, core, M):
+def criteria_probes(recs, pr, head, base, core, M, same=frozenset()):
     """Принятые пункты (как criteria_accepted), у которых хоть одна засчитанная отметка — «проба» (metis-1260) →
     {id задачи: {номер: (хеш, опоры проб через «; »)}}: их проверяют вживую после выпуска (autoclose.ensure_probe)."""
     out = {}
-    for tid, items in _criteria_ok(recs, pr, head, base, core, M).items():
+    for tid, items in _criteria_ok(recs, pr, head, base, core, M, same).items():
         got = {n: (h, "; ".join(bases)) for n, (h, bases) in items.items() if bases}
         if got:
             out[tid] = got
     return out
 
 
-def _criteria_ok(recs, pr, head, base, core, M):
+def _criteria_ok(recs, pr, head, base, core, M, same):
     """Общее у criteria_accepted и criteria_probes → {id: {номер: (хеш, [опоры отметок «проба»])}}."""
     T = P.tasks_mod()
     out = {}
-    for (tid, n), vs in sorted(_criteria_votes(recs, pr, head, base, core, T, M).items()):
+    for (tid, n), vs in sorted(_criteria_votes(recs, pr, head, base, core, T, M, same).items()):
         if all(v in CRITERION_OK for _, v, _ in vs) and len({h for h, _, _ in vs}) == 1:
             probes = list(dict.fromkeys(b for _, v, b in vs if v == CRITERION_PROBE))
             out.setdefault(tid, {})[n] = (vs[0][0], probes)
     return out
 
 
-def _criteria_votes(recs, pr, head, base, core, T, M):
+def _criteria_votes(recs, pr, head, base, core, T, M, same):
     """Отметки засчитанных «принять» на head (правило — criteria_accepted) → {(id, номер): [(хеш, отметка, опора)]}."""
     rules, full = M, review_accept_full
     ok = review_accept_counts if core else full
     head = str(head or "").lower()
     if not _SHA.fullmatch(head):
         return {}
-    verdicts = [r for r in recs if r.get("kind") in ("accept", "reject") and r.get("pr") == pr
+    verdicts = [dict(r, sha=head) if str(r.get("sha")).lower() in same else r for r in recs if r.get("kind") in ("accept", "reject") and r.get("pr") == pr
                 and isinstance(r.get("by"), dict) and r["by"].get("agent_type") == "argus"
                 and isinstance(r.get("sha"), str)]
 
@@ -383,7 +421,8 @@ def review_criteria_gap(repo, pr, sha, view, M):
         return None
     files = M.pr_files(repo, pr, view)
     core = files is None or any(M.window_core(f) for f in files)
-    miss = criteria_unmarked(need, criteria_accepted(review_records(repo, pr), pr, sha, view.get("baseRefName"), core, M))
+    miss = criteria_unmarked(need, criteria_accepted(review_records(repo, pr), pr, sha, view.get("baseRefName"), core, M,
+                                                     same_code_heads(repo, pr, sha)))
     return miss and ("fail", f"у пунктов «Готово, когда» {miss} нет отметки argus да|проба на head {sha[:12]} "
                              "(metis-1260) — нужен круг argus с --criteria на каждый")
 
