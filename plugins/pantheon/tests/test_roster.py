@@ -135,6 +135,11 @@ try:
     check("4. daemon_workers из снимка", can_read or P.daemon_workers() == {"abcd1234": 4242, "efgh5678": 77,
                                                                         "odd": None}, P.daemon_workers())
     env4 = {"PANTHEON_STATE": P.STATE}
+    aged = time.time() - P.ROSTER_SNAPSHOT_TTL / 2
+    os.utime(SNAP, (aged, aged))
+    P.roster_snapshot()
+    check("4. реестр закрыт и проходу — свой снимок не переписан и стареет (metis-1276)",
+          can_read or abs(os.stat(SNAP).st_mtime - aged) < 1, os.stat(SNAP).st_mtime - aged)
     r = subprocess.run([PY311, "-I", RUN_PY, "roster"], capture_output=True, text=True, timeout=60,
                        env={"PATH": os.environ["PATH"], "HOME": h, "PANTHEON_HOME": os.path.join(h, "ai", "pantheon"),
                             "PANTHEON_NO_NOTIFY": "1", "TMPDIR": ROOT, "PANTHEON_TEST": "1", **env4})
