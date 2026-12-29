@@ -25,7 +25,7 @@ __all__ = [
     "PUSH_MAX_AGE", "resume_session", "transcript_path", "session_context", "fresh_reason", "latest_zeus_handoff",
     "state_files", "fresh_text", "fresh_target", "fresh_start", "_fresh_start", "copies_message", "name_holders",
     "_holder_text", "wait_name_free", "check_new_name", "start_at", "start", "_start_session", "OWNER_WORD_WINDOW",
-    "OWNER_HEAD", "owner_word_heads", "owner_spoke_recently", "owner_spoke_before", "CAPACITY_SESSIONS_DONE",
+    "OWNER_HEAD", "owner_word_heads", "owner_spoke_recently", "workshop_rebuild", "owner_spoke_before", "CAPACITY_SESSIONS_DONE",
     "capacity_probe", "capacity_log", "NO_WORD_WHY", "START_REQ", "START_REQ_KEYS", "start_request", "start_order", "cancel_request", "run_closed",
     "take_start_requests", "workshop_request", "resume_request", "hestia_request", "REQ_FRESH",
     "START_REFUSED", "START_DEFERRED", "OVER_CAP", "CAP_FREE", "start_gate", "open_tasks", "wake_recheck",
@@ -139,6 +139,9 @@ def resume_session(name, a, text, origin, recheck=None):
 
 def _resume_locked(name, a, text, origin, recheck):
     why = recheck() if recheck else None
+    # metis-1713: роль открыта в чате Orca — фоновую копию не поднимаем ни одним путём возобновления
+    if not why and any(a.get("entrypoint") == "orca" for a in P.live_copies(name, [])):
+        why = "открыта в чате Orca"
     if why:
         P.start_log(f"resume-skip\t{name}\t{a.get('id')}\t{origin}\t{why}")
         return P.skipped(why), None
@@ -321,6 +324,9 @@ def _fresh_start(name, a, text, origin, reason=None, goal=None, resume=None):
 def copies_message(name, live, again=None):
     """again — готовая команда «начать заново» (у wake hestia сообщение сессии не доходит: blocked без сокета)."""
     tab = [a for a in live if not a.get("id")]
+    if tab and tab[0].get("entrypoint") == "orca":
+        return (f"{name} открыта в чате Orca (pid {tab[0].get('pid')}) — продолжайте там или закройте чат и запустите "
+                "снова")
     if tab:
         return (f"{name} открыта во вкладке терминала (pid {tab[0].get('pid')}) — перейдите в неё или закройте её и "
                 "запустите снова")

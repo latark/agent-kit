@@ -2285,17 +2285,18 @@ def status():
         warn.append("claude agents")
     else:
         by = {}
+        chats = {r["sessionId"] for r in sessions_registry() if r.get("entrypoint") == "orca"}
         for a in data:
             if a.get("kind") == "interactive":
-                by.setdefault("interactive", []).append(a)
+                by.setdefault("chat" if a.get("sessionId") in chats else "interactive", []).append(a)
                 continue
             # metis-0250: «ждёт вас» без процесса и без вопроса — не ждёт, а снята Claude Code (reconcile_agents)
             k = "gone" if a.get("noProcess") else a.get("state") or "?"
             if k in ("blocked", "failed") and stale_ask(a.get("waitingFor")):
                 k = "stale"   # metis-1248: «подтвердить #N по Touch ID», а #N слит или закрыт — вопрос устарел
             by.setdefault(k, []).append(a)
-        order = ("interactive", "working", "blocked", "failed", "gone", "stale", "done", "stopped")
-        word = {"interactive": "открыты в терминале", "working": "фоновые работают", "blocked": "ждут вас",
+        order = ("interactive", "chat", "working", "blocked", "failed", "gone", "stale", "done", "stopped")
+        word = {"interactive": "открыты в терминале", "chat": "открыты в чате Orca", "working": "фоновые работают", "blocked": "ждут вас",
                 "failed": "упали", "gone": "без процесса", "done": "закончили ход", "stopped": "остановлены",
                 "stale": "вопрос устарел"}
         lines.append(" · ".join(f"{word.get(k, k)}: {len(by[k])}" for k in sorted(by, key=lambda k: (
@@ -3226,6 +3227,113 @@ def grants_check():
                    "снято при сборке; продлить или удалить запись (Метида)", "pantheon")
 
 
+# metis-1713: чат Orca. При споре значения Orca о модели, быстром режиме и усилии остаются; остальное — от роли
+CHAT_ORCA_WINS = ("model", "fastMode", "fastModePerSessionOptIn", "effortLevel")
+# первые два гасят хуки роли, autoMode расширяет её права (как и permissions.allow — chat_settings); worktree — фоновое
+CHAT_ORCA_DROP = ("disableAllHooks", "allowManagedHooksOnly", "autoMode", "worktree")
+CHAT_BG_ONLY = ("worktree",)  # ответвление worktree фоновой сессии (--bg): в чате сессия в основной папке
+
+
+def chat_settings(role, orca, window):
+    """Настройки окна роли + --settings чата Orca одним словарём: запреты складываются, хуки — оба, разрешения
+    (permissions.allow), песочница и прочие споры — от роли, CHAT_ORCA_WINS — от Orca. Исходное от Orca — в `_chat` для пересборки."""
+    out = {k: v for k, v in json.loads(json.dumps(role)).items() if k not in CHAT_BG_ONLY and k != "_chat"}
+
+    def merge(a, b):
+        for k, v in b.items():
+            if k not in a:
+                a[k] = v
+            elif isinstance(a[k], dict) and isinstance(v, dict):
+                merge(a[k], v)
+            elif isinstance(a[k], list) and isinstance(v, list):
+                a[k] = a[k] + [x for x in v if x not in a[k]]
+
+    for k, v in orca.items():
+        if k in CHAT_ORCA_DROP:
+            continue
+        if k == "permissions" and isinstance(v, dict):
+            v = {x: y for x, y in v.items() if x != "allow"}
+        if k in CHAT_ORCA_WINS or k not in out:
+            out[k] = v
+        elif k != "sandbox" and isinstance(out[k], dict) and isinstance(v, dict):
+            merge(out[k], v)
+    out["_chat"] = {"window": window, "orca": orca}
+    return out
+
+
+def chat_launch(role, name, window, argv, cwd, base):
+    """argv claude для роли в чате Orca (без имени программы): аргументы Orca + те же флаги, что у pantheon start
+    (window_launch без --bg), один --settings из base (настройки окна) и всех --settings Orca (chat_settings)."""
+    import argparse
+
+    p = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
+    for f in ("--settings", "--append-system-prompt", "--append-system-prompt-file"):
+        p.add_argument(f, action="append", default=[])
+    cut = argv.index("--") if "--" in argv else len(argv)  # после `--` флаги роли были бы текстом запроса
+    ns, rest = p.parse_known_args(argv[:cut])
+    orca = {}
+    for v in ns.settings:  # строка JSON или файл; позднее значение сильнее
+        if not v.lstrip().startswith("{"):
+            with open(os.path.join(cwd, os.path.expanduser(v)), encoding="utf-8") as fh:
+                v = fh.read()
+        orca.update(json.loads(v))
+    if orca.get("disableAllHooks"):
+        print("pantheon chat: disableAllHooks от Orca не применён: хуки роли обязательны", file=sys.stderr)
+    if "--dangerously-skip-permissions" in argv or "bypassPermissions" in argv:
+        print("pantheon chat: полный доступ окнам ролей закрыт (disableBypassPermissionsMode) — Claude Code спросит "
+              "как обычно", file=sys.stderr)
+    run = path("settings", "run", name + ".chat.json")
+    write_json(run, chat_settings(base, orca, window))
+    flags = window_launch(role, name, None if role == "hq" else window, run, bg=False)[1:]
+    texts, files = ns.append_system_prompt, ns.append_system_prompt_file
+    own = "--append-system-prompt-file"
+    if (texts or files) and own in flags:  # CLI не принимает текст и файл вместе, а файл — один: склеиваем
+        i = flags.index(own) + 1
+        parts = []
+        for f in [flags[i], *files]:
+            with open(os.path.join(cwd, f), encoding="utf-8") as fh:
+                parts.append(fh.read())
+        flags[i] = path("settings", "run", name + ".chat.md")
+        with open(flags[i], "w", encoding="utf-8") as fh:
+            fh.write("\n\n".join(parts + texts))
+    else:
+        rest += [x for v in texts for x in ("--append-system-prompt", v)] + [x for v in files for x in (own, v)]
+    return rest + flags + argv[cut:]
+
+
+def chat_mark(name, session_id, cwd):
+    """Запись «роль открыта в чате Orca»: pid обёртки (exec его не меняет) и время старта процесса. Нужна, пока claude
+    не записал себя в ~/.claude/sessions; мёртвый или чужой pid её гасит (chat_records)."""
+    p = path("chat", name + ".json")
+    seen = read_json(p, {}).get("sessions") or []
+    if session_id:
+        seen = [s for s in seen if s != session_id][-49:] + [session_id]
+    write_json(p, {"name": name, "pid": os.getpid(), "procStart": proc_started(os.getpid()),
+                   "sessionId": session_id, "cwd": cwd, "sessions": seen})
+
+
+def chat_records(registry):
+    """Реестр имён + живые записи chat_mark. Процесс, который claude уже записал сам, не дублируется, а получает
+    отметку чата."""
+    seen = {r["pid"]: r for r in registry}
+    with contextlib.suppress(OSError):
+        for f in sorted(os.listdir(path("chat"))):
+            rec = read_json(path("chat", f), {}) if f.endswith(".json") else {}
+            pid = rec.get("pid") if isinstance(rec, dict) else None
+            if not pid or not pid_alive(pid):
+                continue
+            want, got = rec.get("procStart"), proc_started(pid)
+            if want and got and " ".join(str(want).split()) != got:  # pid занял другой процесс
+                continue
+            if pid in seen:
+                seen[pid].update(entrypoint="orca", name=rec.get("name"))  # чат в Orca переименовывают, роль та же
+                continue
+            registry.append({"name": rec.get("name"), "sessionId": rec.get("sessionId") or f"chat-{pid}", "pid": pid,
+                             "kind": "interactive", "cwd": rec.get("cwd"), "registry": True, "procStart": want,
+                             "file": f"{pid}.json", "jobId": None, "entrypoint": "orca"})
+    return registry
+
+
 def write_window(out_dir, name, data, folders=()):
     """Файл окна, если его песочница в пределах SANDBOX_SIZE_LIMIT; иначе тревога и прежний файл остаётся.
     Разрешения grants.toml — сюда же; файлы запущенных сессий этого окна (settings/run/) обновляются: Claude Code
@@ -3251,10 +3359,13 @@ def write_window(out_dir, name, data, folders=()):
     for f in os.listdir(run_dir) if os.path.isdir(run_dir) else []:
         old = read_json(os.path.join(run_dir, f), {}) if f.endswith(".json") else {}
         env = old.get("env") or {}
-        if env.get("PANTHEON_WINDOW") != name:
+        chat = old.get("_chat")  # файл чата Orca (lib/chat_shim.py): настройки Orca переживают пересборку окна
+        if (chat.get("window") if chat else env.get("PANTHEON_WINDOW")) != name:
             continue
         new = json.loads(json.dumps(data))
         new.setdefault("env", {}).update({k: env[k] for k in RUN_ENV if k in env})
+        if chat:
+            new = chat_settings(new, chat.get("orca") or {}, name)
         if new != old:
             write_json(os.path.join(run_dir, f), new)
     return True
@@ -5962,8 +6073,9 @@ def sessions_registry():
             out.append({"name": rec.get("name"), "sessionId": rec.get("sessionId"), "pid": rec.get("pid"),
                         "kind": "interactive" if rec.get("kind") == "interactive" else "background",
                         "cwd": rec.get("cwd"), "registry": True, "procStart": rec.get("procStart"), "file": f,
-                        "jobId": rec.get("jobId")})
-    return out
+                        "jobId": rec.get("jobId")}
+                       | ({"entrypoint": "orca"} if rec.get("entrypoint") == "orca" else {}))
+    return chat_records(out)
 
 
 def proc_started(pid):
@@ -6008,7 +6120,12 @@ def live_copies(name, agents, registry=None):
     out = [a for a in agents or [] if alias.fullmatch(str(a.get("name") or ""))
            and a.get("state") not in ("done", "stopped", "failed")]
     known = {a.get("sessionId") for a in agents or []}
-    for r in sessions_registry() if registry is None else registry:
+    registry = sessions_registry() if registry is None else registry
+    chats = {x for r in registry if r.get("entrypoint") == "orca" for x in (r.get("sessionId"), r.get("pid")) if x}
+    out = [a | {"entrypoint": "orca"} if a.get("sessionId") in chats or a.get("pid") in chats else a for a in out]
+    # переименованный чат в claude agents стоит под чужим именем: роль ему даёт запись chat_mark
+    known -= {r.get("sessionId") for r in registry if r.get("entrypoint") == "orca"} - {a.get("sessionId") for a in out}
+    for r in registry:
         if r.get("kind") == "interactive" and r.get("sessionId") not in known and alias.fullmatch(str(r.get("name") or "")):
             out.append({k: v for k, v in r.items() if k not in ("registry", "procStart", "file", "jobId")})
     return out
@@ -8002,7 +8119,7 @@ def install():
                          os.path.join(HOME, ".local", "bin"), "/usr/bin:/bin:/usr/sbin:/sbin"])
     with open(PLIST, "w") as fh:
         fh.write(PLIST_TMPL.format(label=LABEL, tick=tick_bin, path=env_path, log=path("logs", "tick.log")))
-    for cmd in ("pantheon", "heavy"):  # heavy — обёртка тяжёлых команд для ролей (MEM-03)
+    for cmd in ("pantheon", "heavy", "pantheon-claude"):  # heavy — обёртка тяжёлых команд для ролей (MEM-03)
         link = os.path.join(HOME, ".local", "bin", cmd)
         os.makedirs(os.path.dirname(link), exist_ok=True)
         if os.path.islink(link) or os.path.exists(link):
@@ -8163,10 +8280,10 @@ def uninstall():
                 if not dry:
                     subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{f[:-6]}"], capture_output=True)
                 os.remove(os.path.join(agents, f))
-    for p in (PLIST, os.path.join(HOME, ".local", "bin", "pantheon"), os.path.join(HOME, ".local", "bin", "heavy")):
+    for p in (PLIST, *(os.path.join(HOME, ".local", "bin", c) for c in ("pantheon", "heavy", "pantheon-claude"))):
         with contextlib.suppress(FileNotFoundError):
             os.remove(p)
-    print("снято: задачи launchd (плановый проход и службы) и команды pantheon и heavy (метки в ~/.local/state/pantheon остались)")
+    print("снято: задачи launchd (плановый проход и службы) и команды pantheon, heavy и pantheon-claude (метки в ~/.local/state/pantheon остались)")
     return 0
 
 
