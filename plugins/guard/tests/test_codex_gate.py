@@ -316,7 +316,7 @@ for name, lines in {"правка hooks.json": [f"*** Update File: {DOT}/hooks.j
                     "обработчик guard": [f"*** Update File: {MARKET}/codex_gate.py", "-old", "+new"]}.items():
     code, out, err = run(event("apply_patch", {"command": patch(*lines)}))
     check(f"файлы защиты, патч: {name} — отказ", code == 2 and "protect-config" in err, (code, err))
-for cmd in ("echo x > ~/.codex/hooks.json", "sed -i '' s/a/b/ ~/.codex/config.toml", "rm -rf ~/.codex", "mv ~/.codex /tmp/x", "cd ~/.codex && rm hooks.json",
+for cmd in ("echo x > ~/.codex/hooks.json", "echo x > ~/.kimi-code/config.toml", "sed -i '' s/a/b/ ~/.codex/config.toml", "rm -rf ~/.codex", "mv ~/.codex /tmp/x", "cd ~/.codex && rm hooks.json",
             'echo x > "$CODEX_HOME/hooks.json"', f"cp x {OWN}/config.toml", "cp x ~/.codex/", "sh -c 'echo x > ~/.codex/config.toml'",
             f"rm {MARKET}/codex_gate.py", "git -C ~/.claude/plugins/marketplaces/agent-kit checkout -- plugins/guard/hooks/codex_gate.py",
             "tee ~/.codex/config.toml < x"):

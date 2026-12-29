@@ -102,7 +102,8 @@ def shell_patch(cmd, cwd):
 def guarded():
     """Файлы, без которых Codex перестаёт проверять: его хуки и настройки, обработчики guard."""
     settings = os.path.join(C.G.HOME, ".claude", "settings.json")   # отсюда codex_deny.py берёт запреты владельца
-    return C.codex_files() + [os.path.realpath(os.path.dirname(C.G.MARKET_GUARD)), settings, os.path.realpath(settings)]
+    kimi = os.path.realpath(os.path.join(C.G.HOME, ".kimi-code", "config.toml"))   # и чужие проверки агент не снимает
+    return C.codex_files() + [os.path.realpath(os.path.dirname(C.G.MARKET_GUARD)), settings, os.path.realpath(settings), kimi]
 
 
 def _codex_config(path, folders):

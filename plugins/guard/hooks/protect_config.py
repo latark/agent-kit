@@ -41,7 +41,9 @@ HOME_ITEMS = (".zshrc", ".zprofile", ".zshenv", ".zlogin", ".bashrc", ".bash_pro
               # демон хуков guard (metis-0330): сокет и собранный клиент; plist pantheon.svc.hookd — в Library/LaunchAgents
               ".cache/pantheon/hookd",
               # хуки guard в Codex и их подтверждение (metis-1714); файлы из $CODEX_HOME добавляет codex_files
-              ".codex/hooks.json", ".codex/config.toml")
+              ".codex/hooks.json", ".codex/config.toml",
+              # записи [[hooks]] Kimi Code (metis-1713)
+              ".kimi-code/config.toml")
 SETTINGS_NAMES = {"settings.json", "settings.local.json"}
 # <репо>/.claude/<x> в любом репозитории, кроме ~/.claude: как agents (metis-0177). У ~/.claude свой список
 # CLAUDE_ITEMS: hooks и commands в нём есть, skills нет — в ~/.claude/skills закрыты только плагины (_skill_plugin)

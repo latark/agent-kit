@@ -12,6 +12,7 @@ kimi_rules.problem.
 Нет файла — правил нет. Файл не читается или не того вида — отказ. Правило непонятного вида или другого инструмента —
 пропуск и строка в guard-failures.log, одна на правило. Обход папки (`grep -r x .`, `cp -r`) не раскрывается, как и в Claude. Текст правил и настроек никуда не выводится.
 """
+import fnmatch
 import glob
 import hashlib
 import itertools
@@ -221,15 +222,18 @@ def _reason(what):
     return REASON.format(what, "Kimi" if os.environ.get("GUARD_KIMI") == "1" else "Codex")
 
 
-def _named(pattern, base):
+def _named(pattern, base, specs):
     """Файлы, которые шаблон поиска называет сам (`.env`, `**/.env*`, `secrets/*`, `{.env,a}`); `!шаблон` — исключение.
     Широкий шаблон вроде `*` закрытым не считается: это обход папки (README, «Не проверяется»)."""
     if not pattern or pattern.startswith("!"):
         return []
     out = []
     for word, _ in C.G._braces(pattern, "u" * len(pattern)):
-        found = _both(word, base)
-        out += found if os.path.basename(word).startswith(".") else found[:1]
+        text, (head, name) = C._by_text(word, base), os.path.split(word)
+        out += [text, os.path.realpath(text)]
+        if name.startswith("."):   # `**/.env*` — и .env любой глубины: имя из запрета, подошедшее под шаблон
+            names = {os.path.basename(s) for s in specs if not s.startswith("!")}
+            out += [C._by_text(os.path.join(head, n), base) for n in names if fnmatch.fnmatchcase(C.G._key(n), C.G._key(name))]
     return out
 
 
@@ -240,7 +244,7 @@ def read_problem(event, path, pattern=None):
     except Broken:
         return BROKEN
     cwd = os.path.realpath(event.get("cwd") or os.getcwd())
-    if specs and path_denied(specs, _both(path, cwd) + _named(pattern, C._by_text(path, cwd)), cwd):
+    if specs and path_denied(specs, _both(path, cwd) + _named(pattern, C._by_text(path, cwd), specs), cwd):
         return _reason("чтение этого файла")
     return None
 

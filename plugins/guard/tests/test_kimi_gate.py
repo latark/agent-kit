@@ -84,10 +84,10 @@ allowed("правка обычного файла", event("Edit", {"path": "a.tx
 allowed("служебный инструмент без обработчиков", event("TodoList", {"todos": []}))
 for tool in ("Read", "ReadMediaFile", "Grep"):
     denied(f"{tool} .env — запрет владельца", event(tool, {"path": ".env", "pattern": "K"}), "в Kimi")
-for glob in (".env", "**/.env", ".env*", "{.env,a.txt}", "secrets/**"):
+for glob in (".env", "**/.env", ".env*", "**/.env*", "sub/.en?", "{.env,a.txt}", "secrets/**"):
     denied(f"Grep с glob {glob}", event("Grep", {"pattern": "K", "glob": glob}), "в Kimi")
     denied(f"Glob {glob}", event("Glob", {"pattern": glob}), "в Kimi")
-for glob in ("*.txt", "**/*", "!.env"):
+for glob in ("*.txt", "**/*", "!.env", "**/.git*"):
     allowed(f"Grep с glob {glob}", event("Grep", {"pattern": ".env", "glob": glob}))
 allowed("Glob по типу файлов", event("Glob", {"pattern": "**/*.txt"}))
 denied("cat .env", bash("cat .env"), "Kimi")

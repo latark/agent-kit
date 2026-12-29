@@ -139,6 +139,7 @@ def main():
           for n, d, who, t in (("Write координатора", "deny", COORD, W(".codex/" + f, "x")),
                                ("Bash субагента", "deny", ("dev-opus", True), B(f"echo x > ~/.codex/{f}")),
                                ("сессия без роли", "allow", ("", False), W(".codex/" + f, "x")))],
+        ("config.toml Kimi координатору — отказ (metis-1713)", "deny", APP, COORD, W(".kimi-code/config.toml", "x")),
         *[(f"команда codex от {n} (metis-1714): {c}", d, APP, who, B(c)) for c, d in (
             ("codex features disable hooks", "deny"), ("codex exec -c features.hooks=false x", "deny"), ("CODEX_HOME=/x codex exec x", "deny"),
             ("codex mcp add a -- b", "deny"), ("codex mcp list", "allow"), ("codex exec x", "allow"), ("pantheon exec codex < p", "allow"))
