@@ -345,6 +345,28 @@ def backup_question_checks(qline, lg):
           -1 not in pos and pos == sorted(pos), (pos, lg))
 
 
+def codex_checks_tests():
+    """Один вопрос про Codex подключает и проверки в его сессиях (lib/connect.py)."""
+    root, env, stubs = new_root(with_uv=True)
+    home = env["HOME"]
+    hooks = os.path.join(home, ".codex", "hooks.json")
+    r = setup(env, "", "--add", "codex")
+    check("--add codex без Codex: проверки — «пропуск, позже: pantheon connect»",
+          "[пропуск] проверки в Codex" in r.stdout and "pantheon connect" in r.stdout and not os.path.exists(hooks), r.stdout[-600:])
+    sh_file(os.path.join(stubs, "codex"), 'echo "codex-cli 0.179.0"\n')
+    os.makedirs(os.path.dirname(hooks))
+    shutil.copytree(os.path.join(ROOT, "..", "guard"),
+                    os.path.join(home, ".claude/plugins/marketplaces/agent-kit/plugins/guard"),
+                    ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    r = setup(dict(env, PANTHEON_ROLE="x"), "", "--add", "codex")
+    check("отказ «только владелец» — «пропуск», не «не вышло»",
+          "[пропуск] проверки в Codex: подключает только владелец" in r.stdout and not os.path.exists(hooks), r.stdout[-600:])
+    r = setup(env, "", "--add", "codex")
+    check("проверки подключены без второго вопроса, даже когда исполнитель недоступен",
+          "[ок] проверки в Codex" in r.stdout and "Подключить?" not in r.stdout and os.path.exists(hooks),
+          r.stdout[-900:] + r.stderr[-300:])
+
+
 def main():
     before = real_snapshot()
 
@@ -675,5 +697,6 @@ def main():
 if __name__ == "__main__":
     atexit.register(lambda: [shutil.rmtree(r, True) for r in roots])
     main()
+    codex_checks_tests()
     print(f"\n{sum(results)}/{len(results)}")
     sys.exit(0 if all(results) else 1)

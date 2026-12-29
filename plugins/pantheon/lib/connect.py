@@ -1,17 +1,26 @@
-"""pantheon connect codex [--off|--status] — проверки guard в вольных сессиях Codex (metis-1710).
+"""pantheon connect [codex] [--status|--yes] и pantheon disconnect [codex] [--yes] — проверки guard в других нейросетях (metis-1710).
 
-Пишет три хука (PreToolUse, PostToolUse, UserPromptSubmit) в личный hooks.json Codex: $CODEX_HOME или ~/.codex. Чужие
-записи и config.toml не трогает; перед записью кладёт рядом копию hooks.json.pantheon-<время>.bak. --off убирает только
-свои записи — их узнают по пути переходника в команде. Хуки зовут plugins/guard/hooks/codex_gate.py из копии маркетплейса
-(~/.claude/plugins/marketplaces/agent-kit): её путь обновление плагина не меняет, оттуда же guard берут управляемые
-настройки. Файла нет — Codex получает ошибку, и onFailure=block останавливает действие.
+Без имени: список того, что найдено на PATH и что будет записано, один вопрос, подключение всего поддержанного. Имя —
+уже согласие, вопроса нет. Подключаемые программы — PROGRAMS; новая добавляется своим набором функций и строкой там,
+общий код ниже не меняется. Claude Code только показывается (его защищает плагин guard), прочие найденные CLI называются
+одной строкой. connect codex --off — прежнее имя disconnect codex.
+
+Codex: три хука (PreToolUse, PostToolUse, UserPromptSubmit) в личный hooks.json — $CODEX_HOME или ~/.codex; CODEX_HOME из
+вкладки Orca с дополнительной учёткой указывает в её копию, которую она пересобирает из ~/.codex, — тогда пишем в
+~/.codex. Чужие записи и config.toml не трогает; перед записью кладёт рядом копию hooks.json.pantheon-<время>.bak.
+Отключение убирает только свои записи — их узнают по пути переходника в команде. Хуки зовут
+plugins/guard/hooks/codex_gate.py из копии маркетплейса (~/.claude/plugins/marketplaces/agent-kit): её путь обновление
+плагина не меняет, оттуда же guard берут управляемые настройки. Файла нет — Codex получает ошибку, и onFailure=block
+останавливает действие.
 
 Свои записи встают в конец списка и при повторе остаются на месте: доверие Codex привязано к номеру записи в файле.
-Доверие подтверждает человек в Codex (/hooks): до этого Codex хуки молча не запускает. Команда доверия не ставит, а
---status сверяет его с config.toml — тем же хешем записи, что считает Codex 0.179 (hook_hash в discovery.rs).
+Доверие даёт только человек, в самом Codex (вопрос «Hooks need review» при запуске): до этого Codex хуки молча не
+запускает. Команда доверия не ставит, а сверяет его с config.toml — тем же хешем записи, что считает Codex 0.179
+(hook_hash в discovery.rs). После подключения записанная команда хука запускается на двух событиях (probe): это
+показывает, что проверка отвечает и запрещает, но не что Codex её зовёт.
 
-Подключает и отключает только владелец в своём терминале: из окна Claude Code и из Codex — отказ, а --off нужен ещё и
-терминал. --status можно всем. Модуль-лист: ядро pantheon не импортирует.
+Меняет только владелец в своём терминале: из окна Claude Code и из Codex — отказ, а отключению нужен ещё и терминал.
+--status можно всем. Модуль-лист: ядро pantheon не импортирует.
 """
 import contextlib
 import hashlib
@@ -25,14 +34,24 @@ import sys
 import tempfile
 import time
 import tomllib
+from collections.abc import Callable
+from typing import NamedTuple
 
-USAGE = "pantheon connect codex [--off|--status]"
+USAGE = "pantheon connect [codex] [--status|--yes]; pantheon disconnect [codex] [--yes]"
 GUARD_HOOKS = ".claude/plugins/marketplaces/agent-kit/plugins/guard/hooks"   # от HOME
 MARK = "/plugins/guard/hooks/codex_gate.py"
 HOOK_TIMEOUT = 15   # с; больше общего срока переходника (TOTAL в codex_gate.py) на запуск оболочки
 LABELS = {"PreToolUse": "pre_tool_use", "PostToolUse": "post_tool_use", "UserPromptSubmit": "user_prompt_submit"}
-TRUST = ("Осталось подтвердить: откройте Codex, наберите /hooks и разрешите три хука Пантеона "
-         "(PreToolUse, PostToolUse, UserPromptSubmit). До этого Codex их не запускает.")
+TRUST = ("при следующем запуске Codex спросит про хуки («Hooks need review») — выберите «Trust all and continue», "
+         "один раз. `codex exec` до этого выбора работает без защиты.")
+TRUST_FOREIGN = (" В hooks.json есть и хуки не от Пантеона: этот выбор разрешит и их — посмотреть можно пунктом "
+                 "«Review hooks».")
+ORCA = ("CODEX_HOME указывает в папку Codex, которую ведёт Orca и пересобирает из ~/.codex, — поэтому здесь ~/.codex, "
+        "а не она.")
+NOT_YET = ("kimi", "gemini", "agy", "qwen", "opencode", "cursor-agent", "copilot")   # находим, но не подключаем
+YES = ("да", "д", "y", "yes")
+PROBE_OK = "echo pantheon"                          # тексты команд проверка только судит, их никто не исполняет
+PROBE_DENY = "echo pantheon > ~/.codex/config.toml"
 COVERED = """Проверяется до выполнения: команды, правки файлов (apply_patch) и MCP — по правилам guard, как в сессии Claude без роли, и при
 полном доступе тоже. Ещё: патч внутри команды; запись в hooks.json и config.toml Codex (личные, профили, проекта) и в файлы
 guard; команды codex, которые выключают хуки или правят config.toml; ваши запреты из ~/.claude/settings.json
@@ -53,8 +72,21 @@ def home():
     return os.environ.get("HOME") or os.path.expanduser("~")
 
 
+def orca_home(path):
+    """Папка Codex, которую ведёт Orca: …/codex-accounts/<id>/home или прежняя общая …/codex-runtime-home/home."""
+    parts = os.path.normpath(path).split(os.sep)
+    shape = parts[-1] == "home" and ("codex-accounts" in parts[-3:-2] or "codex-runtime-home" in parts[-2:-1])
+    return shape and (path == os.environ.get("ORCA_CODEX_HOME") or not {"orca", "orca-dev"}.isdisjoint(parts))
+
+
+def redirected():
+    """CODEX_HOME из вкладки Orca — не наша папка."""
+    return orca_home(os.environ.get("CODEX_HOME") or "")
+
+
 def codex_dir():
-    return os.environ.get("CODEX_HOME") or os.path.join(home(), ".codex")
+    own = os.environ.get("CODEX_HOME")
+    return own if own and not redirected() else os.path.join(home(), ".codex")
 
 
 def hooks_file():
@@ -159,19 +191,22 @@ def entry_hash(event, group):
     return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
 
 
-def trusted(path, hooks):
-    """Все свои записи подтверждены и не выключены в config.toml Codex."""
+def trust_records(path, hooks):
+    """[(запись доверия из config.toml или {}, нужный хеш)] по своим записям; config.toml не читается — None."""
     try:
         with open(os.path.join(codex_dir(), "config.toml"), "rb") as fh:
             state = tomllib.load(fh).get("hooks", {}).get("state", {})
+        return [(state.get(f"{path}:{LABELS[event]}:{i}:{j}", {}), entry_hash(event, group))
+                for event, group in ours().items() for i, j in places(hooks, event)]
+    except FileNotFoundError:
+        return [({}, "")]
     except (OSError, ValueError, AttributeError):
-        return False
-    for event, group in ours().items():
-        for i, j in places(hooks, event):
-            rec = state.get(f"{path}:{LABELS[event]}:{i}:{j}", {})
-            if rec.get("trusted_hash") != entry_hash(event, group) or rec.get("enabled") is False:
-                return False
-    return True
+        return None
+
+
+def trust_text(hooks):
+    foreign = any(not is_ours(h) for groups in hooks.values() for g in groups for h in g.get("hooks", []))
+    return TRUST + (TRUST_FOREIGN if foreign else "")
 
 
 def switched_off():
@@ -181,7 +216,7 @@ def switched_off():
             features = tomllib.load(fh).get("features", {})
         return features.get("hooks", features.get("codex_hooks")) is False
     except (OSError, ValueError, AttributeError):
-        return False   # нечитаемый файл назовёт trusted()
+        return False   # нечитаемый файл назовёт trust_records()
 
 
 def codex_version():
@@ -202,69 +237,255 @@ def gate_missing():
 
 
 def trouble():
-    """→ (подключён ли, что не так или None)."""
+    """→ (подключён ли, что не так или None, что осталось сделать человеку или None)."""
     path = hooks_file()
     hooks = load(path).get("hooks", {})
     if not any(places(hooks, e) for e in LABELS):
-        return False, None
+        return False, None, None
     if with_ours(hooks) != hooks:
-        return True, "подключён не полностью или старой записью. Обновить — pantheon connect codex"
+        return True, "подключён не полностью или старой записью. Обновить — pantheon connect", None
     if gate_missing():
         return True, (f"подключён, но файла проверки нет ({gate_missing()}) — Codex будет отказывать во всём. "
-                      "Обновите плагины: pantheon plugins update")
+                      "Обновите плагины: pantheon plugins update"), None
     if switched_off():
         return True, ("записан, но не работает — хуки выключены в config.toml Codex ([features] hooks = false). Уберите "
-                      "строку или выполните codex features enable hooks")
-    if not trusted(path, hooks):
-        return True, "записан, но не работает — хуки не подтверждены или выключены. " + TRUST
-    return True, None
+                      "строку или выполните codex features enable hooks"), None
+    records = trust_records(path, hooks)
+    if records is None:
+        return True, "записан, но config.toml Codex не читается — подтверждены ли хуки, неизвестно", None
+    if any(rec.get("enabled") is False for rec, _ in records):
+        return True, "записан, но не работает — хуки выключены в самом Codex: включите их там командой /hooks", None
+    if any(rec.get("trusted_hash") != want for rec, want in records):
+        todo = trust_text(hooks)
+        return True, "записан, но не работает — хуки не подтверждены: " + todo, todo
+    return True, None, None
 
 
-def check():
-    """Строка для pantheon check: Codex подключён, а проверка в нём не работает. Не подключён — молчит."""
-    try:
-        _, why = trouble()
-    except Refused as e:
-        with contextlib.suppress(OSError), open(hooks_file(), encoding="utf-8", errors="replace") as fh:
-            if MARK in fh.read():   # файл испорчен вместе с нашей записью
-                print(f"предупреждение · Codex: {e}")
-        return
-    if why:
-        print(f"предупреждение · Codex: {why}")
+def damaged():
+    """hooks.json не разобран, но наша запись в нём есть."""
+    with contextlib.suppress(OSError), open(hooks_file(), encoding="utf-8", errors="replace") as fh:
+        return MARK in fh.read()
+    return False
 
 
-def status():
-    connected, why = trouble()
-    print("Codex: " + (why or ("подключён, хуки подтверждены." if connected else
-                               "не подключён. Подключить — pantheon connect codex")))
-    print(f"Версия Codex: {codex_version() or 'не установлен'} (проверено на 0.179)")
-    print(COVERED)
-    print(GAPS)
-    return 0
+def found():
+    return bool(shutil.which("codex")) or os.path.isdir(codex_dir())
+
+
+def writable():
+    """Можно ли писать: папка Codex и файлы проверки на месте, иначе Refused."""
+    if not os.path.isdir(codex_dir()):
+        raise Refused(f"папки {codex_dir()} нет: сначала установите и один раз запустите Codex")
+    if gate_missing():
+        raise Refused(f"нет файла проверки {gate_missing()}: обновите плагины (pantheon plugins update), ничего не записано")
+
+
+def pending():
+    """Подключение что-то запишет."""
+    writable()
+    hooks = load(hooks_file()).get("hooks", {})
+    return with_ours(hooks) != hooks
+
+
+def plan():
+    return (f"три хука Пантеона в {hooks_file()}; чужие записи и config.toml сохраняются, рядом — копия прежнего файла"
+            + (f". {ORCA}" if redirected() else ""))
 
 
 def change(off):
+    """Записать или убрать свои записи."""
     path = hooks_file()
-    if not os.path.isdir(codex_dir()):
-        raise Refused(f"папки {codex_dir()} нет: сначала установите и один раз запустите Codex")
-    if not off and gate_missing():
-        raise Refused(f"нет файла проверки {gate_missing()}: обновите плагины (pantheon plugins update), ничего не записано")
+    if not off:
+        writable()
+    elif not os.path.isdir(codex_dir()):
+        raise Refused(f"папки {codex_dir()} нет: отключать нечего")
+    if redirected():
+        print(f"Codex: {ORCA}")
     data = load(path)
     hooks = data.get("hooks", {})
     new = without(hooks) if off else with_ours(hooks)
     if new == hooks:
         print("Codex: и так не подключён, ничего не менял" if off else "Codex: уже подключён, ничего не менял")
-        return 0 if off else status()
+        return
     backup = save(path, {**data, "hooks": new})
     print(f"Codex: {'отключён, защит Пантеона в нём больше нет' if off else 'записан'}. Файл: {path}")
     if backup:
         print(f"Прежний файл: {backup}")
-    print("Открытые сессии Codex перезапустите." if off else TRUST)
-    if not off:
-        print(GAPS)
-    elif any(new.get(e) for e in LABELS):
-        print("Ваши остальные хуки на месте; Codex может попросить подтвердить их заново — /hooks.")
-    return 0
+    if off:
+        print("Открытые сессии Codex перезапустите.")
+        if any(new.get(e) for e in LABELS):
+            print("Ваши остальные хуки на месте; при запуске Codex может спросить о них заново.")
+
+
+def probe():
+    """Записанная команда PreToolUse на двух событиях: безвредную пропускает, запрещённую — нет. → причина или None."""
+    hooks = load(hooks_file()).get("hooks", {})
+    command = next(h["command"] for g in hooks["PreToolUse"] for h in g["hooks"] if is_ours(h))
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("CLAUDE", "CODEX", "GUARD", "PANTHEON_ROLE", "PANTHEON_SESSION"))} | {"HOME": home()}
+    with tempfile.TemporaryDirectory(prefix="pantheon-probe-") as cwd:
+        for text, want, what in ((PROBE_OK, 0, "не пропустила безвредную команду"),
+                                 (PROBE_DENY, 2, "не запретила запись в настройки Codex")):
+            event = {"session_id": "pantheon-connect-probe", "turn_id": "probe", "transcript_path": None, "cwd": cwd,
+                     "hook_event_name": "PreToolUse", "model": "probe", "permission_mode": "default", "tool_name": "Bash",
+                     "tool_input": {"command": text}, "tool_use_id": "probe"}
+            try:
+                r = subprocess.run(["/bin/sh", "-c", command], input=json.dumps(event), capture_output=True, text=True,
+                                   errors="replace", timeout=HOOK_TIMEOUT, env=env, cwd=cwd)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                return f"проверка не ответила ({type(e).__name__})"
+            if r.returncode != want:
+                said = r.stderr.strip().splitlines()
+                return f"проверка {what} (код {r.returncode}){': ' + said[-1] if said else ''}"
+    return None
+
+
+def details():
+    """Хвост статуса: версия и что проверяется."""
+    return "\n".join(([ORCA] if redirected() else [])
+                     + [f"Версия Codex: {codex_version() or 'не установлен'} (проверено на 0.179)", COVERED, GAPS])
+
+
+class Program(NamedTuple):
+    """Подключаемая программа: всё, что общий код о ней знает."""
+
+    name: str                      # имя в команде
+    title: str
+    found: Callable                # () -> установлена
+    plan: Callable                 # () -> что и куда будет записано
+    pending: Callable              # () -> подключение что-то изменит; Refused — подключить нельзя
+    change: Callable               # (off) записать или убрать своё
+    probe: Callable                # () -> почему записанная проверка не работает, или None
+    state: Callable                # () -> (подключена, что не так, что осталось человеку)
+    damaged: Callable              # () -> файл испорчен вместе с нашей записью
+    details: Callable              # () -> пробелы защиты для статуса
+
+
+PROGRAMS = (Program("codex", "Codex", found, plan, pending, change, probe, trouble, damaged, details),)
+
+
+def check():
+    """Строка для pantheon check: программа подключена, а проверка в ней не работает. Не подключена — молчит."""
+    for p in PROGRAMS:
+        try:
+            why = p.state()[1]
+        except Refused as e:
+            if p.damaged():
+                print(f"предупреждение · {p.title}: {e}")
+            continue
+        if why:
+            print(f"предупреждение · {p.title}: {why}")
+
+
+def claude_line():
+    """Claude Code защищает плагин guard: его файлы в копии маркетплейса на месте."""
+    if not gate_missing():
+        return "Claude Code — защита уже действует."
+    return "Claude Code — плагина guard в копии маркетплейса нет." if shutil.which("claude") else None
+
+
+def others_line():
+    names = [n for n in NOT_YET if shutil.which(n) and n not in {p.name for p in PROGRAMS}]
+    return "Найдено, пока не защищается: " + ", ".join(names) + "." if names else None
+
+
+def guarded(p, fn, *args):
+    """Действие над программой; сбой — строка с причиной и None."""
+    try:
+        return fn(*args)
+    except Refused as e:
+        print(f"{p.title}: не вышло — {e}", file=sys.stderr)
+    except OSError as e:
+        print(f"{p.title}: не вышло — {type(e).__name__}: {e.strerror}; файл не изменён", file=sys.stderr)
+    return None
+
+
+def connect_one(p):
+    """Записать, проверить пробой, сказать честный итог. → получилось."""
+    def steps():
+        p.change(False)
+        why = p.probe()
+        if why:
+            print(f"{p.title}: не работает — {why}")
+            return False
+        _, why, todo = p.state()
+        if todo:
+            print(f"{p.title}: проверка отвечает, но защита начнёт действовать после одного выбора — {todo}")
+        elif why:
+            print(f"{p.title}: {why}")
+        else:
+            print(f"{p.title}: хуки подтверждены, проверка отвечает — защита действует.")
+        print(f"Что проверяется и что нет — pantheon connect {p.name} --status")
+        return bool(todo) or not why
+    return bool(guarded(p, steps))
+
+
+def show_status(programs):
+    ok = True
+    for p in programs:
+        def lines(p=p):
+            connected, why, _ = p.state()
+            print(f"{p.title}: " + (why or ("подключён, хуки подтверждены." if connected else
+                                             f"не подключён. Подключить — pantheon connect {p.name}")))
+            print(p.details())
+            return True
+        ok = bool(guarded(p, lines)) and ok
+    return 0 if ok else 1
+
+
+def ask(question):
+    print(f"{question} [да/нет] ", end="", flush=True)
+    try:
+        answer = input().strip().lower()
+    except (EOFError, OSError):
+        answer = ""
+    return answer in YES
+
+
+def connect_all(yes):
+    """Список найденного, один вопрос, подключение всего поддержанного."""
+    print("Что найдено:")
+    if line := claude_line():
+        print(f"  {line}")
+    targets, new, ok = [], False, True
+    for p in PROGRAMS:
+        if not p.found():
+            continue
+        fresh = guarded(p, p.pending)
+        if fresh is None:
+            ok = False
+            continue
+        targets.append(p)
+        new = new or fresh
+        print(f"  {p.title} — подключу: {p.plan()}." if fresh else f"  {p.title} — уже подключён.")
+    if line := others_line():
+        print(f"  {line}")
+    if not targets:
+        print("Подключать нечего." if ok else "Ничего не подключено.")
+        return 0 if ok else 1
+    if new and not yes and not ask("Подключить?"):
+        print("Ничего не менял.")
+        return 0
+    return 0 if all([connect_one(p) for p in targets]) and ok else 1
+
+
+def disconnect(programs, ask_first):
+    """Убрать свои записи; ask_first — имя не названо: берём только подключённые и спрашиваем один раз."""
+    ok = True
+    if ask_first:
+        states = [(p, guarded(p, p.state)) for p in programs]
+        ok = all(s is not None for _, s in states)
+        programs = [p for p, s in states if s and s[0]]
+        if not programs:
+            print("Подключённых программ нет — убирать нечего." if ok else "Ничего не отключено.")
+            return 0 if ok else 1
+        print("Уберу только записи Пантеона: " + ", ".join(p.title for p in programs) + ".")
+        if ask_first == "ask" and not ask("Отключить?"):
+            print("Ничего не менял.")
+            return 0
+    for p in programs:
+        ok = bool(guarded(p, lambda p=p: p.change(True) or True)) and ok
+    return 0 if ok else 1
 
 
 def owner_tty():
@@ -276,24 +497,49 @@ def owner_tty():
     return m
 
 
+def parse(args):
+    """→ (названные программы, ключи) или None — непонятная команда."""
+    flags = {a for a in args if a.startswith("-")}
+    names = [a for a in args if a not in flags]
+    known = {p.name for p in PROGRAMS}
+    if flags - {"--off", "--status", "--yes"} or len(names) > 1 or set(names) - known:
+        return None
+    return None if "--status" in flags and len(flags) > 1 else (names, flags)
+
+
+def refusal(command, names, flags):
+    """Почему менять нельзя, или None."""
+    who = owner_tty()
+    if who.by_agent():
+        return ("подключает и отключает только владелец в своём терминале, не из Claude Code и не из Codex; ничего не "
+                f"изменено. {who.HINT}")
+    if sys.stdin.isatty():
+        return None
+    if "--off" in flags:
+        return "нужен терминал владельца; ничего не изменено"
+    if not names and "--yes" not in flags:
+        return f"нет терминала, спросить некого; ничего не изменено. Назовите программу ({command} codex) или добавьте --yes"
+    return None
+
+
 def main(args):
-    if args[:1] != ["codex"] or args[1:] not in ([], ["--off"], ["--status"]):
+    parsed = parse(args)
+    if parsed is None:
         print(f"Нужно: {USAGE}", file=sys.stderr)
         return 2
-    off = "--off" in args
-    if "--status" not in args:
-        who = owner_tty()
-        if who.by_agent():
-            print("pantheon connect codex: подключает и отключает только владелец в своём терминале, не из Claude Code "
-                  f"и не из Codex; ничего не изменено. {who.HINT}", file=sys.stderr)
-            return 2
-        if off and not sys.stdin.isatty():
-            print("pantheon connect codex --off: нужен терминал владельца; ничего не изменено", file=sys.stderr)
-            return 2
-    try:
-        return status() if "--status" in args else change(off)
-    except Refused as e:
-        print(f"pantheon connect codex: {e}", file=sys.stderr)
-    except OSError as e:
-        print(f"pantheon connect codex: {type(e).__name__}: {e.strerror}; файл не изменён", file=sys.stderr)
-    return 1
+    names, flags = parsed
+    programs = [p for p in PROGRAMS if not names or p.name in names]
+    if "--status" in flags:
+        code = show_status(programs)
+        if not names:
+            print("\n".join(x for x in (claude_line(), others_line()) if x))
+        return code
+    command = "pantheon disconnect" if "--off" in flags else "pantheon connect"
+    if why := refusal(command, names, flags):
+        print(f"{command}: {why}", file=sys.stderr)
+        return 2
+    if "--off" in flags:
+        return disconnect(programs, None if names else "yes" if "--yes" in flags else "ask")
+    if names:
+        return 0 if all([connect_one(p) for p in programs]) else 1
+    return connect_all("--yes" in flags)
