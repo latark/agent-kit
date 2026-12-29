@@ -1,5 +1,6 @@
-"""Запреты владельца из ~/.claude/settings.json (permissions.deny) — и для сессии Codex (metis-1710). Claude Code держит их
-сам, Codex о них не знает. Список читается при каждом вызове, своей копии нет. Зовёт codex_rules.problem.
+"""Запреты владельца из ~/.claude/settings.json (permissions.deny) — и для сессий Codex (metis-1710) и Kimi Code. Claude
+Code держит их сам, те о них не знают. Список читается при каждом вызове, своей копии нет. Зовут codex_rules.problem и
+kimi_rules.problem.
 
 Шаблоны — как в Claude Code (code.claude.com/docs/en/permissions):
   Bash(…)  — `*` — любой текст; без `*` — точное совпадение; ` *` и `:*` в конце — и команда без аргументов. Судится
@@ -20,7 +21,7 @@ import re
 
 import protect_config as C
 
-REASON = ("запрет владельца: {} закрыто в его настройках Claude Code (permissions.deny), в Codex он действует так же. Не ищите "
+REASON = ("запрет владельца: {} закрыто в его настройках Claude Code (permissions.deny), в {} он действует так же. Не ищите "
           "обход — попросите владельца.")
 BROKEN = ("настройки Claude Code (~/.claude/settings.json) не читаются, запреты владельца не проверить — действие "
           "остановлено. Попросите владельца поправить файл.")
@@ -216,6 +217,22 @@ def bash_reads(cmd, cwd):
     return out + [p for p in G.bash_reads(cmd, cwd) if p != G.UNRESOLVED]
 
 
+def _reason(what):
+    return REASON.format(what, "Kimi" if os.environ.get("GUARD_KIMI") == "1" else "Codex")
+
+
+def read_problem(event, path):
+    """Чтение или поиск отдельным инструментом (Kimi): только правила Read(…)."""
+    try:
+        specs = [s for t, s in rules() if t == "Read"]
+    except Broken:
+        return BROKEN
+    cwd = os.path.realpath(event.get("cwd") or os.getcwd())
+    if specs and path_denied(specs, _both(path, cwd), cwd):
+        return _reason("чтение этого файла")
+    return None
+
+
 def problem(event, tool, tool_input):
     """Причина отказа или None."""
     try:
@@ -228,10 +245,10 @@ def problem(event, tool, tool_input):
     cwd = os.path.realpath(event.get("cwd") or os.getcwd())
     cmd = tool_input.get("command") or "" if tool == "Bash" else ""
     if cmd and bash_denied(specs["Bash"], cmd, cwd):
-        return REASON.format("эта команда")
+        return _reason("эта команда")
     writes = [p for p in C.G.write_targets(event, tool, tool_input)[1] if p != C.G.UNRESOLVED]
     if tool != "Bash":
         writes.append(os.path.normpath(os.path.join(cwd, tool_input.get("file_path") or "")))   # путь по тексту
     if path_denied(specs["Read"], writes + (bash_reads(cmd, cwd) if cmd else []), cwd) or path_denied(specs["Edit"], writes, cwd):
-        return REASON.format("чтение или правка этого файла")
+        return _reason("чтение или правка этого файла")
     return None

@@ -1098,6 +1098,11 @@ def check_protect_config(event, tool, tool_input):
         why = codex_rules.problem(event, tool, tool_input)
         if why:
             return why
+    if os.environ.get("GUARD_KIMI") == "1":   # то же для kimi_gate.py
+        import kimi_rules
+        why = kimi_rules.problem(event, tool, tool_input)
+        if why or tool in kimi_rules.READS:
+            return why
     role, sub, pdir = G.who(event)
     if not (G.is_pantheon_role(role) or sub):
         return None  # ваша сессия без роли или ваша собственная роль главной сессии

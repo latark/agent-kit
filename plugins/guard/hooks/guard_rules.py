@@ -6287,7 +6287,9 @@ def main(raw=None):
             notes = notes_of(reason)
         if not reason and "pantheon-acl" not in OFF and (tool == "Bash" or tool in EDIT_TOOLS):
             reason = strict(check_pantheon, event, tool, tool_input)
-        if not reason and "protect-config" not in OFF and (tool == "Bash" or tool in EDIT_TOOLS):
+        # в сессии Kimi чтение — отдельный инструмент, и запреты владельца на него судятся здесь же (kimi_rules.py)
+        if not reason and "protect-config" not in OFF and (tool == "Bash" or tool in EDIT_TOOLS or (
+                tool in ("Read", "Grep", "Glob") and os.environ.get("GUARD_KIMI") == "1")):
             reason = strict(check_protect_config, event, tool, tool_input)
         if not reason and "domain" not in OFF and (tool == "Bash" or tool in EDIT_TOOLS):
             reason = strict(check_domain, event, tool, tool_input)
