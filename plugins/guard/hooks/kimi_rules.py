@@ -49,7 +49,8 @@ def problem(event, tool, tool_input):
     """Причина отказа или None."""
     if tool in READS:
         path = tool_input.get("file_path") or tool_input.get("path") or "."
-        return codex_deny.read_problem(event, path)
+        names = {"Grep": "glob", "Glob": "pattern"}.get(tool)   # у Grep pattern — искомый текст
+        return codex_deny.read_problem(event, path, tool_input.get(names) if names else None)
     cmd = tool_input.get("command") or "" if tool == "Bash" else ""
     if cmd:
         cwd = os.path.realpath(event.get("cwd") or os.getcwd())

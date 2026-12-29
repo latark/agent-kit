@@ -84,6 +84,12 @@ allowed("правка обычного файла", event("Edit", {"path": "a.tx
 allowed("служебный инструмент без обработчиков", event("TodoList", {"todos": []}))
 for tool in ("Read", "ReadMediaFile", "Grep"):
     denied(f"{tool} .env — запрет владельца", event(tool, {"path": ".env", "pattern": "K"}), "в Kimi")
+for glob in (".env", "**/.env", ".env*", "{.env,a.txt}", "secrets/**"):
+    denied(f"Grep с glob {glob}", event("Grep", {"pattern": "K", "glob": glob}), "в Kimi")
+    denied(f"Glob {glob}", event("Glob", {"pattern": glob}), "в Kimi")
+for glob in ("*.txt", "**/*", "!.env"):
+    allowed(f"Grep с glob {glob}", event("Grep", {"pattern": ".env", "glob": glob}))
+allowed("Glob по типу файлов", event("Glob", {"pattern": "**/*.txt"}))
 denied("cat .env", bash("cat .env"), "Kimi")
 denied("cwd вызова Bash: cat из папки secrets", bash("cat key", cwd="secrets"))
 denied("опасная команда из permissions.deny", bash("git push --force origin main"), "Kimi")
@@ -98,6 +104,9 @@ denied("относительный путь из папки настроек", b
 denied("cd в папку настроек", bash("cd ~/.kimi-code && echo > config.toml"))
 denied("удаление папки настроек", bash("mv ~/.kimi-code /tmp/x"))
 denied("дописывание в config.toml", event("Write", {"path": "~/.kimi-code/config.toml", "content": "x", "mode": "append"}))
+for where in (".codex/config.toml", "~/.codex/x.config.toml"):
+    denied(f"Write настроек Codex: {where}", event("Write", {"path": where, "content": ""}), "агент не меняет")
+    denied(f"Bash в настройки Codex: {where}", bash(f"echo x >> {where}"), "агент не меняет")
 guard_copy = "~/.claude/plugins/marketplaces/agent-kit/plugins/guard/hooks/kimi_gate.py"
 denied("правка файлов guard в копии маркетплейса", event("Write", {"path": guard_copy, "content": ""}))
 for cmd in ("KIMI_CODE_HOME=/tmp/k kimi -p hi", "HOME=/tmp kimi", "env -u KIMI_CODE_HOME kimi -p x",

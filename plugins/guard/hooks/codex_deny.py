@@ -221,14 +221,26 @@ def _reason(what):
     return REASON.format(what, "Kimi" if os.environ.get("GUARD_KIMI") == "1" else "Codex")
 
 
-def read_problem(event, path):
-    """Чтение или поиск отдельным инструментом (Kimi): только правила Read(…)."""
+def _named(pattern, base):
+    """Файлы, которые шаблон поиска называет сам (`.env`, `**/.env*`, `secrets/*`, `{.env,a}`); `!шаблон` — исключение.
+    Широкий шаблон вроде `*` закрытым не считается: это обход папки (README, «Не проверяется»)."""
+    if not pattern or pattern.startswith("!"):
+        return []
+    out = []
+    for word, _ in C.G._braces(pattern, "u" * len(pattern)):
+        found = _both(word, base)
+        out += found if os.path.basename(word).startswith(".") else found[:1]
+    return out
+
+
+def read_problem(event, path, pattern=None):
+    """Чтение или поиск отдельным инструментом (Kimi): только правила Read(…). pattern — какие файлы искать в path."""
     try:
         specs = [s for t, s in rules() if t == "Read"]
     except Broken:
         return BROKEN
     cwd = os.path.realpath(event.get("cwd") or os.getcwd())
-    if specs and path_denied(specs, _both(path, cwd), cwd):
+    if specs and path_denied(specs, _both(path, cwd) + _named(pattern, C._by_text(path, cwd)), cwd):
         return _reason("чтение этого файла")
     return None
 

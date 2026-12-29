@@ -113,8 +113,8 @@ def _codex_config(path, folders):
     return base.endswith(".config.toml") and head in folders
 
 
-def hits(event, tool, tool_input, prot, named, extra=lambda p: False):
-    """Цели записи среди prot (и те, что назвал extra): сам файл или папка над ним (не выше домашней: `cp a ~/` —
+def hits(event, tool, tool_input, prot, named):
+    """Цели записи среди prot и настроек Codex (_codex_config): сам файл или папка над ним (не выше домашней: `cp a ~/` —
     обычное дело). None — цель не разобрать, а named: защищённое названо в тексте команды. Общее с kimi_rules.py."""
     G = C.G
     cwd, targets = G.write_targets(event, tool, tool_input)
@@ -132,8 +132,8 @@ def hits(event, tool, tool_input, prot, named, extra=lambda p: False):
             targets = [p for p in targets if os.path.basename(p).lower() != ".codex"]
     else:   # путь по тексту: .codex проекта может быть ссылкой
         targets.append(os.path.normpath(os.path.join(cwd, tool_input.get("file_path") or "")))
-    home = os.path.realpath(G.HOME)
-    return [p for p in dict.fromkeys(targets) if G._inside(p, prot) or extra(p)
+    home, folders = os.path.realpath(G.HOME), {G._key(os.path.dirname(p)) for p in C.codex_files()}
+    return [p for p in dict.fromkeys(targets) if G._inside(p, prot) or _codex_config(p, folders)
             or (any(G._inside(x, [p]) for x in prot) and not G._inside(home, [p]))]
 
 
@@ -142,8 +142,7 @@ def own_guard(event, tool, tool_input):
     cmd = tool_input.get("command") or ""
     # ~/.codex, папка guard и вторая папка Codex; $CODEX_HOME роли codex-dev сюда не входит (codex_files)
     named = WORDS.search(cmd) or (len(C.codex_files()) > 2 and "CODEX_HOME" in cmd)
-    folders = {C.G._key(os.path.dirname(p)) for p in C.codex_files()}
-    bad = hits(event, tool, tool_input, guarded(), named, lambda p: _codex_config(p, folders))
+    bad = hits(event, tool, tool_input, guarded(), named)
     if bad is None:
         return ["цель записи не разобрать, а в команде названы настройки Codex или файлы guard"]
     return bad
