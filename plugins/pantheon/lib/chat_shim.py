@@ -11,6 +11,7 @@ stdout — поток протокола: обёртка туда не пише�
 import contextlib
 import json
 import os
+import signal
 import sys
 import tomllib
 
@@ -54,11 +55,11 @@ def values(argv, *flags):
 
 
 def is_chat(argv, env):
-    """Разговор чата Orca, а не служебный вызов и не чужой запуск."""
+    """Разговор чата Orca, а не служебный вызов (список команд и моделей Orca берёт через -p) и не чужой запуск."""
     head = argv[:argv.index("--")] if "--" in argv else argv
     return (env.get("CLAUDE_CODE_ENTRYPOINT") == "orca"
             and values(argv, "--input-format")[-1:] == ["stream-json"]
-            and not any(a in ("--version", "-v", "--help", "-h", "--no-session-persistence") for a in head)
+            and not any(a in ("-p", "--print", "--version", "-v", "--help", "-h", "--no-session-persistence") for a in head)
             and not values(argv, "--agent"))
 
 
@@ -277,6 +278,7 @@ def main(argv):
                 return 1
             say(f"сбой обёртки, обычная папка — запускаю claude как есть: {type(e).__name__}: {e}")
     sys.stderr.flush()
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # Python его игнорирует, а через exec это досталось бы claude
     try:
         os.execve(claude, [claude, *args], env)
     except OSError as e:

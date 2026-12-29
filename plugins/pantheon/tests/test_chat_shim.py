@@ -95,6 +95,10 @@ class Shim(unittest.TestCase):
         self.unchanged(self.proj, [*CHAT, "--agent", "other"])
         self.unchanged(self.proj, [*CHAT, "--no-session-persistence"])
         self.unchanged(self.proj, ["agents", "list"])
+        listing = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                   "--strict-mcp-config", "--settings", '{"disableAllHooks":true}']  # меню «/» чата Orca
+        self.unchanged(self.proj, listing)
+        self.assertFalse(os.path.exists(os.path.join(self.state, "chat", "athena-app.json")))
 
     def test_direction_role_and_settings_merge(self):
         r, got = self.run_shim(self.proj, [*CHAT, "--model", "haiku", "--settings", json.dumps(ORCA),
@@ -221,6 +225,14 @@ class Shim(unittest.TestCase):
         self.assertIn("открыта в чате Orca (pid", seen)
         self.assertIn("уже работает", seen)
         self.assertRegex(seen, r"athena-app +открыта в чате Orca")
+        # владелец переименовал чат: claude пишет новое имя в свою запись и в claude agents
+        with open(record, encoding="utf-8") as fh:
+            pid = json.load(fh)["pid"]
+        own = os.path.join(self.home, ".claude", "sessions", f"{pid}.json")
+        row = {"pid": pid, "sessionId": "cccccccc-0000", "name": "Новое имя", "kind": "interactive"}
+        write(own, row)
+        self.assertEqual(self.py(f"print(*(len(P.live_copies('athena-app', a)) for a in ([], [{row!r}])))").split(), ["1", "1"])
+        os.remove(own)
         self.assertIn("открыта в чате Orca", self.refused(args=[*CHAT, "--session-id", "dddddddd-0000"]))
         r, _ = self.run_shim(self.proj, args)  # тот же разговор: Orca перезапустил свой процесс
         self.assertEqual(r.returncode, 0, r.stderr)

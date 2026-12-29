@@ -3326,7 +3326,7 @@ def chat_records(registry):
             if want and got and " ".join(str(want).split()) != got:  # pid занял другой процесс
                 continue
             if pid in seen:
-                seen[pid]["entrypoint"] = "orca"
+                seen[pid].update(entrypoint="orca", name=rec.get("name"))  # чат в Orca переименовывают, роль та же
                 continue
             registry.append({"name": rec.get("name"), "sessionId": rec.get("sessionId") or f"chat-{pid}", "pid": pid,
                              "kind": "interactive", "cwd": rec.get("cwd"), "registry": True, "procStart": want,
@@ -6123,6 +6123,8 @@ def live_copies(name, agents, registry=None):
     registry = sessions_registry() if registry is None else registry
     chats = {x for r in registry if r.get("entrypoint") == "orca" for x in (r.get("sessionId"), r.get("pid")) if x}
     out = [a | {"entrypoint": "orca"} if a.get("sessionId") in chats or a.get("pid") in chats else a for a in out]
+    # переименованный чат в claude agents стоит под чужим именем: роль ему даёт запись chat_mark
+    known -= {r.get("sessionId") for r in registry if r.get("entrypoint") == "orca"} - {a.get("sessionId") for a in out}
     for r in registry:
         if r.get("kind") == "interactive" and r.get("sessionId") not in known and alias.fullmatch(str(r.get("name") or "")):
             out.append({k: v for k, v in r.items() if k not in ("registry", "procStart", "file", "jobId")})
