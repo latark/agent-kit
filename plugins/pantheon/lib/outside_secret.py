@@ -161,7 +161,7 @@ def cmd_put(args):
     if why:
         err(f"pantheon secret put: {why}")
         return 2
-    if "CLAUDECODE" in os.environ or "CLAUDE_CODE_ENTRYPOINT" in os.environ:
+    if P._plugin_map_mod("owner_tty").by_agent():
         err("pantheon secret put: ключ кладёт владелец в своём терминале, не окно Claude Code; файл не тронут")
         return 1
     if not sys.stdin.isatty():

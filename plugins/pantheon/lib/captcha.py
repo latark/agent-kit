@@ -129,7 +129,7 @@ def guard(browser, win, task, host, mark, what):
 def cmd_show(args):
     """Владелец: вывести вперёд вкладку с капчей — только её."""
     err = B["err"]
-    if "CLAUDECODE" in os.environ or "CLAUDE_CODE_ENTRYPOINT" in os.environ:
+    if B["P"]._plugin_map_mod("owner_tty").by_agent():
         err("pantheon browser show: только владелец в своём терминале, не из окна Claude Code")
         return 2
     if len(args) != 1 or not ID_RE.fullmatch(args[0]):

@@ -15,6 +15,7 @@
 """
 import contextlib
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -30,9 +31,6 @@ GUARD_HOOKS = ".claude/plugins/marketplaces/agent-kit/plugins/guard/hooks"   # �
 MARK = "/plugins/guard/hooks/codex_gate.py"
 HOOK_TIMEOUT = 15   # с; больше общего срока переходника (TOTAL в codex_gate.py) на запуск оболочки
 LABELS = {"PreToolUse": "pre_tool_use", "PostToolUse": "post_tool_use", "UserPromptSubmit": "user_prompt_submit"}
-# признаки сессии агента: окно или роль Claude Code и команда, запущенная из Codex
-AGENT_MARKS = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "PANTHEON_ROLE", "PANTHEON_SESSION", "CODEX_THREAD_ID",
-               "CODEX_SESSION_ID", "CODEX_TOOL_CALL_ID", "CODEX_SANDBOX")
 TRUST = ("Осталось подтвердить: откройте Codex, наберите /hooks и разрешите три хука Пантеона "
          "(PreToolUse, PostToolUse, UserPromptSubmit). До этого Codex их не запускает.")
 COVERED = """Проверяется до выполнения: команды, правки файлов (apply_patch) и MCP — по правилам guard, как в сессии Claude без роли, и при
@@ -269,15 +267,25 @@ def change(off):
     return 0
 
 
+def owner_tty():
+    """lib/owner_tty.py — кто зовёт команду: владелец или агент (metis-1718)."""
+    spec = importlib.util.spec_from_file_location("pantheon_owner_tty", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                                                    "owner_tty.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
 def main(args):
     if args[:1] != ["codex"] or args[1:] not in ([], ["--off"], ["--status"]):
         print(f"Нужно: {USAGE}", file=sys.stderr)
         return 2
     off = "--off" in args
     if "--status" not in args:
-        if any(k in os.environ for k in AGENT_MARKS):
+        who = owner_tty()
+        if who.by_agent():
             print("pantheon connect codex: подключает и отключает только владелец в своём терминале, не из Claude Code "
-                  "и не из Codex; ничего не изменено", file=sys.stderr)
+                  f"и не из Codex; ничего не изменено. {who.HINT}", file=sys.stderr)
             return 2
         if off and not sys.stdin.isatty():
             print("pantheon connect codex --off: нужен терминал владельца; ничего не изменено", file=sys.stderr)

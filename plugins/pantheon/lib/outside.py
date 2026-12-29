@@ -4694,7 +4694,7 @@ def cmd_key(args):
     if name not in TEST_KEYS:
         err(f"pantheon outside key: имя {name} не из ключей тестов ({', '.join(TEST_KEYS)})")
         return 2
-    if "CLAUDECODE" in os.environ or "CLAUDE_CODE_ENTRYPOINT" in os.environ:
+    if P._plugin_map_mod("owner_tty").by_agent():
         err("pantheon outside key: ключ кладёт владелец в своём терминале, не окно Claude Code")
         return 1
     if not sys.stdin.isatty():

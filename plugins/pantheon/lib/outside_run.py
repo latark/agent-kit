@@ -710,7 +710,7 @@ def cmd_allow(args):
     if (args[0], len(args)) not in (("add", 2), ("rm", 2), ("key", 3)):
         O.err(USAGE_ALLOW)
         return 2
-    if "CLAUDECODE" in os.environ or "CLAUDE_CODE_ENTRYPOINT" in os.environ or not sys.stdin.isatty():
+    if P._plugin_map_mod("owner_tty").by_agent() or not sys.stdin.isatty():
         O.err("pantheon outside run-allow: список и ключи правит владелец в своём терминале, не окно Claude Code; "
               "ничего не изменено")
         return 1
