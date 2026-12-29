@@ -12,6 +12,9 @@ const TITLE = 'Ждут вас'
 const SCHEMA = 1
 const EVERY_MS = 60_000
 const STALE_S = 1800
+// ответ текстом, когда панель не нарисована: сколько записей и сколько знаков записи
+const SHOWN_AS_TEXT = 5
+const TEXT_CUT = 120
 // срочное видно сразу, остальное (вопросы по задачам и виды, которых панель не знает) свёрнуто
 const URGENT = ['touchid', 'perm', 'session']
 
@@ -51,6 +54,30 @@ function parse(text: string, now: number): View {
     })
 
   return { at: Number(data.at) || 0, now, items, problem: '' }
+}
+
+// панель не нарисована (чат Orca, нет места): тот же список коротким текстом, срочное первым
+function asText({ at, now, items, problem }: View): string {
+  if (problem !== '') return problem
+  const age = at ? now - at : 0
+  const sorted = [...items].sort((a, b) => Number(!URGENT.includes(a.kind)) - Number(!URGENT.includes(b.kind)))
+  const lines = sorted.slice(0, SHOWN_AS_TEXT).map(one => {
+    const mark = Object.hasOwn(MARK, one.kind) ? MARK[one.kind] : one.kind
+    const text = one.text.length > TEXT_CUT ? `${one.text.slice(0, TEXT_CUT)}…` : one.text
+
+    return `· ${mark}: ${text}${one.where === '' ? '' : ` (${one.where})`}`
+  })
+
+  return [
+    items.length === 0 ? 'Вас ничего не ждёт.' : `Ждут вас: ${items.length}`,
+    ...(age > STALE_S ? [`Данные устарели: ${Math.round(age / 60)} мин назад`] : []),
+    ...lines,
+    ...(items.length > SHOWN_AS_TEXT
+      ? [
+          `Ещё ${items.length - SHOWN_AS_TEXT}. Весь список: /waiting в широком окне терминала или команда pantheon snapshot --json.`,
+        ]
+      : []),
+  ].join('\n')
 }
 
 export const register: Register = on => {
@@ -103,15 +130,22 @@ export const register: Register = on => {
 
     await update($, isExpanded, () => false)
     await refresh()
+    // focus не просить: на панели с фокусом чат Orca обрывает сессию («waiting for input»)
     const opened = await $.ui.open({ id: PANE, title: TITLE, closeOnEscape: true })
     stop()
+    if (!opened.isPlaced) {
+      // ждущую без места панель убираем: иначе повторная команда «закрывала» бы невидимое вместо ответа
+      await $.ui.close({ id: PANE })
+
+      return { text: asText(await read($, view)) }
+    }
     timer = $.clock.every(EVERY_MS, async () => {
       // движок убирает панель и без ui.close для нас (сбой отрисовки): нет панели — нет и чтений
       if (await isOpen()) await refresh()
       else stop()
     })
 
-    return { text: opened.isPlaced ? 'Панель «Ждут вас» открыта.' : 'Панель открыта, но для неё мало места: расширьте окно.' }
+    return { text: 'Панель «Ждут вас» открыта.' }
   })
 
   // крестик и Esc; своё $.ui.close сюда не приходит, поэтому там stop() рядом.

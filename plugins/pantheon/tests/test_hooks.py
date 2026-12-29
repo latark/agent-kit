@@ -208,6 +208,34 @@ run("answer", dict(ans_ev, tool_response={"answers": {"[metis-0098] из claude 
 run("answer", dict(ans_ev, tool_name="Bash", tool_response={"answers": {"[metis-0097] не тот инструмент": "Да"}}))
 check("субагент, claude -p и чужой инструмент → не в журнал",
       not any(x in log_text("zeus") for x in ("metis-0099", "metis-0098", "metis-0097")))
+# чат Orca (metis-1713): тем же каналом пишет и агент — только unconfirmed/, согласием не служит
+ORCA = {"CLAUDE_CODE_ENTRYPOINT": "orca"}
+u_path = os.path.join(LOG, "unconfirmed", "zeus.md")
+for n, src in enumerate((None, "sdk")):
+    append(tr, user("да из чата %d" % n, "p-orca-%d" % n, time.time()))  # даже с пометкой human — не подлинник
+    ev = dict(hq_ev, prompt="да из чата %d" % n, prompt_id="p-orca-%d" % n)
+    run("owner-log", ev if src is None else dict(ev, source=src), **ORCA)
+run("owner-log", dict(hq_ev, prompt="слово бота Orca", prompt_id="p-bot"), ORCA_BOT_TOOLS_TOKEN="x", **ORCA)
+run("owner-log", dict(hq_ev, prompt="расписание в чате", prompt_id="p-sched", source="schedule_wakeup"), **ORCA)
+run("owner-log", dict(hq_ev, prompt="слово claude -p", prompt_id="p-print"), CLAUDE_CODE_ENTRYPOINT="sdk-cli")
+u_text = open(u_path).read()
+check("чат Orca: ввод только в unconfirmed/ с пометкой; боты, расписание и claude -p — никуда",
+      "да из чата" not in log_text("zeus") and u_text.count("· чат Orca\nда из чата") == 2
+      and not any(x in u_text + log_text("zeus") for x in ("слово бота", "расписание в чате", "слово claude -p")), u_text[-500:])
+orca_ans = dict(ans_ev, tool_response={"answers": {"[metis-1713] Слить из чата?": "Да"}, "response": "свободно из чата"})
+r = run("answer", orca_ans, **ORCA)
+u_text = open(u_path).read()
+check("чат Orca: ответ на карточку — только в unconfirmed/, роли подсказка про терминал и Touch ID",
+      "metis-1713" not in log_text("zeus") and "свободно из чата" not in log_text("zeus")
+      and "· чат Orca, окно вопросов\nвопрос: [metis-1713]" in u_text and "· чат Orca, окно вопросов, свой текст" in u_text
+      and "Touch ID" in r.stdout, u_text[-500:] + r.stdout)
+cr = subprocess.run([PY311, "-I", os.path.join(os.path.dirname(HOOK), "..", "lib", "run.py"), "consent", "metis-1713"], env=dict(BASE), capture_output=True, text=True,
+                    timeout=30)
+check("pantheon consent ответ из чата Orca не принимает", cr.returncode == 1 and "из чата" not in cr.stdout, cr.stdout)
+start_ev = {"session_id": "s-orca", "source": "startup", "agent_type": "hq", "cwd": home}
+r, rb = run("start", start_ev, **ORCA), run("start", start_ev, ORCA_BOT_TOOLS_TOKEN="x", **ORCA)
+check("чат Orca: на старте роли подсказка про согласие; боту и терминалу — нет",
+      "чат Orca" in r.stdout and "чат Orca" not in rb.stdout and "чат Orca" not in run("start", start_ev).stdout, r.stdout[:300])
 CLI = os.path.join(os.path.dirname(HOOK), "..", "lib", "pantheon.py")
 RUN_PY = os.path.join(os.path.dirname(CLI), "run.py")  # загрузчик, как bin/pantheon: .pyc (metis-0544)
 cr = subprocess.run([PY311, "-I", RUN_PY, "consent", "metis-0032"], env=dict(BASE), capture_output=True, text=True, timeout=30)
