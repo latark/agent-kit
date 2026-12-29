@@ -110,7 +110,8 @@
   project-tools; пустой `~/ai/pantheon` из `plugins/pantheon/template/pantheon/` с `git init`; `pantheon install`;
   `pantheon roles build`; вход git в GitHub через gh (`gh auth setup-git` — только после явного «да»);
   резервная копия (ниже); проверка, что стоит terminal-notifier (не ставит, а печатает команду `brew install`);
-  проверка личных следов (`scripts/check-traces.py` по файлам установщика и собранным ролям, маркеры —
+  проверка личных следов (`scripts/check-traces.py` по файлам     python3 -I plugins/pantheon/tests/test_connect_kimi.py   # connect kimi: config.toml побайтно, отказ на inline hooks, политика, старый guard
+    python3 -I plugins/pantheon/tests/test_owner_tty.py
   `--markers ФАЙЛ` или `PANTHEON_TRACE_MARKERS`, нет файла — пропуск); Codex (`--codex`, `--no-codex`, без флагов —
   вопрос, по умолчанию нет). До push — `pantheon traces` (та же проверка, что CI check-traces, по файлам репозитория; маркеры —
   `--markers ФАЙЛ`, `PANTHEON_TRACE_MARKERS` или `~/.config/pantheon/trace-markers.txt`; нет файла — отказ, код 2) и
@@ -1704,9 +1705,10 @@
   «Ночной полный набор: <файл> красный на main» и тревога, падения из карантина раннера называются, но задач не дают.
   Прогона нет или он идёт — ждёт; нового итога дольше 48 ч или части не стартовали — тревога. Итог — строка
   `nightly-tick:` в `logs/tick.log`.
-- `plugins/pantheon/lib/connect.py` — `pantheon connect [codex] [--status|--yes]` и `pantheon disconnect [codex]`:
-  проверки guard в вольных сессиях Codex, запись в личный `hooks.json` Codex без правки чужих записей и проба записанной
-  команды; без имени — список найденного и один вопрос; меняет только владелец (metis-1710).
+- `plugins/pantheon/lib/connect.py` — `pantheon connect [codex|kimi] [--status|--yes]` и `pantheon disconnect [codex|kimi]`:
+  проверки guard в вольных сессиях Codex (личный `hooks.json`, чужие записи не меняются) и Kimi Code (свой блок
+  `[[hooks]]` в конце `config.toml`, остальной текст не меняется) и проба записанной команды; без имени — список найденного
+  и один вопрос; меняет только владелец (metis-1710).
 - `plugins/pantheon/lib/owner_tty.py` — кто зовёт команду «только владелец в своём терминале»: владелец или агент
   (metis-1718). Метку Claude наследует и терминал, открытый из сессии, поэтому при ней решает цепочка процессов до `login`.
 - `plugins/pantheon/lib/logs_backup.py` — местные копии журналов владельца и шлюза (metis-1028).
