@@ -1469,7 +1469,7 @@ USAGE = ("pantheon handoff route [--source S] [--task ID] [--] <текст от�
 
 def cmd_unpin(args):
     """Снять закрепления выкладки репозитория: только вне Claude Code (owner-log сессии не пишут), дальше — палец."""
-    if "CLAUDECODE" in os.environ or "CLAUDE_CODE_ENTRYPOINT" in os.environ:
+    if P._plugin_map_mod("owner_tty").by_agent():
         return err("pantheon handoff unpin: только в вашем терминале, не из окна Claude Code")
     if len(args) != 1 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", args[0]):
         return err("вызов: pantheon handoff unpin OWNER/REPO")

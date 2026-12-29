@@ -1704,6 +1704,8 @@
   `nightly-tick:` в `logs/tick.log`.
 - `plugins/pantheon/lib/connect.py` — `pantheon connect codex [--off|--status]`: проверки guard в вольных сессиях Codex,
   запись в личный `hooks.json` Codex без правки чужих записей; подключает и отключает владелец (metis-1710).
+- `plugins/pantheon/lib/owner_tty.py` — кто зовёт команду «только владелец в своём терминале»: владелец или агент
+  (metis-1718). Метку Claude наследует и терминал, открытый из сессии, поэтому при ней решает цепочка процессов до `login`.
 - `plugins/pantheon/lib/logs_backup.py` — местные копии журналов владельца и шлюза (metis-1028).
   - Что: `~/.local/state/pantheon/owner-log/*.md`, `*.jsonl`, `*.log` (без `unconfirmed/`: это не ваши слова) и
     `~/.local/state/pantheon/merge-gate/records.jsonl`, `carry.jsonl`.
@@ -1922,6 +1924,7 @@
     python3 -I plugins/pantheon/tests/test_baseline.py   # замер «как сейчас»: задачи по git commit, сообщения, возвраты, цена
     python3 -I plugins/pantheon/tests/test_hooks.py   # хуки контекста и owner-log
     python3 -I plugins/pantheon/tests/test_connect_codex.py   # connect codex: чужие хуки целы, копия, --off, подтверждение, отказ агенту
+    python3 -I plugins/pantheon/tests/test_owner_tty.py   # владелец или агент: унаследованная метка, цепочка процессов
     python3 -I plugins/pantheon/tests/test_logs_backup.py   # копии owner-log и записей шлюза: снимок, порча, ротация, восстановление
     python3 -I plugins/project-tools/tests/test_project_tools.py   # карта стеков, apply, одобрения, Codex, подсказка
     claude plugin validate .  &&  claude plugin validate plugins/guard  &&  claude plugin validate plugins/pantheon  &&  claude plugin validate plugins/project-tools

@@ -368,7 +368,11 @@ def put_back(state, name, copy, aside):
 
 
 def in_claude():
-    return any(k in os.environ for k in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "PANTHEON_ROLE"))
+    spec = importlib.util.spec_from_file_location("pantheon_owner_tty", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                                                    "owner_tty.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m.by_agent()
 
 
 def restore(state, args, t):
