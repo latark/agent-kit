@@ -115,7 +115,7 @@ class Shim(unittest.TestCase):
         self.assertNotIn("worktree", s)
         self.assertEqual(s["sandbox"], {"enabled": True})
         self.assertEqual(s["permissions"]["deny"], ["Read(secret)", "Read(x)"])
-        self.assertEqual(s["permissions"]["allow"], ["Bash(ls:*)"])
+        self.assertNotIn("allow", s["permissions"])
         self.assertEqual(len(s["hooks"]["PreToolUse"]), 1)
         self.assertEqual((s["env"]["PANTHEON_ROLE"], s["env"]["PANTHEON_SESSION"], s["env"]["KEEP"]),
                          ("domain-coordinator", "athena-app", "role"))
