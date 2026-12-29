@@ -120,6 +120,19 @@ class Shim(unittest.TestCase):
         self.assertEqual((s["env"]["PANTHEON_ROLE"], s["env"]["PANTHEON_SESSION"], s["env"]["KEEP"]),
                          ("domain-coordinator", "athena-app", "role"))
 
+    def test_orca_does_not_widen_role(self):
+        orca = {"permissions": {"allow": ["Bash(gh *)"], "deny": ["Read(y)"]}, "autoMode": {"environment": ["x"]}}
+        r, got = self.run_shim(self.proj, [*CHAT, "--settings", json.dumps(orca), "--", "запрос"])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        argv = got["argv"]
+        self.assertEqual(argv[-2:], ["--", "запрос"])
+        self.assertLess(argv.index("--agent"), argv.index("--"))
+        with open(argv[argv.index("--settings") + 1], encoding="utf-8") as fh:
+            s = json.load(fh)
+        self.assertNotIn("Bash(gh *)", s["permissions"].get("allow") or [])
+        self.assertIn("Read(y)", s["permissions"]["deny"])
+        self.assertNotIn("autoMode", s)
+
     def test_appended_prompts_go_into_one_file(self):
         write(os.path.join(self.proj, "AGENTS.md"), "правила проекта")
         r, got = self.run_shim(self.proj, [*CHAT, "--append-system-prompt", "бот", "--settings", "{}"])

@@ -3229,13 +3229,14 @@ def grants_check():
 
 # metis-1713: чат Orca. При споре значения Orca о модели, быстром режиме и усилии остаются; остальное — от роли
 CHAT_ORCA_WINS = ("model", "fastMode", "fastModePerSessionOptIn", "effortLevel")
-CHAT_ORCA_DROP = ("disableAllHooks", "allowManagedHooksOnly", "worktree")  # гасят хуки роли; worktree — фоновое
+# первые два гасят хуки роли, autoMode расширяет её права (как и permissions.allow — chat_settings); worktree — фоновое
+CHAT_ORCA_DROP = ("disableAllHooks", "allowManagedHooksOnly", "autoMode", "worktree")
 CHAT_BG_ONLY = ("worktree",)  # ответвление worktree фоновой сессии (--bg): в чате сессия в основной папке
 
 
 def chat_settings(role, orca, window):
-    """Настройки окна роли + --settings чата Orca одним словарём: запреты и разрешения складываются, хуки — оба,
-    песочница и прочие споры — от роли, CHAT_ORCA_WINS — от Orca. Исходное от Orca — в `_chat` для пересборки."""
+    """Настройки окна роли + --settings чата Orca одним словарём: запреты складываются, хуки — оба, разрешения
+    (permissions.allow), песочница и прочие споры — от роли, CHAT_ORCA_WINS — от Orca. Исходное от Orca — в `_chat` для пересборки."""
     out = {k: v for k, v in json.loads(json.dumps(role)).items() if k not in CHAT_BG_ONLY and k != "_chat"}
 
     def merge(a, b):
@@ -3250,6 +3251,8 @@ def chat_settings(role, orca, window):
     for k, v in orca.items():
         if k in CHAT_ORCA_DROP:
             continue
+        if k == "permissions" and isinstance(v, dict):
+            v = {x: y for x, y in v.items() if x != "allow"}
         if k in CHAT_ORCA_WINS or k not in out:
             out[k] = v
         elif k != "sandbox" and isinstance(out[k], dict) and isinstance(v, dict):
@@ -3266,7 +3269,8 @@ def chat_launch(role, name, window, argv, cwd, base):
     p = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
     for f in ("--settings", "--append-system-prompt", "--append-system-prompt-file"):
         p.add_argument(f, action="append", default=[])
-    ns, rest = p.parse_known_args(argv)
+    cut = argv.index("--") if "--" in argv else len(argv)  # после `--` флаги роли были бы текстом запроса
+    ns, rest = p.parse_known_args(argv[:cut])
     orca = {}
     for v in ns.settings:  # строка JSON или файл; позднее значение сильнее
         if not v.lstrip().startswith("{"):
@@ -3294,7 +3298,7 @@ def chat_launch(role, name, window, argv, cwd, base):
             fh.write("\n\n".join(parts + texts))
     else:
         rest += [x for v in texts for x in ("--append-system-prompt", v)] + [x for v in files for x in (own, v)]
-    return rest + flags
+    return rest + flags + argv[cut:]
 
 
 def chat_mark(name, session_id, cwd):

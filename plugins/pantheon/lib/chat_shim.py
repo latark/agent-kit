@@ -129,7 +129,7 @@ def conversation_role(P, sid, cwd):
     path = P.transcript_path({"sessionId": sid, "cwd": os.path.realpath(cwd)})
     role = None
     if path:
-        with contextlib.suppress(OSError), open(path, "rb") as fh:
+        with open(path, "rb") as fh:  # не читается — ошибка наверх: отказ, а не чат без роли
             for line in fh:
                 if b'"agent-setting"' in line:
                     with contextlib.suppress(ValueError, AttributeError):
