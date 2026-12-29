@@ -5024,9 +5024,13 @@ def who():
         mine = [a for a in agents if P.name_alias(name).fullmatch(str(a.get("name") or ""))]
         tab = [r for r in reg if r.get("kind") == "interactive" and r.get("name") == name]
         a = max(mine, key=lambda a: a.get("startedAt") or 0) if mine else None
+        chat = any(r.get("entrypoint") == "orca" and r.get("name") == name for r in reg)
+        if chat and a and a.get("state") in (None, "done", "stopped", "failed"):
+            a = None
         state = ("остановлено вами" if os.path.exists(P.path("stopped", name)) else
                  f"пауза ({paused(name).get('reason')})" if paused(name) else
-                 word.get(a.get("state"), a.get("state")) if a else "открыта во вкладке" if tab else "нет сессии")
+                 word.get(a.get("state"), a.get("state")) if a else "открыта в чате Orca" if chat else
+                 "открыта во вкладке" if tab else "нет сессии")
         since = P.ago(a["startedAt"] / 1000) if a and a.get("startedAt") else ""
         short = str((reg_dirs.get(name) or {}).get("short") or (reg_dirs.get(name) or {}).get("does") or "")[:40]
         rows.append((name, state, short, since))

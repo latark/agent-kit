@@ -1,0 +1,12 @@
+#!/bin/sh
+# pantheon-claude: claude для чата Orca — в папке роли добавляет параметры роли (lib/chat_shim.py, metis-1713).
+# Вписывается в Orca → Settings → Agents → Claude → Command; сам claude — из PATH.
+here=$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")")" && pwd)
+. "$here/../lib/find-python.sh"
+if ! py=$(find_python); then
+  printf '%s\n' "$NO_PYTHON_MSG" >&2
+  [ "$CLAUDE_CODE_ENTRYPOINT" = orca ] && exit 1
+  exec claude "$@"
+fi
+PANTHEON_PYTHON=$py; export PANTHEON_PYTHON
+exec "$py" -I "$here/../lib/chat_shim.py" "$@"
