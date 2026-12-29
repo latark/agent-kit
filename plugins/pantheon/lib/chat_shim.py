@@ -182,6 +182,14 @@ def resumed(P, argv, cwd, name, role):
 def prepare(P, argv, cwd, found):
     """argv роли для claude (без имени программы) или None — разговор не роли, запускать как есть."""
     name, role, window = found
+    head = argv[:argv.index("--")] if "--" in argv else argv
+    off = [a for a in head if a in ("--safe-mode", "--bare")]
+    if off:
+        raise Refuse(f"{off[0]} отключает хуки роли — уберите его из аргументов Claude в настройках Orca")
+    conf = os.environ.get("CLAUDE_CONFIG_DIR")
+    if conf and os.path.realpath(os.path.expanduser(conf)) != os.path.realpath(os.path.join(P.HOME, ".claude")):
+        raise Refuse("в Orca выбран другой аккаунт Claude (CLAUDE_CONFIG_DIR), а роли живут в ~/.claude — выберите "
+                     "для роли основной аккаунт")
     resume = resumed(P, argv, cwd, name, role)
     if resume is False:
         return None

@@ -186,8 +186,14 @@ def holders(name, agents, registry):
     out = [a for a in agents if alias.fullmatch(str(a.get("name") or "")) and (
         a.get("state") in ("working", "blocked") or (a.get("pid") and a.get("state") not in ("stopped", "failed")))]
     known = {a.get("sessionId") for a in agents}
+    known -= {r.get("sessionId") for r in registry if r.get("entrypoint") == "orca"} - {a.get("sessionId") for a in out}
     out += [r for r in registry if r.get("sessionId") not in known and alias.fullmatch(str(r.get("name") or ""))]
     return out
+
+
+def chat_open(name):
+    """Роль сейчас открыта в чате Orca: её фоновую копию не поднимать, иначе хозяев станет двое."""
+    return any(a.get("entrypoint") == "orca" for a in P.live_copies(name, []))
 
 
 def idle_holder(a):
@@ -655,7 +661,7 @@ def relay_zeus(agents, items, t):
             return False
         fresh = P.agents_all()
         z = pick(fresh) if fresh else None
-        if not z:
+        if not z or chat_open("zeus"):
             return False
         ghosts = {str(a.get("id") or a.get("sessionId")) for a in agents if a.get("ghost")}
 

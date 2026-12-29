@@ -231,7 +231,9 @@ class Shim(unittest.TestCase):
         own = os.path.join(self.home, ".claude", "sessions", f"{pid}.json")
         row = {"pid": pid, "sessionId": "cccccccc-0000", "name": "Новое имя", "kind": "interactive"}
         write(own, row)
-        self.assertEqual(self.py(f"print(*(len(P.live_copies('athena-app', a)) for a in ([], [{row!r}])))").split(), ["1", "1"])
+        self.assertEqual(self.py(f"print(*(len(P.live_copies('athena-app', a)) for a in ([], [{row!r}])))\n"
+                                 f"print(P.watch_mod().wake_block('athena-app', [{row!r}], P.sessions_registry(), False))"
+                                 ).split("\n")[:2], ["1 1", "уже работает"])
         os.remove(own)
         self.assertIn("открыта в чате Orca", self.refused(args=[*CHAT, "--session-id", "dddddddd-0000"]))
         r, _ = self.run_shim(self.proj, args)  # тот же разговор: Orca перезапустил свой процесс
@@ -239,6 +241,46 @@ class Shim(unittest.TestCase):
         hold.kill()
         hold.wait()
         self.assertEqual(self.py("print(P.live_copies('athena-app', []))").strip(), "[]")
+
+    def test_zeus_is_not_raised_next_to_chat(self):
+        """Передачи Зевсу зовут claude respawn сами: при открытом чате старая фоновая копия не встаёт."""
+        fake = os.path.join(self.root, "bin", "claude")
+        with open(fake, encoding="utf-8") as fh:
+            body = fh.read()
+        mark = os.path.join(self.root, "respawned")
+        write(fake, body.replace("import json, os, sys, time\n", "import json, os, sys, time\n"
+              f"if sys.argv[1:2] == ['respawn']:\n    open({mark!r}, 'a').write('x')\n    sys.exit(0)\n"), 0o755)
+        old = [{"id": "ab12cd34", "name": "zeus", "state": "done", "kind": "background", "sessionId": "aaaaaaaa-1111",
+                "pid": None, "startedAt": 1}]
+        self.env["FAKE_AGENTS"] = json.dumps(old)
+        hold = subprocess.Popen([SHIM, *CHAT, "--session-id", "cccccccc-0000"], cwd=self.hq,
+                                env={**self.env, "FAKE_HOLD": "1"}, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(hold.wait)
+        self.addCleanup(hold.kill)
+        for _ in range(600):
+            if os.path.exists(os.path.join(self.state, "chat", "zeus.json")):
+                break
+            time.sleep(0.1)
+        go = ("W = P.watch_mod()\n"
+              "print(W.relay_zeus(P.agents_all(), [('athena-app', 's9', 'вопрос')], P.now()))\n"
+              "print(P._attach('perm').relay({'id': 'perm-1', 'deadline': P.now() + 600}))")
+        self.assertEqual(self.py(go).split(), ["False", "False"])
+        self.assertFalse(os.path.exists(mark))
+        hold.kill()
+        hold.wait()
+        self.assertEqual(self.py(go).split(), ["True", "True"])  # чат закрыт — передача идёт, как раньше
+        self.assertTrue(os.path.exists(mark))
+
+    def test_role_refuses_without_hooks_or_other_account(self):
+        for flag in ("--safe-mode", "--bare"):
+            self.assertIn(flag, self.refused(args=[*CHAT, flag]))
+            self.unchanged(self.plain, [*CHAT, flag])
+        self.env["CLAUDE_CONFIG_DIR"] = os.path.join(self.root, "other")
+        self.assertIn("другой аккаунт", self.refused())
+        self.env["CLAUDE_CONFIG_DIR"] = os.path.join(self.home, ".claude")
+        r, _ = self.run_shim(self.proj, CHAT)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_failure(self):
         kit = os.path.join(self.root, "kit")

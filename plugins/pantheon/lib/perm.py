@@ -554,7 +554,7 @@ def relay(req):
         if not got:
             return False
         z = pick(P.agents_all())
-        if not z:
+        if not z or W.chat_open("zeus"):
             return False
         text = relay_text(req)
         pushed = P.push_text(z["sessionId"], text)
