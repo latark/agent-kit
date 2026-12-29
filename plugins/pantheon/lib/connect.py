@@ -363,7 +363,7 @@ def run_probe(command, deny, target, event, timeout):
 
 def probe():
     hooks = load(hooks_file()).get("hooks", {})
-    command = next(h["command"] for g in hooks["PreToolUse"] for h in g["hooks"] if is_ours(h))
+    command = next(h["command"] for g in hooks["PreToolUse"] for h in g.get("hooks", []) if is_ours(h))
     event = {"turn_id": "probe", "transcript_path": None, "model": "probe", "permission_mode": "default",
              "tool_use_id": "probe"}
     return run_probe(command, PROBE_DENY, "Codex", event, HOOK_TIMEOUT)
@@ -598,9 +598,9 @@ def check():
 
 
 def claude_line():
-    """Claude Code защищает плагин guard: его файлы в копии маркетплейса на месте."""
+    """Claude Code защищает плагин guard. Видим только его файлы в копии маркетплейса, а не включён ли он."""
     if not gate_missing():
-        return "Claude Code — защита уже действует."
+        return "Claude Code — подключать не нужно: его защищает плагин guard."
     return "Claude Code — плагина guard в копии маркетплейса нет." if shutil.which("claude") else None
 
 
