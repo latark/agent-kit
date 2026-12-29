@@ -11,6 +11,8 @@
                      Ввод во время хода агента Claude Code пишет вложением queued_command (origin.kind = human,
                      metis-0028): сверка — точный текст, время ±3 мин, каждое вложение засчитывается один раз;
                      поле события source не «user» (расписание, /loop, пробуждение) — не пишется вовсе.
+                     Чат Orca (metis-1713, CLAUDE_CODE_ENTRYPOINT=orca): ввод и ответы на карточки вопросов идут
+                     только в unconfirmed/ с пометкой «чат Orca» (тем же каналом пишет и агент); боты Orca — никуда.
                      Ответ в чате (metis-0405, решение владельца 01.11): если прямо перед вашим набранным вводом
                      (не подсказка Claude, не ввод посреди хода) последнее сообщение ассистента этой сессии — вопрос
                      с [id] и вариантами, а ввод однозначно выбирает один вариант, следом пишется запись с пометкой
@@ -172,6 +174,23 @@ def ctx_off():
 def automation():
     """claude -p и SDK: подсказывать и будить некого."""
     return (os.environ.get("CLAUDE_CODE_ENTRYPOINT") or "").startswith("sdk")
+
+
+def orca_chat():
+    """Чат Orca (metis-1713): SDK-запуск, за которым сидит человек, но тем же каналом пишет и агент
+    (`orca agent send`; карточку вопроса — сопряжённое устройство без пометки агента или клик по окну), поэтому
+    ничто отсюда не слово владельца. Боты Orca (есть ORCA_BOT_TOOLS_TOKEN) — не чат."""
+    return os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "orca"
+
+
+def orca_bot():
+    return orca_chat() and bool(os.environ.get("ORCA_BOT_TOOLS_TOKEN"))
+
+
+ORCA_NOTE = "чат Orca"  # пометка записей в unconfirmed/; с ANSWER_NOTE не начинается — читатель согласия её не узнает
+ORCA_HINT = ("Это чат Orca: сообщения и ответы на карточки вопросов здесь не считаются словом владельца (тем же каналом "
+             "может писать агент) и идут в owner-log/unconfirmed/. Важное согласие проси в обычном терминале или "
+             "через Touch ID.")
 
 
 def read_event():
@@ -964,6 +983,10 @@ def cmd_owner_log(ev):
     if not name or not prompt.strip() or prompt.lstrip().startswith(NOT_OWNER):
         return 0
     src = ev.get("source")
+    if orca_chat():  # транскрипт не сверяем: пометки «ваш ввод» там нет, а подлинником строка не станет никогда
+        if not orca_bot() and src in (None, "user", "sdk"):
+            append_owner_line(name, time.time(), prompt, ORCA_NOTE, folder=UNCONFIRMED)
+        return 0
     if src is not None and src != "user":
         return 0  # расписание, /loop, пробуждение, SDK: текст пишет не владелец (поле Claude Code 2.1.29x)
     t = time.time()
@@ -1940,6 +1963,8 @@ def cmd_start(ev):
         drop_moved_marks(ev.get("session_id"))
         sweep_deferred()
     out = hq_news(commit=not automation()) if role == "hq" else []  # тревоги — первыми: короче и важнее доски
+    if orca_chat() and not orca_bot() and role in ROLES_WITH_LOG:
+        out.append(ORCA_HINT)
     clock = clock_line(ev)
     reserve = len(clock) + 2 if clock else 0  # строка часов идёт последней и в предел не режется
     # claude -p --resume и SDK (metis-0875 Д4): окна, которому решать, нет — ни списка, ни метки
@@ -2538,7 +2563,8 @@ def cmd_answer(ev):
     начинался с [<id>]. Условие безопасности: ни один хук PreToolUse или PermissionRequest не возвращает для
     AskUserQuestion allow с updatedInput — иначе ответы в событие могла бы подставить сама модель (ревью argus 15.10)."""
     role = session_role(ev)
-    if ev.get("agent_id") or role not in ROLES_WITH_LOG or automation() or ev.get("tool_name") != "AskUserQuestion":
+    if ev.get("agent_id") or role not in ROLES_WITH_LOG or automation() or ev.get("tool_name") != "AskUserQuestion" \
+            or orca_bot():
         return 0
     name = log_name(role, ev)
     resp = ev.get("tool_response")
@@ -2556,8 +2582,13 @@ def cmd_answer(ev):
     answers = resp.get("answers") or {}
     notes = resp.get("annotations") or {}
     t = time.time()
+    orca = orca_chat()
+    folder, note, free_note = (UNCONFIRMED, ORCA_NOTE + ", " + ANSWER_NOTE, ORCA_NOTE + ", " + ANSWER_FREE_NOTE) \
+        if orca else (None, ANSWER_NOTE, ANSWER_FREE_NOTE)
+    if orca:
+        emit("PostToolUse", [ORCA_HINT])
     if isinstance(resp.get("response"), str) and resp["response"].strip():
-        append_owner_line(name, t, resp["response"].strip(), ANSWER_FREE_NOTE)
+        append_owner_line(name, t, resp["response"].strip(), free_note, folder=folder)
     if not isinstance(answers, dict):
         return 0
     for q, a in answers.items():
@@ -2570,7 +2601,7 @@ def cmd_answer(ev):
         extra = notes.get(q) if isinstance(notes, dict) else None
         if isinstance(extra, dict) and isinstance(extra.get("notes"), str) and extra["notes"].strip():
             line += "\nзаметка: " + extra["notes"].strip()
-        append_owner_line(name, t, line, ANSWER_NOTE)
+        append_owner_line(name, t, line, note, folder=folder)
     return 0
 
 

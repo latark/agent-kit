@@ -26,7 +26,7 @@ const ASK = { kind: 'ask', id: 'demo-0001', text: 'Какой вариант?', 
 const DO = { kind: 'do', id: 'demo-0002', text: 'Включить доступ', where: 'окно Зевса или доска' }
 
 /** Движок под плагином: панели открываются и закрываются по-настоящему, чтения снимка считаются. */
-const engine = async ($: any, on: any, body: () => any, isThere = true) => {
+const engine = async ($: any, on: any, body: () => any, isThere = true, isPlaced = true) => {
   const seen = { panes: [] as any[], opened: [] as any[], reads: 0, asked: 0 }
   const clock = mock.clock(on, { now: 1_000_000 })
   on('command.register', () => ({ value: { command: 'waiting' } }))
@@ -40,9 +40,9 @@ const engine = async ($: any, on: any, body: () => any, isThere = true) => {
   })
   on('ui.open', (_: any, e: any) => {
     seen.opened.push(e)
-    seen.panes = [{ id: e.id, title: e.title, isShown: true, isFocused: false, isPlaced: true }]
+    seen.panes = [{ id: e.id, title: e.title, isShown: isPlaced, isFocused: false, isPlaced }]
 
-    return { value: { isPlaced: true } }
+    return { value: isPlaced ? { isPlaced } : { isPlaced, reason: 'нет поверхности' } }
   })
   on('ui.panes', () => {
     seen.asked += 1
@@ -240,4 +240,38 @@ test('неизвестный вид записи не роняет панель'
   await ui.press({ key: 'cards' })
   expect((await ui.find({ type: 'Text', text: /странное/ }))?.text).toContain('constructor: странное')
   await ui.unmount()
+})
+
+test('панель не просит фокус: на таком запросе чат Orca обрывает сессию', async ($, on) => {
+  const { seen } = await engine($, on, snapshot([TOUCH]))
+  await waiting($)
+  expect(seen.opened).toHaveLength(1)
+  expect(seen.opened[0].focus).toBeFalsy()
+})
+
+test('панель не нарисована — список приходит текстом, срочное первым, и так каждый раз', async ($, on) => {
+  const many = Array.from({ length: 7 }, (_, n) => ({ ...TOUCH, text: `строка-${n}.` }))
+  const { seen, clock } = await engine($, on, snapshot([ASK, ...many]), true, false)
+  for (const _ of [1, 2]) {
+    const { text } = await waiting($)
+    const lines = text.split('\n')
+    expect(lines[0]).toBe('Ждут вас: 8')
+    expect(lines[1]).toBe('· Touch ID: строка-0. (окно Touch ID)')
+    expect(lines).toHaveLength(7)
+    expect(lines[6]).toContain('Ещё 3.')
+    expect(lines[6]).toContain('pantheon snapshot')
+    expect(seen.panes).toHaveLength(0)
+  }
+  await clock.advance(10 * 60_000)
+  expect(seen.reads).toBe(2)
+})
+
+test('панель не нарисована, снимка нет или он пуст — сказано словами', async ($, on) => {
+  await engine($, on, snapshot([]), true, false)
+  expect((await waiting($)).text).toBe('Вас ничего не ждёт.')
+})
+
+test('панель нарисована — список текстом не дублируется', async ($, on) => {
+  await engine($, on, snapshot([TOUCH]))
+  expect((await waiting($)).text).toBe('Панель «Ждут вас» открыта.')
 })

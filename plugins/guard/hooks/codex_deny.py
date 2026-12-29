@@ -1,5 +1,6 @@
-"""Запреты владельца из ~/.claude/settings.json (permissions.deny) — и для сессии Codex (metis-1710). Claude Code держит их
-сам, Codex о них не знает. Список читается при каждом вызове, своей копии нет. Зовёт codex_rules.problem.
+"""Запреты владельца из ~/.claude/settings.json (permissions.deny) — и для сессий Codex (metis-1710) и Kimi Code. Claude
+Code держит их сам, те о них не знают. Список читается при каждом вызове, своей копии нет. Зовут codex_rules.problem и
+kimi_rules.problem.
 
 Шаблоны — как в Claude Code (code.claude.com/docs/en/permissions):
   Bash(…)  — `*` — любой текст; без `*` — точное совпадение; ` *` и `:*` в конце — и команда без аргументов. Судится
@@ -11,6 +12,7 @@
 Нет файла — правил нет. Файл не читается или не того вида — отказ. Правило непонятного вида или другого инструмента —
 пропуск и строка в guard-failures.log, одна на правило. Обход папки (`grep -r x .`, `cp -r`) не раскрывается, как и в Claude. Текст правил и настроек никуда не выводится.
 """
+import fnmatch
 import glob
 import hashlib
 import itertools
@@ -20,7 +22,7 @@ import re
 
 import protect_config as C
 
-REASON = ("запрет владельца: {} закрыто в его настройках Claude Code (permissions.deny), в Codex он действует так же. Не ищите "
+REASON = ("запрет владельца: {} закрыто в его настройках Claude Code (permissions.deny), в {} он действует так же. Не ищите "
           "обход — попросите владельца.")
 BROKEN = ("настройки Claude Code (~/.claude/settings.json) не читаются, запреты владельца не проверить — действие "
           "остановлено. Попросите владельца поправить файл.")
@@ -216,6 +218,37 @@ def bash_reads(cmd, cwd):
     return out + [p for p in G.bash_reads(cmd, cwd) if p != G.UNRESOLVED]
 
 
+def _reason(what):
+    return REASON.format(what, "Kimi" if os.environ.get("GUARD_KIMI") == "1" else "Codex")
+
+
+def _named(pattern, base, specs):
+    """Файлы, которые шаблон поиска называет сам (`.env`, `**/.env*`, `secrets/*`, `{.env,a}`); `!шаблон` — исключение.
+    Широкий шаблон вроде `*` закрытым не считается: это обход папки (README, «Не проверяется»)."""
+    if not pattern or pattern.startswith("!"):
+        return []
+    out = []
+    for word, _ in C.G._braces(pattern, "u" * len(pattern)):
+        text, (head, name) = C._by_text(word, base), os.path.split(word)
+        out += [text, os.path.realpath(text)]
+        if name.startswith("."):   # `**/.env*` — и .env любой глубины: имя из запрета, подошедшее под шаблон
+            names = {os.path.basename(s) for s in specs if not s.startswith("!")}
+            out += [C._by_text(os.path.join(head, n), base) for n in names if fnmatch.fnmatchcase(C.G._key(n), C.G._key(name))]
+    return out
+
+
+def read_problem(event, path, pattern=None):
+    """Чтение или поиск отдельным инструментом (Kimi): только правила Read(…). pattern — какие файлы искать в path."""
+    try:
+        specs = [s for t, s in rules() if t == "Read"]
+    except Broken:
+        return BROKEN
+    cwd = os.path.realpath(event.get("cwd") or os.getcwd())
+    if specs and path_denied(specs, _both(path, cwd) + _named(pattern, C._by_text(path, cwd), specs), cwd):
+        return _reason("чтение этого файла")
+    return None
+
+
 def problem(event, tool, tool_input):
     """Причина отказа или None."""
     try:
@@ -228,10 +261,10 @@ def problem(event, tool, tool_input):
     cwd = os.path.realpath(event.get("cwd") or os.getcwd())
     cmd = tool_input.get("command") or "" if tool == "Bash" else ""
     if cmd and bash_denied(specs["Bash"], cmd, cwd):
-        return REASON.format("эта команда")
+        return _reason("эта команда")
     writes = [p for p in C.G.write_targets(event, tool, tool_input)[1] if p != C.G.UNRESOLVED]
     if tool != "Bash":
         writes.append(os.path.normpath(os.path.join(cwd, tool_input.get("file_path") or "")))   # путь по тексту
     if path_denied(specs["Read"], writes + (bash_reads(cmd, cwd) if cmd else []), cwd) or path_denied(specs["Edit"], writes, cwd):
-        return REASON.format("чтение или правка этого файла")
+        return _reason("чтение или правка этого файла")
     return None

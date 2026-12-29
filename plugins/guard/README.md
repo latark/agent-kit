@@ -511,7 +511,8 @@ maint-pre pantheon это значит: сбой ctx.py при maintenance.json 
 
 ### Вольные сессии Codex (metis-1710)
 
-`pantheon connect codex` (владелец, в своём терминале) пишет в личный `hooks.json` Codex три хука — PreToolUse
+`pantheon connect` (владелец, в своём терминале: список найденного и один вопрос) или `pantheon connect codex` (без
+вопроса) пишет в личный `hooks.json` Codex три хука — PreToolUse
 (`onFailure: "block"`), PostToolUse, UserPromptSubmit. Все зовут `hooks/codex_gate.py`: своих правил в нём нет, он
 переводит событие Codex в события Claude Code и прогоняет их через обработчики `hooks.json` этого плагина (guard, taint,
 mcp_gate). `apply_patch` — отдельное событие на каждый файл; удаление судится и как правка, и как `rm`. Ответ — самый
@@ -546,8 +547,65 @@ protect-config, для ролей Claude — его обычный список.
 Не покрыто: обход папки (`grep -r x .`, `cp -r`), в которой лежит закрытый файл; запись и чтение из скрипта (python, make, `find -exec`), через MCP и `codex app-server`; флаг codex из
 переменной; `[features] hooks = false`, который уже лежит в config.toml доверенного проекта; список `permissions.ask`;
 запреты для других инструментов; WebSearch и ввод в уже открытую команду (`write_stdin`) — Codex 0.179 не шлёт о них
-событий; `spawn_agent` идёт как Agent. Хуки работают только после подтверждения человеком в Codex (`/hooks`); `pantheon connect codex --status`
-говорит, подтверждены ли они.
+событий; `spawn_agent` идёт как Agent.
+
+Хуки работают только после одного выбора человека в Codex: при следующем запуске он спрашивает «Hooks need review» —
+пункт «Trust all and continue». Этот выбор разрешает и чужие хуки из того же файла; посмотреть их — «Review hooks».
+`codex exec` до выбора работает без защиты. Доверие за человека команда не записывает. После записи она запускает
+записанную команду хука на событии PreToolUse (безвредная команда — код 0, запись в `~/.codex/config.toml` — код 2): это
+показывает, что проверка отвечает и запрещает, но не что Codex её зовёт. `.env` сам по себе guard не закрывает — только
+запрет в ваших `permissions.deny`. `pantheon connect codex --status` говорит, подтверждены ли хуки; `pantheon disconnect`
+(и прежнее `connect codex --off`) убирает только свои записи, нужен терминал. Из вкладки Orca с дополнительной учёткой
+`CODEX_HOME` указывает в копию, которую Orca пересобирает из `~/.codex`, — команда пишет в `~/.codex`; любой другой
+`CODEX_HOME` уважается.
+
+### Вольные сессии Kimi Code
+
+Три записи в `config.toml` Kimi (`~/.kimi-code/config.toml` или `$KIMI_CODE_HOME/config.toml`) зовут
+`hooks/kimi_gate.py`. Своих правил в нём нет: он переводит событие Kimi в событие Claude Code и прогоняет его через
+обработчики `hooks.json` этого плагина (выбор, запуск и сведение ответов — из `codex_gate.py`). Полей, кроме `event`,
+`matcher`, `command`, `timeout`, запись Kimi не принимает.
+
+```toml
+[[hooks]]
+event = "PreToolUse"
+command = '/bin/sh "$HOME/.claude/plugins/marketplaces/agent-kit/plugins/guard/hooks/python.sh" "$HOME/.claude/plugins/marketplaces/agent-kit/plugins/guard/hooks/kimi_gate.py" || exit 2'
+timeout = 20
+
+[[hooks]]
+event = "PostToolUse"
+matcher = "^(Bash|Read|ReadMediaFile|Grep)$"
+command = '/bin/sh "$HOME/.claude/plugins/marketplaces/agent-kit/plugins/guard/hooks/python.sh" "$HOME/.claude/plugins/marketplaces/agent-kit/plugins/guard/hooks/kimi_gate.py"'
+timeout = 20
+
+[[hooks]]
+event = "UserPromptSubmit"
+command = '/bin/sh "$HOME/.claude/plugins/marketplaces/agent-kit/plugins/guard/hooks/python.sh" "$HOME/.claude/plugins/marketplaces/agent-kit/plugins/guard/hooks/kimi_gate.py"'
+timeout = 20
+```
+
+`Bash`, `Grep`, `Glob`, `Skill`, `CronCreate`, `WebSearch` и `mcp__…` идут под своими именами; `Write`, `Edit`, `Read` —
+с `file_path` от рабочей папки (`~` раскрыт), дописывание судится по всему тексту файла; `ReadMediaFile` — как Read,
+`FetchURL` — как WebFetch, `Agent` и `AgentSwarm` — как Agent. Другая рабочая папка вызова Bash считается как `cd`.
+Незнакомый инструмент со строкой команды — отказ. Вызовы субагентов хук видит, их правила — как у субагента Claude.
+Отказ действует и с `--yolo`, и с `--auto`: хук идёт раньше разрешений. Решения «спросить» у Kimi нет, поэтому «ask» —
+отказ.
+
+Свои файлы защиты (`hooks/kimi_rules.py` внутри protect-config): `config.toml` Kimi, настройки Claude Code и Codex и
+папку `guard/hooks` копии маркетплейса агент не меняет; команда `kimi` с `KIMI_CODE_HOME=`, `HOME=` или `unset` —
+отказ. `permissions.deny` владельца действует и на Read, Grep, Glob (`codex_deny.py`).
+
+**Kimi при сбое хука действие пропускает** (любой код, кроме 2, и таймаут). Поэтому переходник сам укладывается в 13 с и
+любую свою ошибку отдаёт кодом 2, а `|| exit 2` в записи PreToolUse делает то же, когда нет `python.sh` или Python упал
+до запуска переходника. Остаётся пропуск: Kimi не смогла запустить оболочку, процесс хука убит системой вместе с ней,
+таймаут записи вышел раньше срока переходника (сильно загруженный Mac).
+
+Не покрыто: всё, что не покрыто у Codex (обход папки, запись из скрипта или через MCP, `permissions.ask`); записи
+`[[hooks]]`, убранные владельцем или другой программой, и управляемая политика с `hooks.disabled` или
+`allowManagedOnly`; сессии Claude и Codex `config.toml` Kimi не защищают; метка tg-taint по тексту ответа видит только
+первые 2000 знаков (столько шлёт Kimi) и не ставится после упавшей команды (это `PostToolUseFailure`);
+`--environment` (инструменты работают на другой машине, а пути проверяются здесь). Сверено по исходникам, живой
+программой не проверено.
 
 ### Демон хуков guard (metis-0330, ступень 2)
 
@@ -2287,6 +2345,7 @@ config роли на выкладку не влияют. В коммите `.git
                                           # путь внутри слова и heredoc, браузер chrome-devtools, особые пути macOS
     python3 -I tests/test_owner_copy.py   # owner-copy: файл из вашего сообщения — копией в кэш окна, запреты, уборка
     python3 -I tests/test_codex_gate.py   # переходник Codex: разбор apply_patch, самый строгий ответ, ask и сбой — отказ
+    python3 -I tests/test_kimi_gate.py    # переходник Kimi Code: события Kimi на настоящем hooks.json, сбой и таймаут — отказ
     python3 -I tests/test_mcp_gate.py     # список разрешённых MCP окна: сервер, шаблон, плохой вход, записи карты; Upstash и Vast
     python3 -I tests/test_spend_gate.py   # spend: vastai и upstash с тратой или удалением — вопрос; чтение и запуск — без вопроса
     python3 -I tests/test_shell_diff.py   # живая сверка разбора Bash с настоящими zsh и bash; guard внутри процесса (metis-1148)

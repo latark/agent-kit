@@ -102,7 +102,8 @@ def shell_patch(cmd, cwd):
 def guarded():
     """Файлы, без которых Codex перестаёт проверять: его хуки и настройки, обработчики guard."""
     settings = os.path.join(C.G.HOME, ".claude", "settings.json")   # отсюда codex_deny.py берёт запреты владельца
-    return C.codex_files() + [os.path.realpath(os.path.dirname(C.G.MARKET_GUARD)), settings, os.path.realpath(settings)]
+    kimi = os.path.realpath(os.path.join(C.G.HOME, ".kimi-code", "config.toml"))   # и чужие проверки агент не снимает
+    return C.codex_files() + [os.path.realpath(os.path.dirname(C.G.MARKET_GUARD)), settings, os.path.realpath(settings), kimi]
 
 
 def _codex_config(path, folders):
@@ -113,15 +114,14 @@ def _codex_config(path, folders):
     return base.endswith(".config.toml") and head in folders
 
 
-def own_guard(event, tool, tool_input):
-    """Цели записи среди guarded(): сам файл или папка над ним (не выше домашней: `cp a ~/` — обычное дело)."""
-    G, prot = C.G, guarded()
+def hits(event, tool, tool_input, prot, named):
+    """Цели записи среди prot и настроек Codex (_codex_config): сам файл или папка над ним (не выше домашней: `cp a ~/` —
+    обычное дело). None — цель не разобрать, а named: защищённое названо в тексте команды. Общее с kimi_rules.py."""
+    G = C.G
     cwd, targets = G.write_targets(event, tool, tool_input)
     cmd = tool_input.get("command") or ""
-    # ~/.codex, папка guard и вторая папка Codex; $CODEX_HOME роли codex-dev сюда не входит (codex_files)
-    named = WORDS.search(cmd) or (len(C.codex_files()) > 2 and "CODEX_HOME" in cmd)
     if G.UNRESOLVED in targets and named:
-        return ["цель записи не разобрать, а в команде названы настройки Codex или файлы guard"]
+        return None
     for d in C._logical_dirs(tool, tool_input, cwd):
         targets += G.write_targets({**event, "cwd": d}, tool, tool_input)[1]
     targets = C._cd_then(event, tool, tool_input, [p for p in targets if p != G.UNRESOLVED])
@@ -136,6 +136,17 @@ def own_guard(event, tool, tool_input):
     home, folders = os.path.realpath(G.HOME), {G._key(os.path.dirname(p)) for p in C.codex_files()}
     return [p for p in dict.fromkeys(targets) if G._inside(p, prot) or _codex_config(p, folders)
             or (any(G._inside(x, [p]) for x in prot) and not G._inside(home, [p]))]
+
+
+def own_guard(event, tool, tool_input):
+    """Цели записи среди guarded() и настроек Codex."""
+    cmd = tool_input.get("command") or ""
+    # ~/.codex, папка guard и вторая папка Codex; $CODEX_HOME роли codex-dev сюда не входит (codex_files)
+    named = WORDS.search(cmd) or (len(C.codex_files()) > 2 and "CODEX_HOME" in cmd)
+    bad = hits(event, tool, tool_input, guarded(), named)
+    if bad is None:
+        return ["цель записи не разобрать, а в команде названы настройки Codex или файлы guard"]
+    return bad
 
 
 def problem(event, tool, tool_input):
