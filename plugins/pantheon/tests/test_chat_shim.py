@@ -267,4 +267,7 @@ class Shim(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    done = unittest.main(exit=False).result
+    bad = len(done.failures) + len(done.errors) + len(done.unexpectedSuccesses)
+    print(f"тестов: {done.testsRun}, не прошло: {bad}", flush=True)  # строку итога ждёт run-tests.py
+    sys.exit(1 if bad or not done.testsRun else 0)
