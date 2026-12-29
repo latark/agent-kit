@@ -110,8 +110,8 @@ check("отказы и --status файл не меняли", read(FILE) == befor
 code, out = run()
 data = json.loads(read(FILE))
 check("подключение: код 0, проба прошла, говорит о выборе при запуске Codex и что не проверяется", code == 0
-      and "проверка отвечает и запрещает" in out and "после одного выбора" in out and "Trust all and continue" in out
-      and "codex exec" in out and " /hooks" not in out and "WebSearch" in out, out)
+      and "проверка отвечает" in out and "после одного выбора" in out and "Trust all and continue" in out
+      and "codex exec" in out and " /hooks" not in out and "--status" in out and "WebSearch" not in out, out)
 check("чужие хуки есть — сказано, что выбор разрешит и их", "Review hooks" in out, out)
 check("чужие записи целы и на прежних местах", data["description"] == "мои хуки" and data["hooks"]["Stop"] == FOREIGN["hooks"]["Stop"]
       and data["hooks"]["PreToolUse"][0] == FOREIGN["hooks"]["PreToolUse"][0], data)

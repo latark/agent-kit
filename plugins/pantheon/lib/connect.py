@@ -359,10 +359,9 @@ class Program(NamedTuple):
     state: Callable                # () -> (подключена, что не так, что осталось человеку)
     damaged: Callable              # () -> файл испорчен вместе с нашей записью
     details: Callable              # () -> пробелы защиты для статуса
-    gaps: str
 
 
-PROGRAMS = (Program("codex", "Codex", found, plan, pending, change, probe, trouble, damaged, details, GAPS),)
+PROGRAMS = (Program("codex", "Codex", found, plan, pending, change, probe, trouble, damaged, details),)
 
 
 def check():
@@ -409,15 +408,14 @@ def connect_one(p):
         if why:
             print(f"{p.title}: не работает — {why}")
             return False
-        print(f"{p.title}: проверка отвечает и запрещает (пробный запуск). Это ещё не значит, что {p.title} её зовёт.")
         _, why, todo = p.state()
         if todo:
-            print(f"{p.title}: начнёт действовать после одного выбора — {todo}")
+            print(f"{p.title}: проверка отвечает, но защита начнёт действовать после одного выбора — {todo}")
         elif why:
             print(f"{p.title}: {why}")
         else:
-            print(f"{p.title}: хуки подтверждены — защита действует.")
-        print(p.gaps)
+            print(f"{p.title}: хуки подтверждены, проверка отвечает — защита действует.")
+        print(f"Что проверяется и что нет — pantheon connect {p.name} --status")
         return bool(todo) or not why
     return bool(guarded(p, steps))
 

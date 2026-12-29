@@ -511,8 +511,7 @@ maint-pre pantheon это значит: сбой ctx.py при maintenance.json 
 
 ### Вольные сессии Codex (metis-1710)
 
-`pantheon connect` (владелец, в своём терминале: список найденного и один вопрос) или `pantheon connect codex` (без
-вопроса) пишет в личный `hooks.json` Codex три хука — PreToolUse
+`pantheon connect codex` (владелец, в своём терминале) пишет в личный `hooks.json` Codex три хука — PreToolUse
 (`onFailure: "block"`), PostToolUse, UserPromptSubmit. Все зовут `hooks/codex_gate.py`: своих правил в нём нет, он
 переводит событие Codex в события Claude Code и прогоняет их через обработчики `hooks.json` этого плагина (guard, taint,
 mcp_gate). `apply_patch` — отдельное событие на каждый файл; удаление судится и как правка, и как `rm`. Ответ — самый
@@ -547,17 +546,8 @@ protect-config, для ролей Claude — его обычный список.
 Не покрыто: обход папки (`grep -r x .`, `cp -r`), в которой лежит закрытый файл; запись и чтение из скрипта (python, make, `find -exec`), через MCP и `codex app-server`; флаг codex из
 переменной; `[features] hooks = false`, который уже лежит в config.toml доверенного проекта; список `permissions.ask`;
 запреты для других инструментов; WebSearch и ввод в уже открытую команду (`write_stdin`) — Codex 0.179 не шлёт о них
-событий; `spawn_agent` идёт как Agent.
-
-Хуки работают только после одного выбора человека в Codex: при следующем запуске он спрашивает «Hooks need review» —
-пункт «Trust all and continue». Этот выбор разрешает и чужие хуки из того же файла; посмотреть их — «Review hooks».
-`codex exec` до выбора работает без защиты. Доверие за человека команда не записывает. После записи она запускает
-записанную команду хука на событии PreToolUse (безвредная команда — код 0, запись в `~/.codex/config.toml` — код 2): это
-показывает, что проверка отвечает и запрещает, но не что Codex её зовёт. `.env` сам по себе guard не закрывает — только
-запрет в ваших `permissions.deny`. `pantheon connect codex --status` говорит, подтверждены ли хуки; `pantheon disconnect`
-(и прежнее `connect codex --off`) убирает только свои записи, нужен терминал. Из вкладки Orca с дополнительной учёткой
-`CODEX_HOME` указывает в копию, которую Orca пересобирает из `~/.codex`, — команда пишет в `~/.codex`; любой другой
-`CODEX_HOME` уважается.
+событий; `spawn_agent` идёт как Agent. Хуки работают только после подтверждения человеком в Codex (`/hooks`); `pantheon connect codex --status`
+говорит, подтверждены ли они.
 
 ### Демон хуков guard (metis-0330, ступень 2)
 
