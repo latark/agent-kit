@@ -134,6 +134,18 @@ def main():
     fm = lambda body: f"---\nname: x\n{body}\n---\nтекст\n"  # noqa: E731
     cases = [
         # (имя, ожидание, папка запуска, (роль, субагент), (инструмент, вход)[, cwd])
+        # --- metis-1714: хуки и настройки Codex — как ~/.claude/settings.json: ролям отказ, вашей сессии можно ---
+        *[(f"{f} Codex: {n} — {'можно' if d == 'allow' else 'отказ'}", d, APP, who, t) for f in ("hooks.json", "config.toml")
+          for n, d, who, t in (("Write координатора", "deny", COORD, W(".codex/" + f, "x")),
+                               ("Bash субагента", "deny", ("dev-opus", True), B(f"echo x > ~/.codex/{f}")),
+                               ("сессия без роли", "allow", ("", False), W(".codex/" + f, "x")))],
+        *[(f"команда codex от {n} (metis-1714): {c}", d, APP, who, B(c)) for c, d in (
+            ("codex features disable hooks", "deny"), ("codex exec -c features.hooks=false x", "deny"), ("CODEX_HOME=/x codex exec x", "deny"),
+            ("codex mcp add a -- b", "deny"), ("codex mcp list", "allow"), ("codex exec x", "allow"), ("pantheon exec codex < p", "allow"))
+          for n, who in (("координатора", COORD), ("субагента", ("dev-opus", True)))],
+        ("команда codex в сессии без роли — решает владелец", "allow", APP, ("", False), B("codex features disable hooks")),
+        ("CODEX_HOME роли codex-dev этим правилом не закрыт", "allow", APP, ("", False),
+         B("echo x > ~/.local/state/pantheon/codex-dev/config.toml")),
         # --- «Готово, когда» 1: своё — можно, чужой проект — отказ ---
         ("athena-proja правит app/.claude/skills/x/SKILL.md (текст) — можно", "allow", APP, COORD, W(skill)),
         ("athena: чужой проект sitebuilder/.claude/skills — отказ", "deny", APP, COORD,

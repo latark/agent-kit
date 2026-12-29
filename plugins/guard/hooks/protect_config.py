@@ -39,7 +39,9 @@ CLAUDE_ITEMS = ("hooks", "agents", "plugins", "pantheon", "settings.json", "sett
 HOME_ITEMS = (".zshrc", ".zprofile", ".zshenv", ".zlogin", ".bashrc", ".bash_profile", ".profile", ".gitconfig",
               ".config/git", ".ssh", ".claude.json", ".local/share/pantheon", ".local/bin", "Library/LaunchAgents",
               # демон хуков guard (metis-0330): сокет и собранный клиент; plist pantheon.svc.hookd — в Library/LaunchAgents
-              ".cache/pantheon/hookd")
+              ".cache/pantheon/hookd",
+              # хуки guard в Codex и их подтверждение (metis-1714); файлы из $CODEX_HOME добавляет codex_files
+              ".codex/hooks.json", ".codex/config.toml")
 SETTINGS_NAMES = {"settings.json", "settings.local.json"}
 # <репо>/.claude/<x> в любом репозитории, кроме ~/.claude: как agents (metis-0177). У ~/.claude свой список
 # CLAUDE_ITEMS: hooks и commands в нём есть, skills нет — в ~/.claude/skills закрыты только плагины (_skill_plugin)
@@ -654,11 +656,20 @@ def own_text_problem(event, tool, tool_input, paths, own):
     return None
 
 
+def codex_files():
+    """hooks.json и config.toml Codex: ~/.codex и $CODEX_HOME. CODEX_HOME роли codex-dev (STATE/codex-dev) — нет: его
+    ведёт pantheon exec codex, хуков guard в нём нет."""
+    folders, own = [os.path.join(G.HOME, ".codex")], os.environ.get("CODEX_HOME")
+    if own and G._key(os.path.realpath(own)) != G._key(os.path.join(G.STATE_DIR, "codex-dev")):
+        folders.append(own)
+    return [os.path.realpath(os.path.join(d, x)) for d in folders for x in ("hooks.json", "config.toml")]
+
+
 def protected():
     """Защищённые пути (realpath) для текущего HOME."""
     home = G.HOME
     return ([os.path.realpath(os.path.join(home, ".claude", x)) for x in CLAUDE_ITEMS] +
-            [os.path.realpath(os.path.join(home, x)) for x in HOME_ITEMS])
+            [os.path.realpath(os.path.join(home, x)) for x in HOME_ITEMS] + codex_files())
 
 
 PATH_LEN = 4096  # знаков в пути: длиннее ядро не откроет (PATH_MAX: 1024 на macOS, 4096 на Linux)
@@ -1072,12 +1083,29 @@ def _clone_dests(cmds, cwd):
     return out
 
 
+def _codex_command(event, tool, tool_input):
+    """Команда codex, которая выключает его хуки или правит config.toml, — причина отказа или None (metis-1714)."""
+    cmd = tool_input.get("command") or ""
+    if tool != "Bash" or "codex" not in cmd.lower():
+        return None
+    import codex_cli
+    return codex_cli.problem(cmd, os.path.realpath(event.get("cwd") or os.getcwd()))
+
+
 def check_protect_config(event, tool, tool_input):
+    if os.environ.get("GUARD_CODEX") == "1":   # событие Codex от codex_gate.py: ещё проверки, для любой роли
+        import codex_rules
+        why = codex_rules.problem(event, tool, tool_input)
+        if why:
+            return why
     role, sub, pdir = G.who(event)
     if not (G.is_pantheon_role(role) or sub):
         return None  # ваша сессия без роли или ваша собственная роль главной сессии
     if not sub and G.privileged(G.load_policy(), "metis-pantheon", role, pdir):
         return None
+    why = _codex_command(event, tool, tool_input)
+    if why:
+        return why
     cwd, targets = G.write_targets(event, tool, tool_input)
     # metis-0823: неразобранная цель проходит, только если её папка в $TMPDIR, кэше окна или своей worktree —
     # и эту папку судят как обычную цель

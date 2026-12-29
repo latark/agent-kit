@@ -137,6 +137,7 @@ hosts = "primary" идут только на главном Mac (primary_host).
   pantheon mmv [--days N]               минуты владельца на систему по дням (по меткам owner-log) → STATE/mmv.jsonl
   pantheon logs-backup status | run [--fresh] | restore [снимок] [журнал…] [--apply]   местные копии owner-log и записей
                                         шлюза (lib/logs_backup.py, metis-1028): restore — проба; --apply — только в вашем терминале
+  pantheon connect codex [--off|--status]   проверки guard в вольных сессиях Codex (lib/connect.py, metis-1710): только ваш терминал
   pantheon bench list | check | run --model <id> [--task ID] [--runs N] [--max-usd X] | report [--json]   замер модели
                                         на задачах из слитых PR agent-kit (lib/bench.py): тест, время, токены, $
   pantheon sync-answers                 ваш ответ на доске по карантину ~/.claude — применить сразу (sync.sh), без новой сессии
@@ -10122,6 +10123,7 @@ def check(paths=None, quiet=False):
         check_layout(quiet)  # папка вне карты «что где» — предупреждение (metis-0899)
         check_private_cover(quiet)  # личная папка вне [private] paths — предупреждение (metis-0894)
         check_excluded()
+        _plugin_map_mod("connect").check()   # Codex подключён, а хуки не подтверждены, выключены или устарели (metis-1714)
         browser_mod().check_sites(quiet)  # нет [browser] read_sites в policy.toml — предупреждение (metis-1112)
         coord_errs = check_coordinators(quiet)
         coord_errs += check_task_projects(T, quiet)
@@ -10955,6 +10957,8 @@ def main(argv):
         return mmv_mod().main(rest, STATE, now())
     if cmd == "logs-backup":
         return _plugin_map_mod("logs_backup").main(rest, STATE, now())
+    if cmd == "connect":
+        return _plugin_map_mod("connect").main(rest)
     if cmd == "bench":
         return _plugin_map_mod("bench").main(rest, STATE, AGENT_KIT_DIR, bench_launch)
     if cmd == "qmd":
