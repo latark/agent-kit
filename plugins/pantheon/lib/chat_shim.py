@@ -185,7 +185,7 @@ def prepare(P, argv, cwd, found):
     if resume is False:
         return None
     fork = "--fork-session" in argv
-    sid =(values(argv, "--session-id") or [None])[-1]
+    sid = (values(argv, "--session-id") or [None])[-1]
     sid = sid or (None if fork else resume)
     with P.lock("start-" + name, block=False) as got:
         if not got:
