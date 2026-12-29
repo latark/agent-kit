@@ -137,7 +137,7 @@ hosts = "primary" идут только на главном Mac (primary_host).
   pantheon mmv [--days N]               минуты владельца на систему по дням (по меткам owner-log) → STATE/mmv.jsonl
   pantheon logs-backup status | run [--fresh] | restore [снимок] [журнал…] [--apply]   местные копии owner-log и записей
                                         шлюза (lib/logs_backup.py, metis-1028): restore — проба; --apply — только в вашем терминале
-  pantheon connect | disconnect [codex] [--yes|--status]   проверки guard в других нейросетях (lib/connect.py): меняет только ваш терминал
+  pantheon connect | disconnect [codex|kimi] [--yes|--status]   проверки guard в других нейросетях (lib/connect.py): меняет только ваш терминал
   pantheon bench list | check | run --model <id> [--task ID] [--runs N] [--max-usd X] | report [--json]   замер модели
                                         на задачах из слитых PR agent-kit (lib/bench.py): тест, время, токены, $
   pantheon sync-answers                 ваш ответ на доске по карантину ~/.claude — применить сразу (sync.sh), без новой сессии
