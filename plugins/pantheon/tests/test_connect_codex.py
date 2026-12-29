@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""pantheon connect codex [--off|--status] — lib/connect.py (metis-1710).
+"""pantheon connect / disconnect — lib/connect.py (metis-1710).
 
 Запуск: python3 -I plugins/pantheon/tests/test_connect_codex.py  (код выхода 0 — все прошли)
 Временный HOME с чужими хуками: подключение дописывает свои записи в конец, отключение убирает только их, копия
 прежнего файла — рядом, config.toml не меняется; испорченный файл не трогается; из-под агента — отказ; --status видит
-подтверждение по хешу Codex (образцы сняты с codex app-server 0.179, hooks/list). Настоящие ~/.codex и ~/.claude не
+подтверждение по хешу Codex (образцы сняты с codex app-server 0.179, hooks/list); connect без имени — список, один вопрос
+и проба записанной команды настоящим переходником; папка Codex, которую ведёт Orca. Настоящие ~/.codex и ~/.claude не
 читаются и не пишутся."""
 import importlib.util
 import json
@@ -40,27 +41,35 @@ def read(path):
         return fh.read()
 
 
-for d in (CODEX, GUARD, BIN):
+for d in (CODEX, BIN):
     os.makedirs(d)
-for n in ("python.sh", "codex_gate.py", "hooks.json"):
-    write(os.path.join(GUARD, n), "x")
+# настоящий плагин guard: проба после подключения запускает записанную команду хука
+shutil.copytree(os.path.join(HERE, "..", "..", "guard"), os.path.dirname(GUARD),
+                ignore=shutil.ignore_patterns("tests", "__pycache__"))
 write(os.path.join(BIN, "codex"), "#!/bin/sh\necho codex-cli 0.179.0\n")
 os.chmod(os.path.join(BIN, "codex"), 0o755)
-ENV = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "PANTHEON", "CODEX"))} \
+ENV = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "PANTHEON", "CODEX", "ORCA", "GUARD"))} \
     | {"HOME": HOME, "PATH": BIN + ":/usr/bin:/bin"}
-CMD = [sys.executable, "-I", os.path.join(LIB, "pantheon.py"), "connect", "codex"]
+PANTHEON = [sys.executable, "-I", os.path.join(LIB, "pantheon.py")]
 
 
-def run(*args, tty=False, **env):
-    """Команда → (код, вывод); tty — терминал на вводе, как у владельца."""
+def cli(*args, tty=False, answer="", **env):
+    """pantheon <args> → (код, вывод); tty — терминал на вводе, как у владельца, answer — что в нём набрано."""
     fds = pty.openpty() if tty else ()
     try:
-        r = subprocess.run([*CMD, *args], env={**ENV, **env}, stdin=fds[1] if tty else subprocess.DEVNULL,
+        if answer:
+            os.write(fds[0], (answer + "\n").encode())
+        r = subprocess.run([*PANTHEON, *args], env={**ENV, **env}, stdin=fds[1] if tty else subprocess.DEVNULL,
                            capture_output=True, text=True, timeout=60)
     finally:
         for fd in fds:
             os.close(fd)
     return r.returncode, r.stdout + r.stderr
+
+
+def run(*args, **kw):
+    """pantheon connect codex <args>."""
+    return cli("connect", "codex", *args, **kw)
 
 
 def warn(**env):
@@ -100,7 +109,10 @@ check("отказы и --status файл не меняли", read(FILE) == befor
 
 code, out = run()
 data = json.loads(read(FILE))
-check("подключение: код 0, говорит нажать /hooks и что не проверяется", code == 0 and "/hooks" in out and "WebSearch" in out, out)
+check("подключение: код 0, проба прошла, говорит о выборе при запуске Codex и что не проверяется", code == 0
+      and "проверка отвечает" in out and "после одного выбора" in out and "Trust all and continue" in out
+      and "codex exec" in out and " /hooks" not in out and "--status" in out and "WebSearch" not in out, out)
+check("чужие хуки есть — сказано, что выбор разрешит и их", "Review hooks" in out, out)
 check("чужие записи целы и на прежних местах", data["description"] == "мои хуки" and data["hooks"]["Stop"] == FOREIGN["hooks"]["Stop"]
       and data["hooks"]["PreToolUse"][0] == FOREIGN["hooks"]["PreToolUse"][0], data)
 pre = data["hooks"]["PreToolUse"][1]
@@ -133,7 +145,7 @@ check("check: подключён и подтверждён — молчит", wa
 write(CONFIG, trust.replace(HASHES["PreToolUse"], "0" * 64))
 check("--status: подтверждена другая запись — не работает", "не подтверждены" in run("--status")[1])
 write(CONFIG, trust.replace("[hooks.state", "enabled = false\n[hooks.state", 2).replace("enabled = false\n", "", 1))
-check("--status: хук выключен в Codex — не работает", "не подтверждены" in run("--status")[1])
+check("--status: хук выключен в Codex — не работает", "выключены в самом Codex" in run("--status")[1])
 check("check: хук выключен — строка", "выключены" in warn(), warn())
 write(CONFIG, trust)
 os.rename(os.path.join(GUARD, "codex_gate.py"), os.path.join(GUARD, "x"))
@@ -174,6 +186,61 @@ for name, extra, off in (("hooks = false", "hooks = false", True), ("codex_hooks
           ("хуки выключены в config.toml" in out) == off and ("хуки выключены в config.toml" in warn()) == off, out + warn())
 check("--status: сказано, что проверяется и что нет", "permissions.deny" in out and "Не проверяется" in out and "app-server" in out, out)
 write(CONFIG, trust_all)
+
+# без имени: список, один вопрос; отключение — только свои записи
+os.remove(FILE)
+write(FILE, json.dumps(FOREIGN, ensure_ascii=False))
+write(os.path.join(BIN, "kimi"), "#!/bin/sh\n")
+os.chmod(os.path.join(BIN, "kimi"), 0o755)
+start = read(FILE)
+code, out = cli("connect")
+check("без имени и без терминала — отказ с подсказкой, ничего не записано", code == 2 and "--yes" in out and read(FILE) == start, out)
+code, out = cli("connect", "--yes", CLAUDECODE="1", PANTHEON_ROLE="x")
+check("без имени из-под агента и с --yes — отказ", code == 2 and "только владелец" in out and read(FILE) == start, out)
+code, out = cli("connect", tty=True, answer="нет")
+check("без имени: список, вопрос, «нет» — ничего не записано", code == 0 and "Подключить?" in out and FILE in out
+      and "Claude Code — защита уже действует" in out and "пока не защищается: kimi" in out and read(FILE) == start, out)
+code, out = cli("connect", tty=True, answer="да")
+check("без имени, «да»: подключено, один вопрос", code == 0 and out.count("Подключить?") == 1 and C.MARK in read(FILE), out)
+done = read(FILE)
+code, out = cli("connect", tty=True)
+check("всё уже подключено — вопроса нет, статус, файл тот же", code == 0 and "Подключить?" not in out
+      and "уже подключён" in out and read(FILE) == done, out)
+code, out = cli("connect", "--status", CLAUDECODE="1")
+check("--status без имени", code == 0 and "Codex:" in out and "Claude Code" in out, out)
+code, out = cli("disconnect", tty=True, answer="нет")
+check("disconnect без имени, «нет» — записи на месте", code == 0 and "Отключить?" in out and read(FILE) == done, out)
+code, out = cli("disconnect", "--yes")
+check("disconnect без терминала — отказ и с --yes", code == 2 and read(FILE) == done, out)
+code, out = cli("disconnect", tty=True, answer="да")
+check("disconnect без имени убирает свои записи, чужие целы", code == 0 and json.loads(read(FILE)) == FOREIGN, out)
+code, out = cli("disconnect", tty=True)
+check("отключать нечего — без вопроса", code == 0 and "убирать нечего" in out and "Отключить?" not in out, out)
+code, out = cli("connect", "--yes")
+check("--yes без терминала подключает без вопроса", code == 0 and "Подключить?" not in out and C.MARK in read(FILE), out)
+check("disconnect <имя> — без вопроса", cli("disconnect", "codex", tty=True)[0] == 0 and json.loads(read(FILE)) == FOREIGN)
+
+# проба: переходник, который всё пропускает, — «не работает»
+gate = read(os.path.join(GUARD, "codex_gate.py"))
+write(os.path.join(GUARD, "codex_gate.py"), "raise SystemExit(0)\n")
+code, out = run()
+check("проба не прошла — «не работает» с причиной, код 1", code == 1 and "не работает — проверка не запретила" in out, out)
+write(os.path.join(GUARD, "codex_gate.py"), gate)
+
+# CODEX_HOME из вкладки Orca с дополнительной учёткой — пишем в ~/.codex; любой другой — уважаем
+for name, orca, extra in (("учётка", "Library/Application Support/orca/codex-accounts/a1/home", {}),
+                          ("общая копия", "data/codex-runtime-home/home", {"ORCA_CODEX_HOME": "same"})):
+    folder = os.path.join(HOME, orca)
+    os.makedirs(folder)
+    os.remove(FILE)
+    env = {"CODEX_HOME": folder} | {k: folder for k in extra}
+    code, out = run(**env)
+    check(f"Orca, {name}: запись в ~/.codex, сказано; статус смотрит туда же", code == 0 and "Orca" in out and os.path.exists(FILE)
+          and not os.listdir(folder) and "не работает — хуки не подтверждены" in run("--status", **env)[1], out)
+own = os.path.join(ROOT, "codex-accounts", "mine", "home")
+os.makedirs(own)
+check("свой CODEX_HOME уважается", run(CODEX_HOME=own)[0] == 0 and os.path.exists(os.path.join(own, "hooks.json")))
+os.remove(os.path.join(BIN, "kimi"))
 
 write(FILE, "{ " + C.MARK)
 check("check: испорчен файл с нашей записью — строка, а не падение", warn().startswith("предупреждение · Codex:"), warn())

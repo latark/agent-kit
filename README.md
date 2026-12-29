@@ -114,7 +114,9 @@
   `--markers ФАЙЛ` или `PANTHEON_TRACE_MARKERS`, нет файла — пропуск); Codex (`--codex`, `--no-codex`, без флагов —
   вопрос, по умолчанию нет). До push — `pantheon traces` (та же проверка, что CI check-traces, по файлам репозитория; маркеры —
   `--markers ФАЙЛ`, `PANTHEON_TRACE_MARKERS` или `~/.config/pantheon/trace-markers.txt`; нет файла — отказ, код 2) и
-  `pantheon traces install-hook` (pre-push в репозитории, без молчаливой замены чужого хука). `pantheon-setup --add codex` — только шаг Codex на готовой установке. К системе
+  `pantheon traces install-hook` (pre-push в репозитории, без молчаливой замены чужого хука).
+  Один вопрос про Codex подключает и второго исполнителя, и проверки в его сессиях (как `pantheon connect codex`);
+  `pantheon-setup --add codex` — только этот шаг на готовой установке. К системе
   `setup.py` ходит через `lib/platform_macos.py` (launchd, sandbox-exec, Связка ключей, текст про
   уведомления). Тест — `plugins/pantheon/tests/test_setup.py`, все внешние программы в нём — заглушки.
 - Резервная копия (metis-0476): шаг установщика после входа в GitHub и `pantheon-setup --add backup` на готовой
@@ -1715,8 +1717,9 @@
   «Ночной полный набор: <файл> красный на main» и тревога, падения из карантина раннера называются, но задач не дают.
   Прогона нет или он идёт — ждёт; нового итога дольше 48 ч или части не стартовали — тревога. Итог — строка
   `nightly-tick:` в `logs/tick.log`.
-- `plugins/pantheon/lib/connect.py` — `pantheon connect codex [--off|--status]`: проверки guard в вольных сессиях Codex,
-  запись в личный `hooks.json` Codex без правки чужих записей; подключает и отключает владелец (metis-1710).
+- `plugins/pantheon/lib/connect.py` — `pantheon connect [codex] [--status|--yes]` и `pantheon disconnect [codex]`:
+  проверки guard в вольных сессиях Codex, запись в личный `hooks.json` Codex без правки чужих записей и проба записанной
+  команды; без имени — список найденного и один вопрос; меняет только владелец (metis-1710).
 - `plugins/pantheon/lib/owner_tty.py` — кто зовёт команду «только владелец в своём терминале»: владелец или агент
   (metis-1718). Метку Claude наследует и терминал, открытый из сессии, поэтому при ней решает цепочка процессов до `login`.
 - `plugins/pantheon/lib/logs_backup.py` — местные копии журналов владельца и шлюза (metis-1028).
@@ -1937,7 +1940,7 @@
     python3 -I .github/scripts/test_release.py    # выпуск Action: номер от прошлого выпуска, releases.json, гонка push, права
     python3 -I plugins/pantheon/tests/test_baseline.py   # замер «как сейчас»: задачи по git commit, сообщения, возвраты, цена
     python3 -I plugins/pantheon/tests/test_hooks.py   # хуки контекста и owner-log
-    python3 -I plugins/pantheon/tests/test_connect_codex.py   # connect codex: чужие хуки целы, копия, --off, подтверждение, отказ агенту
+    python3 -I plugins/pantheon/tests/test_connect_codex.py   # connect и disconnect: один вопрос, проба, чужие хуки целы, копия, подтверждение, Orca, отказ агенту
     python3 -I plugins/pantheon/tests/test_owner_tty.py   # владелец или агент: унаследованная метка, цепочка процессов
     python3 -I plugins/pantheon/tests/test_logs_backup.py   # копии owner-log и записей шлюза: снимок, порча, ротация, восстановление
     python3 -I plugins/project-tools/tests/test_project_tools.py   # карта стеков, apply, одобрения, Codex, подсказка
