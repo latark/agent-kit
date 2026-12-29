@@ -98,6 +98,13 @@ code, out = cli("disconnect", "kimi")
 check("без меток отключение убирает только свои таблицы", code == 0 and hooks() == [{"event": "Stop", "command": "echo stop"}]
       and tomllib.loads(read())["services"]["search"], read())
 
+# от прежнего блока осталась метка «начало» без «конца», ниже — текст владельца
+for label, own in (("комментарии", "# моя заметка\n"), ("комментарий и таблица", "# моя заметка\n[mine]\na = 1\n")):
+    write(CONFIG, FOREIGN + "# pantheon: начало\n" + own)
+    on, off = cli("connect", "kimi")[0], cli("disconnect", "kimi")[0]
+    check(f"обрезанный блок, ниже {label}: отключается, чужое на месте", (on, off) == (0, 0) and own in read()
+          and len(hooks()) == 1, read())
+
 for name, text, want in (("hooks = [...]", 'hooks = [{ event = "Stop", command = "x" }]\n', "hooks = [...]"),
                          ("не TOML", "model = \n", "не читается как TOML")):
     write(CONFIG, text)

@@ -110,8 +110,7 @@
   project-tools; пустой `~/ai/pantheon` из `plugins/pantheon/template/pantheon/` с `git init`; `pantheon install`;
   `pantheon roles build`; вход git в GitHub через gh (`gh auth setup-git` — только после явного «да»);
   резервная копия (ниже); проверка, что стоит terminal-notifier (не ставит, а печатает команду `brew install`);
-  проверка личных следов (`scripts/check-traces.py` по файлам     python3 -I plugins/pantheon/tests/test_connect_kimi.py   # connect kimi: config.toml побайтно, отказ на inline hooks, политика, старый guard
-    python3 -I plugins/pantheon/tests/test_owner_tty.py
+  проверка личных следов (`scripts/check-traces.py` по файлам установщика и собранным ролям, маркеры —
   `--markers ФАЙЛ` или `PANTHEON_TRACE_MARKERS`, нет файла — пропуск); Codex (`--codex`, `--no-codex`, без флагов —
   вопрос, по умолчанию нет). До push — `pantheon traces` (та же проверка, что CI check-traces, по файлам репозитория; маркеры —
   `--markers ФАЙЛ`, `PANTHEON_TRACE_MARKERS` или `~/.config/pantheon/trace-markers.txt`; нет файла — отказ, код 2) и
@@ -1929,6 +1928,7 @@
     python3 -I plugins/pantheon/tests/test_baseline.py   # замер «как сейчас»: задачи по git commit, сообщения, возвраты, цена
     python3 -I plugins/pantheon/tests/test_hooks.py   # хуки контекста и owner-log
     python3 -I plugins/pantheon/tests/test_connect_codex.py   # connect и disconnect: один вопрос, проба, чужие хуки целы, копия, подтверждение, Orca, отказ агенту
+    python3 -I plugins/pantheon/tests/test_connect_kimi.py   # connect kimi: config.toml побайтно, отказ на inline hooks, политика, старый guard
     python3 -I plugins/pantheon/tests/test_owner_tty.py   # владелец или агент: унаследованная метка, цепочка процессов
     python3 -I plugins/pantheon/tests/test_logs_backup.py   # копии owner-log и записей шлюза: снимок, порча, ротация, восстановление
     python3 -I plugins/project-tools/tests/test_project_tools.py   # карта стеков, apply, одобрения, Codex, подсказка

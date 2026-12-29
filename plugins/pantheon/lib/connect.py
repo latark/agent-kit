@@ -436,7 +436,8 @@ def kimi_current(mine):
 def kimi_strip(text):
     """Текст без своего блока и без своих таблиц [[hooks]], оставшихся вне меток."""
     begin, end = re.escape(KIMI_BEGIN), re.escape(KIMI_END)
-    text = re.sub(rf"(?ms)^{begin}\r?\n.*?^{end}\r?\n", "", text)
+    # второй метки «начало» внутри блока нет: иначе от обрезанного блока до нового «конца» пропал бы чужой текст
+    text = re.sub(rf"(?ms)^{begin}\r?\n(?:(?!^{begin}).)*?^{end}\r?\n", "", text)
     # блок в конце файла без перевода строки: вместе с тем переводом, что был добавлен перед ним
     text = re.sub(rf"(?s)(?:\A|\r?\n){begin}\r?\n(?:(?!{begin}).)*?\n{end}\Z", "", text)
     out = []
@@ -741,7 +742,7 @@ def refusal(command, names, flags):
     """Почему менять нельзя, или None."""
     who = owner_tty()
     if who.by_agent():
-        return ("подключает и отключает только владелец в своём терминале, не из Claude Code и не из Codex; ничего не "
+        return ("подключает и отключает только владелец в своём терминале, не из Claude Code, Codex или Kimi; ничего не "
                 f"изменено. {who.HINT}")
     if sys.stdin.isatty():
         return None
