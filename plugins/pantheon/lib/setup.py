@@ -4,7 +4,7 @@
 
 Шаги по порядку, у каждого строка итога «ок / пропуск / не вышло: почему». До любых изменений две проверки:
 Пантеон уже есть (отказ, ничего не меняем) и нет Claude Code (отказ). Режимы `--add codex` и `--add backup` — только
-шаг Codex или шаг резервной копии (`--backup-name ИМЯ`, по умолчанию pantheon-hq) на готовой установке. К системе ходит только через platform_macos.py. Пути — от HOME и PANTHEON_HOME/PANTHEON_STATE.
+шаг Codex (исполнитель и проверки в его сессиях) или шаг резервной копии (`--backup-name ИМЯ`, по умолчанию pantheon-hq) на готовой установке. К системе ходит только через platform_macos.py. Пути — от HOME и PANTHEON_HOME/PANTHEON_STATE.
 """
 import base64
 import importlib.util
@@ -25,6 +25,7 @@ AGENTS = os.path.join(HOME, ".claude", "agents")
 DEFAULT_MARKET = "agent-kit"
 PLUGINS = ("guard", "pantheon", "project-tools")
 YES = ("да", "д", "y", "yes")
+CODEX_QUESTION = "Подключить Codex (второй исполнитель задач и проверки Пантеона в его сессиях)?"
 
 failures = []
 
@@ -558,6 +559,29 @@ def step_codex():
     return True
 
 
+def step_codex_checks():
+    """Проверки Пантеона в сессиях Codex (lib/connect.py): согласие уже получено общим вопросом."""
+    step = "проверки в Codex"
+    try:
+        mod = _load("pantheon_connect", os.path.join(LIB, "connect.py"))
+        if not shutil.which("codex") or not os.path.isdir(mod.codex_dir()):
+            report(step, "пропуск", "Codex не установлен или ещё не запускался; позже: `pantheon connect`")
+        elif mod.owner_tty().by_agent():
+            report(step, "пропуск", "подключает только владелец в своём терминале; позже: `pantheon connect`")
+        else:
+            code = mod.main(["codex"])
+            report(step, "не вышло" if code else "ок", "причина выше; позже: `pantheon connect`" if code else "")
+    except Exception as e:  # noqa: BLE001 — любая ошибка — строка итога, установка идёт дальше
+        report(step, "не вышло", f"{type(e).__name__}: {e}")
+
+
+def connect_codex():
+    """Один шаг Codex: исполнитель задач и проверки в его сессиях; недоступный исполнитель проверкам не мешает."""
+    executor = step_codex()
+    step_codex_checks()
+    return executor and "проверки в Codex" not in failures
+
+
 # --- главное --------------------------------------------------------------------------------------------------
 
 def parse(argv):
@@ -594,7 +618,7 @@ def main(argv):
         print("pantheon-setup: пока только macOS.", file=sys.stderr)
         return 1
     if o["add"] == "codex":
-        return 0 if step_codex() else 1
+        return 0 if connect_codex() else 1
     if o["add"] == "backup":
         return 0 if step_backup(o["backup-name"]) else 1
     if os.path.exists(PANTHEON) and (not os.path.isdir(PANTHEON) or os.listdir(PANTHEON)):
@@ -620,11 +644,11 @@ def main(argv):
     step_backup(o["backup-name"])
     step_notifier()
     step_traces(root, o["markers"])
-    want = o["codex"] if o["codex"] is not None else ask("Подключить Codex (второй исполнитель задач)?")
+    want = o["codex"] if o["codex"] is not None else ask(CODEX_QUESTION)
     if want:
-        step_codex()
+        connect_codex()
     else:
-        report("Codex", "пропуск", "не выбран (позже: `pantheon executors login`)")
+        report("Codex", "пропуск", "не выбран (позже: `pantheon connect` и `pantheon executors login`)")
     print()
     if failures:
         print("Не вышло: " + ", ".join(failures) + ". Исправьте причину и запустите нужный шаг руками "
