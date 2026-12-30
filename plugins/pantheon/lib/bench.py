@@ -123,12 +123,41 @@ def pick_tasks(tasks, tid):
     return got
 
 
+# --- сигналы ---
+
+@contextlib.contextmanager
+def held_signals():
+    """Пока идёт команда, SIGINT, SIGTERM и SIGHUP только запоминаются → список пришедших; прежний обработчик
+    срабатывает на выходе, когда потомок уже погашен и собран.
+
+    Исключение из обработчика внутри Popen.wait может прийти между взятием Popen._waitpid_lock и try: замок остаётся
+    взятым, и следующий p.wait() ждёт вечно (metis-1717). Внутри Popen() оно теряет уже запущенный процесс.
+    Выключенный (nohup) и системный обработчик не подменяются."""
+    got, old = [], {}
+
+    def note(num, _frame):
+        got.append(num)
+    try:
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            handler = signal.getsignal(sig)
+            if callable(handler):
+                old[sig] = handler
+                signal.signal(sig, note)
+        yield got
+    finally:
+        for sig, handler in old.items():
+            signal.signal(sig, handler)
+        if got:
+            old[got[0]](got[0], None)
+
+
 # --- git и временная копия ---
 
 def git(repo, *args, stdin=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     try:
-        r = subprocess.run(["git", "-C", repo, *args], capture_output=True, env=env, input=stdin, timeout=300)
+        with held_signals():
+            r = subprocess.run(["git", "-C", repo, *args], capture_output=True, env=env, input=stdin, timeout=300)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise BenchError(f"git {args[0]}: {e}") from None
     if r.returncode:
@@ -215,16 +244,18 @@ def execute(cmd, cwd, env, timeout, stdin=""):
     """Команда своей группой процессов → (код или None при таймауте, stdout, stderr, секунды). Группа гасится всегда.
 
     Ввод и вывод — через временные файлы, а не каналы: ждём конца самой команды, и потомок, который держит stdout
-    (и из чужой сессии, куда killpg не достаёт), не превращает готовый прогон в таймаут."""
+    (и из чужой сессии, куда killpg не достаёт), не превращает готовый прогон в таймаут. Сигнал кончает ожидание
+    сразу, но его обработчик срабатывает после гашения группы (held_signals), поэтому ждём опросом, а не p.wait()."""
     t0 = time.monotonic()
-    with tempfile.TemporaryFile() as fin, tempfile.TemporaryFile() as fout, tempfile.TemporaryFile() as ferr:
+    with (tempfile.TemporaryFile() as fin, tempfile.TemporaryFile() as fout, tempfile.TemporaryFile() as ferr,
+          held_signals() as got):
         fin.write(stdin.encode())
         fin.seek(0)
         p = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=fin, stdout=fout, stderr=ferr, start_new_session=True)
+        end = time.monotonic() + timeout
         try:
-            code = p.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            code = None
+            while (code := p.poll()) is None and not got and time.monotonic() < end:
+                time.sleep(0.02)
         finally:
             with contextlib.suppress(OSError):
                 os.killpg(p.pid, signal.SIGKILL)
