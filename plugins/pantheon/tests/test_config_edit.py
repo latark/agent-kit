@@ -228,6 +228,8 @@ rc, out, errs = request([(MCP_P, MCP_NEW), (HOOK_P, HOOK), (SET_P, SETTINGS)])
 q = reqs()
 check("request: заявка в кэше окна роли", rc == 0 and len(q) == 1 and q[0][2] == "app", (rc, out, errs))
 _, req, _ = q[0]
+check("metis-1704: request называет окно Зевса",
+      "ответ засчитывается только в окне Зевса; в своём окне владельца не спрашивай — передай вопрос Зевсу (SendMessage)" in out, out)
 check("request: вопрос Зевсу с [id] и sha заявки в выводе", f"[{req['id']}]" in out and req["sha"][:16] in out, out)
 check("request: файлы роль не трогала", read(MCP_P) == MCP_OLD and not os.path.exists(HOOK_P), req)
 check("request: новый файл — sha до «absent»", [f["before"] for f in req["files"]][1:] == ["absent", "absent"], req)

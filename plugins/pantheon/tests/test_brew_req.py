@@ -164,6 +164,8 @@ check("brew не вызывался при заявке", calls() == [])
 fresh()
 rc, out, _ = request("install", "jq")
 req = reqs()[0]
+check("metis-1704: вывод называет окно Зевса",
+      "ответ засчитывается только в окне Зевса; в своём окне владельца не спрашивай — передай вопрос Зевсу (SendMessage)" in out, out)
 check("вывод: id и строка вопроса дословно", f"[{req['id']}] Выполнить brew install jq (задача metis-1054)?" in out
       and "Пояснение роли: нужен для сборки" in out and "Итог — pantheon brew status" in out, out)
 
