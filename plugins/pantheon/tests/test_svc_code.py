@@ -43,6 +43,7 @@ QMD = {"name": "qmd", "command": "pantheon qmd serve", "socket": 8181}
 LAZY = {**QMD, "idle_min": 20}
 PLIST = os.path.join(AGENTS, "pantheon.svc.qmd.plist")
 RECORD = os.path.join(STATE, "svc-code", "qmd.json")
+WAIT = os.path.join(STATE, "svc-code", "qmd.busy")  # начало ожидания простоя: пишет сверка
 CODE = ["lib/ondemand.py", "lib/qmd.py"]
 T0 = 1_792_000_000
 SWAP = ["bootout", "bootstrap"]
@@ -168,34 +169,126 @@ def s_no_current():
     return mac.sync() == []
 
 
+class Gate:
+    def enter(self, ticket, gone):
+        return "отказ" if gone else ""
+
+    def leave(self, ticket):
+        pass
+
+
+@contextlib.contextmanager
+def searching():
+    """Служба с идущим поиском «а», код сменился выпуском, часы стоят на T0 → (модель launchd, очередь, часы)."""
+    def clock(sec):
+        os.environ["PANTHEON_NOW"] = str(T0 + sec)
+    mac = Mac()
+    os.environ["PANTHEON_SVC_CODE"] = "qmd"
+    clock(0)
+    gate = M.svc_busy_gate(Gate())
+    try:
+        assert gate.enter("а", None) == ""
+        release(qmd="2")
+        yield mac, gate, clock
+    finally:
+        gate.leave("а")
+        for k in ("PANTHEON_SVC_CODE", "PANTHEON_NOW"):
+            os.environ.pop(k, None)
+
+
 def s_busy():
     """Идёт поиск: перезапуск ждёт его конца; поиски без перерыва — не дольше BUSY_MAX."""
-    class Gate:
-        def enter(self, ticket, gone):
-            return "отказ" if gone else ""
-
-        def leave(self, ticket):
-            pass
     good = True
     for finish in (True, False):
-        mac = Mac()
-        os.environ.update(PANTHEON_SVC_CODE="qmd", PANTHEON_NOW=str(T0))
-        try:
-            gate = M.svc_busy_gate(Gate())
-            good = good and gate.enter("а", None) == "" and gate.enter("б", True) == "отказ"
+        with searching() as (mac, gate, clock):
+            good = good and gate.enter("б", True) == "отказ"
             gate.leave("б")
-            release(qmd="2")
             good = good and mac.sync() == []
-            os.environ["PANTHEON_NOW"] = str(T0 + LIVE["BUSY_MAX"] - 1)
+            clock(LIVE["BUSY_MAX"] - 1)
             good = good and mac.sync() == []
             if finish:
                 gate.leave("а")
             else:
-                os.environ["PANTHEON_NOW"] = str(T0 + LIVE["BUSY_MAX"])
-            good = good and mac.sync() == SWAP
-            gate.leave("а")
+                clock(LIVE["BUSY_MAX"])
+            good = good and [mac.sync(), mac.sync()] == [SWAP, []]
+    return good
+
+
+def s_real_clock():
+    """Настоящие часы, идёт поиск: первый же проход перезапуск откладывает."""
+    with searching() as (mac, _gate, _clock):
+        del os.environ["PANTHEON_NOW"]
+        return [mac.sync(), mac.sync()] == [[], []]
+
+
+def s_back():
+    """Пока ждали конца поиска, код вернулся к прежнему: следующая смена кода ждёт свои BUSY_MAX с начала."""
+    with searching() as (mac, _gate, clock):
+        good = mac.sync() == []
+        release()
+        good = good and mac.sync() == []
+        clock(LIVE["BUSY_MAX"])
+        release(qmd="2")
+        good = good and mac.sync() == []
+        clock(2 * LIVE["BUSY_MAX"])
+        return good and mac.sync() == SWAP
+
+
+def s_race():
+    """Служба перезапустилась сама, пока сверка решала, ждать ли: запись нового процесса цела, следующий выпуск он получит."""
+    with searching() as (mac, gate, _clock):
+        names = M.svc_code_stale.__globals__
+        real = names["busy"]
+
+        def restarted(name):
+            mac.next += 1
+            mac.pid = mac.next
+            mac.record()
+            return True
+        names["busy"] = restarted
+        try:
+            good = mac.sync() == []
         finally:
-            del os.environ["PANTHEON_SVC_CODE"], os.environ["PANTHEON_NOW"]
+            names["busy"] = real
+        good = good and M.read_json(RECORD).get("pid") == mac.pid and mac.sync() == []
+        gate.leave("а")
+        release(qmd="3")
+        return good and [mac.sync(), mac.sync()] == [SWAP, []]
+
+
+def s_wait_other():
+    """Начало ожидания осталось от прежнего процесса или файл испорчен: новый ждёт свои BUSY_MAX, а не остаток."""
+    good = True
+    for text in (json.dumps({"pid": 7, "since": T0 - LIVE["BUSY_MAX"]}), "{", "[]", '{"pid": 101, "since": "x"}'):
+        with searching() as (mac, _gate, clock):
+            with open(WAIT, "w") as fh:
+                fh.write(text)
+            good = good and mac.pid == 101 and mac.sync() == []
+            clock(LIVE["BUSY_MAX"])
+            good = good and mac.sync() == SWAP
+    return good
+
+
+def s_wait_lost():
+    """Ожидание не измерить — файл не записать или часы ушли назад: перезапуск сразу, а не бессрочная отсрочка."""
+    with searching() as (mac, _gate, _clock):
+        os.makedirs(WAIT)  # на месте файла папка: os.replace в неё — отказ
+        good = [mac.sync(), mac.sync()] == [SWAP, []]
+    with searching() as (mac, _gate, clock):
+        good = good and mac.sync() == []
+        clock(-LIVE["BUSY_MAX"])
+        return good and [mac.sync(), mac.sync()] == [SWAP, []]
+
+
+def s_broken():
+    """Запись кода битая или не того вида: службу не трогают."""
+    good = True
+    for text in ("{", "[]", '{"pid": 101}', '{"pid": 101, "files": []}'):
+        mac = Mac()
+        with open(RECORD, "w") as fh:
+            fh.write(text)
+        release(qmd="2")
+        good = good and mac.pid == 101 and mac.sync() == []
     return good
 
 
@@ -211,16 +304,28 @@ def s_rollout():
     return new in text and [mac.sync() for _ in range(3)] == [SWAP, [], []]
 
 
-SCENES = [s_once, s_same, s_removed, s_lazy, s_unknown, s_other, s_no_current, s_busy, s_rollout]
+SCENES = [s_once, s_same, s_removed, s_lazy, s_unknown, s_other, s_no_current, s_busy, s_real_clock, s_back, s_race,
+          s_wait_other, s_wait_lost, s_broken, s_rollout]
 MUTANTS = [
     ("if pid and pid > 0 else None", "", s_lazy),
     ('and rec.get("pid") == pid else', "else", s_other),
     ("or not os.path.isdir(P.CURRENT)", "", s_no_current),
     ("== files:", "!= files:", s_same),
     ("            out[f] = None\n", "            pass\n            raise\n", s_removed),
-    ("    if busy(name):", "    if False:", s_busy),
-    ("P.now() - since < BUSY_MAX", "True", s_busy),
-    ('rec.setdefault("busy_since", P.now())', "P.now()", s_busy),
+    ("    if busy(name) and", "    if False and", s_busy),
+    ("    if busy(name) and may_wait(name, pid):", "    if busy(name):", s_busy),
+    ("    return since\n", "    return P.now()\n", s_busy),
+    ('os.remove(_file(name, ".busy"))', "pass", s_back),
+    ('P.write_json(_file(name, ".busy"), {"pid": pid, "since": since})',
+     'P.write_json(_file(name, ".json"), {**P.read_json(_file(name, ".json")), "pid": pid, "since": since})', s_race),
+    ('and wait.get("pid") == pid else', "else", s_wait_other),
+    ("if not isinstance(since, (int, float)):", "if since is None:", s_wait_other),
+    ("return 0 <= P.now() - since", "return P.now() - since", s_wait_lost),
+    (SRC[SRC.index("        since = busy_since("):SRC.index("    except OSError as e:\n        print(f\"pantheon: служба {name}: начало")],
+     "        return 0 <= P.now() - busy_since(name, pid) < BUSY_MAX\n", s_real_clock),
+    ("    except OSError as e:\n        print(f\"pantheon: служба {name}: начало",
+     "    except ZeroDivisionError as e:\n        print(f\"pantheon: служба {name}: начало", s_wait_lost),
+    ("if not isinstance(files, dict) or", "if", s_broken),
     ("    return True\n", "    return False\n", s_once),
 ]
 

@@ -10,8 +10,10 @@ plist службы зовёт current/bin/pantheon — путь постоянн
 
 Запись действует для одного pid: новый процесс пишет свою, поэтому на одну смену кода приходится один перезапуск. Записи нет
 (служба без svc_code_mark) — не перезапускать. Идущий запрос держит flock на <имя>.lock: перезапуск ждёт простоя, но не
-дольше BUSY_MAX. Тесты: test_svc_code.py.
+дольше BUSY_MAX. Начало ожидания сверка пишет в свой файл <имя>.busy: <имя>.json пишет только служба, иначе сверка
+затёрла бы запись процесса, который запустился, пока она шла. Тесты: test_svc_code.py.
 """
+import contextlib
 import fcntl
 import gc
 import hashlib
@@ -115,6 +117,26 @@ def busy(name):
         os.close(fd)
 
 
+def busy_since(name, pid):
+    """С какого времени перезапуск этого процесса ждёт простоя; первый вызов записывает «сейчас». Сбой записи — OSError."""
+    wait = P.read_json(_file(name, ".busy"))
+    since = wait.get("since") if isinstance(wait, dict) and wait.get("pid") == pid else None
+    if not isinstance(since, (int, float)):
+        since = P.now()
+        P.write_json(_file(name, ".busy"), {"pid": pid, "since": since})
+    return since
+
+
+def may_wait(name, pid):
+    """Перезапуск ещё можно отложить. Ожидание не измерить (файл не записать, часы ушли назад) — нельзя: оно не кончилось бы."""
+    try:
+        since = busy_since(name, pid)  # раньше P.now(): при первом вызове записанное «сейчас» иначе позже часов
+        return 0 <= P.now() - since < BUSY_MAX
+    except OSError as e:
+        print(f"pantheon: служба {name}: начало ожидания не записать ({e}) — конца поиска не ждём", file=sys.stderr)
+        return False
+
+
 def svc_code_stale(name, pid):
     """Живую службу (pid из svc_running) пора перезапустить: её код в current другой и она не занята запросом.
     Процесса нет, записи этого процесса нет или файлы не прочесть — False: служба не трогается."""
@@ -124,14 +146,13 @@ def svc_code_stale(name, pid):
         return False
     try:
         if digests(os.path.realpath(P.CURRENT), files) == files:
+            with contextlib.suppress(OSError):
+                os.remove(_file(name, ".busy"))  # код прежний: ждать нечего, следующая смена считает время заново
             return False
     except OSError as e:
         print(f"pantheon: служба {name}: код в current не прочесть ({e}) — не перезапущена", file=sys.stderr)
         return False
-    if busy(name):
-        since = rec.setdefault("busy_since", P.now())
-        if P.now() - since < BUSY_MAX:
-            P.write_json(_file(name, ".json"), rec)
-            return False
+    if busy(name) and may_wait(name, pid):
+        return False
     print(f"pantheon: служба {name}: код сменился выпуском — перезапуск", file=sys.stderr)
     return True
