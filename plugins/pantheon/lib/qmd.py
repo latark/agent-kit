@@ -487,9 +487,11 @@ def serve():
             idle = float(os.environ.get("PANTHEON_SVC_IDLE") or 0)
         except ValueError:
             idle = 0.0
-        return od.Proxy(listeners, lambda port: subprocess.Popen(argv(port), env=env, stdin=subprocess.DEVNULL),
-                        idle, report=warm_report,
-                        hello=od.Hello(os.path.join(workdir(), "hello.json"), lambda: package_stamp(binary))).run()
+        proxy = od.Proxy(listeners, lambda port: subprocess.Popen(argv(port), env=env, stdin=subprocess.DEVNULL),
+                         idle, report=warm_report, gate=P.svc_busy_gate(od.Gate()),
+                         hello=od.Hello(os.path.join(workdir(), "hello.json"), lambda: package_stamp(binary)))
+        P.svc_code_mark()  # весь код службы загружен: выпуск его сменит — плановый проход перезапустит (metis-1725)
+        return proxy.run()
     os.execve(binary, argv(cfg["port"]), qmd_env(binary))
 
 
