@@ -460,6 +460,7 @@ def test_limit_request_1459():
     rc, q, out = _request("--pct", "75", "--until", "2030-01-01 23:00", "--target", "dir-alpha", "--why",
                           "поднять окно Метиды на metis-1452")
     check(rc == 0 and q.startswith("[limit-") and "75 процентов" in q and "dir-alpha" in q, f"1459: заявка: {out!r}")
+    check("ответ засчитывается только в окне Зевса; в своём окне владельца не спрашивай — передай вопрос Зевсу (SendMessage)" in out and "Спроси владельца" not in out, f"1704: подсказка: {out!r}")
     ok, why = N.gate("autostart", T, heavy=0, target="dir-alpha")
     check(not ok and "красная зона" in why, f"1459: без ответа открыт: {why!r}")
     _say(e, q.split(" Разрешить")[0] + " Поднять окно Метиды?", "Б — Нет")

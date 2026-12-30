@@ -219,7 +219,7 @@ rc, out, errs = propose("~/.claude/pantheon/policy.toml", NEW, window="metis-pan
 q = reqs()
 check("propose: заявка в кэше окна роли", rc == 0 and len(q) == 1 and q[0][2] == "metis-pantheon", (rc, out, errs, q))
 path0, req, _ = q[0]
-check("propose: в выводе вопрос Зевсу с [id] и sha диффа", f"[{req['id']}]" in out and short(req) in out, out)
+check("propose: в выводе вопрос Зевсу с [id] и sha диффа", f"[{req['id']}]" in out and short(req) in out and "ответ засчитывается только в окне Зевса; в своём окне владельца не спрашивай — передай вопрос Зевсу (SendMessage)" in out, out)  # metis-1704
 check("propose: заявка с sha до, sha после и диффом", req["before"] == before and req["after"] == OE.sha(NEW)
       and '+metis-pantheon = ["latark/agent-kit", "latark/other"]' in req["diff"], req)
 check("propose: файл роль не трогала", read(POLICY) == OLD)
