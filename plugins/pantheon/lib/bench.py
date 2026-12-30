@@ -132,7 +132,10 @@ def held_signals():
 
     Исключение из обработчика внутри Popen.wait может прийти между взятием Popen._waitpid_lock и try: замок остаётся
     взятым, и следующий p.wait() ждёт вечно (metis-1717). Внутри Popen() оно теряет уже запущенный процесс.
-    Выключенный (nohup) и системный обработчик не подменяются."""
+    Выключенный (nohup) и системный обработчик не подменяются.
+
+    Прежние обработчики возвращаются под маской: второй сигнал не оборвёт восстановление на середине, а достанется
+    уже прежнему обработчику, когда маску снимут (metis-1724)."""
     got, old = [], {}
 
     def note(num, _frame):
@@ -145,10 +148,16 @@ def held_signals():
                 signal.signal(sig, note)
         yield got
     finally:
-        for sig, handler in old.items():
-            signal.signal(sig, handler)
-        if got:
-            old[got[0]](got[0], None)
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, old)
+        try:
+            for sig, handler in old.items():
+                signal.signal(sig, handler)
+        finally:
+            try:
+                signal.pthread_sigmask(signal.SIG_SETMASK, mask)   # здесь срабатывает пришедший под маской
+            finally:
+                if got:   # и тогда, когда его обработчик кинул исключение
+                    old[got[0]](got[0], None)
 
 
 # --- git и временная копия ---
