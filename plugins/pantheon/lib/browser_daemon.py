@@ -9,7 +9,8 @@
 места, где он кончался перед запуском (offset). Наружу — в сбой, health, уведомление и STATE/browser — идут только тексты
 отсюда: сырой вывод остаётся в журнале рядом с паролем, окнам он закрыт (O1). Незнакомый вывод — «причина не узнана».
 
-Состояние — STATE/browser/daemon-<браузер>.json: offset, cause, code, t последнего сбоя и told — когда о какой причине
+Состояние — STATE/browser/daemon-<браузер>.json: offset, cause, code, t последнего сбоя, seen — причину нашёл в журнале
+last(), и t — время, когда её заметили, а не время сбоя (metis-1733), и told — когда о какой причине
 сказали владельцу (об одной — не чаще START_COOLDOWN). Отметка start-<браузер> держит повтор START_COOLDOWN, но после
 узнанной причины она снимается: владелец исправил — следующая заявка запускает демон сразу.
 
@@ -147,7 +148,7 @@ def last(browser):
         return st
     cause = from_log(browser, st.get("offset"))
     if cause:
-        st.update(cause=cause, code=None, t=B["P"].now())
+        st.update(cause=cause, code=None, t=B["P"].now(), seen=True)
         save(browser, st)
     return st
 
@@ -163,6 +164,8 @@ def down_text(browser, cause=None):
     why, do = describe(browser, st["cause"], st.get("code"))
     t = st.get("t")
     when = B["P"].stamp(t) if isinstance(t, (int, float)) else "время неизвестно"
+    if st.get("seen"):                            # журнал без времени: t — когда заметили, а не когда случилось
+        when = f"замечено {when}"
     return f"{browser}: демон не запущен; последняя причина ({when}): {why}. Владельцу: {do}"
 
 
@@ -182,7 +185,7 @@ def tell(browser, key, text):
 def fail(browser, cause, code=None):
     """Записать причину, сказать владельцу и поднять Fail."""
     st = load(browser)
-    st.update(cause=cause, code=code, t=B["P"].now())
+    st.update(cause=cause, code=code, t=B["P"].now(), seen=False)
     save(browser, st)
     if cause in KNOWN:
         with contextlib.suppress(OSError):
@@ -219,7 +222,7 @@ def spawn(browser):
     sub = B["subprocess"]
     with open(B["daemon_log"](), "a", encoding="utf-8") as log:
         st = load(browser)
-        st.update(offset=os.fstat(log.fileno()).st_size, cause=None, code=None, t=None)
+        st.update(offset=os.fstat(log.fileno()).st_size, cause=None, code=None, t=None, seen=False)
         save(browser, st)
         try:
             return sub.Popen([node, B["daemon_path"](), browser], stdin=sub.DEVNULL, stdout=log, stderr=log, env=env,
@@ -237,7 +240,7 @@ def settled(browser):
             size = os.stat(B["daemon_log"]()).st_size
         except OSError:
             size = 0
-        st.update(offset=size, cause=None, code=None, t=None)
+        st.update(offset=size, cause=None, code=None, t=None, seen=False)
         save(browser, st)
 
 
