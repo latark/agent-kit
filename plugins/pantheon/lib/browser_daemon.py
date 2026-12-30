@@ -2,6 +2,7 @@
 
 30.12 владелец дважды получил «не нажал «Разрешить»?» через 60 с, а демон к тому времени давно вышел сам: отладка в
 браузере была выключена или порт устарел. Поэтому проход следит за процессом: вышел — сбой сразу, с причиной.
+Бывает и отказ macOS: демону из launchd она не даёт читать данные браузера, хотя отладка включена, — это denied.
 
 Причина — только из списка CAUSES, по узнанным строкам вывода демона (PATTERNS — тексты connect() и server.on('error')
 в ~/.claude/tools/cdp-daemon.mjs) и коду выхода. Журнал демона дописывается и один на оба браузера, поэтому читается с
@@ -28,11 +29,13 @@ B = None                                      # globals() lib/browser.py — с�
 TAIL = 64 * 1024                              # сколько конца журнала смотреть
 LOG_NAME = "~/.config/cdp-daemon/pantheon-daemon.log"
 INSPECT = "chrome://inspect/#remote-debugging"
-# причина → (что случилось, что сделать владельцу); {app}, {port}, {code} — наши значения, не вывод демона
+# причина → (что случилось, что сделать владельцу); {app}, {browser}, {port}, {code} — наши значения, не вывод демона
 CAUSES = {
-    # демон пишет «нет <файл>» при любой ошибке чтения, поэтому причин три; длина — до 200 знаков (итог handoff)
-    "off": ("{app} закрыт, отладка выключена или у демона нет доступа к папке браузера",
-            "проверьте: 1) запущен ли; 2) отладка: " + INSPECT + "; 3) доступ к папке"),
+    # вместе со словами сбоя — до 200 знаков (итог handoff)
+    "denied": ("macOS не пускает демон, запущенный проходом, к данным {app}; отладка ни при чём",
+               "запустите его из iTerm: node ~/.claude/tools/cdp-daemon.mjs {browser}"),
+    "off": ("{app} закрыт или отладка в нём выключена",
+            "запустите {app} и включите отладку: " + INSPECT),
     "stale": ("{app} закрыт, отказал в доступе или порт отладки устарел",
               "запустите {app}, на " + INSPECT + " перевключите отладку, затем «Разрешить»"),
     "hung": ("порт {port} занят процессом, который не отвечает",
@@ -46,8 +49,9 @@ CAUSES = {
     "unknown": ("демон вышел сам, причина не узнана, {code}",
                 "посмотрите конец журнала " + LOG_NAME),
 }
-KNOWN = frozenset(("off", "stale", "hung", "busy", "node"))   # после них повтор не ждёт START_COOLDOWN
+KNOWN = frozenset(("denied", "off", "stale", "hung", "busy", "node"))   # после них повтор не ждёт START_COOLDOWN
 PATTERNS = (
+    ("denied", r"^нет доступа \((?:EPERM|EACCES)\) к /"),
     ("off", r"^нет /.*\. Откройте в этом браузере .* включите отладку"),
     ("stale", r"^ws closed — {browser} закрыт, отказал в доступе или порт "),
     ("busy", r"^порт \d+ занят \("),
@@ -113,7 +117,7 @@ def save(browser, st):
 def describe(browser, cause, code=None):
     """(причина, действие владельца) — только тексты CAUSES."""
     how = "код неизвестен" if not isinstance(code, int) else f"сигнал {-code}" if code < 0 else f"код {code}"
-    vals = {"app": B["CAP"].APPS[browser], "port": B["BROWSERS"][browser], "code": how}
+    vals = {"app": B["CAP"].APPS[browser], "browser": browser, "port": B["BROWSERS"][browser], "code": how}
     return tuple(s.format(**vals) for s in CAUSES[cause])
 
 

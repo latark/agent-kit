@@ -46,6 +46,8 @@ def check(name, ok, detail=""):
 # называть настоящее в коде запрещает правило cdp guard, а распознавание на него не опирается
 OFF = (f"нет /Users/{RAW}/Library/Application Support/Google/Chrome/файл-порта. Откройте в этом браузере "
        "chrome://inspect/#remote-debugging и включите отладку", 1)
+DENIED, DENIED2 = ((f"нет доступа ({code}) к /Users/{RAW}/Library/Application Support/Google/Chrome/файл-порта: файл есть, "
+                    "но macOS не даёт этому процессу его читать — запустите демон из iTerm", 1) for code in ("EPERM", "EACCES"))
 STALE = (f"{RAW}\n127.0.0.1:9334 свободен, подключаюсь к chrome (порт браузера 5) — в браузере нажмите «Разрешить»\n"
          "ws closed — chrome закрыт, отказал в доступе или порт 5 устарел", 1)
 BUSY = (f"{RAW}\nпорт 9334 занят (другой процесс) — проверьте lsof -nP -iTCP:9334 или задайте --port", 1)
@@ -153,9 +155,13 @@ def outside():
 
 # --- причина сбоя: сразу, по выводу этого запуска ------------------------------------------------------------------
 INSPECT = "chrome://inspect/#remote-debugging"
+NO_ACCESS = ("macOS не пускает демон, запущенный проходом, к данным Google Chrome", "отладка ни при чём",
+             "из iTerm: node ~/.claude/tools/cdp-daemon.mjs chrome")
 leaks = []
 for name, script, words in (
-        ("отладка выключена", OFF, ("Google Chrome закрыт, отладка выключена или", "нет доступа к папке", INSPECT)),
+        ("macOS не даёт читать (EPERM)", DENIED, NO_ACCESS),
+        ("macOS не даёт читать (EACCES)", DENIED2, NO_ACCESS),
+        ("отладка выключена", OFF, ("Google Chrome закрыт или отладка в нём выключена", INSPECT)),
         ("порт устарел или отказ", STALE, ("отказал в доступе", "устарел", INSPECT)),
         ("порт демона занят", BUSY, ("порт 9334 занят", "lsof -nP -iTCP:9334")),
         ("node не нашёл демон", NODE, ("node не запустил демон", "node --version"))):
