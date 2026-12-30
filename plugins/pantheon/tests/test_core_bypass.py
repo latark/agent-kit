@@ -6,27 +6,115 @@
 
 Запуск: python3 -I plugins/pantheon/tests/test_core_bypass.py  (код выхода 0 — все прошли)
 """
+import atexit
 import contextlib
 import hashlib
 import json
 import os
 import re
 import shutil
+import subprocess
 import sys
+import tempfile
+import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import test_autoclose as C  # поддельное окружение, gh и карточки — те же, что у автозакрытия
+from _py311 import PY311  # CLI pantheon — только на Python 3.11+
 
-A, T, T0, check, results = C.A, C.T, C.T0, C.check, C.results
+_ROOT = tempfile.mkdtemp(prefix="core-bypass-root-")
+tempfile.tempdir = _ROOT
+os.environ["TMPDIR"] = _ROOT
+atexit.register(shutil.rmtree, _ROOT, True)
+
+LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib")
+CLI = os.path.join(LIB, "pantheon.py")
+RUN_PY = os.path.join(LIB, "run.py")  # загрузчик, как bin/pantheon
+sys.path.insert(0, LIB)
+import tasks as T  # noqa: E402
+
+T0 = 1_792_000_000
+results = []
 REPO = "latark/agent-kit"
 CORE = "plugins/guard/hooks/merge_gate.py"
 PANTHEON = "plugins/pantheon/lib/pantheon.py"
-API = """if [ "$1" = "api" ]; then
+FAKE_GH = """#!/bin/sh
+d="$FAKE_GH_DIR"; repo=""; state=""; prev=""
+echo "$@" >> "$d/calls.log"
+for a in "$@"; do
+  case "$prev" in --repo) repo="$a";; --state) state="$a";; esac
+  prev="$a"
+done
+if [ "$1 $2" = "pr list" ]; then
+  f="$d/$(echo "$repo" | tr / _)-$state.json"
+  [ -f "$f" ] && cat "$f" || echo "[]"
+  exit 0
+fi
+if [ "$1" = "api" ]; then
   f="$d/api/$(printf %s "$2" | tr -c 'A-Za-z0-9.' _)"
   [ -f "$f" ] && cat "$f" && exit 0
   echo "нет ответа" >&2
 fi
 exit 1
 """
+DIRS = '[[direction]]\nname = "metis-pantheon"\nproject = "Пантеон"\n\n[[direction]]\nname = "demo"\nproject = "Демо"\n'
+POLICY = '[merge_repos]\nmetis-pantheon = ["latark/agent-kit"]\ndemo = ["acme/site"]\n'
+
+
+def check(name, ok, detail=""):
+    results.append(bool(ok))
+    print(("ok  " if ok else "FAIL") + " " + name + ("" if ok or not detail else f"  [{detail}]"))
+
+
+def text(p):
+    with open(p, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as fh:
+        fh.write(s)
+
+
+def make():
+    tmp = os.path.realpath(tempfile.mkdtemp(prefix="core-bypass-test-"))
+    home, state, view, gh = (os.path.join(tmp, x) for x in ("pantheon", "state", "view", "gh"))
+    for d in ("directions/metis-pantheon/tasks", "directions/demo/tasks", "inbox/tasks"):
+        os.makedirs(os.path.join(home, d))
+    os.makedirs(view)
+    os.makedirs(gh)
+    os.makedirs(os.path.join(tmp, ".claude", "pantheon"))
+    write(os.path.join(home, "schedule.toml"), 'primary_host = "mac-a"\n')
+    write(os.path.join(home, "directions.toml"), DIRS)
+    write(os.path.join(tmp, ".claude", "pantheon", "policy.toml"), POLICY)
+    write(os.path.join(gh, "gh"), FAKE_GH)
+    os.chmod(os.path.join(gh, "gh"), 0o755)
+    env = {"PATH": gh + ":" + os.environ["PATH"], "HOME": tmp, "PANTHEON_HOME": home, "PANTHEON_STATE": state,
+           "PANTHEON_VIEW": view, "PANTHEON_HOST": "mac-a", "PANTHEON_DRYRUN": "1", "PANTHEON_NO_NOTIFY": "1",
+           "PANTHEON_FAKE_IDLE": "0", "FAKE_GH_DIR": gh, "PANTHEON_GH": os.path.join(gh, "gh"), "TMPDIR": tmp}
+    return tmp, home, state, gh, env
+
+
+def pan(env, t, *a):
+    return subprocess.run([PY311, "-I", RUN_PY, *a], env=dict(env, PANTHEON_NOW=str(t)), capture_output=True, text=True,
+                          timeout=120)
+
+
+def new(env, home, t, direction, title, *extra):
+    r = pan(env, t, "task", "new", "--text", "тест", "--direction", direction, "--title", title, *extra)
+    tid, rel = (r.stdout.split() + ["", ""])[:2]
+    return tid, os.path.join(home, rel), r
+
+
+def write_gh(gh, repo, state, prs):
+    write(os.path.join(gh, repo.replace("/", "_") + "-" + state + ".json"), json.dumps(prs))
+
+
+def iso_utc(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+def pr(n, branch, body, t, oid):
+    return {"number": n, "title": "t", "headRefName": branch, "body": body, "createdAt": iso_utc(t - 3600),
+            "mergedAt": iso_utc(t), "mergeCommit": {"oid": oid}}
 
 
 def sha(s):
@@ -37,15 +125,10 @@ class Case:
     """Папка с поддельным gh. merged — слитые PR, api — ответы `gh api`; первый проход (since) уже был в T0 - 7200."""
 
     def __init__(self, first=True):
-        self.tmp, self.home, self.state, self.gh, env = C.make()
+        self.tmp, self.home, self.state, self.gh, env = make()
         self.env = dict(env, PANTHEON_ALERTS_IN_DRYRUN="1", PANTHEON_NOTIFY_LOG=os.path.join(self.tmp, "notify.log"))
         self.api, self.rows = os.path.join(self.gh, "api"), []
         os.makedirs(self.api)
-        exe = os.path.join(self.gh, "gh")
-        body = C.FAKE_GH.rstrip()
-        assert body.endswith("exit 1")
-        with open(exe, "w", encoding="utf-8") as fh:
-            fh.write(body[:-len("exit 1")] + API)
         if first:
             self.fetch(T0 - 7200)
 
@@ -56,10 +139,10 @@ class Case:
     def merge(self, n, paths, body="", t=T0 - 600, base="main", api=True, **f):
         """Слитый PR: строка списка gh и ответы api о нём."""
         head, b = sha(f"h{n}"), sha(f"b{n}")
-        row = dict(C.pr(n, f"fix-{n}", body, t, oid=sha(f"o{n}")), headRefOid=head, baseRefName=base,
+        row = dict(pr(n, f"fix-{n}", body, t, oid=sha(f"o{n}")), headRefOid=head, baseRefName=base,
                    changedFiles=len(paths), files=[{"path": p, "changeType": "MODIFIED"} for p in paths])
         self.rows.append(dict(row, **f))
-        C.write_gh(self.gh, REPO, "merged", self.rows)
+        write_gh(self.gh, REPO, "merged", self.rows)
         if api:
             self.details(n, [{"filename": p, "status": "modified"} for p in paths])
         return head, b
@@ -84,11 +167,11 @@ class Case:
     def fetch(self, t=T0):
         with contextlib.suppress(FileNotFoundError):
             os.remove(os.path.join(self.gh, "calls.log"))
-        self.last = C.pan(self.env, t, "autoclose", "fetch")
+        self.last = pan(self.env, t, "autoclose", "fetch")
         return self.last
 
     def _lines(self, path):
-        return C.text(path).splitlines() if os.path.exists(path) else []
+        return text(path).splitlines() if os.path.exists(path) else []
 
     def alerts(self, word="КРИТИЧНО"):
         return [ln for ln in self._lines(os.path.join(self.home, "alerts.md")) if "PR" in ln and word in ln]
@@ -118,7 +201,7 @@ def case(first=True):
 def test_plain():
     """Пункт 1: PR вне ядра, слитый не через Пантеон (ни заявки, ни согласия)."""
     with case() as c:
-        tid, p, _ = C.new(c.env, c.home, T0 - 7200, "metis-pantheon", "Обычная", "--status", "doing", "--next", "x")
+        tid, p, _ = new(c.env, c.home, T0 - 7200, "metis-pantheon", "Обычная", "--status", "doing", "--next", "x")
         c.merge(5, ["plugins/pantheon/lib/tasks.py"], f"Closes {tid}")
         r = c.fetch()
         check("[п. 1] обычный PR мимо Пантеона: задача из Closes закрыта", r.returncode == 0
@@ -130,7 +213,7 @@ def test_plain():
 def test_bypass():
     """Пункт 3: ядро без согласия — одна срочная тревога; карточка всё равно закрывается, повтор молчит."""
     with case() as c:
-        tid, p, _ = C.new(c.env, c.home, T0 - 7200, "metis-pantheon", "Ядро", "--status", "doing", "--next", "x")
+        tid, p, _ = new(c.env, c.home, T0 - 7200, "metis-pantheon", "Ядро", "--status", "doing", "--next", "x")
         head, _b = c.merge(6, [CORE], f"Closes {tid}")
         c.fetch()
         got = c.alerts()
@@ -199,7 +282,7 @@ def test_unknown():
         c.fetch()
         check("gh не ответил: не кричим, PR ждут", not c.alerts("") and c.pending() == ["30", "31"], c.dump())
         c.rows = []
-        C.write_gh(c.gh, REPO, "merged", [])  # PR ушли из кэша — ждущие не теряются
+        write_gh(c.gh, REPO, "merged", [])  # PR ушли из кэша — ждущие не теряются
         c.fetch(T0 + 7 * 3600)
         c.fetch(T0 + 8 * 3600)
         slow = c.alerts("не узнать")
@@ -227,7 +310,7 @@ def test_unknown():
 
 def test_core_rules():
     """core: True кэша — и «не сверить без сети»: уточнение по правилу шлюза."""
-    src = C.text(C.CLI)
+    src = text(CLI)
     inside = src.replace("    try:\n        with open(policy_path, \"rb\") as fh:",
                          "    _x = 1\n    try:\n        with open(policy_path, \"rb\") as fh:", 1)
     outside = src.replace("def autoclose_cmd(rest):\n", "def autoclose_cmd(rest):\n    _y = 1\n", 1)
