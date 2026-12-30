@@ -6,8 +6,8 @@
 как launchd держит сокет и отдаёт его службе. qmd подменён маленьким HTTP-сервером (fake_qmd), тик — PANTHEON_DRYRUN.
 Где слушать порт нельзя (песочница окна: bind → EPERM), сквозная часть через настоящие сокеты пропускается, а те же
 свойства проверяет прокси в процессе теста: соединения — socketpair, qmd — настоящий подпроцесс (test_proxy_inproc).
+Общее с test_svc_hello.py (поддельный медленный qmd, прокси с очередью, запросы подключения) — _svc_common.py.
 """
-import collections
 import contextlib
 import http.client
 import json
@@ -22,20 +22,13 @@ import time
 import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _py311 import PY311  # CLI pantheon — только на Python 3.11+
-import tempfile
-import atexit as _atexit
-import shutil as _shutil
-_ROOT = tempfile.mkdtemp(prefix="ondemand-root-")
-tempfile.tempdir = _ROOT
-os.environ["TMPDIR"] = _ROOT
-_atexit.register(_shutil.rmtree, _ROOT, True)
+from _svc_common import (_ROOT, FAIL, HELLO_KINDS, LIB, OK, FakeListener, check, hello_reply, hello_req, http_req,
+                         queue_proxy)
+import tempfile  # папка для временного — _ROOT: её ставит _svc_common
 
-HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LIB = os.path.join(HERE, "lib")
 PAN = os.path.join(LIB, "pantheon.py")
 RUN_PY = os.path.join(os.path.dirname(PAN), "run.py")  # загрузчик, как bin/pantheon: .pyc (metis-0544)
 T0 = 1_792_000_000
-OK, FAIL = [], []
 IDLE = 2  # секунды простоя в тесте (в жизни — idle_min, 30 мин)
 
 # Поддельный qmd: `--index index mcp --http --port N --host H`, пишет «pid порт» в FAKE_PIDS и отвечает на POST /mcp
@@ -74,12 +67,6 @@ def can_listen():
         return True
     except PermissionError:
         return False
-
-
-def check(name, cond, detail=""):
-    (OK if cond else FAIL).append(name)
-    if not cond:
-        print(f"НЕ ПРОШЁЛ: {name} {detail}")
 
 
 def fake_qmd(tmp):
@@ -258,33 +245,6 @@ with open(os.environ["FAKE_PIDS"], "a") as fh:
 while True:
     time.sleep(60)
 '''
-
-
-class FakeListener:
-    """Слушающий сокет без bind: dial() кладёт соединение в очередь и будит select, accept() его отдаёт."""
-
-    def __init__(self):
-        self.r, self.w = socket.socketpair()
-        self.pending = collections.deque()
-
-    def fileno(self):
-        return self.r.fileno()
-
-    def setblocking(self, flag):
-        self.r.setblocking(flag)
-
-    def accept(self):
-        self.r.recv(1)
-        return self.pending.popleft(), None
-
-    def dial(self):
-        a, b = socket.socketpair()
-        self.pending.append(b)
-        self.w.send(b"x")
-        return a
-
-    def close(self):
-        pass  # сокет «launchd» живёт дальше, как настоящий
 
 
 def answer(sock, pid):
@@ -552,102 +512,6 @@ def test_proxy_persistent():
 
 
 # --- очередь поиска (metis-1646) ---------------------------------------------------------------------------------------
-HELLO_KINDS = ("initialize", "server/discover", "notifications/initialized", "tools/list", "resources/list")
-
-
-class SlowQmd:
-    """Поддельный медленный qmd: как node — один запрос за раз (loop); поиск держит всех, пока не дан hold."""
-
-    def __init__(self):
-        self.loop = threading.Lock()
-        self.hold = threading.Event()
-        self.searches = []  # тексты поисков, дошедших до qmd
-        self.found = "нашёл"  # текст ответа на поиск
-        self.ready = True  # False — порт ещё не слушает
-        self.seen = []  # запросы подключения, дошедшие до qmd
-        self.rev = 1  # что нового в ответах подключения: сменили — qmd отвечает иначе
-        self.pid = 1
-        self.returncode = None
-
-    def poll(self):
-        return None
-
-    def terminate(self):
-        pass
-
-    def wait(self, timeout=None):
-        return 0
-
-    def connect(self, port):
-        if not self.ready:
-            raise ConnectionRefusedError("ещё не слушает")
-        a, b = socket.socketpair()
-        threading.Thread(target=self.serve, args=(b,), daemon=True).start()
-        return a
-
-    def serve(self, sock):
-        try:
-            with sock, sock.makefile("rb") as f:
-                while True:
-                    first = f.readline()
-                    if not first:
-                        return
-                    hdr = {}
-                    while (ln := f.readline()) not in (b"\r\n", b""):
-                        k, _, v = ln.decode().partition(":")
-                        hdr[k.lower()] = v.strip()
-                    body = f.read(int(hdr.get("content-length") or 0))
-                    with self.loop:
-                        data = self.reply(first.split()[1], json.loads(body or b"null"))
-                    if not isinstance(data, bytes):
-                        data = json.dumps(data).encode()
-                        data = b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(data) + data
-                    sock.sendall(data)
-                    if hdr.get("connection") == "close":
-                        return
-        except OSError:
-            pass
-
-    def reply(self, path, body):
-        params = (body or {}).get("params") or {}
-        if (body or {}).get("method") in HELLO_KINDS:
-            return self.hello(body, params)
-        if path == b"/query" or params.get("name") == "query":
-            self.searches.append(body.get("id"))
-            self.hold.wait(60)
-            text = self.found
-        else:
-            text = "Total documents: 7" if params.get("name") == "status" else "прочее"
-        return {"jsonrpc": "2.0", "id": (body or {}).get("id"), "result": {"content": [{"type": "text", "text": text}]}}
-
-    def hello(self, body, params):
-        """Как qmd 2.8.3: initialize — потоком SSE, уведомление — 202, остальное — JSON."""
-        method, version = body["method"], params.get("protocolVersion")
-        self.seen.append(method)
-        if version == "ошибка":
-            msg = {"jsonrpc": "2.0", "id": body["id"], "error": {"code": -32602, "message": "нет"}}
-        else:
-            msg = {"jsonrpc": "2.0", "id": body.get("id"),
-                   "result": {"от": "qmd", "method": method, "protocolVersion": version, "rev": self.rev}}
-            if version == "суррогат":
-                msg["result"]["instructions"] = "\ud800"
-        data, kind, extra = json.dumps(msg).encode(), b"application/json", b""
-        if method == "notifications/initialized":
-            return b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n"
-        if method == "initialize":
-            data, kind = b"event: message\ndata: " + data + b"\n\n", b"text/event-stream"
-        if version == "сессия":
-            extra = b"Mcp-Session-Id: s1\r\n"
-        return (b"HTTP/1.1 200 OK\r\nContent-Type: %s\r\n%sContent-Length: %d\r\n\r\n" % (kind, extra, len(data))
-                + data)
-
-
-def http_req(tool, rid=1, path="/mcp", extra=""):
-    body = json.dumps({"jsonrpc": "2.0", "id": rid, "method": "tools/call", "params": {"name": tool}}).encode()
-    return (f"POST {path} HTTP/1.1\r\nHost: 127.0.0.1:8181\r\n{extra}Content-Length: {len(body)}\r\n\r\n"
-            ).encode() + body
-
-
 def read_reply(sock, timeout=20):
     """Один HTTP-ответ → (код, JSON, секунды); нет ответа — (None, причина, секунды)."""
     t0 = time.monotonic()
@@ -662,40 +526,6 @@ def read_reply(sock, timeout=20):
 
 def text_of(body):
     return "\n".join(c["text"] for c in body["result"]["content"]) if isinstance(body, dict) else str(body)
-
-
-class queue_proxy:
-    """Прокси с медленным qmd на время теста; ask(запрос) → соединение с отправленным запросом."""
-
-    def __init__(self, **kw):
-        sys.path.insert(0, LIB)
-        import ondemand
-        self.od, self.qmd, self.lst = ondemand, SlowQmd(), FakeListener()
-        if "gate" not in kw:
-            kw["gate"] = ondemand.Gate(wait=60)
-        self.proxy = ondemand.Proxy([self.lst], lambda port: self.qmd, 0, connect=self.qmd.connect,
-                                    new_port=lambda: 1, **kw)
-        self.thread = threading.Thread(target=self.proxy.run, daemon=True)
-
-    def __enter__(self):
-        self.thread.start()
-        return self
-
-    def __exit__(self, *_):
-        self.qmd.hold.set()
-        self.proxy.stop.set()
-        self.thread.join(15)
-
-    def ask(self, raw):
-        c = self.lst.dial()
-        c.sendall(raw)
-        return c
-
-    def until(self, cond, t=10):
-        end = time.monotonic() + t
-        while not cond() and time.monotonic() < end:
-            time.sleep(0.02)
-        return cond()
 
 
 def test_queue_burst():
@@ -840,31 +670,6 @@ def test_queue_keepalive():
         q.until(lambda: 4 in q.qmd.searches)
         evil = q.ask(http_req("status", 5, extra="Origin: http://evil.example\r\n"))
         check("status с Origin: прокси сам не отвечает, решает qmd", read_reply(evil, 1)[0] is None)
-
-
-def hello_req(method, rid=1, version="2025-11-25", client="окно", extra=""):
-    msg = {"jsonrpc": "2.0", "id": rid, "method": method,
-           "params": {"protocolVersion": version, "clientInfo": {"name": client}}}
-    if method.startswith("notifications/"):
-        del msg["id"]
-    body = json.dumps(msg).encode()
-    return (f"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:8181\r\nAccept: application/json, text/event-stream\r\n{extra}"
-            f"Content-Length: {len(body)}\r\n\r\n").encode() + body
-
-
-def hello_reply(sock, timeout=20):
-    """Ответ на запрос подключения → (код, тип, сообщение JSON-RPC или None, секунды)."""
-    t0 = time.monotonic()
-    sock.settimeout(timeout)
-    try:
-        r = http.client.HTTPResponse(sock)
-        r.begin()
-        kind, text = r.getheader("Content-Type"), r.read().decode()
-    except (OSError, http.client.HTTPException) as e:
-        return None, repr(e), None, time.monotonic() - t0
-    if kind == "text/event-stream":
-        text = text.partition("data: ")[2]
-    return r.status, kind, json.loads(text) if text.strip() else None, time.monotonic() - t0
 
 
 def hello_same(q, real, client):
@@ -1165,10 +970,12 @@ class Proxy:
 qmd._prepare = lambda: (sys.argv[2], {"port": 1})
 qmd.workdir = lambda: os.environ["HOME"] if os.path.isdir(os.environ["HOME"]) else "."
 qmd.qmd_env = lambda binary: {}
-qmd.ondemand_mod = lambda: types.SimpleNamespace(listen_sockets=lambda: [Sock()], Proxy=Proxy,
+gate = types.SimpleNamespace(enter=None, leave=None)
+qmd.ondemand_mod = lambda: types.SimpleNamespace(listen_sockets=lambda: [Sock()], Proxy=Proxy, Gate=lambda: gate,
                                                  Hello=lambda path, stamp: (os.path.basename(path), stamp()))
 assert qmd.serve() == 0
 print("report", kw.get("report") is qmd.warm_report)
+print("gate", kw.get("gate") is gate)
 print("hello", kw.get("hello")[0], kw.get("hello")[1].split()[0], repr(qmd.package_stamp("/нет/bin/qmd")))
 """
         pkg, binary = os.path.join(tmp, "pkg"), os.path.join(tmp, "qmd")
@@ -1183,6 +990,7 @@ print("hello", kw.get("hello")[0], kw.get("hello")[1].split()[0], repr(qmd.packa
         check("qmd: серия неудач — одна строка; после удачного прогрева новая серия пишет снова",
               len(lines) == 2 and "раз" in lines[0] and "три" in lines[1], f"{lines} {r.stderr}")
         check("qmd serve отдаёт прокси warm_report", "report True" in r.stdout, r.stdout + r.stderr)
+        check("qmd serve отдаёт прокси очередь поиска", "gate True" in r.stdout, r.stdout + r.stderr)
         check("qmd serve отдаёт прокси память подключения с версией пакета qmd", "hello hello.json 9.8.7 ''" in r.stdout,
               r.stdout + r.stderr)
 

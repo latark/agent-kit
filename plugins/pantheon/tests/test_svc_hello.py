@@ -3,7 +3,8 @@
 EMFILE у accept, суррогаты, когда из памяти не отвечаем.
 
 Запуск: python3 -I plugins/pantheon/tests/test_svc_hello.py  (код выхода 0 — все прошли).
-Поддельный qmd и обвязка прокси — из test_svc_ondemand.py; отдельный файл, чтобы тот не рос за 1500 строк.
+Поддельный qmd и обвязка прокси — _svc_common.py, общая с test_svc_ondemand.py; отдельный файл, чтобы тот не рос за
+1500 строк.
 """
 import errno
 import os
@@ -12,7 +13,7 @@ import sys
 import tempfile
 import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_svc_ondemand import FAIL, LIB, OK, check, hello_reply, hello_req, http_req, queue_proxy
+from _svc_common import FAIL, LIB, OK, check, hello_reply, hello_req, http_req, queue_proxy
 
 
 def test_hello_late():
