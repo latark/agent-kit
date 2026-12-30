@@ -952,6 +952,29 @@ def alert_fold(key, text, who="pantheon", window=ALERT_WINDOW):
     return True
 
 
+def alert_fold_items(key, items, text, who="pantheon", window=ALERT_WINDOW):
+    """alert_fold для тревоги со списком объектов (metis-1025): причина одна — ключ один, строка в сутки со счётчиком,
+    но объект, которого не было в тревогах последние window секунд, пишет строку сразу (молча в свёртке не пропадёт).
+    True — строка записана."""
+    mark = once_path("items-" + key)
+    t = now()
+    try:
+        with open(mark, encoding="utf-8") as fh:
+            seen = {k: float(v) for k, v in json.load(fh).items() if 0 <= t - float(v) < window}
+    except (OSError, ValueError, TypeError, AttributeError):
+        seen = {}
+    fresh = set(items) - set(seen)
+    wrote = alert_fold(key, text, who, window=0 if fresh else window)
+    _mark_write(mark, json.dumps({**seen, **{i: t for i in items}}, ensure_ascii=False))
+    return wrote
+
+
+def alert_fold_items_clear(key):
+    """Причина ушла целиком: забыть объекты и счётчик alert_fold_items — вернувшаяся причина пишет строку сразу."""
+    clear_once("items-" + key)
+    clear_once("fold-" + key)
+
+
 ALERT_STREAK = 3  # сбоев сети подряд (проходов), после которых тревога пишется (metis-1381, 1386)
 NET_ERR_RE = re.compile(r"unexpected EOF|\bEOF\b|TLS handshake|SSL_ERROR|unable to access|Could not resolve host|timed out|"
                         r"TimeoutExpired|i/o timeout|Connection (?:reset|refused)|\bHTTP 50[234]\b", re.I)
@@ -9203,10 +9226,9 @@ def board_status_sync(T):
         clear_once("board-todo-live")
     if held:  # пачку проход не двигает: решение за человеком (вопрос владельцу, ручной статус)
         reasons = "; ".join(f"{sid} ({why})" for sid, why in sorted(held.items()))  # ключ — id и причина (metis-0412)
-        alert_once("board-story-hold", reasons, "доска: статус пачки по составу не поставлен — " + reasons
-                   + ". Решить руками — pantheon task set ID status=…", "board")
-    else:
-        clear_once("board-story-hold")
+        alert_fold_items("board-story-hold", [f"{sid} ({why})" for sid, why in held.items()],
+                         "доска: статус пачки по составу не поставлен — " + reasons
+                         + ". Решить руками — pantheon task set ID status=…", "board")
     return out
 
 
@@ -9287,20 +9309,18 @@ def board_owner_sync(T):
             more = (f" (первые {ALERT_IDS}; остальные — тем же циклом, список — pantheon task ready --owner {owner})"
                     if len(ids) > ALERT_IDS else "")  # строка тревоги — не сотни номеров
             parts.append(f"owner {owner} — {why}: {_ids_text(ids)}. Передать: {cmd}{more}")
-        alert_once("board-orphan-owner", "|".join(sorted(f"{k}:{v[0]}" for k, v in orphans.items())),
-                   "доска: задача без хозяина — " + "; ".join(parts), "board")
+        alert_fold_items("board-orphan-owner", [f"{k}: {owner} — {why}" for k, (owner, why) in orphans.items()],
+                         "доска: задача без хозяина — " + "; ".join(parts), "board")
     elif orphans is not None:
-        clear_once("board-orphan-owner")
+        alert_fold_items_clear("board-orphan-owner")
     if stale:
-        alert_once("board-doing-stale", ",".join(sorted(stale)),
+        alert_fold_items("board-doing-stale", stale,
                    f"доска: задача в работе (doing) без ветки, worktree и PR дольше {S.STALE_DOING_HOURS} ч — "
                    + "; ".join(f"{tid} ({stale[tid]} ч без правки, owner {tasks[tid][1].get('owner')})"
                                for tid in sorted(stale)[:ALERT_IDS])
                    + (f" и ещё {len(stale) - ALERT_IDS}" if len(stale) > ALERT_IDS else "")
                    + ". Работа идёт — ветка с номером задачи (pantheon worktree add <id>-…, затем EnterWorktree с path); нет — вернуть в очередь: "
                    + f"pantheon task set {sorted(stale)[0]} status=todo", "board")
-    else:
-        clear_once("board-doing-stale")
     return out
 
 
@@ -9783,6 +9803,33 @@ def autoclose_tick(t, wait=0):
         refresh_kick()
 
 
+CORE_BYPASS_BUDGET = 40   # с на уточнения gh о слитом ядре
+CORE_BYPASS_DEADLINE = 270  # с от начала fetch: задача расписания гаснет на 300-й
+
+
+def core_bypass_pass(A, started):
+    """PR ядра, слитый мимо Touch ID (lib/core_bypass.py, metis-1712): по кэшу fetch, одна срочная тревога на PR. Сбой
+    проверки задачи не роняет, но и не молчит: одна тревога до первого удачного прохода."""
+    end = min(time.monotonic() + CORE_BYPASS_BUDGET, started + CORE_BYPASS_DEADLINE)
+
+    def tell(key, value, text, critical):
+        note = "PR ядра защит слит мимо Touch ID — номер и откат в alerts.md" if critical else None
+        alert_once(key, value, text, "pantheon-tick", note=note, critical=critical)
+
+    try:
+        log = _plugin_map_mod("core_bypass").run(
+            path("autoclose-prs.json"), path("core-bypass.json"), path("owner-log", merge_mod().APPROVE_FILE), now(), A,
+            merge_mod().is_core, run_env(), lambda: end - time.monotonic(), tell)
+    except Exception as e:  # noqa: BLE001 — закрытие задач в том же fetch важнее сбоя этой проверки
+        why = f"{type(e).__name__}: {e}"[:200]
+        print(f"ядро мимо Touch ID · проверка не прошла: {why}", file=sys.stderr)
+        alert_once("core-bypass-fail", type(e).__name__, f"проверка слияний ядра мимо Touch ID не прошла: {why}", "pantheon-tick")
+        return
+    clear_once("core-bypass-fail")
+    for ln in log:
+        print(f"ядро мимо Touch ID · {ln}")
+
+
 def autoclose_cmd(rest):
     """pantheon autoclose fetch — сетевой проход: gh про слитые и открытые PR → кэш для лёгкого тика. Задача расписания."""
     if rest != ["fetch"]:
@@ -9791,7 +9838,7 @@ def autoclose_cmd(rest):
     repo_dirs = autoclose_repo_dirs()
     if not repo_dirs:
         return 0
-    A = autoclose_mod()
+    A, started = autoclose_mod(), time.monotonic()
     errors = A.fetch(path("autoclose-prs.json"), path("autoclose.json"), now(), sorted(repo_dirs), env=run_env(),
                      core=merge_mod().is_core, sandbox=lambda r, p, left=None: A.sandbox_core(r, p, run_env(), left=left))
     autoclose_alerts(sorted(repo_dirs), errors)
@@ -9803,6 +9850,7 @@ def autoclose_cmd(rest):
         print(f"автозакрытие · проход по кэшу пропущен: schedule.toml не читается ({e})", file=sys.stderr)
         return 0
     if not primary or host() == primary:  # как у тика: задачи (общий результат) правит один Mac
+        core_bypass_pass(A, started)
         autoclose_tick(now(), wait=AUTOCLOSE_RUN_WAIT)
     return 0
 
@@ -10351,12 +10399,10 @@ def check(paths=None, quiet=False):
                        "check")
         else:
             clear_once("check-skills")
-        if field_errs:
-            alert_once("check-fields", "|".join(i for i, _ in field_errs),
-                       f"задачи с пустыми полями «Итогов пачек» или done без closed: {', '.join(sorted({i for i, _ in field_errs}))[:200]}",
-                       "check")
-        else:
-            clear_once("check-fields")
+        if field_errs:  # все номера: обрезанный список прятал бы новый (metis-1025)
+            alert_fold_items("check-fields", [f"{i}: {why}" for i, why in field_errs],
+                             "задачи с пустыми полями «Итогов пачек» или done без closed: "
+                             + ", ".join(sorted({i for i, _ in field_errs})), "check")
         if nobody:
             alert_once("check-nobody", "|".join(nobody),
                        f"задачи без описания дольше {T.NO_BODY_HOURS} ч (только заголовок и журнал): "
@@ -10509,8 +10555,12 @@ def tail_alert(T, items, hold=None):
                 for k, w in shown:
                     alert_fold("tail-" + k, f"{TAIL_TEXT[kind]}: {w}{tail}", "check", window=TAIL_FOLD_WINDOW)
             else:
-                alert(f"{TAIL_TEXT[kind]}: {'; '.join(w for _, w in shown)}"
-                      f"{f' и ещё {more} (назову следующим проходом)' if more else ''}" + tail, "check")
+                line = (f"{TAIL_TEXT[kind]}: {'; '.join(w for _, w in shown)}"
+                        f"{f' и ещё {more} (назову следующим проходом)' if more else ''}" + tail)
+                if kind == "часть":  # metis-1025: задача, что выпала из набора и вернулась за сутки, строку не даёт
+                    alert_fold_items("tail-part", [k for k, _ in shown], line, "check")
+                else:
+                    alert(line, "check")
         shown_all.update(k for k, _ in shown)
         # названные в тревоге и уже показанные остаются; неназванные (сверх TAIL_SHOWN) — нет; первый проход помнит всё
         keep.update({k: (seen or {}).get(k, t) for k, _ in mine if seen is None or k in seen or k in shown_all})

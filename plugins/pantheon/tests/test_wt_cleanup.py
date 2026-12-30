@@ -567,6 +567,27 @@ def test_ignored_files_saved():
     check("w-many" in e.alerts() and "файлов больше" in e.alerts(), f"D2: нет тревоги о числе файлов: {e.alerts()[-400:]}")
 
 
+def test_same_reason_other_numbers_one_line_1025():
+    """metis-1025: копия цела по той же причине, а числа в ней плавают — новой строки нет; другая причина — есть."""
+    e, folder, g = ignore_repo()
+    big = copy(folder, g, "w-bigign")
+    for i, mb in enumerate((201, 205)):
+        with open(os.path.join(big, "huge.bin"), "wb") as fh:
+            fh.truncate(mb * 1024 * 1024)
+        age(big, 4 * 3600)
+        e.run("watch", t=T0 + i * 3600)
+    said = [ln for ln in e.alerts().splitlines() if "w-bigign" in ln and "не убрана" in ln]
+    check(len(said) == 1, f"1025: та же причина с другим числом записана снова: {said}")
+    os.remove(os.path.join(big, "huge.bin"))
+    os.makedirs(os.path.join(big, "logs"))
+    for i in range(2001):
+        open(os.path.join(big, "logs", f"{i}.log"), "w").close()
+    age(big, 4 * 3600)
+    e.run("watch", t=T0 + 2 * 3600)
+    said = [ln for ln in e.alerts().splitlines() if "w-bigign" in ln and "не убрана" in ln]
+    check(len(said) == 2 and "файлов больше" in said[-1], f"1025: новая причина той же копии пропала: {said}")
+
+
 def test_change_after_save_keeps_copy():
     """D4 (metis-0835): правка, легшая в копию после патча и архива (wt_save), — копия цела: перепроверка прямо перед
     `git worktree remove`; устаревший патч снят. Без правки та же копия убирается. В процессе: wt_save подменён."""

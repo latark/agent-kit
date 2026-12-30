@@ -550,6 +550,13 @@ def main():
     check("0572: часть-PR без движения >24 ч — тревога «слит с «часть»» один раз и строка в Хвосты.md",
           len(lines_with(home2, "слит с «часть»")) == 1 and "metis-0002" in lines_with(home2, "слит с «часть»")[0]
           and "слит с «часть»" in read(bp), alerts_of(home2))
+    with_part = read(pt)
+    put(pt, with_part.replace("в теле «часть» — задача не закрыта", "задача не закрыта"), age_h=0)
+    run(env2, "check", "--quiet", t=T0 + 60)
+    put(pt, with_part, age_h=0)
+    run(env2, "check", "--quiet", t=T0 + 61)
+    check("1025: задача «часть» выпала из набора и вернулась — новой строки нет",
+          len(lines_with(home2, "слит с «часть»")) == 1, alerts_of(home2))
 
     # metis-0615 п. 5: «часть» без неотмеченных пунктов — строка в Хвосты.md сразу, а не молчание
     empty = "PR слит с «часть», а неотмеченных пунктов «Готово, когда» нет** — metis-0002"

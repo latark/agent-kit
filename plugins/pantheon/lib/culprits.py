@@ -8,7 +8,8 @@
       иначе RSS), возраст. Одна строка в alerts.md с таблицей «процесс → чей → память → возраст» на эпизод красной
       зоны: следующая — после EPISODE_GAP без красной зоны или через EPISODE_REPEAT, если зона держится (своп выше
       порога бывает сутками: до metis-0617 эпизод продлевался каждым проходом, и 30.10 строки не было вовсе). Без
-      виновников строки нет (своп и так в тревоге). Language server (pyright-langserver, typescript-language-server,
+      виновников строки нет (своп и так в тревоге). Те же виновники — строка в сутки со счётчиком повторов, новый
+      виновник или новая причина — сразу (metis-1025, P.alert_fold_items). Language server (pyright-langserver, typescript-language-server,
       tsserver) — свой вид lsp: по исполняемому файлу (lsp_name), а не по слову в командной строке.
   демон Claude с ролью окна (metis-0336, строка infra-check, daemon_role_lines)
       Процесс `claude daemon run` с PANTHEON_ROLE в окружении (`ps -Eww`) раздал бы роль фоновым окнам — строка НЕТ и
@@ -65,7 +66,6 @@ cmprs (МБ, необязательно)}]); PANTHEON_FAKE_LOAD — нагруз
 нагрузка Mac не читаются: иначе тесты видели бы процессы и load владельца.
 """
 import contextlib
-import hashlib
 import json
 import os
 import re
@@ -513,10 +513,11 @@ def watch_check(agents, t):
     n_ab = sum(1 for r in rs if r[2] == "abandoned")
     n_ask = sum(1 for r in rs if r[2] == "ask")
     held = f", красная зона держится {fmt_age(t - alerted)} с прошлой строки" if same and alerted else ""
-    # metis-1383: те же долгие сессии при каждом повторе красной зоны (12 строк за 3 дня) — по набору процессов строка
-    # в сутки со счётчиком повторов; другой набор pid — новая строка
-    key = "culprits-" + hashlib.sha1(",".join(sorted(str(p["pid"]) for p, _, _, _ in rs)).encode()).hexdigest()[:12]
-    P.alert_fold(key, f"виновники памяти ({'; '.join(reasons)}{held}), процессы старше {CULPRIT_HOURS} ч — процесс → чей → память → "
+    # metis-1025: строка в сутки со счётчиком; новая — сразу, когда появился новый виновник (кто, чей, вердикт) или
+    # новая причина красной зоны. pid и числа не в счёт: tsserver и node перезапускаются всё время
+    items = [f"{label(p)} → {who} → {verdict}" for p, who, verdict, _ in rs]
+    items += [re.sub(r"\d+(?:\.\d+)?", "#", r) for r in reasons]
+    P.alert_fold_items("culprits", items, f"виновники памяти ({'; '.join(reasons)}{held}), процессы старше {CULPRIT_HOURS} ч — процесс → чей → память → "
             f"возраст: {table}{more}. Брошено: {n_ab}, своё живое: {n_ask}. Брошенное гасит плановый проход "
             "(`pantheon reap --auto`, раз в 30 мин); сразу или об остальном — Зевсу: задача и `pantheon wake hestia "
             "--task <id>` — Гестия погасит брошенное (`pantheon reap --apply`), об остальном спросит вас", "watch")

@@ -57,6 +57,15 @@ def test_plugins_respawn_wait_alert_0181():
     line = "перезапуск после обновления плагинов (pantheon) ждёт: rw-dir (субагент писал меньше 15 мин назад)"
     check(e.alerts().count(line) == 1 and not respawned(e, "cacacaca"),
           f"0181: нет строки «ждёт» или она на каждом проходе: {e.alerts()}")
+    e.direction("rx-dir")
+    b = bg("rx-dir", "done", "cbcbcbcb-1", pid=52)
+    e.agents([a, b])
+    subagent(transcript(e, b, 20_000, T0 - 3600), T0 - 300)
+    e.run("watch", t=T0 + 120)
+    e.agents([a])
+    e.run("watch", t=T0 + 180)
+    n = e.alerts().count("перезапуск после обновления плагинов (pantheon) ждёт:")
+    check(n == 2, f"1025: новое окно — строка сразу, окон стало меньше — без строки; строк {n}: {e.alerts()}")
 
 
 def test_plugins_respawn_ok_mark_0181():

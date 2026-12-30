@@ -39,6 +39,14 @@ def _plugins_journal(line):
         fh.write(f"{P.stamp()} {line}\n")
 
 
+def _tick_log(line):
+    """Ход работы, а не тревога (metis-1025): строка в logs/tick.log. Не записалась — обновление уже в journal.log."""
+    with contextlib.suppress(OSError):
+        os.makedirs(P.path("logs"), exist_ok=True)
+        with open(P.path("logs", "tick.log"), "a", encoding="utf-8") as fh:
+            fh.write(f"{P.stamp()} {line}\n")
+
+
 def _version_newer(new, old):
     """Новее ли версия каталога установленной: сравнение кортежей чисел; не разобрать — новая, если строки разные."""
     try:
@@ -184,8 +192,8 @@ def _plugin_install(name, old, new, quiet, digest):
                 P.alert(f"pantheon: current не перевесилась на {row['installPath']}: {type(e).__name__} {e}", "plugins-update")
         _plugins_journal(f"{name} {old} → {new}: обновлён")
         _plugins_respawn_mark(name)
-        P.alert(f"обновлён {name} {old} → {new}, плановый проход перезапустит свободные окна (Зевса — вы сами: pantheon start zeus "
-              "--restart); окно, готовое раньше: pantheon saved --by <имя> --state <путь>", "plugins-update")
+        _tick_log(f"plugins-update: обновлён {name} {old} → {new}, плановый проход перезапустит свободные окна (Зевса — вы "
+                  "сами: pantheon start zeus --restart); окно, готовое раньше: pantheon saved --by <имя> --state <путь>")
         if not quiet:
             print(f"{name}: обновлён {old} → {new}")
         return 0
