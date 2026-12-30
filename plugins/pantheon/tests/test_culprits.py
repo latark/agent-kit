@@ -254,7 +254,8 @@ def test_watch_alert_once_per_episode():
     e = Env()
     standard(e)
     red = {"PANTHEON_FAKE_SWAP": "9"}
-    w = e.watch_check(T0, agents=[{"pid": 103, "name": "athena-x", "state": "working"}], extra=red)
+    live = [{"pid": 103, "name": "athena-x", "state": "working"}]
+    w = e.watch_check(T0, agents=live, extra=red)
     a = e.alerts()
     check(w.returncode == 0 and a.count("виновники памяти") == 1, f"красная зона — одна тревога: {w.stderr} {a[-300:]}")
     check("своп 9.0 ГБ" in a and "→ сессия athena-x →" in a and "worktree удалён" not in a
@@ -267,13 +268,18 @@ def test_watch_alert_once_per_episode():
     check(e.alerts().count("виновники памяти") == 1, "тот же эпизод (перерывы меньше часа) — без повтора")
     e.watch_check(T0 + 300 + 3000 + 600, extra={"PANTHEON_FAKE_SWAP": "1"})
     check(e.alerts().count("виновники памяти") == 1, "зелёная зона — без тревоги")
-    e.watch_check(T0 + 300 + 3000 + 3700, extra=red)
+    e.watch_check(T0 + 300 + 3000 + 3700, agents=live, extra=red)
     # metis-1383: новый эпизод с теми же процессами в пределах суток — свёрнут (счётчик), строки нет
     check(e.alerts().count("виновники памяти") == 1, "тот же набор процессов в пределах суток — без новой строки")
-    e.watch_check(T0 + 2 * 86400, extra=red)
+    e.watch_check(T0 + 2 * 86400, agents=live, extra=red)
     a2 = e.alerts()
     check(a2.count("виновники памяти") == 2 and "повторов ×1" in a2,
           f"через сутки — строка с числом свёрнутых повторов: {a2[-300:]}")
+    # metis-1025: сессия кончилась, процесс остался — у него другой «чей», строка сразу, не дожидаясь суток
+    e.watch_check(T0 + 2 * 86400 + 2 * H, extra=red)
+    a3 = e.alerts()
+    check(a3.count("виновники памяти") == 3 and "worktree agent-live, задача athena-0001" in a3.splitlines()[-1],
+          f"1025: у виновника сменился «чей» — строка сразу: {a3[-600:]}")
 
 
 def test_watch_new_pid_folded_new_culprit_not_1025():
@@ -290,6 +296,7 @@ def test_watch_new_pid_folded_new_culprit_not_1025():
     e.watch_check(T0 + 4 * H, extra=red)
     check(e.alerts().count("виновники памяти") == 2 and "other.ts" in e.alerts(),
           f"1025: новый виновник в пределах суток пропал в свёртке: {e.alerts()[-500:]}")
+    check("повторов ×1" in e.alerts(), f"1025: строка раньше суток потеряла счётчик свёрнутых: {e.alerts()[-500:]}")
 
 
 def test_watch_red_reasons():
