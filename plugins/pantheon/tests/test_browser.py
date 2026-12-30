@@ -651,7 +651,7 @@ spawned = []
 def fake_popen(argv, **kw):
     spawned.append((argv, kw))
     D.up = True
-    return types.SimpleNamespace(pid=1)
+    return types.SimpleNamespace(pid=1, poll=lambda: None)
 
 
 B.subprocess = types.SimpleNamespace(Popen=fake_popen, DEVNULL=subprocess.DEVNULL)

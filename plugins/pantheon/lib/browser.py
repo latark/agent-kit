@@ -140,7 +140,6 @@ import json
 import os
 import re
 import secrets
-import shutil
 import stat
 import subprocess
 import sys
@@ -161,6 +160,11 @@ _SPEC = importlib.util.spec_from_file_location("pantheon_browser_script",
 SCRIPT = importlib.util.module_from_spec(_SPEC)   # сценарий формы из мастерской (metis-1211)
 _SPEC.loader.exec_module(SCRIPT)
 SCRIPT.bind(globals())
+_SPEC = importlib.util.spec_from_file_location("pantheon_browser_daemon",
+                                               os.path.join(os.path.dirname(__file__), "browser_daemon.py"))
+DMN = importlib.util.module_from_spec(_SPEC)   # запуск демона и причина сбоя (metis-1730)
+_SPEC.loader.exec_module(DMN)
+DMN.bind(globals())
 
 
 def set_core(mod):
@@ -210,7 +214,7 @@ LINKS_MAX = 300
 IDLE, LIFE = 600, 1800                        # проход: выход после 10 мин без заявок, не дольше 30 мин (metis-1447)
 RESULT_TTL = 86400
 CONSENT_DAYS = 7.0
-START_COOLDOWN, START_WAIT = 600, 60          # запуск демона: не чаще раза в 10 мин, ждать подключения до 60 с
+START_COOLDOWN, START_WAIT = 600, 60          # запуск демона: не чаще раза в 10 мин (узнан сбой — сразу), ждать подключения до 60 с
 SEEN_TTL = 6 * 3600                           # уведомление «Харон работает на сайте» — раз в 6 ч на задачу и сайт
 HTTP_TIMEOUT = 60
 READ_MAX = 4 * 1024 * 1024
@@ -508,8 +512,8 @@ def daemon_path():
 
 
 def daemon_log():
-    """Вывод демона — рядом с паролем (O1): эта папка закрыта на чтение всем окнам ролей (test_window_ports), а что
-    демон печатает, проход не знает. В STATE/browser окна читают."""
+    """Вывод демона — рядом с паролем (O1): эта папка закрыта на чтение всем окнам ролей (test_window_ports), а в
+    выводе бывает что угодно: наружу — только узнанная причина (browser_daemon.py). В STATE/browser окна читают."""
     return os.path.join(os.path.dirname(token_path()), "pantheon-daemon.log")
 
 
@@ -849,38 +853,8 @@ def notify_owner(text):
 
 
 def ensure_daemon(browser, why):
-    """Демон отвечает и браузер подключён; нет — уведомить владельца и запустить демон (не чаще START_COOLDOWN)."""
-    st = health(browser)
-    if st and st.get("connected"):
-        return
-    if st is not None:
-        raise Fail(f"демон {browser} запущен, но к браузеру не подключён — владелец: «Разрешить» в {browser} или "
-                   "перезапуск демона")
-    mark = root(f"start-{browser}")
-    with contextlib.suppress(OSError):
-        if P.now() - os.stat(mark).st_mtime < START_COOLDOWN:
-            raise Fail(f"демон {browser} не отвечает; запуск был {P.stamp(os.stat(mark).st_mtime)} — ждём «Разрешить» "
-                       "от владельца, повтор позже")
-    os.makedirs(root(), exist_ok=True)
-    with open(mark, "w", encoding="utf-8") as fh:
-        fh.write(P.stamp() + "\n")
-    notify_owner(f"{why}. Запускаю демон {browser} — нажмите «Разрешить удалённую отладку» в {browser}.")
-    env = O().pass_env()
-    node = shutil.which("node", path=env.get("PATH")) or "node"
-    with contextlib.suppress(FileNotFoundError):
-        os.unlink(root("daemon.log"))                # прежнее место (до круга 2 metis-0760) — окна его читают
-    os.makedirs(os.path.dirname(daemon_log()), mode=0o700, exist_ok=True)
-    with open(daemon_log(), "a", encoding="utf-8") as log:
-        subprocess.Popen([node, daemon_path(), browser], stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env,
-                         start_new_session=True)
-    deadline = time.monotonic() + START_WAIT
-    while time.monotonic() < deadline:
-        st = health(browser)
-        if st and st.get("connected"):
-            return
-        time.sleep(1)
-    raise Fail(f"демон {browser} за {START_WAIT} с не подключился — владелец не нажал «Разрешить»? Повтор после "
-               f"{START_COOLDOWN // 60} мин")
+    """Демон отвечает и браузер подключён; нет — запустить; вышел — Fail с причиной (lib/browser_daemon.py)."""
+    DMN.ensure(browser, why)
 
 
 SESSION_RE = re.compile(r"[A-Za-z0-9_.@:-]{1,64}")      # как tabKey в демоне (только ASCII; \w в Python принял бы и Юникод)
@@ -2109,7 +2083,7 @@ def execute(req, win, domains, eval_on=True):
     if op == "health":
         st = health(b)
         if st is None:
-            return "done", f"{b}: демон не запущен (запустится при первой заявке open/read; владельцу — «Разрешить»)", ""
+            return "done", DMN.down_text(b), ""
         tok = os.path.isfile(token_path())
         return "done", (f"{b}: демон отвечает, браузер {'подключён' if st.get('connected') else 'НЕ подключён'}; "
                         f"пароль демона у прохода {'есть' if tok else 'НЕТ'}"), ""
