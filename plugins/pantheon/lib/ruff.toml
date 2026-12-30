@@ -87,6 +87,8 @@ builtins = [
     "background",
     "svc_forget",
     "svc_check",
+    "svc_code_base",
+    "svc_code_stale",
     "svc_start",
     "svc_unknown",
     "tail_hold",

@@ -1752,7 +1752,7 @@ SVC_TMPL = """<?xml version="1.0" encoding="UTF-8"?>
   <key>ThrottleInterval</key><integer>30</integer>
   <key>ProcessType</key><string>Background</string>
   <key>EnvironmentVariables</key>
-  <dict><key>PATH</key><string>{path}</string></dict>
+  <dict><key>PATH</key><string>{path}</string><key>PANTHEON_SVC_CODE</key><string>{name}</string></dict>
   <key>StandardOutPath</key><string>{log}</string>
   <key>StandardErrorPath</key><string>{log}</string>
 </dict>
@@ -2149,8 +2149,8 @@ def _services_sync(sched, only):
             os.makedirs(path("logs"), exist_ok=True)
             with open(plist, "w") as fh:
                 fh.write(text)
-            if state is not None:
-                _launchctl("bootout", [f"gui/{uid}/{SVC_PREFIX}{name}"], name)
+        if state is not None and (not same or svc_code_stale(name, state)):  # или код службы сменил выпуск (metis-1725)
+            _launchctl("bootout", [f"gui/{uid}/{SVC_PREFIX}{name}"], name)
             state = None
         svc_check(name, port, state)  # загружена: порт слушается — отметка тревоги снята, нет — тревога (metis-1695)
         if state is None:
@@ -10875,6 +10875,7 @@ _attach("bgrun")          # qmd и учёт метрик под taskpolicy -b (m
 _attach("ticklog")        # длительность планового прохода целиком (metis-1629)
 _attach("hookd_svc")      # установщик демона хуков под следящим процессом и «всё совпало» (metis-0845, 1629)
 _attach("svcport")        # подъём службы launchd с проверкой её порта (metis-0268)
+_attach("svccode")        # код живой службы: сменился выпуском — перезапуск (metis-1725)
 _attach("dircheck")       # direction check: AGENTS.md проекта, project-tools, «не видно из окна» (metis-1046, 1318)
 
 
@@ -10882,6 +10883,7 @@ def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__)
         return 0
+    svc_code_base()  # процесс службы launchd: загруженное дальше — её код (metis-1725)
     cmd, rest = argv[0], argv[1:]
     if cmd == "review":
         return review_cmd(rest)
