@@ -135,6 +135,7 @@ import binascii
 import contextlib
 import datetime
 import hashlib
+import http.client
 import importlib.util
 import json
 import os
@@ -789,7 +790,8 @@ def allowed(host, domains, task):
 # --- демон --------------------------------------------------------------------------------------------------------
 
 def transport(port, method, path, body=None, token=None, timeout=HTTP_TIMEOUT):
-    """HTTP к демону на 127.0.0.1 без прокси → (код, текст). Нет соединения — ConnectionError. Тесты подменяют."""
+    """HTTP к демону на 127.0.0.1 без прокси → (код, текст). Нет соединения — ConnectionError; порт занят, а
+    ответа нет (таймаут, обрыв, не HTTP) — его вид DMN.Stuck. Тесты подменяют."""
     data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
     headers = {"Content-Type": "application/json"}
     if token:
@@ -797,12 +799,13 @@ def transport(port, method, path, body=None, token=None, timeout=HTTP_TIMEOUT):
     req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, method=method, headers=headers)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with opener.open(req, timeout=timeout) as r:
-            return r.status, r.read(READ_MAX).decode("utf-8", "replace")
-    except urllib.error.HTTPError as e:
-        return e.code, e.read(4096).decode("utf-8", "replace")
-    except (urllib.error.URLError, OSError) as e:
-        raise ConnectionError(str(getattr(e, "reason", e)))
+        try:
+            with opener.open(req, timeout=timeout) as r:
+                return r.status, r.read(READ_MAX).decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read(4096).decode("utf-8", "replace")
+    except (OSError, http.client.HTTPException) as e:   # URLError — тоже OSError
+        raise DMN.no_answer(getattr(e, "reason", e)) from None
 
 
 def read_token():
@@ -814,20 +817,6 @@ def read_token():
     if not re.fullmatch(r"[0-9a-f]{64}", tok):
         raise Fail("пароль демона не того вида — перезапустите демон")
     return tok
-
-
-def health(browser):
-    """Ответ /health без пароля или None — демон не слушает."""
-    try:
-        code, text = transport(BROWSERS[browser], "GET", "/health", timeout=5)
-    except ConnectionError:
-        return None
-    if code != 200:
-        raise Fail(f"демон {browser}: /health → {code}")
-    try:
-        return json.loads(text)
-    except ValueError:
-        raise Fail(f"демон {browser}: /health — не JSON")
 
 
 def call(browser, path, body=None):
@@ -2081,9 +2070,9 @@ def execute(req, win, domains, eval_on=True):
         raise Refuse(f"eval запрещён настройкой eval = false в {config_path()} — её меняет владелец; health, open и "
                      "read работают")
     if op == "health":
-        st = health(b)
+        cause, st = DMN.probe(b)
         if st is None:
-            return "done", DMN.down_text(b), ""
+            return "done", DMN.down_text(b, cause), ""
         tok = os.path.isfile(token_path())
         return "done", (f"{b}: демон отвечает, браузер {'подключён' if st.get('connected') else 'НЕ подключён'}; "
                         f"пароль демона у прохода {'есть' if tok else 'НЕТ'}"), ""

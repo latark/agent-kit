@@ -3,15 +3,18 @@
 
 Запуск: python3.14 -I plugins/pantheon/tests/test_browser_daemon.py  (код выхода 0 — все прошли)
 Всё во временных папках. Демон — настоящий, но поддельный процесс: печатает строки cdp-daemon.mjs и выходит с их кодом;
-/health — подделка на месте transport(). Настоящие демон, порты, браузер и пароль не трогаются.
+/health — подделка на месте transport(), сам transport() — на сокете случайного порта. Настоящие демон, порты, браузер и
+пароль не трогаются.
 """
 import atexit
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 
@@ -57,6 +60,7 @@ class World:
     """script — (вывод, код; -1 — живёт), health — ответ /health: до запуска None, после — after."""
 
     def __init__(self):
+        self.asked = 0
         self.script, self.after, self.health, self.procs, self.err, self.clock = OFF, None, None, [], None, 0.0
 
     def popen(self, argv, **kw):
@@ -69,6 +73,9 @@ class World:
         return p
 
     def transport(self, port, method, path, body=None, token=None, timeout=60):
+        self.asked += 1
+        if callable(self.health):
+            return self.health()
         if self.health is None:
             raise ConnectionError("Connection refused")
         return 200, json.dumps({"browser": "chrome", "port": port, "connected": self.health})
@@ -89,6 +96,7 @@ def stop():
         p.wait()
 
 
+TRANSPORT = B.transport
 B.transport = W.transport
 B.subprocess = types.SimpleNamespace(Popen=W.popen, DEVNULL=subprocess.DEVNULL)
 B.time = types.SimpleNamespace(sleep=W.sleep, monotonic=lambda: W.clock, strftime=time.strftime)
@@ -147,7 +155,7 @@ def outside():
 INSPECT = "chrome://inspect/#remote-debugging"
 leaks = []
 for name, script, words in (
-        ("отладка выключена", OFF, ("отладка в Google Chrome выключена", INSPECT)),
+        ("отладка выключена", OFF, ("Google Chrome закрыт, отладка выключена или", "нет доступа к папке", INSPECT)),
         ("порт устарел или отказ", STALE, ("отказал в доступе", "устарел", INSPECT)),
         ("порт демона занят", BUSY, ("порт 9334 занят", "lsof -nP -iTCP:9334")),
         ("node не нашёл демон", NODE, ("node не запустил демон", "node --version"))):
@@ -208,7 +216,7 @@ check("жив и ждёт: процесс не тронут", W.procs[-1].poll()
 reset(wait=1)
 W.script = ("тишина", -1)
 why = ensure() or ""
-check("жив, но не отвечает: без догадки про «Разрешить»", "не отвечает" in why and "Разрешить" not in why, why)
+check("жив, но не отвечает: без догадки про «Разрешить»", "порт 9334 не открыл" in why and "Разрешить" not in why, why)
 
 reset()
 W.script, W.after = ALREADY, True
@@ -268,6 +276,106 @@ for bad in ("[]", "{", '{"cause": "x", "t": "y", "told": 1, "offset": "z"}'):
 W.script = OFF
 why = ensure() or ""
 check("испорченное состояние: запуск идёт и причина названа", "выключена" in why, why)
+
+# --- порт занят: зависший процесс, чужой демон ----------------------------------------------------------------------
+
+
+def hang():
+    raise B.DMN.Stuck("timed out")
+
+
+def answer(code, text):
+    return lambda: (code, text)
+
+
+LSOF = "lsof -nP -iTCP:9334"
+HUNG = "порт 9334 занят процессом, который не отвечает"
+ALIEN = "порт 9334 занят чужим демоном или процессом"
+for name, reply, want in (
+        ("процесс молчит", hang, HUNG),
+        ("демон другого браузера", answer(200, '{"browser": "comet", "connected": true}'), ALIEN),
+        ("ответ без browser", answer(200, '{"connected": true}'), ALIEN),
+        ("ответ не JSON", answer(200, RAW), ALIEN),
+        ("JSON не объект", answer(200, "[1]"), ALIEN),
+        ("код 404", answer(404, RAW), ALIEN)):
+    reset()
+    W.health, n = reply, len(W.procs)
+    why = ensure() or ""
+    text = health()
+    check(f"{name}: сбой сразу, демон не запускаем", want in why and LSOF in why and len(W.procs) == n
+          and W.clock == 0 and len(why) <= 200, why)
+    check(f"{name}: health говорит то же, а не «не запущен»", want in text and LSOF in text
+          and "не запущен" not in text and "отвечает, браузер" not in text, text)
+    check(f"{name}: сырого ответа нет наружу", RAW not in why + text + outside())
+    W.health, W.script, W.after = None, ("connected chrome", -1), True
+    why = ensure()
+    check(f"{name}: порт освободили — следующая заявка запускает сразу", why is None and len(W.procs) == n + 1, why)
+
+reset()
+W.health, W.asked = hang, 0
+health()
+check("молчит: ровно две попытки", W.asked == 2, W.asked)
+
+
+def once():
+    W.health = True
+    raise B.DMN.Stuck("timed out")
+
+
+W.health, n = once, len(W.procs)
+why = ensure()
+check("один таймаут — не приговор: вторая попытка ответила", why is None and len(W.procs) == n, why)
+
+reset(wait=1)
+W.script, W.after = ("свободен, подключаюсь", -1), hang
+why = ensure() or ""
+check("свой демон жив, порт открыл и молчит: «не отвечает», а не «не открыл» и не «Разрешить»", HUNG in why
+      and "Разрешить" not in why, why)
+W.health = True
+check("ожил — без сбоя", ensure() is None)
+W.health = None
+check("ожил: прошлая причина снята", "последняя" not in health(), health())
+
+
+# --- настоящий transport() на сокете случайного порта: что считать «порт занят», а что — «демона нет» --------------
+def served(reply):
+    """Порт, который на запрос отвечает reply и закрывает связь; None — молчит до конца прогона."""
+    srv = socket.create_server(("127.0.0.1", 0))
+    held.append(srv)
+
+    def run():
+        c, _ = srv.accept()
+        held.append(c)
+        c.recv(4096)
+        if reply is not None:
+            c.sendall(reply)
+            c.close()
+    threading.Thread(target=run, daemon=True).start()
+    return srv.getsockname()[1]
+
+
+def kind(port):
+    try:
+        return TRANSPORT(port, "GET", "/health", timeout=1)
+    except ConnectionError as e:
+        return type(e).__name__, str(e)
+
+
+held = []
+got = kind(served(None))
+check("transport: принял соединение и молчит — Stuck «timed out»", got[0] == "Stuck" and "timed out" in got[1], got)
+got = kind(served(b""))
+check("transport: обрыв без ответа — Stuck", got[0] == "Stuck", got)
+got = kind(served(RAW.encode() + b"\r\n\r\n"))
+check("transport: не HTTP — Stuck, без текста ответа", got[0] == "Stuck" and "7731" not in got[1], got)
+got = kind(served(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nok"))
+check("transport: оборванное тело — Stuck, а не чужое исключение", got[0] in (200, "Stuck"), got)
+got = kind(served(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"))
+check("transport: обычный ответ — как раньше", got == (200, "ok"), got)
+with socket.socket() as free:                  # bind без listen: соединение отвергается, порт никто не перехватит
+    free.bind(("127.0.0.1", 0))
+    got = kind(free.getsockname()[1])
+check("transport: отказ в соединении — прежний ConnectionError", got[0] == "ConnectionError", got)
 
 print(f"\n{sum(results)}/{len(results)} прошли")
 sys.exit(0 if all(results) else 1)

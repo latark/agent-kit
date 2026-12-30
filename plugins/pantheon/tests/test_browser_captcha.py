@@ -54,7 +54,7 @@ class Daemon:
     def transport(self, port, method, path, body=None, token=None, timeout=60):
         self.calls.append((path, body))
         if path == "/health" and token is None:
-            return 200, json.dumps({"connected": True})
+            return 200, json.dumps({"browser": {v: k for k, v in B.BROWSERS.items()}[port], "connected": True})
         if token != TOKEN:
             return 401, "нет пароля"
         if path == "/health":

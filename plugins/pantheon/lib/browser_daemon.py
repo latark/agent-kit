@@ -11,9 +11,14 @@
 Состояние — STATE/browser/daemon-<браузер>.json: offset, cause, code, t последнего сбоя и told — когда о какой причине
 сказали владельцу (об одной — не чаще START_COOLDOWN). Отметка start-<браузер> держит повтор START_COOLDOWN, но после
 узнанной причины она снимается: владелец исправил — следующая заявка запускает демон сразу.
+
+Порт проверяет probe(): отказ в соединении — демона нет; таймаут, обрыв или не HTTP дважды подряд — порт держит процесс,
+который не отвечает (hung); ответ не нашего вида или другого браузера — чужой процесс (busy). На занятом порту новый демон
+не запускаем: он повис бы в своей проверке порта (fetch без срока). Чужой процесс не трогаем — решает владелец.
 Модуль грузит lib/browser.py (bind — его глобальные имена), как captcha.py.
 """
 import contextlib
+import http.client
 import json
 import os
 import re
@@ -25,20 +30,23 @@ LOG_NAME = "~/.config/cdp-daemon/pantheon-daemon.log"
 INSPECT = "chrome://inspect/#remote-debugging"
 # причина → (что случилось, что сделать владельцу); {app}, {port}, {code} — наши значения, не вывод демона
 CAUSES = {
-    "off": ("удалённая отладка в {app} выключена",
-            "откройте в {app} " + INSPECT + " и включите отладку"),
+    # демон пишет «нет <файл>» при любой ошибке чтения, поэтому причин три; длина — до 200 знаков (итог handoff)
+    "off": ("{app} закрыт, отладка выключена или у демона нет доступа к папке браузера",
+            "проверьте: 1) запущен ли; 2) отладка: " + INSPECT + "; 3) доступ к папке"),
     "stale": ("{app} закрыт, отказал в доступе или порт отладки устарел",
               "запустите {app}, на " + INSPECT + " перевключите отладку, затем «Разрешить»"),
-    "busy": ("порт {port} занят другим процессом",
-             "найдите и закройте его: lsof -nP -iTCP:{port}"),
+    "hung": ("порт {port} занят процессом, который не отвечает",
+             "посмотрите, кто это: lsof -nP -iTCP:{port}; завершать ли его — решать вам"),
+    "busy": ("порт {port} занят чужим демоном или процессом",
+             "посмотрите, кто это: lsof -nP -iTCP:{port}; завершать ли его — решать вам"),
     "node": ("node не запустил демон",
              "проверьте в терминале node --version (нужен 22+) и файл ~/.claude/tools/cdp-daemon.mjs"),
-    "silent": ("процесс демона жив, но на порту {port} не отвечает",
+    "silent": ("процесс демона жив, но порт {port} не открыл",
                "посмотрите журнал " + LOG_NAME),
     "unknown": ("демон вышел сам, причина не узнана, {code}",
                 "посмотрите конец журнала " + LOG_NAME),
 }
-KNOWN = frozenset(("off", "stale", "busy", "node"))   # после них повтор не ждёт START_COOLDOWN
+KNOWN = frozenset(("off", "stale", "hung", "busy", "node"))   # после них повтор не ждёт START_COOLDOWN
 PATTERNS = (
     ("off", r"^нет /.*\. Откройте в этом браузере .* включите отладку"),
     ("stale", r"^ws closed — {browser} закрыт, отказал в доступе или порт "),
@@ -47,9 +55,41 @@ PATTERNS = (
 )
 
 
+class Stuck(ConnectionError):
+    """Порт занят, но ответа HTTP нет: таймаут, обрыв или не HTTP."""
+
+
 def bind(browser_globals):
     global B
     B = browser_globals
+
+
+def no_answer(reason):
+    """Ошибка запроса к демону → ConnectionError; порт занят, а ответа нет — Stuck."""
+    if isinstance(reason, (TimeoutError, ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
+        return Stuck(str(reason))
+    if isinstance(reason, http.client.HTTPException):
+        return Stuck(f"ответ не HTTP ({type(reason).__name__})")      # текст ответа чужого процесса не повторяем
+    return ConnectionError(str(reason))
+
+
+def probe(browser):
+    """Кто на порту демона → (причина, ответ /health): (None, dict) — наш демон, (None, None) — порт свободен,
+    ("hung" | "busy", None) — занят. Один таймаут под нагрузкой Mac — не приговор, поэтому вторая попытка."""
+    for final in (False, True):
+        try:
+            code, text = B["transport"](B["BROWSERS"][browser], "GET", "/health", timeout=5)
+            break
+        except Stuck:
+            if final:
+                return "hung", None
+        except ConnectionError:
+            return None, None
+    try:
+        st = json.loads(text) if code == 200 else None
+    except ValueError:
+        st = None
+    return (None, st) if isinstance(st, dict) and st.get("browser") == browser else ("busy", None)
 
 
 def state_path(browser):
@@ -108,8 +148,11 @@ def last(browser):
     return st
 
 
-def down_text(browser):
-    """Ответ health, когда демон не отвечает."""
+def down_text(browser, cause=None):
+    """Ответ health, когда демон не отвечает; cause — порт сейчас занят (probe)."""
+    if cause:
+        why, do = describe(browser, cause)
+        return f"{browser}: {why}. Владельцу: {do}"
     st = last(browser)
     if st.get("cause") not in CAUSES:
         return f"{browser}: демон не запущен (запустится при первой заявке open/read; владельцу — «Разрешить»)"
@@ -182,10 +225,25 @@ def spawn(browser):
     return fail(browser, "node")
 
 
+def settled(browser):
+    """Демон отвечает: прошлая причина больше не верна, журнал до этого места — тоже."""
+    st = load(browser)
+    if st.get("cause"):
+        try:
+            size = os.stat(B["daemon_log"]()).st_size
+        except OSError:
+            size = 0
+        st.update(offset=size, cause=None, code=None, t=None)
+        save(browser, st)
+
+
 def ensure(browser, why):
     """Демон отвечает и браузер подключён; нет — уведомить владельца, запустить демон и следить за его процессом."""
-    st = B["health"](browser)
+    cause, st = probe(browser)
+    if cause:
+        fail(browser, cause)
     if st and st.get("connected"):
+        settled(browser)
         return
     if st is not None:
         raise B["Fail"](f"демон {browser} запущен, но к браузеру не подключён — владелец: «Разрешить» в {browser} или "
@@ -201,15 +259,15 @@ def ensure(browser, why):
     deadline = B["time"].monotonic() + B["START_WAIT"]
     while B["time"].monotonic() < deadline:
         code = proc.poll()                        # до health: выход с кодом 0 — «уже запущен», его демон ответит
-        st = B["health"](browser)
+        cause, st = probe(browser)
         if st and st.get("connected"):
             return
-        if code is not None and (code != 0 or st is None):
-            fail(browser, from_log(browser, load(browser).get("offset")) or "unknown", code)
+        if code is not None and (code != 0 or (st is None and cause is None)):
+            fail(browser, from_log(browser, load(browser).get("offset")) or cause or "unknown", code)
         if st is not None and not asked:          # о запуске промолчали (был недавно), а теперь ждут владельца
             asked = tell(browser, "wait", f"{why}. Демон {browser} ждёт — {allow}") or True
         B["time"].sleep(1)
     if st is None:
-        fail(browser, "silent")
+        fail(browser, cause or "silent")
     raise B["Fail"](f"демон {browser} за {B['START_WAIT']} с не подключился — владелец не нажал «Разрешить»? Демон ждёт: "
                     f"нажмите «Разрешить» в {browser} и повторите заявку")
