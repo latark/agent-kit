@@ -565,6 +565,7 @@ class SlowQmd:
         self.found = "нашёл"  # текст ответа на поиск
         self.ready = True  # False — порт ещё не слушает
         self.seen = []  # запросы подключения, дошедшие до qmd
+        self.rev = 1  # что нового в ответах подключения: сменили — qmd отвечает иначе
         self.pid = 1
         self.returncode = None
 
@@ -627,7 +628,9 @@ class SlowQmd:
             msg = {"jsonrpc": "2.0", "id": body["id"], "error": {"code": -32602, "message": "нет"}}
         else:
             msg = {"jsonrpc": "2.0", "id": body.get("id"),
-                   "result": {"от": "qmd", "method": method, "protocolVersion": version}}
+                   "result": {"от": "qmd", "method": method, "protocolVersion": version, "rev": self.rev}}
+            if version == "суррогат":
+                msg["result"]["instructions"] = "\ud800"
         data, kind, extra = json.dumps(msg).encode(), b"application/json", b""
         if method == "notifications/initialized":
             return b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n"
