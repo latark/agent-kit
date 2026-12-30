@@ -353,8 +353,11 @@ def main():
           r.returncode == 0 and "plugin update x@agent-kit -s user" in e.argv(),
           f"{r.returncode} {r.stderr!r} {e.argv()!r}")
     check("выпуск: без -y", " -y" not in e.argv())
-    check("выпуск: «обновлён x 1.0.0 → 1.1.0» в alerts.md",
-          "plugins-update · обновлён x 1.0.0 → 1.1.0, плановый проход перезапустит свободные окна" in e.alerts(), e.alerts())
+    tick = os.path.join(e.state, "logs", "tick.log")
+    tick = open(tick, encoding="utf-8").read() if os.path.exists(tick) else ""
+    check("1025: «обновлён x 1.0.0 → 1.1.0» — в logs/tick.log, а не тревогой в alerts.md",
+          "plugins-update: обновлён x 1.0.0 → 1.1.0, плановый проход перезапустит свободные окна" in tick
+          and "обновлён x" not in e.alerts(), (tick, e.alerts()))
     rsp = os.path.join(e.state, "plugins", "respawn.json")
     rj = json.load(open(rsp)) if os.path.exists(rsp) else {}
     check("выпуск: отметка «нужен перезапуск» respawn.json {since, plugins: [x], done: []} (metis-0181)",

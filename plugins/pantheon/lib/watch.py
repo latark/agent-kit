@@ -2140,7 +2140,9 @@ def worktrees(agents, registry, doms, t):
                 _drop(req)
             elif verdict == "keep":
                 # отказ по заявке — своим ключом: иначе та же причина, что уже в alerts.md, промолчала бы
-                P.alert_once(f"watch-wt-{'req-' if req else ''}{wt}", text, f"копия {short} ({name}) не убрана: "
+                # metis-1025: числа и «где больше всего» плавают от прохода к проходу — причина та же, строки нет
+                reason = re.sub(r"«[^»]*»|\d+", "#", text)
+                P.alert_once(f"watch-wt-{'req-' if req else ''}{wt}", reason, f"копия {short} ({name}) не убрана: "
                              f"{text} — координатору: {todo}", "watch")
                 _drop(req)
         for root in seen:

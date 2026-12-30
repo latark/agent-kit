@@ -276,6 +276,22 @@ def test_watch_alert_once_per_episode():
           f"через сутки — строка с числом свёрнутых повторов: {a2[-300:]}")
 
 
+def test_watch_new_pid_folded_new_culprit_not_1025():
+    """metis-1025: тот же виновник с другим pid — свёрнут; новый виновник в пределах суток — строка сразу."""
+    e = Env()
+    red = {"PANTHEON_FAKE_SWAP": "9"}
+    e.proc(1, "node old.ts", e.wt_gone)
+    e.watch_check(T0, extra=red)
+    e.procs = []
+    e.proc(2, "node old.ts", e.wt_gone)
+    e.watch_check(T0 + 2 * H, extra=red)
+    check(e.alerts().count("виновники памяти") == 1, f"1025: тот же виновник с новым pid — без строки: {e.alerts()[-500:]}")
+    e.proc(3, "node other.ts", e.wt_gone)
+    e.watch_check(T0 + 4 * H, extra=red)
+    check(e.alerts().count("виновники памяти") == 2 and "other.ts" in e.alerts(),
+          f"1025: новый виновник в пределах суток пропал в свёртке: {e.alerts()[-500:]}")
+
+
 def test_watch_red_reasons():
     e = Env()
     standard(e)

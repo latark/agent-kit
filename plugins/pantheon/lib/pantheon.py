@@ -952,6 +952,23 @@ def alert_fold(key, text, who="pantheon", window=ALERT_WINDOW):
     return True
 
 
+def alert_fold_items(key, items, text, who="pantheon", window=ALERT_WINDOW):
+    """alert_fold для тревоги со списком объектов (metis-1025): причина одна — ключ один, строка в сутки со счётчиком,
+    но объект, которого не было в тревогах последние window секунд, пишет строку сразу (молча в свёртке не пропадёт).
+    True — строка записана."""
+    mark = once_path("items-" + key)
+    t = now()
+    try:
+        with open(mark, encoding="utf-8") as fh:
+            seen = {k: float(v) for k, v in json.load(fh).items() if 0 <= t - float(v) < window}
+    except (OSError, ValueError, TypeError, AttributeError):
+        seen = {}
+    fresh = set(items) - set(seen)
+    wrote = alert_fold(key, text, who, window=0 if fresh else window)
+    _mark_write(mark, json.dumps({**seen, **{i: t for i in items}}, ensure_ascii=False))
+    return wrote
+
+
 ALERT_STREAK = 3  # сбоев сети подряд (проходов), после которых тревога пишется (metis-1381, 1386)
 NET_ERR_RE = re.compile(r"unexpected EOF|\bEOF\b|TLS handshake|SSL_ERROR|unable to access|Could not resolve host|timed out|"
                         r"TimeoutExpired|i/o timeout|Connection (?:reset|refused)|\bHTTP 50[234]\b", re.I)
@@ -9203,10 +9220,9 @@ def board_status_sync(T):
         clear_once("board-todo-live")
     if held:  # пачку проход не двигает: решение за человеком (вопрос владельцу, ручной статус)
         reasons = "; ".join(f"{sid} ({why})" for sid, why in sorted(held.items()))  # ключ — id и причина (metis-0412)
-        alert_once("board-story-hold", reasons, "доска: статус пачки по составу не поставлен — " + reasons
-                   + ". Решить руками — pantheon task set ID status=…", "board")
-    else:
-        clear_once("board-story-hold")
+        alert_fold_items("board-story-hold", [f"{sid} ({why})" for sid, why in held.items()],
+                         "доска: статус пачки по составу не поставлен — " + reasons
+                         + ". Решить руками — pantheon task set ID status=…", "board")
     return out
 
 
@@ -9292,15 +9308,13 @@ def board_owner_sync(T):
     elif orphans is not None:
         clear_once("board-orphan-owner")
     if stale:
-        alert_once("board-doing-stale", ",".join(sorted(stale)),
+        alert_fold_items("board-doing-stale", stale,
                    f"доска: задача в работе (doing) без ветки, worktree и PR дольше {S.STALE_DOING_HOURS} ч — "
                    + "; ".join(f"{tid} ({stale[tid]} ч без правки, owner {tasks[tid][1].get('owner')})"
                                for tid in sorted(stale)[:ALERT_IDS])
                    + (f" и ещё {len(stale) - ALERT_IDS}" if len(stale) > ALERT_IDS else "")
                    + ". Работа идёт — ветка с номером задачи (pantheon worktree add <id>-…, затем EnterWorktree с path); нет — вернуть в очередь: "
                    + f"pantheon task set {sorted(stale)[0]} status=todo", "board")
-    else:
-        clear_once("board-doing-stale")
     return out
 
 
@@ -10351,12 +10365,10 @@ def check(paths=None, quiet=False):
                        "check")
         else:
             clear_once("check-skills")
-        if field_errs:
-            alert_once("check-fields", "|".join(i for i, _ in field_errs),
-                       f"задачи с пустыми полями «Итогов пачек» или done без closed: {', '.join(sorted({i for i, _ in field_errs}))[:200]}",
-                       "check")
-        else:
-            clear_once("check-fields")
+        if field_errs:  # все номера: обрезанный список прятал бы новый (metis-1025)
+            alert_fold_items("check-fields", [f"{i}: {why}" for i, why in field_errs],
+                             "задачи с пустыми полями «Итогов пачек» или done без closed: "
+                             + ", ".join(sorted({i for i, _ in field_errs})), "check")
         if nobody:
             alert_once("check-nobody", "|".join(nobody),
                        f"задачи без описания дольше {T.NO_BODY_HOURS} ч (только заголовок и журнал): "

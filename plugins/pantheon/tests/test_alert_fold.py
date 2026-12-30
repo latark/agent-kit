@@ -84,6 +84,32 @@ def fold_cases(P, out):
     out("битая метка — строка пишется", P.alert_fold("bad", "битая метка", "watch") is True
         and len(lines(P, "битая метка")) == 1)
     clear_cases(P, out)
+    items_cases(P, out)
+
+
+def items_cases(P, out):
+    """metis-1025: тревога со списком объектов — тот же или меньший список свёрнут, новый объект пишет строку сразу."""
+    def say(t, items):
+        at(t)
+        return P.alert_fold_items("lst", items, "список: " + ", ".join(items), "board")
+
+    say(T0, ["a", "b"])
+    say(T0 + 300, ["a"])
+    say(T0 + 600, [])
+    say(T0 + 900, ["b", "a"])
+    out("объекты те же, ушли и вернулись — одна строка", len(lines(P, "список:")) == 1, lines(P, "список:"))
+    out("новый объект в пределах суток — строка сразу, со счётчиком",
+        say(T0 + 1200, ["a", "c"]) is True and "список: a, c (повторов ×3 с " in lines(P, "список:")[-1], lines(P, "список:"))
+    say(T0 + 1500, ["a", "b", "c"])
+    out("виденные раньше объекты вместе — без строки", len(lines(P, "список:")) == 2, lines(P, "список:"))
+    say(T0 + 1200 + DAY, ["a", "c"])
+    out("через сутки та же причина — строка со счётчиком", len(lines(P, "список:")) == 3
+        and "повторов ×1" in lines(P, "список:")[-1], lines(P, "список:"))
+    say(T0 + 2 * DAY + 100, ["a", "c", "b"])
+    out("объекта не было больше суток — он снова новый", len(lines(P, "список:")) == 4, lines(P, "список:"))
+    with open(P.once_path("items-lst"), "w") as fh:
+        fh.write("[1]")
+    out("битая метка объектов — строка пишется", say(T0 + 2 * DAY + 1600, ["a"]) is True)
 
 
 def clear_cases(P, out):
@@ -136,6 +162,9 @@ def clear_cases(P, out):
     out("fresh-tab: ключ тревоги несёт хеш причины (разные причины — разные строки)",
         'P.alert_fold(f"fresh-tab-{name}-{hashlib.sha1(why.encode()).hexdigest()[:8]}"' in src)
     out("fresh-tab: вкладки нет — счётчик сбрасывается", 'P.alert_fold_clear(f"fresh-tab-{name}-")' in src)
+    src = open(os.path.join(os.path.dirname(P.__file__), "pantheon.py"), encoding="utf-8").read()
+    for key in ("board-story-hold", "board-doing-stale", "check-fields"):  # metis-1025
+        out(f"{key}: тревога идёт через свёртку по объектам", f'alert_fold_items("{key}", ' in src)
 
 
 def sweep_cases(P, w, out):
@@ -187,6 +216,7 @@ MUTANTS = {
     "fresh-tab без причины в ключе": ("sessions.py", "fresh-tab-{name}-{hashlib.sha1(why.encode()).hexdigest()[:8]}",
                                       "fresh-tab-{name}"),
     "fresh-tab без сброса": ("sessions.py", "P.alert_fold_clear(", "(lambda *_: None)("),
+    "новый объект в свёртке": ("pantheon.py", "window=0 if fresh else window", "window=window"),
     "уборка через P.alert": ("watch.py", 'P.alert_fold("sandbox-sweep-failed", msg, "watch")', 'P.alert(msg, "watch")'),
 }
 
