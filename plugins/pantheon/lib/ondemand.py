@@ -32,6 +32,8 @@ HELLO_WAIT или только запускается. Своего прокси
 переживает перезапуск службы в файле. Сессий у qmd по HTTP нет, поэтому следующий запрос окна идёт к qmd как обычно;
 ответ с Mcp-Session-Id прокси не запоминает.
 Ответив из памяти молчащему qmd, прокси дочитывает его ответ ещё не дольше HELLO_LATE и обновляет память (metis-1722).
+На один ключ такое обращение одно (metis-1726): такой же запрос ждёт его первые HELLO_WAIT, дальше, пока оно идёт,
+получает ответ из памяти сразу. Кончились дескрипторы у accept — пауза ACCEPT_PAUSE и повтор, а не выход.
 Не считаются запросы с телом chunked или больше MAX_BODY: клиенты MCP так не шлют. Proxy(gate=None) — без очереди.
 
 Неудачный запуск сервера (не стартовал, вышел, не принял соединение) прокси отдаёт в report(причина), удачный —
@@ -45,6 +47,7 @@ report(None): у qmd это одна строка в alerts.md на серию �
 """
 import collections
 import ctypes
+import errno
 import http.client
 import io
 import json
@@ -71,6 +74,7 @@ SEARCH_MAX = 600  # qmd молчит на поиск дольше — место
 STATUS_WAIT = 3  # status без ответа qmd дольше — отвечает прокси (цель metis-1646 — быстрее 5 с)
 HELLO_WAIT = 3  # то же для запросов подключения, на которые есть запомненный ответ (metis-1648)
 HELLO_LATE = 60  # после ответа из памяти qmd дочитывают ещё столько (metis-1722), потом соединение с ним закрывают
+ACCEPT_PAUSE = 0.5  # у accept кончились дескрипторы — столько ждать: соединение остаётся в очереди сокета
 # Всё, чего клиент ждёт, пока подключается. tools/list у qmd один на всё время процесса (его cacheHints),
 # resources/list — пустой, на notifications/initialized сервер без сессий отвечает 202 и ничего не делает.
 HELLO = ("initialize", "server/discover", "notifications/initialized", "tools/list", "resources/list")
@@ -429,7 +433,8 @@ class Proxy:
         self.ready_timeout = ready_timeout
         self.proc = None
         self.port = None
-        self.lock = threading.Lock()  # last, conns
+        self.lock = threading.Lock()  # last, conns, asking
+        self.asking = {}  # ключ подключения → Event идущего обращения: set — ждать его больше незачем (metis-1726)
         self.start_lock = threading.Lock()  # один запуск сервера на всех ждущих
         self.last = time.monotonic()
         self.conns = set()
@@ -624,10 +629,22 @@ class Proxy:
     def _hello(self, conn, req):
         """Запрос подключения: ответ qmd, а занят или молчит — последний его ответ на такой же запрос."""
         known = self.hello.answer(req) if req.local else None  # чужие Host и Origin проверяет qmd
-        raw, sent = None, []
+        raw, sent, mine = None, [], None
+        if known and not self.gate.size():
+            with self.lock:
+                other = self.asking.get(req.key)
+                if other is None:
+                    mine = self.asking[req.key] = threading.Event()
+            if other is not None:  # такой же запрос уже у qmd: второго дочитывания не заводим
+                other.wait(HELLO_WAIT)
+                if not self.down:
+                    send(conn, self.hello.answer(req) or known)  # успел ответить — отдаём уже новое
+                    return
 
         def slow():
             """qmd не успел: окну — прежний ответ сразу, а qmd дочитываем в этом же потоке ради памяти (metis-1722)."""
+            if mine:
+                mine.set()
             if self.down:
                 return
             log(f"{req.body['method']}: qmd занят или молчит — ответил прокси")
@@ -638,11 +655,17 @@ class Proxy:
             except OSError as e:  # окно ушло — память всё равно обновить
                 log(f"соединение: {e}")
 
-        if not known or not self.gate.size():
-            # клиенту — после learn: получив ответ, следующее окно уже найдёт его в памяти
-            raw = self._ask(None, req, HELLO_WAIT, slow) if known else self._ask(None, req)
-        if raw and req.local:
-            self.hello.learn(req, raw)
+        try:
+            if not known or not self.gate.size():
+                # клиенту — после learn: получив ответ, следующее окно уже найдёт его в памяти
+                raw = self._ask(None, req, HELLO_WAIT, slow) if known else self._ask(None, req)
+            if raw and req.local:
+                self.hello.learn(req, raw)
+        finally:
+            if mine:  # любой исход: иначе ключ остался бы без обновления
+                with self.lock:
+                    del self.asking[req.key]
+                mine.set()
         if sent:
             return
         if raw:
@@ -744,6 +767,19 @@ class Proxy:
         for c in conns:
             c.close()
 
+    def _accept(self, listener):
+        """Новое соединение или None. Кончились дескрипторы — подождать и повторить, а не ронять прокси (metis-1726)."""
+        try:
+            return listener.accept()[0]
+        except (BlockingIOError, InterruptedError):
+            return None
+        except OSError as e:
+            if e.errno not in (errno.EMFILE, errno.ENFILE):
+                raise
+            log(f"соединение не принято: {e} — повторю через {ACCEPT_PAUSE} с")
+            time.sleep(ACCEPT_PAUSE)
+            return None
+
     def run(self):
         if threading.current_thread() is threading.main_thread():
             signal.signal(signal.SIGTERM, lambda *_: self.stop.set())
@@ -758,9 +794,8 @@ class Proxy:
             if self.persistent:
                 self.warm()
             for key, _ in sel.select(timeout=tick):
-                try:
-                    conn, _ = key.fileobj.accept()
-                except (BlockingIOError, InterruptedError):
+                conn = self._accept(key.fileobj)
+                if conn is None:
                     continue
                 conn.setblocking(True)
                 with self.lock:
