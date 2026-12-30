@@ -33,7 +33,8 @@ HELLO_WAIT или только запускается. Своего прокси
 ответ с Mcp-Session-Id прокси не запоминает.
 Ответив из памяти молчащему qmd, прокси дочитывает его ответ ещё не дольше HELLO_LATE и обновляет память (metis-1722).
 На один ключ такое обращение одно (metis-1726): такой же запрос ждёт его первые HELLO_WAIT, дальше, пока оно идёт,
-получает ответ из памяти сразу. Кончились дескрипторы у accept — пауза ACCEPT_PAUSE и повтор, а не выход.
+получает ответ из памяти сразу. Кончились дескрипторы у accept — пауза ACCEPT_PAUSE и повтор, а не выход; в журнале —
+одна строка на серию таких отказов до следующего принятого соединения (metis-1727).
 Не считаются запросы с телом chunked или больше MAX_BODY: клиенты MCP так не шлют. Proxy(gate=None) — без очереди.
 
 Неудачный запуск сервера (не стартовал, вышел, не принял соединение) прокси отдаёт в report(причина), удачный —
@@ -442,6 +443,7 @@ class Proxy:
         self.was_up = False  # сервер хоть раз принял соединение
         self.fail = ""  # причина последнего неудачного запуска; остановка прокси посреди запуска — не сбой
         self.down = False  # последний запуск сервера не удался: подключение за него не обещаем
+        self.no_fds = False  # идёт серия отказов accept по дескрипторам: строка в журнале уже есть
         self.report = report or (lambda why: None)
 
     def touch(self):
@@ -770,15 +772,19 @@ class Proxy:
     def _accept(self, listener):
         """Новое соединение или None. Кончились дескрипторы — подождать и повторить, а не ронять прокси (metis-1726)."""
         try:
-            return listener.accept()[0]
+            conn = listener.accept()[0]
         except (BlockingIOError, InterruptedError):
             return None
         except OSError as e:
             if e.errno not in (errno.EMFILE, errno.ENFILE):
                 raise
-            log(f"соединение не принято: {e} — повторю через {ACCEPT_PAUSE} с")
+            if not self.no_fds:
+                log(f"соединение не принято: {e} — повторяю каждые {ACCEPT_PAUSE} с")
+            self.no_fds = True
             time.sleep(ACCEPT_PAUSE)
             return None
+        self.no_fds = False
+        return conn
 
     def run(self):
         if threading.current_thread() is threading.main_thread():

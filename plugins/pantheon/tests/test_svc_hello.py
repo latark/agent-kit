@@ -109,6 +109,54 @@ def test_accept_emfile():
               got[0] == 200 and not fails and q.thread.is_alive(), f"{got} {fails}")
 
 
+def test_accept_log_once():
+    """metis-1727: серия EMFILE/ENFILE — одна строка журнала; после принятого соединения новая серия — снова строка."""
+    sys.path.insert(0, LIB)
+    import ondemand as od
+    lines, plan = [], []
+
+    class Listener:
+        def accept(self):
+            code = plan.pop(0)
+            if code:
+                raise OSError(code, os.strerror(code))
+            return "соединение", None
+    old = od.ACCEPT_PAUSE, od.log
+    od.ACCEPT_PAUSE, od.log = 0, lines.append
+    try:
+        proxy, lst = od.Proxy([], None, 60), Listener()
+        for series in (1, 2):
+            plan += [errno.EMFILE, errno.ENFILE, errno.EWOULDBLOCK, errno.EMFILE, 0]
+            got = [proxy._accept(lst) for _ in range(len(plan))]
+            check(f"accept: серия {series} отказов — одна новая строка журнала",
+                  len(lines) == series and got[-1] == "соединение", f"{lines} {got}")
+    finally:
+        od.ACCEPT_PAUSE, od.log = old
+
+
+def test_hello_down_while_waiting():
+    """metis-1727: сервер не поднялся, пока второй запрос ждал чужое обращение, — из памяти ему не отвечают."""
+    with queue_proxy() as q:
+        hello_reply(q.ask(hello_req("initialize")))
+        q.until(lambda: not q.proxy.conns)
+        req = q.od.cut_request(hello_req("initialize"))[1]
+        q.proxy._ask = lambda *a, **k: None  # сам qmd не отвечает: байты могут прийти только из памяти
+        for down, want in ((True, False), (False, True)):
+            class Other:
+                def wait(self, timeout, down=down):
+                    q.proxy.down = down
+            q.proxy.down = False
+            q.proxy.asking[req.key] = Other()
+            a, b = socket.socketpair()
+            with a, b:
+                q.proxy._hello(a, req)
+                a.shutdown(socket.SHUT_WR)
+                check(f"подключение: пока ждали, сервер не поднялся={down} — ответ из памяти={want}",
+                      bool(b.recv(65536)) is want)
+        q.proxy.asking.clear()
+        q.proxy.down = False
+
+
 def test_hello_surrogate():
     """metis-1722: одиночный суррогат в ответе qmd не оставляет окно без ответа — ни от qmd, ни из памяти."""
     sys.path.insert(0, LIB)
@@ -160,6 +208,8 @@ if __name__ == "__main__":
     test_hello_late()
     test_hello_one_late()
     test_accept_emfile()
+    test_accept_log_once()
+    test_hello_down_while_waiting()
     test_hello_surrogate()
     test_hello_guards()
     print(f"{len(OK)} из {len(OK) + len(FAIL)} прошли")
