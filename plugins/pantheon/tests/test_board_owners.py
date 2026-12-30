@@ -268,8 +268,9 @@ for tid in (tB, tS, tC):  # команда из тревоги, буквальн
     cli(["task", "set", tid, "owner=metis-pantheon"], T2 + 90)
 r = cli(["board"], T2 + 120)
 check("e2e 2. задачи передали командой из тревоги → тревога снята (метка «один раз» убрана)",
-      orphan_alert(r.stdout) == [] and not once_marks("board-orphan-owner") and head(pB).get("owner") == "metis-pantheon",
-      r.stdout + str(once_marks("board-orphan-owner")))
+      orphan_alert(r.stdout) == [] and not once_marks("fold-board-orphan-owner")
+      and not once_marks("items-board-orphan-owner") and head(pB).get("owner") == "metis-pantheon",
+      r.stdout + str(once_marks("fold-board-orphan-owner") + once_marks("items-board-orphan-owner")))
 tX, pX = new("Хозяин ушёл, а снимок старый", T2 + 130, "--status", "todo", "--owner", "dev-x")
 snapshot(T2 + 150 - 3600, agent("aaaa1111-0000", "dev-renamed"))
 r = cli(["board"], T2 + 150)
@@ -278,6 +279,12 @@ snapshot(T2 + 160, agent("aaaa1111-0000", "dev-renamed"))
 r = cli(["board"], T2 + 160)
 check("e2e 2. снимок свежий — тревога снова идёт", any(f"owner dev-x — сессии нет среди окон: {tX}" in ln
                                                      for ln in orphan_alert(r.stdout)), r.stdout)
+tY, pY = new("Ещё один без хозяина", T2 + 170, "--status", "todo", "--owner", "dev-y")
+r = cli(["board"], T2 + 170)
+check("1025: новая задача без хозяина — строка сразу", any(tY in ln for ln in orphan_alert(r.stdout)), r.stdout)
+cli(["task", "set", tY, "owner=metis-pantheon"], T2 + 180)
+r = cli(["board"], T2 + 190)
+check("1025: задач без хозяина стало меньше — новой строки нет", orphan_alert(r.stdout) == [], r.stdout)
 
 # --- 4. правка карточки → view и доска сразу ---------------------------------------------------------------------------
 dry = os.path.join(state, "dryrun.log")
@@ -372,6 +379,17 @@ r = subprocess.run([PY311, "-I", "-c", probe], env=dict(env, PANTHEON_NOW=str(T3
 check("сбой: сверка хозяев упала → тревога с причиной, проход доски не падает",
       r.returncode == 0 and "сверка хозяев задач упала (RuntimeError: проба)" in r.stdout and "строк: 0" in r.stdout,
       r.stdout + r.stderr)
+
+# metis-1025: «doing без ветки» — список уменьшился, строки нет
+T4 = T3 + 3600
+tU, _ = new("doing без следов, первая", T4, "--status", "doing", "--owner", "metis-pantheon")
+tV, _ = new("doing без следов, вторая", T4, "--status", "doing", "--owner", "metis-pantheon")
+r = cli(["board"], T4 + 7 * H)
+check("1025: новые doing без ветки — строка сразу", any(tU in ln and tV in ln for ln in r.stdout.splitlines()
+                                                       if "без ветки, worktree и PR" in ln), r.stdout)
+cli(["task", "set", tV, "status=todo"], T4 + 7 * H + 30)
+r = cli(["board"], T4 + 7 * H + 60)
+check("1025: doing без ветки стало меньше — новой строки нет", "без ветки, worktree и PR" not in r.stdout, r.stdout)
 
 print(f"\n{sum(results)}/{len(results)}")
 sys.exit(0 if all(results) else 1)

@@ -151,6 +151,14 @@ class Env:
         p = os.path.join(self.pantheon, "alerts.md")
         return open(p, encoding="utf-8").read() if os.path.exists(p) else ""
 
+    def ticks(self):
+        p = os.path.join(self.state, "logs", "tick.log")
+        return open(p, encoding="utf-8").read() if os.path.exists(p) else ""
+
+    def updated(self, name, old, new):
+        """metis-1025: успешная установка — строка в logs/tick.log, тревоги в alerts.md нет."""
+        return f"plugins-update: обновлён {name} {old} → {new}" in self.ticks() and f"обновлён {name}" not in self.alerts()
+
     def runs(self):
         return open(self.counter).read().count("run") if os.path.exists(self.counter) else 0
 
@@ -346,15 +354,16 @@ def main():
     check("версия каталога старее: не ставим", r.returncode == 0 and "plugin update" not in e.argv() and e.runs() == 0)
     e.close()
 
-    # Новая, запись выпуска совпала — update, строка в alerts.md и журнал
+    # Новая, запись выпуска совпала — update, строка в logs/tick.log и журнал
     e = Env("1.0.0", "1.1.0")
     r = e.run()
     check("выпуск: вызван plugin update x@agent-kit -s user, код 0",
           r.returncode == 0 and "plugin update x@agent-kit -s user" in e.argv(),
           f"{r.returncode} {r.stderr!r} {e.argv()!r}")
     check("выпуск: без -y", " -y" not in e.argv())
-    check("выпуск: «обновлён x 1.0.0 → 1.1.0» в alerts.md",
-          "plugins-update · обновлён x 1.0.0 → 1.1.0, плановый проход перезапустит свободные окна" in e.alerts(), e.alerts())
+    check("1025: «обновлён x 1.0.0 → 1.1.0» — в logs/tick.log, а не тревогой в alerts.md",
+          e.updated("x", "1.0.0", "1.1.0") and "плановый проход перезапустит свободные окна" in e.ticks(),
+          (e.ticks(), e.alerts()))
     rsp = os.path.join(e.state, "plugins", "respawn.json")
     rj = json.load(open(rsp)) if os.path.exists(rsp) else {}
     check("выпуск: отметка «нужен перезапуск» respawn.json {since, plugins: [x], done: []} (metis-0181)",
@@ -374,7 +383,7 @@ def main():
     check("TOCTOU, другое содержимое: КРИТИЧНО в alerts.md и уведомление, код 76",
           r.returncode == 76 and "КРИТИЧНО: встала непроверенная версия x 1.1.0 (выпуск 1.1.0)" in e.alerts()
           and "Пантеон · критично|встала непроверенная версия x 1.1.0" in e.notified()
-          and "Руками" not in e.alerts() and "обновлён" not in e.alerts(), f"{r.returncode} {e.alerts()!r}")
+          and "Руками" not in e.alerts() and "обновлён" not in e.alerts() + e.ticks(), f"{r.returncode} {e.alerts()!r} {e.ticks()!r}")
     e.close()
 
     # Встало не то, что выпущено: другая версия
@@ -409,7 +418,8 @@ def main():
     r = e.run()
     check("два плагина с выпуском: оба поставлены за один проход, тесты не гонялись",
           r.returncode == 0 and "plugin update x@agent-kit" in e.argv() and "plugin update y@agent-kit" in e.argv()
-          and "обновлён y 2.0.0 → 2.1.0" in e.alerts() and e.runs() == 0, f"{r.returncode} {e.argv()!r} {e.alerts()!r}")
+          and e.updated("x", "1.0.0", "1.1.0") and e.updated("y", "2.0.0", "2.1.0") and e.runs() == 0,
+          f"{r.returncode} {e.argv()!r} {e.ticks()!r} {e.alerts()!r}")
     e.close()
 
     # п. 8: старые метки прогона тестов (red, testing, partial, отсрочка) и давление памяти выпуск не держат
@@ -419,12 +429,12 @@ def main():
             {"x": {"version": "1.1.0", "result": mark, "log": "x.log", "at": "раньше", "deferred_since": 1}}))
         r = e.run()
         check(f"старая метка {mark} той же версии: выпуск ставится", r.returncode == 0
-              and "обновлён x 1.0.0 → 1.1.0" in e.alerts(), f"{r.returncode} {e.alerts()!r}")
+              and e.updated("x", "1.0.0", "1.1.0"), f"{r.returncode} {e.ticks()!r} {e.alerts()!r}")
         e.close()
     e = Env("1.0.0", "1.1.0")
     r = e.run(extra={"PANTHEON_FAKE_PRESSURE": "4", "PANTHEON_FAKE_SWAP": "99"})
     check("давление памяти критичное и своп 99 ГБ: выпуск ставится сразу (порога нет)",
-          r.returncode == 0 and "обновлён x 1.0.0 → 1.1.0" in e.alerts(), f"{r.returncode} {e.alerts()!r}")
+          r.returncode == 0 and e.updated("x", "1.0.0", "1.1.0"), f"{r.returncode} {e.ticks()!r} {e.alerts()!r}")
     e.close()
     # Каталог без known_marketplaces.json — запасной путь ~/.claude/plugins/marketplaces/agent-kit
     e = Env("1.0.0", "1.1.0", known=False)
@@ -446,7 +456,7 @@ def main():
           and e.alerts().count("claude plugin update не поставил выпуск") == 1, e.alerts())
     r = e.run()
     check("update прошёл позже: обновлён",
-          r.returncode == 0 and "обновлён x 1.0.0 → 1.1.0" in e.alerts() and e.runs() == n)
+          r.returncode == 0 and e.updated("x", "1.0.0", "1.1.0") and e.runs() == n, f"{e.ticks()!r} {e.alerts()!r}")
     e.close()
 
     # Каталог не обновился (нет сети) — 75, дальше не идём

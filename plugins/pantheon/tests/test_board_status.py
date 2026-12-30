@@ -320,6 +320,10 @@ check("4. у той же пачки сменилась причина (ручн�
       f"{sid} (пачка ждёт ответа владельца (question)" in rr.stdout and head(sp).get("status") == "done", rr.stdout)
 rr = cli(["board"], T0 + 178)
 check("4. … повтор той же причины молчит", "статус пачки по составу не поставлен" not in rr.stdout, rr.stdout)
+cli(["task", "set", s5, "status=doing"], T0 + 179)  # metis-1025: из придержанных стало на одну меньше
+rr = cli(["board"], T0 + 179)
+check("1025: список придержанных пачек уменьшился — новой строки нет",
+      head(sp5).get("status") == "doing" and "статус пачки по составу не поставлен" not in rr.stdout, rr.stdout)
 cli(["task", "set", t2, "status=todo"], T0 + 180)
 r = cli(["board"], T0 + 240)
 check("4. задачу вернули в todo при живой worktree → проход не двигает, тревога «в очереди, а работа идёт»",
