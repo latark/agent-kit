@@ -9783,6 +9783,33 @@ def autoclose_tick(t, wait=0):
         refresh_kick()
 
 
+CORE_BYPASS_BUDGET = 40   # с на уточнения gh о слитом ядре
+CORE_BYPASS_DEADLINE = 270  # с от начала fetch: задача расписания гаснет на 300-й
+
+
+def core_bypass_pass(A, started):
+    """PR ядра, слитый мимо Touch ID (lib/core_bypass.py, metis-1712): по кэшу fetch, одна срочная тревога на PR. Сбой
+    проверки задачи не роняет, но и не молчит: одна тревога до первого удачного прохода."""
+    end = min(time.monotonic() + CORE_BYPASS_BUDGET, started + CORE_BYPASS_DEADLINE)
+
+    def tell(key, value, text, critical):
+        note = "PR ядра защит слит мимо Touch ID — номер и откат в alerts.md" if critical else None
+        alert_once(key, value, text, "pantheon-tick", note=note, critical=critical)
+
+    try:
+        log = _plugin_map_mod("core_bypass").run(
+            path("autoclose-prs.json"), path("core-bypass.json"), path("owner-log", merge_mod().APPROVE_FILE), now(), A,
+            merge_mod().is_core, run_env(), lambda: end - time.monotonic(), tell)
+    except Exception as e:  # noqa: BLE001 — закрытие задач в том же fetch важнее сбоя этой проверки
+        why = f"{type(e).__name__}: {e}"[:200]
+        print(f"ядро мимо Touch ID · проверка не прошла: {why}", file=sys.stderr)
+        alert_once("core-bypass-fail", type(e).__name__, f"проверка слияний ядра мимо Touch ID не прошла: {why}", "pantheon-tick")
+        return
+    clear_once("core-bypass-fail")
+    for ln in log:
+        print(f"ядро мимо Touch ID · {ln}")
+
+
 def autoclose_cmd(rest):
     """pantheon autoclose fetch — сетевой проход: gh про слитые и открытые PR → кэш для лёгкого тика. Задача расписания."""
     if rest != ["fetch"]:
@@ -9791,7 +9818,7 @@ def autoclose_cmd(rest):
     repo_dirs = autoclose_repo_dirs()
     if not repo_dirs:
         return 0
-    A = autoclose_mod()
+    A, started = autoclose_mod(), time.monotonic()
     errors = A.fetch(path("autoclose-prs.json"), path("autoclose.json"), now(), sorted(repo_dirs), env=run_env(),
                      core=merge_mod().is_core, sandbox=lambda r, p, left=None: A.sandbox_core(r, p, run_env(), left=left))
     autoclose_alerts(sorted(repo_dirs), errors)
@@ -9803,6 +9830,7 @@ def autoclose_cmd(rest):
         print(f"автозакрытие · проход по кэшу пропущен: schedule.toml не читается ({e})", file=sys.stderr)
         return 0
     if not primary or host() == primary:  # как у тика: задачи (общий результат) правит один Mac
+        core_bypass_pass(A, started)
         autoclose_tick(now(), wait=AUTOCLOSE_RUN_WAIT)
     return 0
 
