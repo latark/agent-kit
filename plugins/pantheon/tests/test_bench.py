@@ -459,6 +459,47 @@ with B.workdir() as d:
                 shutil.rmtree(os.path.join(TMP, d), ignore_errors=True)
 
 
+def test_signal_during_restore():
+    """Второй сигнал посреди восстановления ждёт под маской: все прежние обработчики на месте (metis-1724)."""
+    class Second(Exception):
+        pass
+
+    def handler(num, _frame):
+        seen.append(num)
+        if num == signal.SIGINT:
+            raise Second
+
+    def restore(num, new):
+        prev = real(num, new)
+        if num == signal.SIGINT and new is handler:   # первый вернули, остальные ещё временные
+            signal.raise_signal(signal.SIGINT)
+        return prev
+    seen, sigs = [], (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    real, mask = signal.signal, signal.pthread_sigmask(signal.SIG_BLOCK, ())
+    old = {sig: signal.getsignal(sig) for sig in sigs}
+    caught, left = False, []
+    try:
+        for sig in sigs:
+            real(sig, handler)
+        try:
+            with B.held_signals():
+                signal.raise_signal(signal.SIGTERM)
+                signal.signal = restore
+        except Second:
+            caught = True
+        left = [sig.name for sig in sigs if signal.getsignal(sig) is not handler]
+        after = signal.pthread_sigmask(signal.SIG_BLOCK, ())
+    finally:
+        signal.signal = real
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        for sig in sigs:
+            real(sig, old[sig])
+    check("сигнал во время восстановления: все прежние обработчики на месте, маска снята", not left and after == mask,
+          (left, after))
+    check("сигнал под маской не потерян, первый тоже дошёл до прежнего обработчика",
+          caught and seen == [signal.SIGINT, signal.SIGTERM], (caught, seen))
+
+
 def test_held_stdout():
     """Потомок держит stdout и переживает команду — готовый прогон не становится таймаутом."""
     for detached in (False, True):
@@ -544,7 +585,7 @@ def test_cli():
 test_real_set()
 for fn in (test_check, test_run_passed_and_isolation, test_run_failed, test_model_name,
            test_cases_match_reference, test_limit_text, test_run_no_verdict, test_signals, test_signal_races,
-           test_held_stdout, test_max_usd, test_report,
+           test_signal_during_restore, test_held_stdout, test_max_usd, test_report,
            test_bad_args, test_cases, test_cli):
     fn()
 print(f"\n{sum(results)} из {len(results)} прошли")
