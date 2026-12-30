@@ -383,6 +383,82 @@ sys.exit(B.main({list(RUN)!r}, {STATE!r}, launch=lambda exe, model, budget: [exe
     check("повторный сигнал уборку не обрывает", caught and not os.listdir(TMP), os.listdir(TMP))
 
 
+def test_signal_races():
+    """Сигнал ровно в узкое место команды (metis-1717): прогон кончается, потомок погашен, папка убрана.
+
+    lock — замок Popen._waitpid_lock только что взят (раньше он оставался взятым, и прогон висел вечно), start — процесс
+    уже есть, а Popen() ещё не вернулся, kill — перед гашением группы; git-lock — то же, что lock, в git()."""
+    runner, child = os.path.join(ROOT, "race.py"), os.path.join(ROOT, "race-child")
+    write(runner, f'''import importlib.util, os, signal, subprocess, sys
+spec = importlib.util.spec_from_file_location("b", {os.path.join(LIB, "bench.py")!r})
+B = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(B)
+point, num = sys.argv[1], int(sys.argv[2])
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
+signal.signal(signal.SIGINT, signal.default_int_handler)
+sent = []
+def hit(where):
+    if point.endswith(where) and not sent:
+        sent.append(num)
+        os.kill(os.getpid(), num)
+class Lock:
+    def __init__(self, real):
+        self.real = real
+    def acquire(self, *a):
+        ok = self.real.acquire(*a)
+        if ok:
+            hit("lock")
+        return ok
+    def release(self):
+        self.real.release()
+    def __enter__(self):
+        self.acquire()
+    def __exit__(self, *a):
+        self.release()
+class Popen(subprocess.Popen):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self._waitpid_lock = Lock(self._waitpid_lock)
+        with open({child!r}, "w") as fh:
+            fh.write(str(self.pid))
+        hit("start")
+subprocess.Popen = Popen
+killpg = os.killpg
+def kill(*a):
+    hit("kill")
+    killpg(*a)
+os.killpg = kill
+with B.workdir() as d:
+    if point.startswith("git"):
+        B.git(d, "init", "-q")
+    else:
+        B.execute(["/bin/sleep", "60"], d, dict(os.environ), 0.3 if point == "kill" else 60)
+''')
+    for point, sig, want in (("lock", signal.SIGTERM, 143), ("lock", signal.SIGHUP, 129),
+                             ("lock", signal.SIGINT, -signal.SIGINT), ("start", signal.SIGTERM, 143),
+                             ("kill", signal.SIGTERM, 143), ("git-lock", signal.SIGTERM, 143)):
+        if os.path.exists(child):
+            os.unlink(child)
+        p = subprocess.Popen([PY311, "-I", runner, point, str(int(sig))], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.PIPE, text=True)
+        try:
+            try:
+                _, err = p.communicate(timeout=20)
+            except subprocess.TimeoutExpired:
+                err = "прогон завис"
+            pid = read_pid(child)
+            gone = pid and wait_for(lambda pid=pid: not alive(pid), 5)
+            check(f"{sig.name} в точке {point}: код {want}, потомок погашен, папка убрана",
+                  p.returncode == want and gone and not os.listdir(TMP), (p.returncode, gone, os.listdir(TMP), err[-500:]))
+        finally:
+            p.kill()
+            p.wait()
+            if read_pid(child) and alive(read_pid(child)):
+                os.kill(read_pid(child), signal.SIGKILL)
+            for d in os.listdir(TMP):
+                shutil.rmtree(os.path.join(TMP, d), ignore_errors=True)
+
+
 def test_held_stdout():
     """Потомок держит stdout и переживает команду — готовый прогон не становится таймаутом."""
     for detached in (False, True):
@@ -467,7 +543,7 @@ def test_cli():
 
 test_real_set()
 for fn in (test_check, test_run_passed_and_isolation, test_run_failed, test_model_name,
-           test_cases_match_reference, test_limit_text, test_run_no_verdict, test_signals,
+           test_cases_match_reference, test_limit_text, test_run_no_verdict, test_signals, test_signal_races,
            test_held_stdout, test_max_usd, test_report,
            test_bad_args, test_cases, test_cli):
     fn()
