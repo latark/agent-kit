@@ -175,7 +175,7 @@ for name, script, words in (
     at(5)
     text = health()
     check(f"{name}: health называет причину, время и действие", all(w in text for w in words)
-          and "не запущен" in text and P.stamp(START["now"]) in text, text)
+          and "не запущен" in text and f"последняя причина ({P.stamp(START['now'])})" in text, text)
     n = len(W.procs)
     why2 = ensure() or ""
     check(f"{name}: повтор не ждёт 10 мин", len(W.procs) == n + 1 and words[0] in why2, why2)
@@ -254,13 +254,51 @@ with open(B.daemon_log(), "a", encoding="utf-8") as fh:
 check("строка демона другого браузера в общем журнале — не наша причина", "последняя" not in health(), health())
 with open(B.daemon_log(), "a", encoding="utf-8") as fh:
     fh.write(STALE[0] + "\n")
+at(300)
 text = health()
 check("отказ позже 60 с: health берёт причину из журнала", "отказал в доступе" in text, text)
+seen = f"последняя причина (замечено {P.stamp(START['now'] + 300)})"
+check("причина из журнала: время проверки названо «замечено», а не временем сбоя", seen in text, text)
+at(900)
+check("повторный health: время то же, когда заметили", seen in health(), health())
 n = len(W.procs)
 why = ensure()
 check("и следующая заявка запускает демон сразу", why is None and len(W.procs) == n + 1, (why, len(W.procs)))
 W.health = None
 check("удачный запуск причину снимает", "последняя" not in health(), health())
+
+
+# --- признак «замечено» снимают новый сбой, запуск и ожившие демон (metis-1733) -------------------------------------
+def noticed():
+    """Причину нашёл last() в журнале: сбой был после того, как проход перестал следить."""
+    reset()
+    W.script, W.after = ("connected chrome", -1), True
+    ensure()
+    W.health = None
+    with open(B.daemon_log(), "a", encoding="utf-8") as fh:
+        fh.write(STALE[0] + "\n")
+    health()
+    check("причина из журнала: признак стоит", B.DMN.load("chrome").get("seen") is True, B.DMN.load("chrome"))
+
+
+noticed()
+at(120)
+W.health = lambda: (200, "{}")                  # порт занят чужим: fail() без запуска
+ensure()
+W.health = None
+text = health()
+check("новый сбой снимает «замечено»: время — самого сбоя",
+      f"последняя причина ({P.stamp(START['now'] + 120)})" in text, text)
+
+noticed()
+W.script, W.after = ("connected chrome", -1), True
+ensure()
+check("запуск демона снимает признак", not B.DMN.load("chrome").get("seen"), B.DMN.load("chrome"))
+
+noticed()
+W.health = True
+ensure()
+check("демон ожил: признак снят", not B.DMN.load("chrome").get("seen"), B.DMN.load("chrome"))
 
 # --- уведомление о «Разрешить» после исправления -------------------------------------------------------------------
 reset()
