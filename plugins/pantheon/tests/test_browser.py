@@ -93,7 +93,7 @@ class Daemon:
         if not self.up:
             raise ConnectionError("Connection refused")
         if path == "/health" and token is None:
-            return 200, json.dumps({"browser": "comet", "port": port, "connected": True})
+            return 200, json.dumps({"browser": {v: k for k, v in B.BROWSERS.items()}[port], "port": port, "connected": True})
         if token != TOKEN:
             return 401, "нужен заголовок"
         sid = body.get("session") if (self.sessions_mode and isinstance(body, dict)) else None
@@ -651,7 +651,7 @@ spawned = []
 def fake_popen(argv, **kw):
     spawned.append((argv, kw))
     D.up = True
-    return types.SimpleNamespace(pid=1)
+    return types.SimpleNamespace(pid=1, poll=lambda: None)
 
 
 B.subprocess = types.SimpleNamespace(Popen=fake_popen, DEVNULL=subprocess.DEVNULL)

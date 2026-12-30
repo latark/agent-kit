@@ -1420,6 +1420,7 @@
   варианта; принятая подсказка Claude — нет; README.md, 0.5.52 и прочие имена файлов и версии — не сайт.
   Адрес вкладки сверяется после перехода, чтения, eval и нажатия. Сырые
   /cmd, /close, /events наружу не выходят; /cmd проход зовёт только с Input.dispatchMouseEvent и Input.insertText. Демон не отвечает — уведомление владельцу и запуск, не чаще раза в 10 мин;
+  вышел раньше подключения — сбой сразу, с причиной и действием владельца (`lib/browser_daemon.py`, metis-1730), и повтор без ожидания, если причина узнана; порт держит процесс, который не отвечает, или чужой демон — запуска нет, сбой и health говорят об этом;
   его вывод — рядом с паролем, окнам закрыт. Роль `charon` (roles/charon.tmpl) — только этот инструмент. Классы угроз
   и защиты — в шапке модуля.
 - `plugins/pantheon/lib/outside.py` — проверки вне окна роли ([sb-simplify] п. 7): окну роли песочница не даёт
@@ -1949,6 +1950,7 @@
     python3 -I plugins/pantheon/tests/test_heavy_outside.py # heavy в окне роли: проверка проекта — заявкой outside test на HEAD (metis-1188)
     python3 -I plugins/pantheon/tests/test_outside_load.py # outside под нагрузкой: ожидание спада load, один повтор после таймаутов, heavy вне TEST_TIMEOUT
     python3 -I plugins/pantheon/tests/test_outside_browser.py # outside и установленный Chrome: отказ до запуска по channel Playwright, запрет запуска в профиле (metis-1650)
+    python3 -I plugins/pantheon/tests/test_browser_daemon.py # демон Chrome не поднялся: причина сразу, повтор, health, без сырого вывода (metis-1730)
     python3 -I plugins/pantheon/tests/test_read.py    # чтение переписки: папка, список, имена, согласие на список чатов, пределы
     python3 -I plugins/pantheon/tests/test_watch.py   # дежурный: самозапуск, сбои, паузы, стоп, техперезапуск, журналы, пересмотры; разрезан на части (план 1.0, Т2): test_watch_{zeus,stop,oneshot,sandbox,infra,nudge,respawn,ghost,debts}.py, общее — tests/_watch_common.py
     python3 -I plugins/pantheon/tests/test_merge.py   # слияние по Touch ID (lib/merge.py): палец, шлюз, заявки; части — test_merge_{window,ci,env,batch}.py, общее — tests/_merge_common.py
