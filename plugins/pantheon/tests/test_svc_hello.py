@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Память ответов подключения в прокси qmd (metis-1722): поздний ответ qmd, суррогаты, когда из памяти не отвечаем.
+
+Запуск: python3 -I plugins/pantheon/tests/test_svc_hello.py  (код выхода 0 — все прошли).
+Поддельный qmd и обвязка прокси — из test_svc_ondemand.py; отдельный файл, чтобы тот не рос за 1500 строк.
+"""
+import os
+import socket
+import sys
+import tempfile
+import time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_svc_ondemand import FAIL, LIB, OK, check, hello_reply, hello_req, http_req, queue_proxy
+
+
+def test_hello_late():
+    """metis-1722: окну — ответ из памяти через HELLO_WAIT, а qmd дочитывают и запоминают, но не дольше HELLO_LATE."""
+    with queue_proxy() as q:
+        od = q.od
+        old = od.HELLO_WAIT, od.HELLO_LATE
+        od.HELLO_WAIT, od.HELLO_LATE = 0.5, 20
+
+        def revs():
+            return [r["result"]["rev"] for r in list(q.proxy.hello.known.values())]
+        try:
+            hello_reply(q.ask(hello_req("initialize")))
+            for rev, gone in ((2, False), (3, True)):
+                with q.qmd.loop:
+                    q.qmd.rev = rev
+                    c = q.ask(hello_req("initialize", f"поздно-{rev}"))
+                    if gone:
+                        c.close()
+                        time.sleep(od.HELLO_WAIT + 0.5)
+                    else:
+                        got = hello_reply(c, 8)
+                        check("подключение: медленный qmd — окну сразу прежний ответ",
+                              got[0] == 200 and got[2]["result"]["rev"] == rev - 1, str(got))
+                name = "окно ушло" if gone else "окно с ответом"
+                check(f"подключение: поздний ответ qmd обновил память ({name})",
+                      q.until(lambda rev=rev: revs() == [rev], 5), str(revs()))
+            od.HELLO_LATE = 0.5
+            with q.qmd.loop:
+                got = hello_reply(q.ask(hello_req("initialize")), 8)
+                check("подключение: молчащий дольше HELLO_LATE qmd не держит соединения",
+                      got[0] == 200 and q.until(lambda: not q.proxy.conns, 5), f"{got} {len(q.proxy.conns)}")
+        finally:
+            od.HELLO_WAIT, od.HELLO_LATE = old
+
+
+def test_hello_surrogate():
+    """metis-1722: одиночный суррогат в ответе qmd не оставляет окно без ответа — ни от qmd, ни из памяти."""
+    sys.path.insert(0, LIB)
+    import ondemand as od
+    with tempfile.TemporaryDirectory() as tmp:
+        with queue_proxy(hello=od.Hello(os.path.join(tmp, "hello.json"), lambda: "v1")) as q:
+            raw = hello_req("initialize", version="суррогат")
+            got = hello_reply(q.ask(raw), 8)
+            check("суррогат: ответ qmd дошёл до окна", got[0] == 200 and got[2]["result"]["instructions"] == "\ud800",
+                  str(got))
+            with q.qmd.loop:
+                got = hello_reply(q.ask(raw), 8)
+            check("суррогат: ответ из памяти дошёл до окна",
+                  got[0] == 200 and got[2]["result"]["instructions"] == "\ud800", str(got))
+    gate = od.Gate()
+    gate.status = (1, {"content": [{"type": "text", "text": "\ud800"}]})
+    reply = gate.own_status(od.cut_request(http_req("status"))[1])
+    check("суррогат: status из памяти прокси собирается", od.mcp_result(reply)["content"][1]["text"] == "\ud800")
+
+
+def test_hello_guards():
+    """metis-1722: из памяти не отвечаем за несостоявшийся сервер (_hello) и чужому Origin во время запуска (_early)."""
+    with queue_proxy() as q:
+        hello_reply(q.ask(hello_req("initialize")))
+        q.until(lambda: not q.proxy.conns)
+        req = q.od.cut_request(hello_req("initialize"))[1]
+        ticket = object()
+        q.proxy.gate.enter(ticket, lambda: False)  # очередь занята: qmd не спрашиваем, ответить можно только из памяти
+        try:
+            for down, want in ((True, False), (False, True)):
+                q.proxy.down = down
+                a, b = socket.socketpair()
+                with a, b:
+                    q.proxy._hello(a, req)
+                    a.shutdown(socket.SHUT_WR)
+                    check(f"подключение: сервер не поднялся={down} — ответ из памяти={want}", bool(b.recv(65536)) is want)
+        finally:
+            q.proxy.gate.leave(ticket)
+    q = queue_proxy()
+    q.proxy.hello.known = {req.key: {"type": "application/json", "result": {"от": "память"}}}
+    q.qmd.ready = False
+    with q:
+        c = q.ask(hello_req("initialize", extra="Origin: https://example.com\r\n"))
+        got = hello_reply(c, 1)
+        check("подключение: сервер запускается, чужой Origin — из памяти не отвечаем", got[0] is None, str(got))
+
+
+if __name__ == "__main__":
+    test_hello_late()
+    test_hello_surrogate()
+    test_hello_guards()
+    print(f"{len(OK)} из {len(OK) + len(FAIL)} прошли")
+    sys.exit(1 if FAIL else 0)

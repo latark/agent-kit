@@ -31,6 +31,7 @@ HELLO_WAIT или только запускается. Своего прокси
 (версия протокола, заголовки), меняется только id. Такого ответа ещё не было — запрос ждёт qmd, как раньше. Память
 переживает перезапуск службы в файле. Сессий у qmd по HTTP нет, поэтому следующий запрос окна идёт к qmd как обычно;
 ответ с Mcp-Session-Id прокси не запоминает.
+Ответив из памяти молчащему qmd, прокси дочитывает его ответ ещё не дольше HELLO_LATE и обновляет память (metis-1722).
 Не считаются запросы с телом chunked или больше MAX_BODY: клиенты MCP так не шлют. Proxy(gate=None) — без очереди.
 
 Неудачный запуск сервера (не стартовал, вышел, не принял соединение) прокси отдаёт в report(причина), удачный —
@@ -69,6 +70,7 @@ QUEUE_WAIT = 25  # ждущий дольше получает тот же отк
 SEARCH_MAX = 600  # qmd молчит на поиск дольше — место освобождается, иначе один зависший закрыл бы поиск навсегда
 STATUS_WAIT = 3  # status без ответа qmd дольше — отвечает прокси (цель metis-1646 — быстрее 5 с)
 HELLO_WAIT = 3  # то же для запросов подключения, на которые есть запомненный ответ (metis-1648)
+HELLO_LATE = 60  # после ответа из памяти qmd дочитывают ещё столько (metis-1722), потом соединение с ним закрывают
 # Всё, чего клиент ждёт, пока подключается. tools/list у qmd один на всё время процесса (его cacheHints),
 # resources/list — пустой, на notifications/initialized сервер без сессий отвечает 202 и ничего не делает.
 HELLO = ("initialize", "server/discover", "notifications/initialized", "tools/list", "resources/list")
@@ -212,7 +214,8 @@ def cut_request(buf):
 
 
 def http_json(status, obj, extra=""):
-    return http_reply(status, json.dumps(obj, ensure_ascii=False).encode(),
+    # ensure_ascii: одиночный суррогат от qmd или клиента не кодируется в UTF-8, а экранированный проходит (metis-1722)
+    return http_reply(status, json.dumps(obj).encode(),
                       f"Content-Type: application/json\r\n{extra}")
 
 
@@ -320,7 +323,7 @@ class Hello:
             tmp = f"{self.path}.{os.getpid()}.tmp"
             try:
                 with open(tmp, "w", encoding="utf-8") as fh:
-                    json.dump({"version": self.version, "known": self.known}, fh, ensure_ascii=False)
+                    json.dump({"version": self.version, "known": self.known}, fh)
                 os.replace(tmp, self.path)
             except OSError as e:
                 log(f"ответы подключения не записаны, помню до перезапуска: {e}")
@@ -333,8 +336,7 @@ class Hello:
             return None
         if not rec["type"]:
             return http_reply("202 Accepted", b"")
-        data = json.dumps({"jsonrpc": "2.0", "id": req.body.get("id"), "result": rec["result"]},
-                          ensure_ascii=False).encode()
+        data = json.dumps({"jsonrpc": "2.0", "id": req.body.get("id"), "result": rec["result"]}).encode()
         if rec["type"] == "text/event-stream":
             data = b"event: message\ndata: " + data + b"\n\n"
         return http_reply("200 OK", data, f"Content-Type: {rec['type']}\r\n")
@@ -554,23 +556,33 @@ class Proxy:
             self.touch()
             buf += data
 
-    def _ask(self, conn, req, first=SEARCH_MAX):
+    def _ask(self, conn, req, first=SEARCH_MAX, slow=None):
         """Запрос — серверу новым соединением, ответ — клиенту (conn None — только вернуть).
-        → байты ответа; None — за first секунд не начался."""
+        → байты ответа; None — за first секунд не начался. С slow через first секунд молчания зовётся slow(), а ответ
+        дочитывается ещё не дольше HELLO_LATE; не дочитан — None."""
         port = self.backend()
         if port is None:
             return b""
-        up, got = self.connect(port), []
+        up, got, end = self.connect(port), [], None
         try:
             with self.lock:
                 self.conns.add(up)
             up.settimeout(first)
             up.sendall(req.raw)
             while True:
+                if end is not None:
+                    left = end - time.monotonic()
+                    if left <= 0:
+                        return None
+                    up.settimeout(left)
                 try:
                     data = up.recv(65536)
                 except TimeoutError:
-                    return b"".join(got) or None
+                    if slow is None:
+                        return None if end is not None else b"".join(got) or None
+                    slow()
+                    slow, end = None, time.monotonic() + HELLO_LATE
+                    continue
                 if not data:
                     return b"".join(got)
                 self.touch()
@@ -612,13 +624,28 @@ class Proxy:
     def _hello(self, conn, req):
         """Запрос подключения: ответ qmd, а занят или молчит — последний его ответ на такой же запрос."""
         known = self.hello.answer(req) if req.local else None  # чужие Host и Origin проверяет qmd
-        raw = None
+        raw, sent = None, []
+
+        def slow():
+            """qmd не успел: окну — прежний ответ сразу, а qmd дочитываем в этом же потоке ради памяти (metis-1722)."""
+            if self.down:
+                return
+            log(f"{req.body['method']}: qmd занят или молчит — ответил прокси")
+            sent.append(True)
+            try:
+                send(conn, known)
+                conn.shutdown(socket.SHUT_WR)
+            except OSError as e:  # окно ушло — память всё равно обновить
+                log(f"соединение: {e}")
+
         if not known or not self.gate.size():
-            # клиенту — после learn: медленный ответ, которого он не дождался, пригодится следующему окну
-            raw = self._ask(None, req, HELLO_WAIT if known else SEARCH_MAX)
+            # клиенту — после learn: получив ответ, следующее окно уже найдёт его в памяти
+            raw = self._ask(None, req, HELLO_WAIT, slow) if known else self._ask(None, req)
+        if raw and req.local:
+            self.hello.learn(req, raw)
+        if sent:
+            return
         if raw:
-            if req.local:
-                self.hello.learn(req, raw)
             send(conn, raw)
         elif known and not self.down:
             log(f"{req.body['method']}: qmd занят или молчит — ответил прокси")
