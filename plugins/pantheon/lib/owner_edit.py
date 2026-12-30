@@ -117,8 +117,8 @@ PART_ROOT = "(вне разделов)"   # раздел строк .part до �
 MISSING = object()        # ключа нет в старом или новом тексте (toml_changes)
 FINAL = ("done", "failed", "declined", "refused", "dropped")
 CANCEL_LABEL = "Не применять"
-USAGE = ("pantheon owner-edit propose <файл> --from <новый текст> --task ID [--why \"зачем\"] | status [ID] | "
-         "cancel ID | run")
+USAGE = "pantheon owner-edit propose <файл> --from <новый текст> --task ID [--why \"зачем\"] | status [ID] | cancel ID | run"
+ZEUS_ONLY = "Внимание: ответ засчитывается только в окне Зевса; в своём окне владельца не спрашивай — передай вопрос Зевсу (SendMessage), если ты не Зевс."  # metis-1704
 
 
 class Refuse(Exception):
@@ -1215,7 +1215,7 @@ def _propose(rel, new, task, why, prog, cur=None, agent=None):
     except OSError as e:
         return err(f"{prog}: заявку не записать ({e})", 3)
     touch = window_text(dict(req, window=win))
-    print(f"заявка {req['id']}: ~/{rel}, sha до {before[:12]}, sha диффа {req['diff_sha']}\n\n{diff}\n"
+    print(f"заявка {req['id']}: ~/{rel}, sha до {before[:12]}, sha диффа {req['diff_sha']}\n\n{diff}\n{ZEUS_ONLY}\n"
           + (f"Вопрос Зевсу окном вопросов (AskUserQuestion, варианты «А — Да, применить» и «Б — Нет»), строка "
              f"целиком:\n  {question(req, plain=True)}\nЕсли окно вопросов открыть нельзя — сообщением в чате, строка "
              f"целиком:\n  {question(req)}\n" if plain_ok(req) else

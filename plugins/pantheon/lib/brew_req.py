@@ -217,7 +217,7 @@ def cmd_request(args):
     except OSError as e:
         return err(f"{prog}: заявку не записать ({e})", 3)
     plain = question(req, plain=True)
-    print(f"заявка {req['id']}: {command(req)}\n"
+    print(f"заявка {req['id']}: {command(req)}\n{E().ZEUS_ONLY}\n"
           + (f"Вопрос Зевсу окном вопросов (AskUserQuestion, варианты «А — Да, выполнить» и «Б — Нет»), строка целиком:\n"
              f"  {plain}\nЕсли окно вопросов открыть нельзя — сообщением в чате, строка целиком:\n  {question(req)}\n"
              if P.owner_edit_mod().plain_ok_text(plain) else
