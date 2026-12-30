@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Память ответов подключения в прокси qmd (metis-1722): поздний ответ qmd, суррогаты, когда из памяти не отвечаем.
+"""Память ответов подключения в прокси qmd (metis-1722): поздний ответ qmd, одно обращение на ключ,
+EMFILE у accept, суррогаты, когда из памяти не отвечаем.
 
 Запуск: python3 -I plugins/pantheon/tests/test_svc_hello.py  (код выхода 0 — все прошли).
 Поддельный qmd и обвязка прокси — из test_svc_ondemand.py; отдельный файл, чтобы тот не рос за 1500 строк.
 """
+import errno
 import os
 import socket
 import sys
@@ -25,6 +27,7 @@ def test_hello_late():
         try:
             hello_reply(q.ask(hello_req("initialize")))
             for rev, gone in ((2, False), (3, True)):
+                q.until(lambda: not getattr(q.proxy, "asking", None))
                 with q.qmd.loop:
                     q.qmd.rev = rev
                     c = q.ask(hello_req("initialize", f"поздно-{rev}"))
@@ -45,6 +48,65 @@ def test_hello_late():
                       got[0] == 200 and q.until(lambda: not q.proxy.conns, 5), f"{got} {len(q.proxy.conns)}")
         finally:
             od.HELLO_WAIT, od.HELLO_LATE = old
+
+
+def test_hello_one_late():
+    """metis-1726: к молчащему qmd на один ключ идёт одно обращение, остальные окна получают ответ из памяти."""
+    with queue_proxy() as q:
+        od = q.od
+        old = od.HELLO_WAIT, od.HELLO_LATE
+        od.HELLO_WAIT, od.HELLO_LATE = 1, 20
+
+        def got(c, rid):
+            code, _, msg, _ = hello_reply(c, 8)
+            return code == 200 and msg["id"] == rid
+
+        def idle():
+            return q.until(lambda: not q.proxy.conns, 5)
+        try:
+            hello_reply(q.ask(hello_req("initialize")))
+            idle()
+            before = len(q.qmd.seen)
+            with q.qmd.loop:
+                cs = [(q.ask(hello_req("initialize", f"разом-{i}")), f"разом-{i}") for i in range(5)]
+                ok = [got(c, rid) for c, rid in cs]
+                t0 = time.monotonic()
+                late = got(q.ask(hello_req("initialize", "позже")), "позже")
+                sec = time.monotonic() - t0
+            check("одно дочитывание: все 5 разом получили ответ со своим id", all(ok), str(ok))
+            check("одно дочитывание: пришедший позже получил ответ сразу", late and sec < od.HELLO_WAIT, f"{late} {sec}")
+            idle()
+            time.sleep(0.2)
+            check("одно дочитывание: на 6 запросов — одно обращение к qmd", len(q.qmd.seen) == before + 1,
+                  str(len(q.qmd.seen) - before))
+            hello_reply(q.ask(hello_req("initialize")))
+            check("одно дочитывание: после него qmd спрашивают снова", len(q.qmd.seen) == before + 2)
+            idle()
+            od.HELLO_LATE = 0.5
+            with q.qmd.loop:
+                got(q.ask(hello_req("initialize", "обрыв")), "обрыв")
+                idle()
+                check("одно дочитывание: не дождались HELLO_LATE — отметка снята", not q.proxy.asking,
+                      str(q.proxy.asking))
+        finally:
+            od.HELLO_WAIT, od.HELLO_LATE = old
+
+
+def test_accept_emfile():
+    """metis-1726: EMFILE у accept — пауза и повтор, прокси живёт и принимает то же соединение."""
+    q = queue_proxy()
+    real, fails = q.lst.accept, [errno.EMFILE, errno.ENFILE]
+
+    def accept():
+        if fails:
+            code = fails.pop(0)
+            raise OSError(code, os.strerror(code))
+        return real()
+    q.lst.accept = accept
+    with q:
+        got = hello_reply(q.ask(hello_req("initialize")), 8)
+        check("accept: дескрипторы кончились — прокси жив и отвечает после паузы",
+              got[0] == 200 and not fails and q.thread.is_alive(), f"{got} {fails}")
 
 
 def test_hello_surrogate():
@@ -96,6 +158,8 @@ def test_hello_guards():
 
 if __name__ == "__main__":
     test_hello_late()
+    test_hello_one_late()
+    test_accept_emfile()
     test_hello_surrogate()
     test_hello_guards()
     print(f"{len(OK)} из {len(OK) + len(FAIL)} прошли")
