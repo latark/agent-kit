@@ -23,6 +23,14 @@ subscriptions/listen, и счёт по соединениям не отпуст�
 временем, а без них — состоянием очереди. Остальное, и любой не-HTTP, идёт побайтно, как раньше. Клиент ушёл из
 очереди — место свободно сразу; ушёл посреди поиска — когда qmd его досчитает (отменить поиск qmd не умеет);
 на связи, но ответ не читает — через SEND_MAX соединение закрывается.
+
+Подключение окна (metis-1648). qmd на каждый запрос MCP, даже initialize, заново считает сведения об индексе в том же
+цикле событий: пока он занят или Mac перегружен, окно не дожидается ответа и остаётся без поиска. Поэтому последний
+удачный ответ qmd на запросы подключения (HELLO) прокси помнит и отдаёт сам, если qmd занят поиском, молчит дольше
+HELLO_WAIT или только запускается. Своего прокси не сочиняет: ответ — дословно от qmd той же версии на такой же запрос
+(версия протокола, заголовки), меняется только id. Такого ответа ещё не было — запрос ждёт qmd, как раньше. Память
+переживает перезапуск службы в файле. Сессий у qmd по HTTP нет, поэтому следующий запрос окна идёт к qmd как обычно;
+ответ с Mcp-Session-Id прокси не запоминает.
 Не считаются запросы с телом chunked или больше MAX_BODY: клиенты MCP так не шлют. Proxy(gate=None) — без очереди.
 
 Неудачный запуск сервера (не стартовал, вышел, не принял соединение) прокси отдаёт в report(причина), удачный —
@@ -60,6 +68,12 @@ QUEUE_WAITING = 3
 QUEUE_WAIT = 25  # ждущий дольше получает тот же отказ: поиски идут медленно, а таймаут MCP 30 с молчит о причине
 SEARCH_MAX = 600  # qmd молчит на поиск дольше — место освобождается, иначе один зависший закрыл бы поиск навсегда
 STATUS_WAIT = 3  # status без ответа qmd дольше — отвечает прокси (цель metis-1646 — быстрее 5 с)
+HELLO_WAIT = 3  # то же для запросов подключения, на которые есть запомненный ответ (metis-1648)
+# Всё, чего клиент ждёт, пока подключается. tools/list у qmd один на всё время процесса (его cacheHints),
+# resources/list — пустой, на notifications/initialized сервер без сессий отвечает 202 и ничего не делает.
+HELLO = ("initialize", "server/discover", "notifications/initialized", "tools/list", "resources/list")
+HELLO_HEADERS = (b"content-type", b"accept", b"mcp-method", b"mcp-name", b"mcp-protocol-version")
+HELLO_KEEP = 64  # столько разных запросов помнить: ключ задаёт клиент
 SEND_MAX = 10  # клиент не читает ответ дольше — закрыть; меньше QUEUE_WAIT, иначе ждущие получили бы отказ из-за него
 GONE_POLL = 0.2  # как часто ждущий в очереди проверяет, что его клиент ещё на связи
 MAX_HEAD = 64 * 1024
@@ -125,13 +139,14 @@ def connect_loopback(port):
 
 
 class Request:
-    """Запрос поиска или status целиком. kind: query | status (MCP), rest (POST /query, /search)."""
+    """Запрос, который прокси ведёт сам. kind: query | status | hello (MCP), rest (POST /query, /search)."""
 
-    def __init__(self, kind, body, raw, local):
+    def __init__(self, kind, body, raw, local, key=""):
         self.kind = kind
         self.body = body  # разобранный JSON; у rest — None
         self.raw = raw  # для qmd: тот же запрос с Connection: close — конец ответа виден по закрытию
         self.local = local  # Host — петля и нет Origin: можно ответить без проверки Host и Origin у qmd
+        self.key = key  # hello: одинаков у запросов, на которые qmd отвечает одинаково
 
 
 def _kind(method, target, data):
@@ -147,6 +162,8 @@ def _kind(method, target, data):
         body = json.loads(data)
     except (ValueError, RecursionError):
         return None, None
+    if isinstance(body, dict) and body.get("method") in HELLO:
+        return "hello", body
     tools = set()
     for c in body if isinstance(body, list) else [body]:
         params = c.get("params") if isinstance(c, dict) and c.get("method") == "tools/call" else None
@@ -155,6 +172,16 @@ def _kind(method, target, data):
     if "query" in tools:
         return "query", body
     return ("status", body) if "status" in tools and isinstance(body, dict) else (None, None)
+
+
+def hello_key(body, headers):
+    """Всё, от чего зависит ответ qmd, без того, что у каждого окна своё: id, сведений о клиенте, значений _meta."""
+    params = body.get("params") if isinstance(body.get("params"), dict) else {}
+    meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
+    return json.dumps([body["method"], "id" in body,
+                       {k: v for k, v in params.items() if k not in ("clientInfo", "capabilities", "_meta")},
+                       {k: v if k.endswith("protocolVersion") else None for k, v in meta.items()},
+                       [headers.get(h, b"").decode("latin-1") for h in HELLO_HEADERS]], sort_keys=True)
 
 
 def cut_request(buf):
@@ -181,13 +208,16 @@ def cut_request(buf):
     keep = [ln for ln in lines if ln.partition(b":")[0].strip().lower() not in (b"connection", b"keep-alive")]
     raw = b"\r\n".join([buf[:m.end() - 2], *keep, b"Connection: close", b"", data])
     local = b"origin" not in headers and bool(LOCAL_HOST.fullmatch(headers.get(b"host", b"")))
-    return total, Request(kind, body, raw, local)
+    return total, Request(kind, body, raw, local, hello_key(body, headers) if kind == "hello" else "")
 
 
 def http_json(status, obj, extra=""):
-    data = json.dumps(obj, ensure_ascii=False).encode()
-    return (f"HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{extra}Connection: close\r\n"
-            f"Content-Length: {len(data)}\r\n\r\n").encode() + data
+    return http_reply(status, json.dumps(obj, ensure_ascii=False).encode(),
+                      f"Content-Type: application/json\r\n{extra}")
+
+
+def http_reply(status, data, extra=""):
+    return f"HTTP/1.1 {status}\r\n{extra}Connection: close\r\nContent-Length: {len(data)}\r\n\r\n".encode() + data
 
 
 def refusal(req, text=BUSY_TEXT):
@@ -204,18 +234,110 @@ def refusal(req, text=BUSY_TEXT):
                      if isinstance(calls, list) else one(calls))
 
 
-def mcp_result(raw):
-    """HTTP-ответ целиком → result удачного вызова инструмента или None."""
+def parse_reply(raw):
+    """HTTP-ответ целиком → (ответ, тело). Оборван или не HTTP — http.client.HTTPException."""
     class Sock:
         def makefile(self, *_):
             return io.BytesIO(raw)
+    r = http.client.HTTPResponse(Sock())
+    r.begin()
+    return r, r.read()
+
+
+def mcp_result(raw):
+    """HTTP-ответ целиком → result удачного вызова инструмента или None."""
     try:
-        r = http.client.HTTPResponse(Sock())
-        r.begin()
-        result = json.loads(r.read())["result"] if r.status == 200 else None
+        r, data = parse_reply(raw)
+        result = json.loads(data)["result"] if r.status == 200 else None
         return result if isinstance(result["content"], list) and not result.get("isError") else None
     except (http.client.HTTPException, OSError, ValueError, KeyError, TypeError):
         return None
+
+
+def hello_record(raw):
+    """Удачный ответ qmd на запрос подключения → {"type", "result"} для памяти или None. type "" — 202 без тела."""
+    try:
+        r, data = parse_reply(raw)
+        if r.getheader("mcp-session-id"):  # сессия принадлежит одному клиенту
+            return None
+        if r.status == 202 and not data:
+            return {"type": "", "result": None}
+        kind = (r.getheader("content-type") or "").partition(";")[0].strip().lower()
+        if r.status != 200 or kind not in ("application/json", "text/event-stream"):
+            return None
+        if kind == "text/event-stream":  # так qmd отвечает клиентам прежнего протокола
+            events = [ln[5:] for ln in data.splitlines() if ln.startswith(b"data:") and ln[5:].strip()]
+            if len(events) != 1:
+                return None
+            data = events[0]
+        result = json.loads(data)["result"]
+        return {"type": kind, "result": result} if isinstance(result, dict) else None
+    except (http.client.HTTPException, OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+class Hello:
+    """Последние ответы qmd на запросы подключения. stamp() — версия сервера: сменилась — прежние ответы не годятся.
+    path — файл, где они переживают перезапуск службы; None или пустая версия — только в памяти."""
+
+    def __init__(self, path=None, stamp=None):
+        self.path = path
+        self.stamp = stamp or (lambda: "")
+        self.lock = threading.Lock()
+        self.version = None
+        self.known = {}
+        self.renew()
+
+    def renew(self):
+        """Перед запуском сервера: версия та же — помнить дальше, другая — взять из файла, если он от неё."""
+        version = self.stamp()
+        with self.lock:
+            if version == self.version:
+                return
+            self.version, self.known = version, {}
+            if not self.path or not version:
+                return
+            try:
+                with open(self.path, encoding="utf-8") as fh:
+                    saved = json.load(fh)
+                if saved["version"] == version:
+                    self.known = {str(k): {"type": str(v["type"]), "result": v["result"]}
+                                  for k, v in saved["known"].items()}
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                pass  # файла нет или он испорчен — ответы запомнятся заново
+
+    def learn(self, req, raw):
+        rec = hello_record(raw)
+        with self.lock:
+            if rec is None or self.known.get(req.key) == rec:
+                return
+            self.known.pop(req.key, None)
+            while len(self.known) >= HELLO_KEEP:
+                self.known.pop(next(iter(self.known)))
+            self.known[req.key] = rec
+            if not self.path or not self.version:
+                return
+            tmp = f"{self.path}.{os.getpid()}.tmp"
+            try:
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump({"version": self.version, "known": self.known}, fh, ensure_ascii=False)
+                os.replace(tmp, self.path)
+            except OSError as e:
+                log(f"ответы подключения не записаны, помню до перезапуска: {e}")
+
+    def answer(self, req):
+        """Запомненный ответ с id этого запроса или None."""
+        with self.lock:
+            rec = self.known.get(req.key)
+        if rec is None:
+            return None
+        if not rec["type"]:
+            return http_reply("202 Accepted", b"")
+        data = json.dumps({"jsonrpc": "2.0", "id": req.body.get("id"), "result": rec["result"]},
+                          ensure_ascii=False).encode()
+        if rec["type"] == "text/event-stream":
+            data = b"event: message\ndata: " + data + b"\n\n"
+        return http_reply("200 OK", data, f"Content-Type: {rec['type']}\r\n")
 
 
 def client_gone(conn):
@@ -287,16 +409,17 @@ class Gate:
 
 class Proxy:
     """start(port) → Popen сервера, слушающего LOOPBACK:port; idle — секунды тишины до выхода, 0 — постоянный режим.
-    gate — очередь поиска qmd, None — пересылать всё побайтно (другой сервер).
+    gate — очередь поиска qmd, None — пересылать всё побайтно (другой сервер). hello — память ответов подключения.
     connect и new_port — замены для теста в песочнице, где слушать порт нельзя (соединения через socketpair)."""
 
     def __init__(self, listeners, start, idle, ready_timeout=READY_TIMEOUT, connect=connect_loopback,
-                 new_port=free_port, restart_gap=RESTART_GAP, gate=True, report=None):
+                 new_port=free_port, restart_gap=RESTART_GAP, gate=True, report=None, hello=None):
         self.listeners = listeners
         self.start = start
         self.connect = connect
         self.new_port = new_port
         self.gate = Gate() if gate is True else gate
+        self.hello = hello or Hello()
         self.idle = float(idle)
         self.persistent = self.idle <= 0
         self.restart_gap = float(restart_gap)
@@ -311,6 +434,7 @@ class Proxy:
         self.stop = threading.Event()
         self.was_up = False  # сервер хоть раз принял соединение
         self.fail = ""  # причина последнего неудачного запуска; остановка прокси посреди запуска — не сбой
+        self.down = False  # последний запуск сервера не удался: подключение за него не обещаем
         self.report = report or (lambda why: None)
 
     def touch(self):
@@ -324,6 +448,7 @@ class Proxy:
 
     def tell(self, why):
         """Исход запуска сервера — наружу (metis-1658): why — причина, None — поднялся. Сбой здесь прокси не роняет."""
+        self.down = why is not None
         try:
             self.report(why)
         except Exception as e:
@@ -338,6 +463,7 @@ class Proxy:
                 return self.port
             if self.proc is not None:
                 log(f"сервер вышел сам (код {self.proc.returncode}) — поднимаю заново")
+            self.hello.renew()  # npm мог поставить другую версию qmd
             self.port = self.new_port()
             t0 = time.monotonic()
             self.next_warm = t0 + self.restart_gap
@@ -406,9 +532,9 @@ class Proxy:
                 except OSError:
                     pass
 
-    def _requests(self, conn, up):
-        """conn → up по одному запросу. Поиск или status — вернуть его, не пересылая; None — клиент закончил."""
-        buf = b""
+    def _requests(self, conn, up, buf=b""):
+        """conn → up по одному запросу. Поиск, status или подключение — вернуть его, не пересылая; None — клиент
+        закончил. buf — уже прочитанное из conn."""
         while True:
             size, req = cut_request(buf) if buf else (0, None)
             if req is not None:
@@ -429,7 +555,8 @@ class Proxy:
             buf += data
 
     def _ask(self, conn, req, first=SEARCH_MAX):
-        """Запрос — серверу новым соединением, ответ — клиенту. → байты ответа; None — за first секунд не начался."""
+        """Запрос — серверу новым соединением, ответ — клиенту (conn None — только вернуть).
+        → байты ответа; None — за first секунд не начался."""
         port = self.backend()
         if port is None:
             return b""
@@ -448,7 +575,8 @@ class Proxy:
                     return b"".join(got)
                 self.touch()
                 got.append(data)
-                send(conn, data)
+                if conn is not None:
+                    send(conn, data)
         finally:
             with self.lock:
                 self.conns.discard(up)
@@ -481,15 +609,53 @@ class Proxy:
         if result is not None:
             self.gate.status = (time.time(), result)
 
-    def _serve(self, conn, up):
-        """Соединение клиента с очередью: обычные запросы — через up, поиск и status — последними на соединении
+    def _hello(self, conn, req):
+        """Запрос подключения: ответ qmd, а занят или молчит — последний его ответ на такой же запрос."""
+        known = self.hello.answer(req) if req.local else None  # чужие Host и Origin проверяет qmd
+        raw = None
+        if not known or not self.gate.size():
+            # клиенту — после learn: медленный ответ, которого он не дождался, пригодится следующему окну
+            raw = self._ask(None, req, HELLO_WAIT if known else SEARCH_MAX)
+        if raw:
+            if req.local:
+                self.hello.learn(req, raw)
+            send(conn, raw)
+        elif known and not self.down:
+            log(f"{req.body['method']}: qmd занят или молчит — ответил прокси")
+            send(conn, known)
+
+    def _early(self, conn):
+        """Сервер ещё поднимается, а ответы подключения известны: не держать окно до конца запуска.
+        → (прочитанное из conn, ответили ли)."""
+        p, starting = self.proc, self.start_lock.locked()
+        if self.gate is None or self.down or not self.hello.known or (
+                not starting and p is not None and p.poll() is None):
+            return b"", False
+        if not starting:  # сервер поднимает любое соединение, как и раньше, даже молчащее
+            threading.Thread(target=self.backend, daemon=True).start()
+        buf = b""
+        while True:
+            size, req = cut_request(buf) if buf else (0, None)
+            data = b"" if size else conn.recv(65536)
+            if not data:
+                break
+            self.touch()
+            buf += data
+        known = self.hello.answer(req) if req is not None and req.kind == "hello" and req.local else None
+        if known:
+            log(f"{req.body['method']}: qmd запускается — ответил прокси")
+            send(conn, known)
+        return buf, bool(known)
+
+    def _serve(self, conn, up, buf=b""):
+        """Соединение клиента с очередью: обычные запросы — через up, поиск, status и подключение — последними на соединении
         (ответ с Connection: close, следующий запрос клиент шлёт новым)."""
         cut = threading.Event()
         t = threading.Thread(target=self._pipe, args=(up, conn, cut), daemon=True)
         t.start()
         req = None
         try:
-            req = self._requests(conn, up)
+            req = self._requests(conn, up, buf)
             if not t.is_alive():  # сервер закрыл соединение раньше: клиенту уже не ответить, поиск не тратим
                 req = None
         finally:
@@ -501,11 +667,14 @@ class Proxy:
                 pass
             t.join()
         if req is not None:
-            (self._status if req.kind == "status" else self._search)(conn, req)
+            {"status": self._status, "hello": self._hello}.get(req.kind, self._search)(conn, req)
 
     def handle(self, conn):
         up = None
         try:
+            buf, done = self._early(conn)
+            if done:
+                return
             port = self.backend()
             if port is None:
                 return
@@ -514,7 +683,7 @@ class Proxy:
             with self.lock:
                 self.conns.add(up)
             if self.gate is not None:
-                self._serve(conn, up)
+                self._serve(conn, up, buf)
                 return
             t = threading.Thread(target=self._pipe, args=(conn, up), daemon=True)
             t.start()

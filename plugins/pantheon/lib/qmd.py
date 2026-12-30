@@ -247,7 +247,7 @@ def qmd_env(binary):
 
 
 def workdir():
-    # своя пустая папка: qmd ищет проектный .qmd/ от текущей папки, а он главнее глобального конфига
+    # своя папка без .qmd/ (в ней только hello.json прокси): qmd ищет проектный .qmd/ от текущей папки, а он главнее глобального конфига
     d = P.path("qmd")
     os.makedirs(d, exist_ok=True)
     return d
@@ -443,6 +443,16 @@ def warm_report(why):
         P.clear_once("qmd-warm")
 
 
+def package_stamp(binary):
+    """Версия установленного qmd для памяти ответов подключения (metis-1648); не узнать — "", в файл не писать."""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(binary))), "package.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return f"{json.load(fh)['version']} {os.stat(path).st_mtime_ns}"
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+
+
 def serve():
     """Служба launchd: сервер MCP qmd на переднем плане (без --daemon — за перезапуск отвечает launchd).
 
@@ -478,7 +488,8 @@ def serve():
         except ValueError:
             idle = 0.0
         return od.Proxy(listeners, lambda port: subprocess.Popen(argv(port), env=env, stdin=subprocess.DEVNULL),
-                        idle, report=warm_report).run()
+                        idle, report=warm_report,
+                        hello=od.Hello(os.path.join(workdir(), "hello.json"), lambda: package_stamp(binary))).run()
     os.execve(binary, argv(cfg["port"]), qmd_env(binary))
 
 
