@@ -202,7 +202,7 @@ def cmd_request(args, night):
         P.hq_put(SUB, req["id"] + ".json", json.dumps(req, ensure_ascii=False, indent=1))
     except OSError as e:  # UnsafeFile — тоже OSError
         return err(f"{prog}: заявку не записать ({e})", 3)
-    print(f"заявка {req['id']}. Спроси владельца окном вопросов (AskUserQuestion), вопрос строкой целиком:\n  {q}\n"
+    print(f"заявка {req['id']}. {E().ZEUS_ONLY}\nВопрос Зевсу окном вопросов (AskUserQuestion), строкой целиком:\n  {q}\n"
           f"Варианты: «А — Да, разрешить» и «Б — Нет». После «да» разрешение действует само, schedule.toml не правь;\n"
           f"проверка — pantheon night status (строка «Разрешение до даты»), pantheon limit status.")
     return 0

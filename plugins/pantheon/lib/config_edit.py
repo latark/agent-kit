@@ -811,6 +811,7 @@ def cmd_request(args):
     touch = window_text(req)
     print(f"заявка {req['id']}: {P.tilde(root)}, файлов {len(req['files'])}, sha {req['sha']}\n\n"
           + "".join(f["diff"] for f in req["files"])
+          + f"\n{O().ZEUS_ONLY}"
           + "\nВопрос Зевсу (окно вопросов, варианты «А — Да, записать» и «Б — Нет»), строка целиком:\n  "
           + question(req) + "\n"
           + ("Или Touch ID: плановый проход покажет окно с этой заявкой, когда владелец у Mac.\n" if touch else
