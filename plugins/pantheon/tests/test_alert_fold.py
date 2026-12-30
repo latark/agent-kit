@@ -107,6 +107,9 @@ def items_cases(P, out):
         and "повторов ×1" in lines(P, "список:")[-1], lines(P, "список:"))
     say(T0 + 2 * DAY + 100, ["a", "c", "b"])
     out("объекта не было больше суток — он снова новый", len(lines(P, "список:")) == 4, lines(P, "список:"))
+    P.alert_fold_items_clear("lst")
+    out("причина ушла целиком (alert_fold_items_clear) — вернулась строкой без счётчика",
+        say(T0 + 2 * DAY + 400, ["a"]) is True and "повторов" not in lines(P, "список:")[-1], lines(P, "список:"))
     with open(P.once_path("items-lst"), "w") as fh:
         fh.write("[1]")
     out("битая метка объектов — строка пишется", say(T0 + 2 * DAY + 1600, ["a"]) is True)
@@ -162,9 +165,6 @@ def clear_cases(P, out):
     out("fresh-tab: ключ тревоги несёт хеш причины (разные причины — разные строки)",
         'P.alert_fold(f"fresh-tab-{name}-{hashlib.sha1(why.encode()).hexdigest()[:8]}"' in src)
     out("fresh-tab: вкладки нет — счётчик сбрасывается", 'P.alert_fold_clear(f"fresh-tab-{name}-")' in src)
-    src = open(os.path.join(os.path.dirname(P.__file__), "pantheon.py"), encoding="utf-8").read()
-    for key in ("board-story-hold", "board-doing-stale", "check-fields"):  # metis-1025
-        out(f"{key}: тревога идёт через свёртку по объектам", f'alert_fold_items("{key}", ' in src)
 
 
 def sweep_cases(P, w, out):

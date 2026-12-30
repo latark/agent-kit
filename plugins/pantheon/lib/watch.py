@@ -4523,12 +4523,12 @@ def plugins_respawn(agents, doms, t):
         # ждущие видны и без перезапусков в этом проходе: одна строка на набор окон (причины меняются каждый проход,
         # ключ — только имена), чтобы вечное ожидание (worktree больше WALK_LIMIT, вечный busy) не было тихим
         names = ",".join(sorted({w.split(" (", 1)[0] for w in wait}))
-        P.alert_once("plugins-respawn-wait", names, f"перезапуск после обновления плагинов "
-                     f"({', '.join(m.get('plugins') or [])}) ждёт: {', '.join(wait)}. Окно, готовое раньше: pantheon "
-                     "saved --by <имя> --state <путь>", "watch")
+        P.alert_fold_items("plugins-respawn-wait", names.split(","), f"перезапуск после обновления плагинов "
+                           f"({', '.join(m.get('plugins') or [])}) ждёт: {', '.join(wait)}. Окно, готовое раньше: "
+                           "pantheon saved --by <имя> --state <путь>", "watch")
     if wait or skipped:
         return
-    P.clear_once("plugins-respawn-wait")
+    P.alert_fold_items_clear("plugins-respawn-wait")
     with P.lock("plugins-respawn"):
         cur = P.read_json(p, {})
         if isinstance(cur, dict) and cur.get("since") == m.get("since"):

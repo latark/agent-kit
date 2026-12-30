@@ -969,6 +969,12 @@ def alert_fold_items(key, items, text, who="pantheon", window=ALERT_WINDOW):
     return wrote
 
 
+def alert_fold_items_clear(key):
+    """Причина ушла целиком: забыть объекты и счётчик alert_fold_items — вернувшаяся причина пишет строку сразу."""
+    clear_once("items-" + key)
+    clear_once("fold-" + key)
+
+
 ALERT_STREAK = 3  # сбоев сети подряд (проходов), после которых тревога пишется (metis-1381, 1386)
 NET_ERR_RE = re.compile(r"unexpected EOF|\bEOF\b|TLS handshake|SSL_ERROR|unable to access|Could not resolve host|timed out|"
                         r"TimeoutExpired|i/o timeout|Connection (?:reset|refused)|\bHTTP 50[234]\b", re.I)
@@ -9303,10 +9309,10 @@ def board_owner_sync(T):
             more = (f" (первые {ALERT_IDS}; остальные — тем же циклом, список — pantheon task ready --owner {owner})"
                     if len(ids) > ALERT_IDS else "")  # строка тревоги — не сотни номеров
             parts.append(f"owner {owner} — {why}: {_ids_text(ids)}. Передать: {cmd}{more}")
-        alert_once("board-orphan-owner", "|".join(sorted(f"{k}:{v[0]}" for k, v in orphans.items())),
-                   "доска: задача без хозяина — " + "; ".join(parts), "board")
+        alert_fold_items("board-orphan-owner", [f"{k}: {owner} — {why}" for k, (owner, why) in orphans.items()],
+                         "доска: задача без хозяина — " + "; ".join(parts), "board")
     elif orphans is not None:
-        clear_once("board-orphan-owner")
+        alert_fold_items_clear("board-orphan-owner")
     if stale:
         alert_fold_items("board-doing-stale", stale,
                    f"доска: задача в работе (doing) без ветки, worktree и PR дольше {S.STALE_DOING_HOURS} ч — "
@@ -10521,8 +10527,12 @@ def tail_alert(T, items, hold=None):
                 for k, w in shown:
                     alert_fold("tail-" + k, f"{TAIL_TEXT[kind]}: {w}{tail}", "check", window=TAIL_FOLD_WINDOW)
             else:
-                alert(f"{TAIL_TEXT[kind]}: {'; '.join(w for _, w in shown)}"
-                      f"{f' и ещё {more} (назову следующим проходом)' if more else ''}" + tail, "check")
+                line = (f"{TAIL_TEXT[kind]}: {'; '.join(w for _, w in shown)}"
+                        f"{f' и ещё {more} (назову следующим проходом)' if more else ''}" + tail)
+                if kind == "часть":  # metis-1025: задача, что выпала из набора и вернулась за сутки, строку не даёт
+                    alert_fold_items("tail-part", [k for k, _ in shown], line, "check")
+                else:
+                    alert(line, "check")
         shown_all.update(k for k, _ in shown)
         # названные в тревоге и уже показанные остаются; неназванные (сверх TAIL_SHOWN) — нет; первый проход помнит всё
         keep.update({k: (seen or {}).get(k, t) for k, _ in mine if seen is None or k in seen or k in shown_all})

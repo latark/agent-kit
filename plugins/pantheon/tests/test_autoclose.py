@@ -1021,6 +1021,20 @@ def test_check():
         check("check: с acceptance — без внимания", "demo-0108" not in r.stdout, r.stdout)
         r = run_check(env, T0 - 3 * 86400 + 3600)  # ночь пачки ещё идёт
         check("check: ночь не кончилась — без «нет приёмки»", "нет приёмки" not in r.stdout, r.stdout)
+        # 6. metis-1025: тревога о пустых полях — список уменьшился, строки нет; новая задача — строка сразу
+        def fields_lines(t):
+            return [x for x in pan(env, t, "check", "--quiet").stdout.splitlines() if "задачи с пустыми полями" in x]
+        put(home, "demo", "demo-0120", status="todo", parent=s)
+        put(home, "demo", "demo-0121", status="todo", parent=s)
+        got = fields_lines(T0 + 60)
+        check("1025: две задачи пачки без mode — одна строка тревоги",
+              len(got) == 1 and "demo-0120" in got[0] and "demo-0121" in got[0], got)
+        put(home, "demo", "demo-0121", status="todo", parent=s, mode="self")
+        got = fields_lines(T0 + 120)
+        check("1025: задач с пустыми полями стало меньше — новой строки нет", got == [], got)
+        put(home, "demo", "demo-0122", status="todo", parent=s)
+        got = fields_lines(T0 + 180)
+        check("1025: новая задача с пустым полем — строка сразу", len(got) == 1 and "demo-0122" in got[0], got)
     finally:
         shutil.rmtree(tmp, True)
 
