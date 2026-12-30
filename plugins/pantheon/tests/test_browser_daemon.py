@@ -378,9 +378,12 @@ got = kind(served(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nok"))
 check("transport: оборванное тело — Stuck, а не чужое исключение", got[0] in (200, "Stuck"), got)
 got = kind(served(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"))
 check("transport: обычный ответ — как раньше", got == (200, "ok"), got)
-with socket.socket() as free:                  # bind без listen: соединение отвергается, порт никто не перехватит
-    free.bind(("127.0.0.1", 0))
-    got = kind(free.getsockname()[1])
+# Порт берём через bind и сразу закрываем: на закрытом порту соединение отвергается сразу.
+# bind без listen не годится: на macOS такой сокет молчит, и соединение висит до таймаута.
+with socket.socket() as probe:
+    probe.bind(("127.0.0.1", 0))
+    closed_port = probe.getsockname()[1]
+got = kind(closed_port)
 check("transport: отказ в соединении — прежний ConnectionError", got[0] == "ConnectionError", got)
 
 print(f"\n{sum(results)}/{len(results)} прошли")
