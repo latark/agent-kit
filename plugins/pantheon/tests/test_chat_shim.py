@@ -305,9 +305,16 @@ class Shim(unittest.TestCase):
                  {"type": "user", "uuid": "u1", "message": {"role": "user", "content": "привет"}}]
         tab = {"name": "athena-app", "kind": "interactive", "sessionId": "s2", "pid": 1}
         # ответы с чужим session_id Orca отбрасывает; номер отщеплённого разговора заранее не известен
-        for extra, sid in ((["--session-id", "S1"], "S1"), (["--resume", "S2"], "S2"), (["--resume=S3"], "S3"),
+        code = "import json, sys; sys.path.insert(0, sys.argv[1]); import chat_shim; print(chat_shim.session_of(sys.argv[2:]))"
+        for args, want in ((["--resume", "S2"], "S2"), (["--resume=S3"], "S3"), (["-r", "S7"], "S7"),
                            (["--resume", "S4", "--fork-session", "--session-id", "S5"], "S5"),
-                           (["--resume", "S6", "--fork-session"], None)):
+                           (["--resume", "S6", "--fork-session"], None), (["--", "--session-id", "S8"], None)):
+            r = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"), *args],
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            got = r.stdout.strip()
+            self.assertTrue(got == want if want else got and got not in args, (args, got))
+        for extra, sid in ((["--session-id", "S1"], "S1"), ([], None)):
             r = subprocess.run([SHIM, *CHAT, *extra], cwd=self.proj, env={**self.env, "FAKE_AGENTS": json.dumps([tab])},
                                input="".join(json.dumps(x) + "\n" for x in lines), capture_output=True, text=True, timeout=120)
             out = [json.loads(x) for x in r.stdout.splitlines()]
@@ -318,7 +325,7 @@ class Shim(unittest.TestCase):
             self.assertIn("во вкладке", out[3]["message"]["content"][0]["text"])
             ids = {x["session_id"] for x in out[1:]}
             self.assertEqual(len(ids), 1)
-            self.assertTrue(ids == {sid} if sid else ids.isdisjoint({"S6"}), ids)
+            self.assertTrue(sid is None or ids == {sid}, ids)
 
     def test_no_python(self):
         kit = os.path.join(self.root, "nopy")
