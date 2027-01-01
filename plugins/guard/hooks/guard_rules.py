@@ -10,7 +10,7 @@ PostToolUse (Bash:
   dev-server   — вашим сессиям без роли: не запускать dev-сервер (next dev, npm/pnpm/yarn/bun run dev, turbo dev);
                  окна ролей и их субагенты — можно ([sb-simplify] 27.10);
   attribution  — никаких пометок об авторстве Claude в коммитах, тегах и PR;
-  cdp          — не писать свой код подключения к браузеру мимо ~/.claude/tools/cdp-daemon.mjs;
+  cdp          — не писать свой код подключения к браузеру мимо демона плагина pantheon (lib/cdp-daemon.mjs);
   nextjs       — после правок в Next.js-проекте с запущенным dev-сервером проверить get_errors;
   tg-secret    — не читать ключ сессии tg-read из Связки ключей ни командой, ни своим кодом, и не подключать
                  tg_read как модуль (перенесено 14.10 из старого ~/.claude/hooks/guard.py, коммит 8672c67);
@@ -393,7 +393,7 @@ def check_cdp(tool_input):
     if any("DevToolsActivePort" in p for p in new_texts(tool_input)):
         return (
             "Правило пользователя (CLAUDE.md): к отладке браузера подключайся только через готовый "
-            "`node ~/.claude/tools/cdp-daemon.mjs <браузер>` (HTTP-команды /open, /eval, /cmd, /events), "
+            "`node ~/.local/share/pantheon/current/lib/cdp-daemon.mjs <браузер>` (HTTP-команды /open, /eval, /cmd, /events), "
             "новый скрипт подключения не пиши — каждое новое подключение показывает пользователю окно "
             "«Разрешить удалённую отладку?»."
         )
