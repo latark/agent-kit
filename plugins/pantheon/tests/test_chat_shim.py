@@ -302,15 +302,23 @@ class Shim(unittest.TestCase):
 
     def test_refusal_is_visible_in_chat(self):
         lines = [{"type": "control_request", "request_id": "r1", "request": {"subtype": "initialize"}},
-                 {"type": "user", "message": {"role": "user", "content": "привет"}}]
+                 {"type": "user", "uuid": "u1", "message": {"role": "user", "content": "привет"}}]
         tab = {"name": "athena-app", "kind": "interactive", "sessionId": "s2", "pid": 1}
-        r = subprocess.run([SHIM, *CHAT], cwd=self.proj, env={**self.env, "FAKE_AGENTS": json.dumps([tab])},
-                           input="".join(json.dumps(x) + "\n" for x in lines), capture_output=True, text=True, timeout=120)
-        out = [json.loads(x) for x in r.stdout.splitlines()]
-        self.assertEqual(r.returncode, 1)
-        self.assertEqual([x["type"] for x in out], ["control_response", "system", "assistant", "result"])
-        self.assertEqual(out[0]["response"]["request_id"], "r1")
-        self.assertIn("во вкладке", out[2]["message"]["content"][0]["text"])
+        # ответы с чужим session_id Orca отбрасывает; номер отщеплённого разговора заранее не известен
+        for extra, sid in ((["--session-id", "S1"], "S1"), (["--resume", "S2"], "S2"), (["--resume=S3"], "S3"),
+                           (["--resume", "S4", "--fork-session", "--session-id", "S5"], "S5"),
+                           (["--resume", "S6", "--fork-session"], None)):
+            r = subprocess.run([SHIM, *CHAT, *extra], cwd=self.proj, env={**self.env, "FAKE_AGENTS": json.dumps([tab])},
+                               input="".join(json.dumps(x) + "\n" for x in lines), capture_output=True, text=True, timeout=120)
+            out = [json.loads(x) for x in r.stdout.splitlines()]
+            self.assertEqual(r.returncode, 1)
+            self.assertEqual([x["type"] for x in out], ["control_response", "system", "user", "assistant", "result"])
+            self.assertEqual(out[0]["response"]["request_id"], "r1")
+            self.assertEqual((out[2]["uuid"], out[4]["user_message_uuid"]), ("u1", "u1"))
+            self.assertIn("во вкладке", out[3]["message"]["content"][0]["text"])
+            ids = {x["session_id"] for x in out[1:]}
+            self.assertEqual(len(ids), 1)
+            self.assertTrue(ids == {sid} if sid else ids.isdisjoint({"S6"}), ids)
 
     def test_no_python(self):
         kit = os.path.join(self.root, "nopy")

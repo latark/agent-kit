@@ -6,7 +6,7 @@ Orca → Settings → Agents → Claude → Command.
 добавляет те же параметры, что `pantheon start` (P.window_launch и настройки окна), и заменяет себя системным claude.
 Во всех остальных случаях — тот же claude с теми же аргументами и окружением.
 
-stdout — поток протокола: обёртка туда не пишет; на время подготовки fd 1 смотрит в stderr, а fd 0 — в /dev/null,
+stdout — поток протокола: обёртка пишет туда только отказ открыть роль (explain) и claude тогда не запускает; на время подготовки fd 1 смотрит в stderr, а fd 0 — в /dev/null,
 чтобы ни одна вспомогательная команда не прочитала ввод чата."""
 import contextlib
 import json
@@ -230,13 +230,28 @@ def prepare(P, argv, cwd, found):
     return made
 
 
-def explain(text, lines, out):
+def session_of(argv):
+    """Номер разговора, который ждёт Orca: ответы с другим session_id она отбрасывает. --session-id сильнее; номер из
+    --resume не подходит, когда разговор отщепляется (--fork-session)."""
+    got, fork = {}, False
+    for i, a in enumerate(argv):
+        if a == "--":
+            break
+        key, eq, value = a.partition("=")
+        if key in ("--session-id", "--resume", "-r"):
+            value = value if eq else (argv[i + 1] if i + 1 < len(argv) else "")
+            if value and not value.startswith("-"):
+                got["own" if key == "--session-id" else "resume"] = value
+        fork = fork or a == "--fork-session"
+    return got.get("own") or (None if fork else got.get("resume")) or str(uuid.uuid4())
+
+
+def explain(text, lines, out, sid):
     """Отказ видно в самом чате: Orca показывает только ответы потока, а stderr вышедшей программы — нет (metis-1721).
     Отвечаем за claude: на запуск и настройки — «готово», на каждое сообщение — текст отказа, пока чат не закроют."""
-    sid = str(uuid.uuid4())
-
     def send(kind, **data):
-        out.write(json.dumps({"type": kind, "session_id": sid, "uuid": str(uuid.uuid4()), **data}, ensure_ascii=False) + "\n")
+        row = {"type": kind, "session_id": sid, "uuid": str(uuid.uuid4()), **data}
+        out.write(json.dumps(row, ensure_ascii=False) + "\n")
         out.flush()
 
     for line in lines:
@@ -254,22 +269,25 @@ def explain(text, lines, out):
                 "response": empty if asked == "initialize" else {}}}) + "\n")
             out.flush()
         elif kind == "user":
+            mine = msg["uuid"] if isinstance(msg.get("uuid"), str) else None
             send("system", subtype="init", cwd=os.getcwd(), tools=[], mcp_servers=[], model="pantheon",
                  permissionMode="default", slash_commands=[], apiKeySource="none", output_style="default", agents=[],
                  skills=[], plugins=[])
+            if mine:  # --replay-user-messages: по этому номеру Orca связывает ответ с отправленным сообщением
+                send("user", uuid=mine, message=msg.get("message"), parent_tool_use_id=None, isReplay=True)
             send("assistant", parent_tool_use_id=None, message={
                 "id": "msg_" + uuid.uuid4().hex, "type": "message", "role": "assistant", "model": "<synthetic>",
                 "content": [{"type": "text", "text": text}], "stop_reason": "end_turn", "stop_sequence": None,
                 "usage": {"input_tokens": 0, "output_tokens": 0}})
             send("result", subtype="success", is_error=False, duration_ms=0, duration_api_ms=0, num_turns=1,
                  result=text, stop_reason="end_turn", total_cost_usd=0, usage={"input_tokens": 0, "output_tokens": 0},
-                 modelUsage={}, permission_denials=[])
+                 modelUsage={}, permission_denials=[], **({"user_message_uuid": mine} if mine else {}))
     return 1
 
 
-def refuse(text):
+def refuse(text, argv):
     say(text)
-    return explain(f"Пантеон не открыл роль в этом чате: {text}", sys.stdin, sys.stdout)
+    return explain(f"Пантеон не открыл роль в этом чате: {text}", sys.stdin, sys.stdout, session_of(argv))
 
 
 def load():
@@ -318,13 +336,13 @@ def main(argv):
                         args = made
                         env = {**P.claude_env(), "CLAUDE_CODE_ENTRYPOINT": "orca"}
         except Refuse as e:
-            return refuse(str(e))
+            return refuse(str(e), argv)
         except (Exception, SystemExit) as e:
             risky = True
             with contextlib.suppress(Exception):
                 risky = maybe_role(os.getcwd())
             if risky:
-                return refuse(f"сбой обёртки в папке роли, чат без роли не открываю: {type(e).__name__}: {e}")
+                return refuse(f"сбой обёртки в папке роли, чат без роли не открываю: {type(e).__name__}: {e}", argv)
             say(f"сбой обёртки, обычная папка — запускаю claude как есть: {type(e).__name__}: {e}")
     sys.stderr.flush()
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # Python его игнорирует, а через exec это досталось бы claude
