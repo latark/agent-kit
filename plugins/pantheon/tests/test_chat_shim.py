@@ -300,6 +300,33 @@ class Shim(unittest.TestCase):
         r, got = self.run_shim(self.plain, CHAT)
         self.assertEqual((r.returncode, got["argv"]), (0, CHAT), r.stderr)
 
+    def test_refusal_is_visible_in_chat(self):
+        lines = [{"type": "control_request", "request_id": "r1", "request": {"subtype": "initialize"}},
+                 {"type": "user", "message": {"role": "user", "content": "привет"}}]
+        tab = {"name": "athena-app", "kind": "interactive", "sessionId": "s2", "pid": 1}
+        r = subprocess.run([SHIM, *CHAT], cwd=self.proj, env={**self.env, "FAKE_AGENTS": json.dumps([tab])},
+                           input="".join(json.dumps(x) + "\n" for x in lines), capture_output=True, text=True, timeout=120)
+        out = [json.loads(x) for x in r.stdout.splitlines()]
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual([x["type"] for x in out], ["control_response", "system", "assistant", "result"])
+        self.assertEqual(out[0]["response"]["request_id"], "r1")
+        self.assertIn("во вкладке", out[2]["message"]["content"][0]["text"])
+
+    def test_no_python(self):
+        kit = os.path.join(self.root, "nopy")
+        os.makedirs(os.path.join(kit, "bin"))
+        shutil.copy(SHIM, os.path.join(kit, "bin", "pantheon-claude"))
+        write(os.path.join(kit, "lib", "find-python.sh"), 'find_python() { return 1; }\nNO_PYTHON_MSG="нет Python"\n')
+        shim = os.path.join(kit, "bin", "pantheon-claude")
+        r, got = self.run_shim(self.plain, CHAT, shim=shim)
+        self.assertEqual((r.returncode, got["argv"]), (0, CHAT), r.stderr)
+        for cwd in (self.proj, self.hq, self.task):
+            r, _ = self.run_shim(cwd, CHAT, shim=shim)
+            self.assertEqual((r.returncode, r.stdout), (1, ""), cwd)
+            self.assertIn("папка роли", r.stderr)
+        r, got = self.run_shim(self.proj, ["--version"], shim=shim)
+        self.assertEqual((r.returncode, got["argv"]), (0, ["--version"]), r.stderr)
+
     def test_shim_is_not_called_instead_of_claude(self):
         d = os.path.join(self.root, "loop")
         os.makedirs(d)

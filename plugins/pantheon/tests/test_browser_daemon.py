@@ -51,7 +51,7 @@ DENIED, DENIED2 = ((f"нет доступа ({code}) к /Users/{RAW}/Library/App
 STALE = (f"{RAW}\n127.0.0.1:9334 свободен, подключаюсь к chrome (порт браузера 5) — в браузере нажмите «Разрешить»\n"
          "ws closed — chrome закрыт, отказал в доступе или порт 5 устарел", 1)
 BUSY = (f"{RAW}\nпорт 9334 занят (другой процесс) — проверьте lsof -nP -iTCP:9334 или задайте --port", 1)
-NODE = (f"node:internal/modules\nError: Cannot find module '/Users/{RAW}/.claude/tools/cdp-daemon.mjs'", 1)
+NODE = (f"node:internal/modules\nError: Cannot find module '/Users/{RAW}/.local/share/pantheon/current/lib/cdp-daemon.mjs'", 1)
 ODD = (f"{RAW} что-то новое", 7)
 ALREADY = (f"{RAW}\nуже запущен: chrome на 127.0.0.1:9334 — работайте через него", 0)
 CODE = ("import os, sys, time; os.write(1, os.fsencode(sys.argv[1]) + b'\\n'); n = int(sys.argv[2]); "
@@ -155,8 +155,8 @@ def outside():
 
 # --- причина сбоя: сразу, по выводу этого запуска ------------------------------------------------------------------
 INSPECT = "chrome://inspect/#remote-debugging"
-NO_ACCESS = ("macOS не пускает демон, запущенный проходом, к данным Google Chrome", "отладка ни при чём",
-             "из iTerm: node ~/.claude/tools/cdp-daemon.mjs chrome")
+NO_ACCESS = ("macOS не даёт демону порт отладки Google Chrome",
+             "в терминале: node ~/.local/share/pantheon/current/lib/cdp-daemon.mjs chrome")
 leaks = []
 for name, script, words in (
         ("macOS не даёт читать (EPERM)", DENIED, NO_ACCESS),

@@ -343,7 +343,15 @@ def main():
     os.makedirs(os.path.dirname(cur))
     os.symlink(cache, cur)
     before = os.lstat(cur).st_ino
+    for cmd in ("pantheon", "heavy", "pantheon-claude"):
+        e.write(os.path.join(cache, "bin", cmd), "#!/bin/sh\n")
+    e.verify(cache)
+    links = os.path.join(e.home, ".local", "bin")
+    e.write(os.path.join(links, "heavy"), "чужой файл\n")
     e.run()
+    check("1721: недостающие команды поставлены через current, занятое имя не тронуто",
+          all(os.path.islink(p) and os.readlink(p) == os.path.join(cur, "bin", c) for c in ("pantheon", "pantheon-claude")
+              for p in [os.path.join(links, c)]) and not os.path.islink(os.path.join(links, "heavy")), os.listdir(links))
     check("pantheon, новее нет, current верна: ссылка не пересоздаётся",
           os.readlink(cur) == cache and os.lstat(cur).st_ino == before)
     e.close()

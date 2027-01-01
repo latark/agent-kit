@@ -664,7 +664,7 @@ res = run(req("read", url=LISTED, task="metis-0999"), "hq")
 note = open(NOTIFY, encoding="utf-8").read()
 argv = spawned[0][0] if spawned else ["", "", ""]
 check("демон не отвечает: уведомление владельцу (кто, что, сайт, задача, «Разрешить») до запуска, затем запуск",
-      res["state"] == "done" and argv[1].endswith(os.path.join(".claude", "tools", "cdp-daemon.mjs"))
+      res["state"] == "done" and argv[1].endswith(os.path.join("lib", "cdp-daemon.mjs")) and os.path.isfile(argv[1])
       and argv[2] == "comet" and "Разрешить" in note and "hq" in note and "www.ads.test" in note
       and "metis-0999" in note, (res, spawned, note))
 out_name = getattr(spawned[0][1].get("stdout"), "name", "") if spawned else ""

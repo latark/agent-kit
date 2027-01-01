@@ -1,6 +1,6 @@
 """Пантеон: браузер владельца для ролей без пароля и порта (`pantheon browser`, metis-0760, путь В).
 
-Зачем. Основной браузер и Chrome владельца со входами управляются через демон удалённой отладки (`~/.claude/tools/cdp-daemon.mjs`,
+Зачем. Основной браузер и Chrome владельца со входами управляются через демон удалённой отладки (`lib/cdp-daemon.mjs`,
 порт 127.0.0.1, пароль `~/.config/cdp-daemon/token`). Окну роли пароль закрыт (denyRead), местных портов у окна нет, и
 allowLocalBinding не открываем (отказ 15.10). Поэтому окно кладёт заявку в ящик, а демон с паролем зовёт плановый проход
 вне окна — как `pantheon outside` (lib/outside.py) и `pantheon read` (lib/read.py). Роль видит только итог.
@@ -509,7 +509,9 @@ def token_path():
 
 
 def daemon_path():
-    return os.path.join(P.HOME, ".claude", "tools", "cdp-daemon.mjs")
+    """Демон едет с плагином (metis-1730): у каждого пользователя тот же, что у владельца. Путь — через current."""
+    live = os.path.join(P.CURRENT, "lib", "cdp-daemon.mjs")
+    return live if os.path.isfile(live) else os.path.join(os.path.dirname(os.path.abspath(__file__)), "cdp-daemon.mjs")
 
 
 def daemon_log():

@@ -161,8 +161,10 @@ def cmd_put(args):
     if why:
         err(f"pantheon secret put: {why}")
         return 2
-    if P._plugin_map_mod("owner_tty").by_agent():
-        err("pantheon secret put: ключ кладёт владелец в своём терминале, не окно Claude Code; файл не тронут")
+    who = P._plugin_map_mod("owner_tty")
+    if who.by_agent():
+        err("pantheon secret put: ключ кладёт владелец в своём терминале, не Claude Code, Codex или Kimi; файл не тронут. "
+            + who.HINT)
         return 1
     if not sys.stdin.isatty():
         err("pantheon secret put: нужен терминал — значение вводится скрыто, не из конвейера; файл не тронут")

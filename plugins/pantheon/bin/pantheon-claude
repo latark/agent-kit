@@ -5,7 +5,26 @@ here=$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")")" && 
 . "$here/../lib/find-python.sh"
 if ! py=$(find_python); then
   printf '%s\n' "$NO_PYTHON_MSG" >&2
-  [ "$CLAUDE_CODE_ENTRYPOINT" = orca ] && exit 1
+  if [ "$PANTHEON_CHAT_SHIM" = "$$" ]; then
+    echo "pantheon chat: обёртка запустила сама себя вместо claude" >&2; exit 1
+  fi
+  PANTHEON_CHAT_SHIM=$$; export PANTHEON_CHAT_SHIM
+  chat=; [ "$CLAUDE_CODE_ENTRYPOINT" = orca ] && chat=1
+  for a in "$@"; do
+    case $a in -p | --print | --version | -v | --help | -h | --no-session-persistence | --agent) chat= ;; esac
+  done
+  # папка роли без Python: чат без роли не открываем; обычная папка — claude как есть (metis-1721)
+  if [ -n "$chat" ]; then
+    cwd=$(pwd -P); home=$(cd "$HOME" && pwd -P); hq=${PANTHEON_HOME:-$HOME/ai/pantheon}
+    hq=$(cd "$hq" 2>/dev/null && pwd -P); role=
+    case $(dirname "$cwd") in "$home/ai/workshop" | "$home/projects/workshop") role=1 ;; esac
+    [ "$cwd" = "$hq" ] && role=1
+    short="~${cwd#"$home"}"
+    for f in "${PANTHEON_STATE:-$HOME/.local/state/pantheon}/domains.json" "$hq/directions.toml"; do
+      grep -qF -e "\"$cwd\"" -e "\"$short\"" -e "\"$short/\"" -e "\"$cwd/\"" "$f" 2>/dev/null && role=1
+    done
+    [ -n "$role" ] && { echo "pantheon chat: это папка роли, без Python чат с ролью не открыть" >&2; exit 1; }
+  fi
   exec claude "$@"
 fi
 PANTHEON_PYTHON=$py; export PANTHEON_PYTHON

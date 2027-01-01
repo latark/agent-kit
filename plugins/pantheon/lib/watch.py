@@ -4212,15 +4212,13 @@ def _forget_autostart(name):
     P.hq_mark("autostart-reset", name, P.stamp() + "\n")
 
 
-CLAUDE_MARKS = ("PANTHEON_ROLE", "PANTHEON_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")
-
-
 def owner_word_ok():
-    """Снять метку «остановлено вами» или ручную паузу — ваше слово: команда из вашего терминала (не из сессии Claude)
+    """Снять метку «остановлено вами» или ручную паузу — ваше слово: команда из вашего терминала (не из сессии
+    Claude, Codex или Kimi)
     или при вашей строке в журнале Зевса owner-log за 15 мин (как запуск --from zeus; ревью argus 15.10). По умолчанию —
-    нельзя: любой признак сессии Claude требует строки журнала (проверка безопасности 0.10.0). Убрать признаки из
+    нельзя: любой признак сессии агента требует строки журнала (проверка безопасности 0.10.0). Убрать признаки из
     окружения роль не может, не выйдя из своей строки excludedCommands, — а в песочнице состояние ей не записать."""
-    if not any(os.environ.get(k) for k in CLAUDE_MARKS) or not P._plugin_map_mod("owner_tty").by_agent():
+    if not P._plugin_map_mod("owner_tty").by_agent():
         return True
     return P.owner_spoke_recently("zeus", P.OWNER_WORD_WINDOW)
 

@@ -367,12 +367,13 @@ def put_back(state, name, copy, aside):
     return moved
 
 
-def in_claude():
+def by_agent():
+    """Подсказка owner_tty, если зовёт агент, иначе пустая строка."""
     spec = importlib.util.spec_from_file_location("pantheon_owner_tty", os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                                                                     "owner_tty.py"))
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
-    return m.by_agent()
+    return m.HINT if m.by_agent() else ""
 
 
 def restore(state, args, t):
@@ -437,9 +438,9 @@ def main(args, state, t):
             cmd != "restore" and set(rest) - flags):
         print(USAGE, file=sys.stderr)
         return 2
-    if {"--apply", "--fresh"} & set(rest) and in_claude():
+    if {"--apply", "--fresh"} & set(rest) and (hint := by_agent()):
         print(f"pantheon logs-backup {cmd} {'--apply' if cmd == 'restore' else '--fresh'}: только в вашем терминале, "
-              "не из окна Claude Code", file=sys.stderr)
+              f"не из Claude Code, Codex или Kimi. {hint}", file=sys.stderr)
         return 2
     try:
         if cmd == "status":

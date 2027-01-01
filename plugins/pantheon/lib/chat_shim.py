@@ -14,6 +14,7 @@ import os
 import signal
 import sys
 import tomllib
+import uuid
 
 SHIM = "pantheon-claude"
 GUARD_ENV = "PANTHEON_CHAT_SHIM"  # pid обёртки: exec pid не меняет, и повторный вход с тем же pid — рекурсия
@@ -22,7 +23,7 @@ OWN = os.path.realpath(os.path.join(HERE, "..", "bin", SHIM))
 
 
 class Refuse(Exception):
-    """Папка роли, а открыть чат с ролью нельзя: сообщение в stderr и код 1 — не сессия без роли."""
+    """Папка роли, а открыть чат с ролью нельзя: текст отказа в чат и stderr, код 1 — не сессия без роли."""
 
 
 def say(text):
@@ -229,6 +230,48 @@ def prepare(P, argv, cwd, found):
     return made
 
 
+def explain(text, lines, out):
+    """Отказ видно в самом чате: Orca показывает только ответы потока, а stderr вышедшей программы — нет (metis-1721).
+    Отвечаем за claude: на запуск и настройки — «готово», на каждое сообщение — текст отказа, пока чат не закроют."""
+    sid = str(uuid.uuid4())
+
+    def send(kind, **data):
+        out.write(json.dumps({"type": kind, "session_id": sid, "uuid": str(uuid.uuid4()), **data}, ensure_ascii=False) + "\n")
+        out.flush()
+
+    for line in lines:
+        try:
+            msg = json.loads(line)
+            kind = msg.get("type")
+        except (ValueError, AttributeError):
+            continue
+        if kind == "control_request":
+            empty = {"commands": [], "agents": [], "models": [], "account": {}, "output_style": "default",
+                     "available_output_styles": ["default"]}
+            asked = (msg.get("request") or {}).get("subtype")
+            out.write(json.dumps({"type": "control_response", "response": {
+                "subtype": "success", "request_id": msg.get("request_id"),
+                "response": empty if asked == "initialize" else {}}}) + "\n")
+            out.flush()
+        elif kind == "user":
+            send("system", subtype="init", cwd=os.getcwd(), tools=[], mcp_servers=[], model="pantheon",
+                 permissionMode="default", slash_commands=[], apiKeySource="none", output_style="default", agents=[],
+                 skills=[], plugins=[])
+            send("assistant", parent_tool_use_id=None, message={
+                "id": "msg_" + uuid.uuid4().hex, "type": "message", "role": "assistant", "model": "<synthetic>",
+                "content": [{"type": "text", "text": text}], "stop_reason": "end_turn", "stop_sequence": None,
+                "usage": {"input_tokens": 0, "output_tokens": 0}})
+            send("result", subtype="success", is_error=False, duration_ms=0, duration_api_ms=0, num_turns=1,
+                 result=text, stop_reason="end_turn", total_cost_usd=0, usage={"input_tokens": 0, "output_tokens": 0},
+                 modelUsage={}, permission_denials=[])
+    return 1
+
+
+def refuse(text):
+    say(text)
+    return explain(f"Пантеон не открыл роль в этом чате: {text}", sys.stdin, sys.stdout)
+
+
 def load():
     sys.path.insert(0, HERE)
     import pantheon
@@ -273,17 +316,15 @@ def main(argv):
                     made = prepare(P, argv, cwd, found)
                     if made is not None:
                         args = made
-                        env = P.claude_env()
+                        env = {**P.claude_env(), "CLAUDE_CODE_ENTRYPOINT": "orca"}
         except Refuse as e:
-            say(str(e))
-            return 1
+            return refuse(str(e))
         except (Exception, SystemExit) as e:
             risky = True
             with contextlib.suppress(Exception):
                 risky = maybe_role(os.getcwd())
             if risky:
-                say(f"сбой обёртки в папке роли, чат без роли не открываю: {type(e).__name__}: {e}")
-                return 1
+                return refuse(f"сбой обёртки в папке роли, чат без роли не открываю: {type(e).__name__}: {e}")
             say(f"сбой обёртки, обычная папка — запускаю claude как есть: {type(e).__name__}: {e}")
     sys.stderr.flush()
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # Python его игнорирует, а через exec это досталось бы claude

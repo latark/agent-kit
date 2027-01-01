@@ -398,7 +398,8 @@ def kimi_block():
         # строки TOML в одинарных кавычках — как есть, без экранирования
         lines = [f"{k} = {v}" if k == "timeout" else f"{k} = '{v}'" for k, v in entry.items()]
         tables.append("\n".join(["[[hooks]]", *lines]))
-    return "\n".join([KIMI_BEGIN, "\n\n".join(tables), KIMI_END])
+    return "\n".join([KIMI_BEGIN, "# внутри не править: блок целиком переписывает pantheon connect kimi",
+                      "\n\n".join(tables), KIMI_END])
 
 
 def kimi_read():

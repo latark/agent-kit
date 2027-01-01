@@ -253,12 +253,16 @@ def _current_sync():
     if not want:
         return
     try:
-        if os.path.realpath(P.CURRENT) == want and os.path.isdir(P.CURRENT):
-            return
-        P.link_current(want)
-        _plugins_journal(f"pantheon: current перевешена на установленную {want}")
+        if os.path.realpath(P.CURRENT) != want or not os.path.isdir(P.CURRENT):
+            P.link_current(want)
+            _plugins_journal(f"pantheon: current перевешена на установленную {want}")
     except OSError as e:
         P.alert(f"pantheon: current не перевесилась на {want}: {type(e).__name__} {e}", "plugins-update")
+        return
+    try:
+        P.link_commands()
+    except OSError as e:
+        P.alert(f"pantheon: команды в ~/.local/bin не поставлены: {type(e).__name__} {e}", "plugins-update")
 
 
 def _release_problem(name, ver, digest):

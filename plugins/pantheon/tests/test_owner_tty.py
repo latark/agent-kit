@@ -45,5 +45,25 @@ check("петля в таблице — агент, без зависания", 
 for mark in W.HARD:
     check(f"{mark} — агент и во вкладке владельца", by((PY, *TAB), mark))
 
+by((PY, *TAB))
+os.environ.update(CLAUDECODE="1", PANTHEON_ROLE="hq", KEEP_ME="1")
+env = W.clean_env()
+check("clean_env: меток агента нет, остальное на месте", "KEEP_ME" in env and not set(W.SOFT + W.HARD) & set(env))
+check("подсказка называет Claude, Codex и Kimi", all(n in W.HINT for n in ("Claude", "Codex", "Kimi")))
+
+sys.path.insert(0, LIB)
+import types  # noqa: E402
+
+src = open(os.path.join(LIB, "watch.py"), encoding="utf-8").read()
+fn = src[src.index("def owner_word_ok():"):src.index("\ndef resume(")]
+ns = {"P": types.SimpleNamespace(_plugin_map_mod=lambda _: W, owner_spoke_recently=lambda *_: False, OWNER_WORD_WINDOW=900)}
+exec(fn, ns)
+by((PY, *TAB), "CLAUDECODE")
+check("owner_word_ok: вкладка владельца с унаследованной меткой — его слово", ns["owner_word_ok"]())
+by((PY, "claude", *TAB), "CLAUDECODE")
+check("owner_word_ok: из сессии Claude — нужна строка журнала", not ns["owner_word_ok"]())
+by((PY, *TAB), "KIMI_CODE_SESSION_ID")
+check("owner_word_ok: из сессии Kimi — нужна строка журнала", not ns["owner_word_ok"]())
+
 print(f"\n{sum(results)}/{len(results)} прошли")
 sys.exit(0 if all(results) else 1)

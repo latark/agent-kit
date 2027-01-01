@@ -5,6 +5,7 @@
 цепочка процессов вверх до /usr/bin/login (его ставит вкладка Terminal и iTerm) должна состоять только из оболочек и самой
 команды. Есть в ней что-то ещё (claude, codex, node, script, tmux), login не нашёлся или ps не ответил — считаем агентом.
 Метки роли, Codex и Kimi — всегда агент. Это защита от ошибок агента, а не от намеренного обхода. Модуль-лист: ядро не импортирует.
+clean_env() — окружение для `open -a`: программа, запущенная из сессии агента, его меток не получает.
 """
 import os
 import subprocess
@@ -13,7 +14,11 @@ SOFT = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")   # могли достатьс�
 HARD = ("PANTHEON_ROLE", "PANTHEON_SESSION", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_TOOL_CALL_ID", "CODEX_SANDBOX",
         "KIMI_CODE_SESSION_ID")
 SHELLS = ("sh", "bash", "zsh", "fish", "dash", "env", "pantheon")
-HINT = "Если вы сами в терминале — закройте его полностью и откройте заново: он запущен из сессии Claude и хранит её метку."
+HINT = "Если вы сами в терминале — закройте его полностью и откройте заново: он запущен из сессии Claude, Codex или Kimi и хранит её метку."
+
+
+def clean_env():
+    return {k: v for k, v in os.environ.items() if k not in SOFT + HARD}
 
 
 def table():
