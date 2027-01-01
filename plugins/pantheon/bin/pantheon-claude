@@ -11,7 +11,7 @@ if ! py=$(find_python); then
   PANTHEON_CHAT_SHIM=$$; export PANTHEON_CHAT_SHIM
   chat=; [ "$CLAUDE_CODE_ENTRYPOINT" = orca ] && chat=1
   for a in "$@"; do
-    case $a in -p | --print | --version | -v | --help | -h | --no-session-persistence | --agent) chat= ;; esac
+    case $a in --) break ;; -p | --print | --version | -v | --help | -h | --no-session-persistence | --agent) chat= ;; esac
   done
   # папка роли без Python: чат без роли не открываем; обычная папка — claude как есть (metis-1721)
   if [ -n "$chat" ]; then
@@ -19,9 +19,17 @@ if ! py=$(find_python); then
     hq=$(cd "$hq" 2>/dev/null && pwd -P); role=
     case $(dirname "$cwd") in "$home/ai/workshop" | "$home/projects/workshop") role=1 ;; esac
     [ "$cwd" = "$hq" ] && role=1
-    short="~${cwd#"$home"}"
     for f in "${PANTHEON_STATE:-$HOME/.local/state/pantheon}/domains.json" "$hq/directions.toml"; do
-      grep -qF -e "\"$cwd\"" -e "\"$short\"" -e "\"$short/\"" -e "\"$cwd/\"" "$f" 2>/dev/null && role=1
+      [ -e "$f" ] || [ -L "$f" ] || continue
+      # реестр не читается или путь в нём записан с экранированием — не узнать, роль ли это: отказ
+      { [ -r "$f" ] && ! grep -q '\\' "$f"; } || role=1
+      while IFS= read -r d; do
+        d=${d#?}; d=${d%?}
+        case $d in "~/"*) d=$HOME/${d#"~/"} ;; esac
+        [ "$(cd "$d" 2>/dev/null && pwd -P)" = "$cwd" ] && role=1
+      done <<EOF
+$(grep -oE "\"[~/][^\"]*\"|'[~/][^']*'" "$f" 2>/dev/null)
+EOF
     done
     [ -n "$role" ] && { echo "pantheon chat: это папка роли, без Python чат с ролью не открыть" >&2; exit 1; }
   fi

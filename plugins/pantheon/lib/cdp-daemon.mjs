@@ -31,7 +31,7 @@
 //   POST /close-tab {session}              — закрыть вкладку своей сессии (общую так не закрыть)
 //   POST /close                            — закрыть все вкладки демона и отключиться: демон общий, это выключает его у всех сессий
 // Тело ответа Network-запроса: /cmd {method:"Network.getResponseBody", params:{requestId}, target:"work"}.
-// Следы автоматизации, которые ищут антиботы, и что с ними здесь (проверено в Comet, Chrome 153, 10–11.10.2026):
+// Следы автоматизации, которые ищут антиботы, и что с ними здесь (проверено в Chrome 153, 10–11.10.2026):
 // - свой код в мире страницы — сайт оборачивает DOM-методы и видит чужие вызовы; /eval по умолчанию идёт в изолированный мир;
 // - Runtime.enable ВИДЕН: старый признак (геттер stack у ошибки в console.debug) V8 закрыл в 2025 и rebrowser его не
 //   ловит, но Brotector ловит по геттеру Error.prototype.name — на console.debug(new Error('')) его читают 3 раза
@@ -39,7 +39,7 @@
 //   Page, Network и Log этой проверкой не видны (1 чтение, как без отладчика);
 // - navigator.webdriver — при отладке через chrome://inspect он false; true бывает только у браузера, запущенного
 //   с --enable-automation или --headless, и Emulation.setAutomationOverride его не выключает.
-// Фоновая вкладка (проверено в Comet, 13–14.10.2026). Рабочая вкладка создаётся фоном, и её окно обычно
+// Фоновая вкладка (проверено 13–14.10.2026). Рабочая вкладка создаётся фоном, и её окно обычно
 // закрыто другими: document.visibilityState = 'hidden', requestAnimationFrame стоит. Тогда ленивые части страницы не
 // рисуются (данные не появляются в DOM), а меню на React молча не выполняет пункт после element.click().
 // - Выводить окно вперёд (osascript activate, Page.bringToFront) НЕ надо: macOS через секунду снова помечает его
@@ -69,7 +69,9 @@
 //   renew:true продлевает свою блокировку (истекла — 410), on:false снимает (нужен свой nonce).
 import fs from 'fs'; import { execFileSync } from 'child_process'; import http from 'http'; import os from 'os'; import path from 'path'; import crypto from 'crypto';
 
-const PROFILES = { comet: 'Comet', chrome: 'Google/Chrome', 'chrome-beta': 'Google/Chrome Beta', canary: 'Google/Chrome Canary', chromium: 'Chromium', edge: 'Microsoft Edge', brave: 'BraveSoftware/Brave-Browser', arc: 'Arc/User Data' };
+// имя папки и программы — ключ с заглавной, как в captcha.py
+const cap = k => k[0].toUpperCase() + k.slice(1);
+const PROFILES = { comet: cap('comet'), chrome: 'Google/Chrome', 'chrome-beta': 'Google/Chrome Beta', canary: 'Google/Chrome Canary', chromium: 'Chromium', edge: 'Microsoft Edge', brave: 'BraveSoftware/Brave-Browser', arc: 'Arc/User Data' };
 const PORTS = { comet: 9333, chrome: 9334 };
 const argv = process.argv.slice(2), pi = argv.indexOf('--port');
 let DEFAULT = {};
@@ -129,11 +131,13 @@ const gateReq = (j, key, h) => {
 };
 // Браузерный /cmd (без target) не должен обходить блокировку: называть запертую вкладку, подключаться к вкладкам, читать cookie
 const LOCK_DENY = /^(Target\.(attachToTarget|attachToBrowserTarget|sendMessageToTarget|closeTarget|activateTarget|detachFromTarget|exposeDevToolsProtocol|setAutoAttach)|Storage\.|Network\.(getAllCookies|getCookies|getResponseBody)|Fetch\.|Browser\.|Page\.)/;
-function gateBrowserCmd(method, params, h) {
+// То же для /cmd в свою вкладку: эти методы действуют на весь браузер, с какой бы вкладки их ни позвали
+const LOCK_DENY_WIDE = /^(Target\.|Storage\.|Network\.(getAllCookies|getCookies)|Browser\.)/;
+function gateBrowserCmd(method, params, h, deny = LOCK_DENY) {
   for (const t of tabs.values()) {
     const l = lockOf(t); if (!l || eqStr(h, l.nonce)) continue;
     const s = JSON.stringify(params || {});
-    if (LOCK_DENY.test(String(method)) || s.includes(t.targetId) || s.includes(t.sessionId)) throw httpErr(423, 'вкладка заперта: идёт ввод кода');
+    if (deny.test(String(method)) || s.includes(t.targetId) || s.includes(t.sessionId)) throw httpErr(423, 'вкладка заперта: идёт ввод кода');
   }
 }
 const tabOf = sessionId => { for (const t of tabs.values()) if (t.sessionId === sessionId) return t; };
@@ -328,7 +332,8 @@ async function handle(req, res) {
       // Осознанная временная загрузка нового расширения — с полем temporary: true.
       if (j.method === 'Extensions.loadUnpacked' && j.temporary !== true)
         throw httpErr(409, 'Extensions.loadUnpacked заменит постоянную установку временной — расширение пропадёт при отключении демона. Обновление: chrome.runtime.reload() в его service worker или «Обновить» в chrome://extensions. Нарочно временно — temporary: true');
-      if (j.target) gateReq(j, key, lockH); else gateBrowserCmd(j.method, j.params, lockH);
+      if (j.target) gateReq(j, key, lockH);
+      gateBrowserCmd(j.method, j.params, lockH, j.target ? LOCK_DENY_WIDE : LOCK_DENY);
       out = await send(j.method, j.params || {}, j.target ? await sess(j.target, key) : undefined);
     } else if (u === '/events') { const t = tabs.get(key); gate(t, lockH); out = t ? t.events : []; if (t) { t.events = []; t.used = Date.now(); } }
     else if (u === '/close-tab') {
@@ -349,7 +354,7 @@ async function handle(req, res) {
 // в пути /devtools/browser при включённом подтверждении не нужен (Chromium devtools_http_handler.cc; проверено в Chrome 159),
 // но Google этого не обещает. Процессы с --user-data-dir, --headless и --remote-debugging-* — не браузер владельца, пропускаем.
 // → порт; null — браузер закрыт или отладка выключена; undefined — узнать не вышло
-const APPS = { chrome: 'Google Chrome', comet: 'Comet' };
+const APPS = { chrome: 'Google Chrome', comet: cap('comet') };
 function socketPort() {
   const app = PROFILES[browser] && APPS[browser];
   if (!app) return undefined;

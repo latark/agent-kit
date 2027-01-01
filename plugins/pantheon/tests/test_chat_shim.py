@@ -324,6 +324,15 @@ class Shim(unittest.TestCase):
             r, _ = self.run_shim(cwd, CHAT, shim=shim)
             self.assertEqual((r.returncode, r.stdout), (1, ""), cwd)
             self.assertIn("папка роли", r.stderr)
+        link = os.path.join(self.root, "link")  # в реестре ссылка на папку
+        os.symlink(self.proj, link)
+        os.remove(os.path.join(self.state, "domains.json"))
+        write(os.path.join(self.hq, "directions.toml"), f'[[direction]]\nname = "athena-app"\nfolders = ["{link}"]\n')
+        r, _ = self.run_shim(self.proj, CHAT, shim=shim)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        os.chmod(os.path.join(self.hq, "directions.toml"), 0)  # не читается — отказ и в обычной папке
+        r, _ = self.run_shim(self.plain, CHAT, shim=shim)
+        self.assertEqual(r.returncode, 1, r.stderr)
         r, got = self.run_shim(self.proj, ["--version"], shim=shim)
         self.assertEqual((r.returncode, got["argv"]), (0, ["--version"]), r.stderr)
 
