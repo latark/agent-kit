@@ -452,6 +452,8 @@ def test_pack_alert_flapping_1025():
     check(got == [1, 1, 1, 1], f"1025: мигающий набор пишет строки: {got}")
     got = count(31, ["a", "d"])
     check(got == 2, f"1025: новый пункт молчит: {got}")
+    last = [ln for ln in e.alerts().splitlines() if "нет в пакете" in ln][-1]
+    check("— d и ещё 1 (" in last, f"1737: тревога называет не новый пункт: {last}")
 
 
 def test_revisit_broken_sent_1025():

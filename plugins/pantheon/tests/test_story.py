@@ -373,9 +373,23 @@ def broken_overdue_checks():
               (got, state))
 
 
+def long_overdue_checks():
+    """metis-1737: длинная сводка просрочек не режется снимком молча — 300 знаков с пометкой журнала и число скрытых."""
+    for n in (2, 40):
+        late, got = {f"metis-{1000 + i}": "2026-10-01" for i in range(n)}, []
+        T._packdue.tell_overdue(late, {}, {}, lambda *a, got=got: got.append(a), True)
+        line = got[0][2]
+        named = [tid for tid in late if tid in line]
+        hidden = re.search(r" и ещё (\d+) — на доске$", line)
+        check(f"1737 просрочки: {n} задач — строка в 300 знаков, названные и скрытые в сумме все",
+              len("журнал: " + line) <= 300 and f"({n})" in line and named
+              and len(named) + (int(hidden.group(1)) if hidden else 0) == n and bool(hidden) == (n == 40), line)
+
+
 def main():
     unit_checks()
     broken_overdue_checks()
+    long_overdue_checks()
     tmp, home, state, view, env = make()
     sid, a, b, c = story_checks(env, home)
     pult_checks(env, home, view, sid)

@@ -956,7 +956,7 @@ def alert_fold(key, text, who="pantheon", window=ALERT_WINDOW):
 def alert_fold_items(key, items, text, who="pantheon", window=ALERT_WINDOW):
     """alert_fold для тревоги со списком объектов (metis-1025): причина одна — ключ один, строка в сутки со счётчиком,
     но объект, которого не было в тревогах последние window секунд, пишет строку сразу (молча в свёртке не пропадёт).
-    True — строка записана."""
+    text — строка или функция от множества новых объектов → строка (metis-1737). True — строка записана."""
     mark = once_path("items-" + key)
     t = now()
     try:
@@ -965,7 +965,7 @@ def alert_fold_items(key, items, text, who="pantheon", window=ALERT_WINDOW):
     except (OSError, ValueError, TypeError, AttributeError):
         seen = {}
     fresh = set(items) - set(seen)
-    wrote = alert_fold(key, text, who, window=0 if fresh else window)
+    wrote = alert_fold(key, text(fresh) if callable(text) else text, who, window=0 if fresh else window)
     _mark_write(mark, json.dumps({**seen, **{i: t for i in items}}, ensure_ascii=False))
     return wrote
 
@@ -5282,11 +5282,11 @@ def pack_check(quiet=False):
                 found[name] = miss
             if quiet:
                 if miss:
-                    text = (f"окно {name}: в репозиториях есть то, чего нет в пакете "
-                            f"{tilde(os.path.join(PACKS, name))} — {miss[0]}"
-                            + (f" и ещё {len(miss) - 1}" if len(miss) > 1 else "")
-                            + " (перенести в пакет или отметить в seen его window.json, metis-0933)")
-                    # набор мигает (metis-1025): новый пункт — сразу, прежние — не чаще раза в 7 дней
+                    def text(new, name=name, miss=miss):  # называет новый пункт, а не первый по порядку (metis-1737)
+                        return (f"окно {name}: в репозиториях есть то, чего нет в пакете {tilde(os.path.join(PACKS, name))} — "
+                                + next((m for m in miss if m in new), miss[0]) + (f" и ещё {len(miss) - 1}" if len(miss) > 1
+                                else "") + " (перенести в пакет или отметить в seen его window.json, metis-0933)")
+                    # мигает (metis-1025): новый — сразу, прежние — раз в 7 дней; вернулся раньше — только в check: сброс вернул бы повторы
                     alert_fold_items(f"check-pack-{name}", miss, text, "check", window=7 * 86400)
     if not quiet:
         for name, miss in found.items():
