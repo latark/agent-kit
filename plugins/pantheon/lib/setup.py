@@ -6,6 +6,7 @@
 Пантеон уже есть (отказ, ничего не меняем) и нет Claude Code (отказ). Режимы `--add codex` и `--add backup` — только
 шаг Codex (исполнитель и проверки в его сессиях) или шаг резервной копии (`--backup-name ИМЯ`, по умолчанию pantheon-hq) на готовой установке. К системе ходит только через platform_macos.py. Пути — от HOME и PANTHEON_HOME/PANTHEON_STATE.
 """
+import ast
 import base64
 import importlib.util
 import json
@@ -61,7 +62,14 @@ def ask(question):
     return ans in YES
 
 
-ROLE_ENV = ("PANTHEON_ROLE", "PANTHEON_SESSION", "CLAUDE_CODE_AGENT", "PANTHEON_ORIGIN")
+def role_env():
+    """ROLE_ENV из pantheon.py рядом, а не второй копией (metis-1734): копия уже отставала на CLAUDE_CODE_ENTRYPOINT.
+    Читаем только этот кортеж: импорт ядра потянул бы в установщик все его модули."""
+    with open(os.path.join(LIB, "pantheon.py"), encoding="utf-8") as f:
+        return ast.literal_eval(re.search(r"^ROLE_ENV = (\(.*?\))$", f.read(), re.M | re.S)[1])
+
+
+ROLE_ENV = role_env()
 
 
 def claude_env():

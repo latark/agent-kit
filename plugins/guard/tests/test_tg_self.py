@@ -13,6 +13,7 @@ python/perl, find -exec или /dev/stdin где угодно в команде 
 разбираем, ложный блок `grep '<<' f` принят (argus круг 3). Случаи «блок» и
 «пропуск» и мутанты правила (подмена исходника tg_secret.py, metis-1490) — tg_secret_cases и tg_secret_mutants.
 metis-1606: текст самого скрипта, поданный в Python (cat, sed, <), — отказ; его тест test_<скрипт> — нет.
+metis-1734: то же исключение по копиям плагина у правила cdp — для демона браузера (cdp_daemon_cases).
 
 Запуск: python3 -I plugins/guard/tests/test_tg_self.py
 """
@@ -228,6 +229,48 @@ def tg_secret_mutants(path):
         check(f"мутант убит: {old[:60]!r} → {new[:40]!r}", killed)
 
 
+def cdp_daemon_cases(clone, worktree, evil, bare):
+    """metis-1734: правило cdp не мешает править сам демон там, где он теперь лежит, — plugins/pantheon/lib; прежний путь
+    ~/.claude/tools тоже. Не по имени файла: всё остальное — прежний отказ. Мутанты ослабляют или убирают исключение."""
+    word, daemon = "DevTools" + "ActivePort", "cdp" + "-daemon.mjs"
+    lib = lambda guard: os.path.join(os.path.dirname(guard), "pantheon", "lib")
+    cached = os.path.join(home, ".claude", "plugins", "cache", "agent-kit", "pantheon", "0.11.9", "lib")
+    alien = os.path.join(home, ".claude", "plugins", "cache", "other", "pantheon", "1.0", "lib")
+    share = os.path.join(home, ".local", "share", "pantheon")
+    old = os.path.join(home, ".claude", "tools")
+    for d in (*map(lib, (clone, worktree, evil, bare)), cached, alien, share, old, os.path.join(lib(clone), "sub")):
+        os.makedirs(d, exist_ok=True)
+    os.symlink(os.path.dirname(cached), os.path.join(share, "current"))
+    allow = [("клон", os.path.join(lib(clone), daemon)), ("worktree", os.path.join(lib(worktree), daemon)),
+             ("кэш плагина", os.path.join(cached, daemon)), ("прежний путь", os.path.join(old, daemon)),
+             ("через ссылку current", os.path.join(share, "current", "lib", daemon))]
+    deny = [("соседний файл lib", os.path.join(lib(clone), "other.mjs")),
+            ("глубже lib", os.path.join(lib(clone), "sub", daemon)),
+            ("hooks guard", os.path.join(clone, "hooks", daemon)),
+            ("то же имя в другой папке", os.path.join(root, daemon)),
+            ("чужой маркетплейс", os.path.join(lib(evil), daemon)),
+            ("дерево без marketplace.json", os.path.join(lib(bare), daemon)),
+            ("кэш чужого маркетплейса", os.path.join(alien, daemon))]
+
+    def wrong(mod):
+        said = lambda path, tool: mod.check_cdp({"file_path": path, **tool})
+        tools = ({"content": word}, {"old_string": "a", "new_string": word})
+        return [name for name, path in allow if any(said(path, t) for t in tools)] + \
+               [name for name, path in deny if not all(said(path, t) for t in tools)]
+
+    check("cdp: демон по своим путям правится, остальное — отказ", not wrong(g), wrong(g))
+    with open(RULES, encoding="utf-8") as fh:
+        src = fh.read()
+    for a, b in (('os.path.basename(real) == "cdp-daemon.mjs" and is_plugin_file(real, "pantheon", "lib")', "False"),
+                 ('os.path.basename(real) == "cdp-daemon.mjs" and is_plugin_file(', "is_plugin_file("),
+                 ('"cdp-daemon.mjs" and is_plugin_file(real, "pantheon", "lib")', '"cdp-daemon.mjs"'),
+                 ("real == os.path.realpath(CDP_DAEMON)", "False")):
+        mod = types.ModuleType("guard_mutant")
+        mod.__file__ = RULES
+        exec(compile(src.replace(a, b), RULES, "exec"), mod.__dict__)
+        check(f"cdp: мутант убит: {a[:50]} → {b}", src.count(a) == 1 and wrong(mod), src.count(a))
+
+
 try:
     clone = tree(os.path.join(root, "clone"), "agent-kit")
     worktree = tree(os.path.join(root, "clone", ".claude", "worktrees", "w1"), "agent-kit")
@@ -256,6 +299,7 @@ try:
     secret = {"file_path": os.path.join(clone, "hooks", "guard.py"),
               "content": "security find-generic-" + "password -s tg-" + "read -w\n"}
     check("ключ tg-read в файле плагина — по-прежнему отказ", g.check_tg_secret_file(secret) == g.TG_SECRET_REASON)
+    cdp_daemon_cases(clone, worktree, evil, bare)
     tg_secret_cases(g, os.path.join(root, "w.py"))
     tg_secret_mutants(os.path.join(root, "w.py"))
 finally:

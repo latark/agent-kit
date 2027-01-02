@@ -339,6 +339,7 @@ class Shim(unittest.TestCase):
             r, _ = self.run_shim(cwd, CHAT, shim=shim)
             self.assertEqual((r.returncode, r.stdout), (1, ""), cwd)
             self.assertIn("папка роли", r.stderr)
+        self.no_python_answers(shim)
         link = os.path.join(self.root, "link")  # в реестре ссылка на папку
         os.symlink(self.proj, link)
         os.remove(os.path.join(self.state, "domains.json"))
@@ -350,6 +351,51 @@ class Shim(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stderr)
         r, got = self.run_shim(self.proj, ["--version"], shim=shim)
         self.assertEqual((r.returncode, got["argv"]), (0, ["--version"]), r.stderr)
+
+    def no_python_answers(self, shim):
+        """metis-1734: без Python отказ виден в чате Orca, как у explain(); ввод — с пробелами в JSON и без них."""
+        said = 'привет, "мир" \\ "type":"control_request", "uuid": "чужой"'
+        lines = [{"type": "control_request", "request_id": "r1", "request": {"subtype": "initialize"}},
+                 {"type": "control_request", "request_id": "r2", "request": {"subtype": "set_model"}},
+                 {"type": "user", "session_id": "", "uuid": "u1", "message": {"role": "user", "content": said}},
+                 {"type": "keep_alive"}]
+        for args, want in ((["--session-id", "S1"], "S1"), (["--resume", "S2"], "S2"), (["--resume=S3"], "S3"),
+                           (["-r", "S4", "--session-id=S5"], "S5"), (["--resume", "S6", "--fork-session"], None),
+                           (["--", "--session-id", "S7"], None), (["--session-id", 'S"8'], None), ([], None)):
+            for sep in (None, (",", ":")):
+                text = "\n".join(json.dumps(x, ensure_ascii=False, separators=sep) for x in lines)
+                r = subprocess.run([shim, *CHAT, *args], cwd=self.proj, env=self.env, input=text, capture_output=True,
+                                   text=True, timeout=120)
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertIn("папка роли", r.stderr)
+                out = [json.loads(x) for x in r.stdout.splitlines()]
+                self.assertEqual([x["type"] for x in out],
+                                 ["control_response", "control_response", "system", "user", "assistant", "result"])
+                self.assertEqual([x["response"]["request_id"] for x in out[:2]], ["r1", "r2"])
+                self.assertEqual((out[0]["response"]["response"]["models"], out[1]["response"]["response"]), ([], {}))
+                self.assertEqual((out[2]["subtype"], out[2]["cwd"]), ("init", self.proj))
+                self.assertEqual((out[3]["uuid"], out[3]["isReplay"], out[3]["message"]["content"]), ("u1", True, said))
+                self.assertIn("Пантеон не открыл роль в этом чате: нет Python", out[4]["message"]["content"][0]["text"])
+                self.assertEqual((out[5]["user_message_uuid"], out[5]["result"]),
+                                 ("u1", out[4]["message"]["content"][0]["text"]))
+                ids = {x["session_id"] for x in out[2:]}
+                self.assertEqual(len(ids), 1)
+                sid = ids.pop()
+                if want:
+                    self.assertEqual(sid, want)
+                else:
+                    self.assertRegex(sid, r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$")
+                self.assertEqual(len({x["uuid"] for x in out[2:]}), 4)
+
+        # не потоковый вызов: сразу отказ, ввод не читаем — он здесь не кончается
+        rd, wr = os.pipe()
+        try:
+            r = subprocess.run([shim, "mcp", "list"], cwd=self.proj, env=self.env, stdin=rd, capture_output=True,
+                               text=True, timeout=30)
+        finally:
+            os.close(rd)
+            os.close(wr)
+        self.assertEqual((r.returncode, r.stdout), (1, ""), r.stderr)
 
     def test_shim_is_not_called_instead_of_claude(self):
         d = os.path.join(self.root, "loop")
