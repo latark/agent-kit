@@ -440,7 +440,7 @@ MUTANTS = {   # что откатили: (файл, было, стало, слу
     "«не поднимать» поднимает": (G, "drop = opt == DROP or (opt is None and bool(DROP_OWN.fullmatch(ans)))", "drop = False",
                                  case_drop),
     "«остановлено вами» обойдено": (G, "why = HOLD(name) or (", "why = None or (", case_hold),
-    "тревога каждый проход": (G, 'P.alert_daily(f"ghost-{key}", text', 'P.alert_daily(f"ghost-{key}-{int(t)}", text',
+    "тревога каждый проход": (G, 'lines.append((f"{key} {rec[\'since\']}",', 'lines.append((f"{key} {t}",',
                               case_daily),
     "вопрос — на сессию": (G, "    key = _key(name, q)\n", "    key = _key(name + sid, q)\n", case_daily),
     "Зевсу каждый раз": (G, 'if t - (rec.get("relayed") or 0) < DAY:', "if False:", case_daily),

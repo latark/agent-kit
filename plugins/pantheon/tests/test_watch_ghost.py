@@ -795,6 +795,8 @@ def test_ghosts_one_line_1025():
     """metis-1025: два призрака одного прохода — одна строка; те же — не чаще раза в 7 дней; новый — сразу."""
     t = T0 + 60
     e = _ghost_env("zz-gm", updated=T0 - 1000)
+    for n in ("zz-gn", "zz-go"):   # дежурный смотрит только окна Пантеона: имя — направление (is_pantheon)
+        e.direction(n)
     two = [dict(bg(n, "blocked", s), waitingFor="какую базу брать?")
            for n, s in (("zz-gm", "cccccccc-1"), ("zz-gn", "dddddddd-1"))]
 
