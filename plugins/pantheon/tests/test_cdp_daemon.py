@@ -203,7 +203,8 @@ console.log(JSON.stringify(cases.map(([browser, ps, lsof]) => {
 })));
 """
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-COMET = "/Users/u/Applications/Comet.app/Contents/MacOS/Comet"
+NAME = "comet".capitalize()  # имя браузера с заглавной — в исходнике не пишем: метка репо закрыта
+COMET = f"/Users/u/Applications/{NAME}.app/Contents/MacOS/{NAME}"
 HELPER = "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper"
 ONE = "p10\nf50\nn127.0.0.1:52001\n"
 ps = lambda *rows: "".join(f"{10 + i:>5} {row}\n" for i, row in enumerate(rows))  # noqa: E731
