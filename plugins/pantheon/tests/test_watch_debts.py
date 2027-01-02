@@ -454,6 +454,21 @@ def test_pack_alert_flapping_1025():
     check(got == 2, f"1025: новый пункт молчит: {got}")
 
 
+def test_revisit_broken_sent_1025():
+    """metis-1025: битый revisits-sent.json (не словарь, запись не словарь, cfg не JSON) — напоминание пишется,
+    проход не падает."""
+    for body in ([1, 2], "str", {"R-a": "str"}, {"R-a": [1]}, {"R-a": 5}, {"R-a": {"cfg": "не json", "t": 1}},
+                 {"R-a": {"cfg": 7}}):
+        e = Env()
+        with open(os.path.join(e.pantheon, "revisits.toml"), "w", encoding="utf-8") as fh:
+            fh.write('[[revisit]]\nid = "R-a"\ndue = "2000-01-01"\nwhat = "проба"\n')
+        os.makedirs(e.st(), exist_ok=True)
+        with open(e.st("revisits-sent.json"), "w", encoding="utf-8") as fh:
+            json.dump(body, fh)
+        r = e.run("revisits", t=T0)
+        check(r.returncode == 0 and "пора пересмотреть R-a" in e.alerts(), f"1025: запись {body!r}: {r.stderr}")
+
+
 if __name__ == "__main__":
     sys.path.append(os.path.join(os.path.dirname(ROOT), "guard", "tests"))
     from _par import run_cases  # случаи параллельно, каждый в своём fork (metis-0544)

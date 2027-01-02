@@ -26,7 +26,7 @@ def revisit_quiet(last, cur, t):
 
 def revisit_mark(last, cfg, t):
     """Запись revisits-sent.json после напоминания; "swap" — когда в последний раз напоминали о swap."""
-    swap = t if _swap(json.loads(cfg)[3]) else (last or {}).get("swap")
+    swap = t if _swap(json.loads(cfg)[3]) else last.get("swap") if isinstance(last, dict) else None
     return {"cfg": cfg, "t": t, **({"swap": swap} if swap else {})}
 
 

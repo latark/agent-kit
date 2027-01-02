@@ -362,8 +362,19 @@ def pack_due_checks(env, home):
           len(got) == 1 and "просрочены задачи (2)" in got[0] and all(x in got[0] for x in late), out)
 
 
+def broken_overdue_checks():
+    """metis-1025: битое state["overdue"] не роняет проход доски — просрочка пишется."""
+    for bad in ("мусор", [1], 5):
+        state, got = {"overdue": bad}, []
+        T._packdue.tell_overdue({"x-1": "2026-10-01"}, state, {"x-1": ("", {"title": "т"}, "")},
+                                lambda *a, got=got: got.append(a), True)
+        check(f"1025 просрочки: битая отметка {bad!r}", len(got) == 1 and state["overdue"] == {"x-1": "2026-10-01"},
+              (got, state))
+
+
 def main():
     unit_checks()
+    broken_overdue_checks()
     tmp, home, state, view, env = make()
     sid, a, b, c = story_checks(env, home)
     pult_checks(env, home, view, sid)

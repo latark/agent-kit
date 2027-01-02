@@ -814,6 +814,21 @@ def test_ghosts_one_line_1025():
     check(len(lines()) == 3 and "(eeeeeeee): процесс умер" in lines()[-1], f"1025: новый призрак молчит: {lines()}")
 
 
+def test_ghost_mark_unwritable_1025():
+    """metis-1025: отметка watch-state-<sid> не читается и не пишется — ключ строки призрака один на всех проходах."""
+    import importlib.util
+    import types
+    spec = importlib.util.spec_from_file_location("ghost_ask_probe", os.path.join(ROOT, "lib", "ghost_ask.py"))
+    GA = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(GA)
+    mark = tempfile.mkdtemp()  # папка на месте отметки: чтение падает
+    GA.P = types.SimpleNamespace(once_path=lambda key: mark, _mark_write=lambda path, text: False)
+    lines = []
+    for t in (T0, T0 + 300):
+        GA.ghost({"listedState": "blocked"}, ("zz-gm", "cccccccc", ""), None, [], t, lines)
+    check(len(lines) == 2 and lines[0][0] == lines[1][0], f"1025: ключ зависит от прохода: {[x[0] for x in lines]}")
+
+
 if __name__ == "__main__":
     sys.path.append(os.path.join(os.path.dirname(ROOT), "guard", "tests"))
     from _par import run_cases  # случаи параллельно, каждый в своём fork (metis-0544)

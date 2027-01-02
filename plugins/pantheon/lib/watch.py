@@ -4948,6 +4948,7 @@ def revisits():
         return P.ALERTED
     meta, d0, told = data.get("meta") or {}, today(t), []
     sent = P.read_json(P.path("revisits-sent.json"), {})
+    sent = sent if isinstance(sent, dict) else {}
     for r in data.get("revisit") or []:
         rid = str(r.get("id") or "")
         if not rid or r.get("status", "open") != "open":

@@ -228,11 +228,10 @@ def ghost(a, item, once_key, agents, t, lines):
         try:
             with open(mark, encoding="utf-8") as fh:
                 was = fh.read()
-        except OSError:
+        except (OSError, ValueError):  # ValueError — не UTF-8
             was = ""
-        if not was.startswith("ghost"):
-            was = f"ghost {t}"
-            P._mark_write(mark, was)
+        if not was.startswith("ghost"):  # отметка не записалась — ключ без времени, иначе новая строка каждый проход
+            was = f"ghost {t}" if P._mark_write(mark, f"ghost {t}") else "ghost"
         lines.append((f"{sid} {was}", f"{name} ({sid})", f"{name} ({sid}): процесс умер, в claude agents осталась запись "
                       f"«{a.get('listedState')}»" + (f", ждала: {why}" if why else "")
                       + f" — имя свободно, поднять: pantheon wake {name}"))

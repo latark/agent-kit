@@ -76,7 +76,8 @@ def tell_overdue(late, state, tasks, alert, primary):
     alerts.md (metis-1025), одна новая — своей. Копия (не primary) просрочки не смотрит и отметку не трогает."""
     if not primary:
         return
-    told = state.get("overdue") or {}
+    told = state.get("overdue")
+    told = told if isinstance(told, dict) else {}  # битая отметка — все просрочки новые, проход доски не падает
     new = [(tid, d) for tid, d in late.items() if told.get(tid) != d]
     if len(new) == 1:
         tid, d = new[0]
