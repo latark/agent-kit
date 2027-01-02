@@ -5,6 +5,7 @@
 """
 
 CLOSED = ("done", "dropped")
+LINE_MAX = 300 - len("журнал: ")  # снимок Зевса (snapshot.s_alerts) режет текст тревоги на 300 знаках вместе с пометкой
 
 
 def window(sid, tasks):
@@ -71,6 +72,17 @@ def warnings(tasks):
     return out
 
 
+def batch_line(new):
+    """[(id, срок)] → сводка не длиннее LINE_MAX: не поместившиеся задачи не режутся молча, а названы числом."""
+    head = f"просрочены задачи ({len(new)}): "
+    items = [f"{tid} (срок {d})" for tid, d in new]
+    line, n = head + ", ".join(items), len(items)
+    while len(line) > LINE_MAX and n > 1:
+        n -= 1
+        line = head + ", ".join(items[:n]) + f" и ещё {len(items) - n} — на доске"
+    return line
+
+
 def tell_overdue(late, state, tasks, alert, primary):
     """late — {id: срок} просроченных этого прохода доски; новые с прошлого прохода (state["overdue"]) — одной строкой
     alerts.md (metis-1025), одна новая — своей. Копия (не primary) просрочки не смотрит и отметку не трогает."""
@@ -83,6 +95,5 @@ def tell_overdue(late, state, tasks, alert, primary):
         tid, d = new[0]
         alert(f"overdue-{tid}", d, f"просрочена: {tasks[tid][1].get('title')} ({tid}), срок {d}", "board")
     elif new:
-        alert("overdue-batch", ",".join(f"{tid}={d}" for tid, d in new),
-              f"просрочены задачи ({len(new)}): " + ", ".join(f"{tid} (срок {d})" for tid, d in new), "board")
+        alert("overdue-batch", ",".join(f"{tid}={d}" for tid, d in new), batch_line(new), "board")
     state["overdue"] = late
