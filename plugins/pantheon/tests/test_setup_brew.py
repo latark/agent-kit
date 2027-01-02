@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""pantheon-setup ищет brew и terminal-notifier и вне PATH — в папках Homebrew (metis-1593). Идёт и на Linux: только
-lib/setup.py и заглушки во временной папке.
+"""pantheon-setup ищет brew и terminal-notifier и вне PATH — в папках Homebrew (metis-1593); claude_env снимает
+переменные роли окна (metis-1734). Идёт и на Linux: только lib/setup.py и заглушки во временной папке.
 
 Запуск: python3 -I plugins/pantheon/tests/test_setup_brew.py  (код выхода 0 — все прошли)
 """
+import ast
 import contextlib
 import importlib.util
 import io
@@ -105,6 +106,17 @@ with tempfile.TemporaryDirectory(prefix="tmp-setup-brew-") as root:
         src = f.read()
     bare = re.compile(r'\["(?:gh|git-crypt)"|(?<!brew_)which\("(?:gh|git-crypt)"')
     check("gh и git-crypt нигде не зовутся по голому имени", not bare.search(src), bare.findall(src))
+
+# metis-1734: ROLE_ENV — из pantheon.py, второй копии в setup.py нет
+with open(os.path.join(LIB, "pantheon.py"), encoding="utf-8") as f:
+    core = [ast.literal_eval(n.value) for n in ast.parse(f.read()).body
+            if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "ROLE_ENV"]
+check("ROLE_ENV установщика — та же, что в pantheon.py", [S.ROLE_ENV] == core, (S.ROLE_ENV, core))
+check("ROLE_ENV: второй копии в setup.py нет", '"PANTHEON_ROLE"' not in src and '"CLAUDE_CODE_AGENT"' not in src)
+os.environ.update(dict.fromkeys(core[0], "x"), CLAUDE_CODE_ENTRYPOINT="orca", KEEP_1734="1")
+env = S.claude_env()
+check("claude_env убирает CLAUDE_CODE_ENTRYPOINT и всю ROLE_ENV, остальное оставляет",
+      "CLAUDE_CODE_ENTRYPOINT" not in env and not set(core[0]) & set(env) and env.get("KEEP_1734") == "1", sorted(env))
 
 print(f"\n{sum(results)}/{len(results)} прошли")
 sys.exit(0 if all(results) else 1)

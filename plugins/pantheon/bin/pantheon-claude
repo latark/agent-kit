@@ -1,6 +1,58 @@
 #!/bin/sh
 # pantheon-claude: claude для чата Orca — в папке роли добавляет параметры роли (lib/chat_shim.py, metis-1713).
 # Вписывается в Orca → Settings → Agents → Claude → Command; сам claude — из PATH.
+# Нет Python 3.11+: обычная папка — claude как есть, папка роли — отказ с кодом 1 в stderr и ответом в самом чате.
+
+# Отказ в чате без Python: то же, что explain() и session_of() в lib/chat_shim.py, но на sh (metis-1734). Orca пишет по
+# одному JSON в строке; кавычки внутри текста сообщения экранированы, поэтому "type" и "uuid" ниже — только ключи.
+new_id() {
+  od -An -N16 -tx1 /dev/urandom | tr -d ' \n' |
+    sed 's/^\(.\{8\}\)\(.\{4\}\).\(.\{3\}\).\(.\{3\}\)\(.\{12\}\)$/\1-\2-4\3-8\4-\5/'
+}
+field() { printf '%s\n' "$line" | sed -n "s/.*\"$1\": *\"\([A-Za-z0-9._:-]*\)\".*/\1/p"; }
+refuse_in_chat() {
+  text=$1; shift
+  LC_ALL=C; export LC_ALL
+  sid= resume= fork= prev=
+  for a in "$@"; do
+    case $a in
+      --) break ;;
+      --fork-session) fork=1 ;;
+      --session-id=*) sid=${a#*=} ;;
+      --resume=* | -r=*) resume=${a#*=} ;;
+      -* | '') ;;
+      *) case $prev in --session-id) sid=$a ;; --resume | -r) resume=$a ;; esac ;;
+    esac
+    prev=$a
+  done
+  [ -n "$sid" ] || [ -n "$fork" ] || sid=$resume
+  case $sid in '' | -* | *[!A-Za-z0-9._:-]*) sid=$(new_id) ;; esac
+  dir=$(pwd -P | tr -d '\000-\037' | sed 's/[\\"]/\\&/g')
+  usage='"usage":{"input_tokens":0,"output_tokens":0}'
+  while IFS= read -r line || [ -n "$line" ]; do
+    case $line in "{"*"}") ;; *) continue ;; esac
+    case $line in
+      *'"type":"control_request"'* | *'"type": "control_request"'*)
+        got='{}'
+        [ "$(field subtype)" = initialize ] &&
+          got='{"commands":[],"agents":[],"models":[],"account":{},"output_style":"default","available_output_styles":["default"]}'
+        printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":%s}}\n' \
+          "$(field request_id)" "$got" ;;
+      *'"type":"user"'* | *'"type": "user"'*)
+        mine=$(field uuid)
+        printf '{"type":"system","subtype":"init","session_id":"%s","uuid":"%s","cwd":"%s","tools":[],"mcp_servers":[],"model":"pantheon","permissionMode":"default","slash_commands":[],"apiKeySource":"none","output_style":"default","agents":[],"skills":[],"plugins":[]}\n' \
+          "$sid" "$(new_id)" "$dir"
+        # повтор сообщения — та же строка; при двух одинаковых ключах JSON берёт последний
+        [ -z "$mine" ] ||
+          printf '%s,"session_id":"%s","parent_tool_use_id":null,"isReplay":true}\n' "${line%"}"}" "$sid"
+        printf '{"type":"assistant","session_id":"%s","uuid":"%s","parent_tool_use_id":null,"message":{"id":"msg_%s","type":"message","role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"%s"}],"stop_reason":"end_turn","stop_sequence":null,%s}}\n' \
+          "$sid" "$(new_id)" "$(new_id)" "$text" "$usage"
+        printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s","uuid":"%s","duration_ms":0,"duration_api_ms":0,"num_turns":1,"result":"%s","stop_reason":"end_turn","total_cost_usd":0,%s,"modelUsage":{},"permission_denials":[]%s}\n' \
+          "$sid" "$(new_id)" "$text" "$usage" "${mine:+,\"user_message_uuid\":\"$mine\"}" ;;
+    esac
+  done
+}
+
 here=$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")")" && pwd)
 . "$here/../lib/find-python.sh"
 if ! py=$(find_python); then
@@ -31,7 +83,14 @@ if ! py=$(find_python); then
 $(grep -oE "\"[~/][^\"]*\"|'[~/][^']*'" "$f" 2>/dev/null)
 EOF
     done
-    [ -n "$role" ] && { echo "pantheon chat: это папка роли, без Python чат с ролью не открыть" >&2; exit 1; }
+    if [ -n "$role" ]; then
+      echo "pantheon chat: это папка роли, без Python чат с ролью не открыть" >&2
+      # отвечаем только потоковому чату: иначе ждали бы конца чужого ввода
+      case " $* " in *" --input-format stream-json "* | *" --input-format=stream-json "*)
+        refuse_in_chat "Пантеон не открыл роль в этом чате: нет Python 3.11+. Поставить: brew install python@3.14, затем открыть чат заново." "$@" ;;
+      esac
+      exit 1
+    fi
   fi
   exec claude "$@"
 fi

@@ -66,6 +66,8 @@
 //   максимум 120000); блокировка снимается сама. Пока она есть, /eval, /cmd, /open, /events, /console, /quiet, /close-tab к этой вкладке
 //   (в том числе по её targetId и Network.getResponseBody) принимаются только с заголовком X-CDP-Lock: <nonce>, остальным — 423.
 //   Браузерный /cmd без этого заголовка не может назвать вкладку по targetId/sessionId и не может attach/close/читать cookie.
+//   Межсайтовый iframe — отдельный target со своим targetId, и чей он, демон не разбирает (metis-1734): пока заперта хоть одна
+//   вкладка, /eval и /cmd с target не-страницы (iframe, worker, tab) без этого заголовка — 423; другие страницы — как раньше.
 //   renew:true продлевает свою блокировку (истекла — 410), on:false снимает (нужен свой nonce).
 import fs from 'fs'; import { execFileSync } from 'child_process'; import http from 'http'; import os from 'os'; import path from 'path'; import crypto from 'crypto';
 
@@ -125,9 +127,12 @@ const lockOf = t => { if (t?.lock && Date.now() > t.lock.until) t.lock = null; r
 const gate = (t, h) => { const l = lockOf(t); if (l && !eqStr(h, l.nonce)) throw httpErr(423, 'вкладка заперта: идёт ввод кода'); };
 const tabByTarget = t => [...tabs.values()].find(x => x.targetId === t || (sessions[t] && x.sessionId === sessions[t]));
 // Куда целится /eval и /cmd: без target или "work" — вкладка сессии, иначе вкладка с таким targetId (если она наша)
-const gateReq = (j, key, h) => {
+const gateReq = async (j, key, h) => {
   if (!j.target || j.target === 'work') return gate(tabs.get(key), h);
-  gate(tabByTarget(j.target), h);
+  const own = tabByTarget(j.target); if (own) return gate(own, h);
+  const locked = [...tabs.values()].some(t => { const l = lockOf(t); return l && !eqStr(h, l.nonce); });
+  if (locked && (await send('Target.getTargetInfo', { targetId: j.target })).targetInfo.type !== 'page')
+    throw httpErr(423, 'вкладка заперта: идёт ввод кода, а target — не страница (iframe или worker)');
 };
 // Браузерный /cmd (без target) не должен обходить блокировку: называть запертую вкладку, подключаться к вкладкам, читать cookie
 const LOCK_DENY = /^(Target\.(attachToTarget|attachToBrowserTarget|sendMessageToTarget|closeTarget|activateTarget|detachFromTarget|exposeDevToolsProtocol|setAutoAttach)|Storage\.|Network\.(getAllCookies|getCookies|getResponseBody)|Fetch\.|Browser\.|Page\.)/;
@@ -322,7 +327,7 @@ async function handle(req, res) {
     }
     else if (u === '/console') { gate(tabs.get(key), lockH); out = await setConsole(key, !!j.on); }
     else if (u === '/eval') {
-      gateReq(j, key, lockH);
+      await gateReq(j, key, lockH);
       const r = await evaluate(await sess(j.target, key), j.expr, j.world);
       out = r.exceptionDetails ? { error: r.exceptionDetails.exception?.description || r.exceptionDetails.text } : r.result.value;
     } else if (u === '/cmd') {
@@ -332,7 +337,7 @@ async function handle(req, res) {
       // Осознанная временная загрузка нового расширения — с полем temporary: true.
       if (j.method === 'Extensions.loadUnpacked' && j.temporary !== true)
         throw httpErr(409, 'Extensions.loadUnpacked заменит постоянную установку временной — расширение пропадёт при отключении демона. Обновление: chrome.runtime.reload() в его service worker или «Обновить» в chrome://extensions. Нарочно временно — temporary: true');
-      if (j.target) gateReq(j, key, lockH);
+      if (j.target) await gateReq(j, key, lockH);
       gateBrowserCmd(j.method, j.params, lockH, j.target ? LOCK_DENY_WIDE : LOCK_DENY);
       out = await send(j.method, j.params || {}, j.target ? await sess(j.target, key) : undefined);
     } else if (u === '/events') { const t = tabs.get(key); gate(t, lockH); out = t ? t.events : []; if (t) { t.events = []; t.used = Date.now(); } }

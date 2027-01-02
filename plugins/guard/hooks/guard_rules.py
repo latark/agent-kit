@@ -209,7 +209,7 @@ def configure():
     FAIL_LOG = os.path.join(HOME, ".local", "state", "pantheon", "logs", "guard-failures.log")
     MARKET_GUARD = os.path.join(HOME, ".claude", "plugins", "marketplaces", "agent-kit", "plugins", "guard", "hooks",
                                 "guard.py")
-    CDP_DAEMON = os.path.join(HOME, ".claude", "tools", "cdp-daemon.mjs")  # правило cdp
+    CDP_DAEMON = os.path.join(HOME, ".claude", "tools", "cdp-daemon.mjs")  # правило cdp: прежний путь
     TG_SCRIPT = os.path.join(HOME, "projects", "other", "tg-read", "tg_read.py")  # tg-secret
     TG_TESTS = os.path.join(HOME, "projects", "other", "tg-read", "tests")
     # карта прав (domain, pantheon-acl, private …)
@@ -388,7 +388,9 @@ def new_texts(tool_input):
 
 def check_cdp(tool_input):
     path = tool_input.get("file_path") or ""
-    if not path.endswith(CODE_EXT) or os.path.realpath(path) == os.path.realpath(CDP_DAEMON):
+    real = os.path.realpath(path)
+    if not path.endswith(CODE_EXT) or real == os.path.realpath(CDP_DAEMON) \
+            or os.path.basename(real) == "cdp-daemon.mjs" and is_plugin_file(real, "pantheon", "lib"):  # metis-1734
         return None
     if any("DevToolsActivePort" in p for p in new_texts(tool_input)):
         return (
@@ -506,18 +508,18 @@ def check_launchd_env(event, tool, tool_input):
     return None
 
 
-def is_guard_plugin_file(real):
-    """Файл hooks/<имя>.py самого плагина guard в любой его копии: репозиторий agent-kit (клон, worktree, копия
-    маркетплейса — над plugins/ лежит .claude-plugin/marketplace.json с name agent-kit) или кэш плагина
-    ~/.claude/plugins/cache/agent-kit/guard/<версия>/hooks/. Не шире: глубже hooks/ и чужие деревья с таким же
-    хвостом пути (без маркетплейса agent-kit) не считаются (metis-0115 п.1)."""
+def is_plugin_file(real, plugin, folder):
+    """Файл <folder>/<имя> нашего плагина (guard — hooks, pantheon — lib) в любой его копии: репозиторий agent-kit
+    (клон, worktree, копия маркетплейса — над plugins/ лежит .claude-plugin/marketplace.json с name agent-kit) или кэш
+    ~/.claude/plugins/cache/agent-kit/<plugin>/<версия>/<folder>/. Не шире: глубже <folder>/ и чужие деревья с таким
+    же хвостом пути (без маркетплейса agent-kit) не считаются (metis-0115 п.1)."""
     parts = real.split(os.sep)
-    if len(parts) < 6 or not parts[-1].endswith(".py") or parts[-2] != "hooks":
+    if len(parts) < 6 or parts[-2] != folder:
         return False
     cache = os.path.realpath(os.path.join(HOME, ".claude", "plugins", "cache", "agent-kit"))
-    if parts[-4] == "guard" and os.sep.join(parts[:-4]) == cache:  # cache/agent-kit/guard/<версия>/hooks/<файл>.py
+    if parts[-4] == plugin and os.sep.join(parts[:-4]) == cache:  # cache/agent-kit/<plugin>/<версия>/<folder>/<файл>
         return True
-    if parts[-3] != "guard" or parts[-4] != "plugins":
+    if parts[-3] != plugin or parts[-4] != "plugins":
         return False
     try:
         with open(os.path.join(os.sep.join(parts[:-4]), ".claude-plugin", "marketplace.json"), encoding="utf-8") as fh:
@@ -535,7 +537,7 @@ def check_tg_secret_file(tool_input):
     real = os.path.realpath(path)
     # Тесты tg-read импортируют его по делу; этот файл описывает правило, его правку подтверждает пользователь
     if real.startswith(os.path.realpath(TG_TESTS) + os.sep) or real == os.path.realpath(__file__) \
-            or is_guard_plugin_file(real):
+            or real.endswith(".py") and is_plugin_file(real, "guard", "hooks"):
         return None
     if any(loads_tg_read(p) for p in tg_texts(tool_input)):
         return TG_IMPORT_REASON
