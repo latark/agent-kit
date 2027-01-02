@@ -350,15 +350,32 @@ def pack_due_checks(env, home):
           and f"{a}: due задачи вне срока" not in out, out)
     t = T.due_ts("2026-10-25")
     out = run(env, "board", t=int(t)).stdout
-    check("0756 доска: срок задачи прошёл, срок пачки нет — тревоги «просрочена» нет", f"({a})" not in "".join(
-        ln for ln in out.splitlines() if "просрочена" in ln), out)
+    check("0756 доска: срок задачи прошёл, срок пачки нет — тревоги «просрочена» нет", a not in "".join(
+        ln for ln in out.splitlines() if "просрочен" in ln), out)
     out = run(env, "board", t=int(T.due_ts("2026-10-31"))).stdout
     check("0756 доска: после срока пачки — «просрочена» со сроком пачки",
-          any("просрочена" in ln and f"({a}), срок 2026-10-30" in ln for ln in out.splitlines()), out)
+          any("просрочены задачи (2)" in ln and all(f"{x} (срок 2026-10-30)" in ln for x in (sid, a))
+              and b not in ln for ln in out.splitlines()), out)
+    late = [new(env, "--title", f"Долг {i}", "--due", "2026-10-02")[0] for i in (1, 2)]
+    out = run(env, "board", t=int(T.due_ts("2026-10-31")) + 60).stdout
+    got = [ln for ln in out.splitlines() if "просрочен" in ln and any(x in ln for x in late)]
+    check("1025 доска: новые просрочки прохода — одной строкой",
+          len(got) == 1 and "просрочены задачи (2)" in got[0] and all(x in got[0] for x in late), out)
+
+
+def broken_overdue_checks():
+    """metis-1025: битое state["overdue"] не роняет проход доски — просрочка пишется."""
+    for bad in ("мусор", [1], 5):
+        state, got = {"overdue": bad}, []
+        T._packdue.tell_overdue({"x-1": "2026-10-01"}, state, {"x-1": ("", {"title": "т"}, "")},
+                                lambda *a, got=got: got.append(a), True)
+        check(f"1025 просрочки: битая отметка {bad!r}", len(got) == 1 and state["overdue"] == {"x-1": "2026-10-01"},
+              (got, state))
 
 
 def main():
     unit_checks()
+    broken_overdue_checks()
     tmp, home, state, view, env = make()
     sid, a, b, c = story_checks(env, home)
     pult_checks(env, home, view, sid)

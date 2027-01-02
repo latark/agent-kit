@@ -5273,7 +5273,7 @@ def pack_missing(name, folders):
 
 def pack_check(quiet=False):
     """pantheon check: у каждого направления — новое в репозиториях (хук, ключ settings, сервер .mcp.json), чего нет
-    в пакете (pack_missing). Предупреждение, на код выхода не влияет; в тике — одна тревога на набор. → {окно: [..]}."""
+    в пакете (pack_missing). Предупреждение, на код выхода не влияет; в тике — строка на новый пункт. → {окно: [..]}."""
     found = {}
     for name, folders in sorted((read_json(path("domains.json"), {}).get("domains") or {}).items()):
         if isinstance(folders, list):
@@ -5282,13 +5282,12 @@ def pack_check(quiet=False):
                 found[name] = miss
             if quiet:
                 if miss:
-                    alert_once(f"check-pack-{name}", "|".join(miss),
-                               f"окно {name}: в репозиториях есть то, чего нет в пакете "
-                               f"{tilde(os.path.join(PACKS, name))} — {miss[0]}"
-                               + (f" и ещё {len(miss) - 1}" if len(miss) > 1 else "")
-                               + " (перенести в пакет или отметить в seen его window.json, metis-0933)", "check")
-                else:
-                    clear_once(f"check-pack-{name}")
+                    text = (f"окно {name}: в репозиториях есть то, чего нет в пакете "
+                            f"{tilde(os.path.join(PACKS, name))} — {miss[0]}"
+                            + (f" и ещё {len(miss) - 1}" if len(miss) > 1 else "")
+                            + " (перенести в пакет или отметить в seen его window.json, metis-0933)")
+                    # набор мигает (metis-1025): новый пункт — сразу, прежние — не чаще раза в 7 дней
+                    alert_fold_items(f"check-pack-{name}", miss, text, "check", window=7 * 86400)
     if not quiet:
         for name, miss in found.items():
             for m in miss:

@@ -155,6 +155,23 @@ def test_asks_answered_old_marks_swept_1329():
     check(os.path.exists(e.st("asks-answered", "aaaa0002")), "1329: метка моложе 14 дн убрана")
 
 
+def test_stale_windows_one_line_1025():
+    """metis-1025: два окна со старой сборкой одного прохода — одна строка «Зевсу: перезапустить a, b»."""
+    e = Env()
+    names = ("sa-dir", "sb-dir")
+    for n in names:
+        e.direction(n)
+    e.agents([bg(n, "done", f"abab000{i}-1", pid=51 + i) for i, n in enumerate(names, 4)])
+    for n in names:
+        _run_file(e, n, None)
+    e.run("watch", t=T0)
+    for n in names:
+        _run_file(e, n, "0" * 16)
+    e.run("watch", t=T0 + 120)
+    got = [ln for ln in e.alerts().splitlines() if "Зевсу: перезапустить" in ln]
+    check(len(got) == 1 and "перезапустить sa-dir, sb-dir" in got[0], f"1025: окна не одной строкой: {got}")
+
+
 if __name__ == "__main__":
     sys.path.append(os.path.join(os.path.dirname(ROOT), "guard", "tests"))
     from _par import run_cases  # случаи параллельно, каждый в своём fork (metis-0544)

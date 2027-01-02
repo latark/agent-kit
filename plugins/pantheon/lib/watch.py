@@ -27,7 +27,7 @@
                             его сессии нет, а в inbox/ — поручение Зевса после конца хода и по вашему слову ему —
                             новая сессия с /goal по поручению (pantheon start --from tick), под теми же шлюзами
   pantheon agents           только снимок `claude agents` (задача тика на каждый проход: строка статуса)
-  pantheon revisits         задача тика раз в сутки (SCHED-10, DOC-03): «пора пересмотреть …» в alerts.md
+  pantheon revisits         задача тика раз в сутки (SCHED-10, DOC-03): «пора пересмотреть …» в alerts.md (за проход — одна строка, swap_over — раз в 7 дней)
   pantheon stop <имя>|--all, pantheon resume <имя>|--all                                      (SCHED-12)
                             stop — метка «остановлено вами», claude stop и claude rm: сессия уходит из фоновых
                             сессий Claude Code (metis-0239), переписка остаётся
@@ -91,6 +91,7 @@ def _load_beside(name):
 LIVE = _load_beside("live_subagent")  # правило «живой субагент», общее с хуком ctx (metis-0904)
 ZT = _load_beside("zeus_tail")        # несохранённый разговор Зевса цитатами (metis-0136, metis-1532)
 GA = _load_beside("ghost_ask")        # вопрос владельцу из умершего окна (metis-1564)
+DG = _load_beside("digest")   # сводные строки alerts.md (metis-1025)
 RO = _load_beside("restart_owner")    # перезапуск окон по «да» владельца (metis-1143)
 SW = _load_beside("sandbox_walk")     # возраст записей кэша песочниц, память обходов (metis-1243)
 WTK = _load_beside("wt_keep")         # совет тревоги о неубранной копии (metis-1583)
@@ -806,7 +807,7 @@ def sessions(agents, doms, t=None):
     целью запроса; дольше 5 мин — карточка владельцу, дольше 30 — повтор (wait_cards, metis-1122)."""
     t = P.now() if t is None else t
     word = {"blocked": "ждёт вас", "failed": "упала"}
-    waiting, dead = [], []  # blocked этого прохода: [(имя, sid, что ждёт)] — Зевсу одним сообщением; dead — призраки
+    waiting, dead, ghosts_told = [], [], []  # blocked этого прохода — Зевсу одним сообщением; dead — призраки
     covered = set()  # имена окон, чей запрос уже у Зевса живой заявкой perm (metis-1254)
     for a in agents:
         name, sid, state = a.get("name") or "", a.get("id") or a.get("sessionId") or "", a.get("state")
@@ -844,8 +845,8 @@ def sessions(agents, doms, t=None):
             covered.add(name)
             waiting.append((name, sid, why))
             continue
-        if a.get("ghost"):  # metis-0651, 1564: процесс умер, запись осталась; вопрос — Зевсу, в карточку, тревога раз в сутки
-            dead += GA.ghost(a, (name, sid, why), key if ghost_asks else None, agents, t)
+        if a.get("ghost"):  # metis-0651, 1564: процесс умер, запись осталась; вопрос — Зевсу, в карточку, строка alerts.md — GA.flush
+            dead += GA.ghost(a, (name, sid, why), key if ghost_asks else None, agents, t, ghosts_told)
             continue
         P.alert_once(key, state, f"{name} ({sid}) {word[state]}" + (f": {why}" if why else "")
                      + f" — claude attach {sid}", "watch")
@@ -854,6 +855,7 @@ def sessions(agents, doms, t=None):
                       group=f"session-{name}", once=True)
         if state == "blocked":
             waiting.append((name, sid, why))
+    GA.flush(ghosts_told)
     relay_zeus(agents, [w for w in waiting if w[0] not in covered] + dead, t)
     GA.relayed([w[1] for w in dead], t)
     wait_cards(agents, waiting, t, covered)  # metis-1122: дольше 5 мин — карточка владельцу, дольше 30 — повтор
@@ -4447,12 +4449,12 @@ def respawn_recheck(name, sid, doms, since):
 def stale_windows(agents, doms, m):
     """metis-1337: окно, поднятое со сборкой старше текущей (PANTHEON_BUILD файла запуска settings/run/<имя>.json против
     отпечатка window_build_fp текущего settings/<окно>.json), — тревога Зевсу «перезапустить <окно>», по окну и
-    отпечатку не чаще раза в сутки (alert_daily). Отбор — как у перезапуска после плагинов (respawn_candidates без
+    отпечатку не чаще раза в сутки, окна одного прохода — одной строкой. Отбор — как у перезапуска после плагинов (respawn_candidates без
     отметки версии): имя Пантеона, не Зевс, не остановлено вами, фоновая и живая. Окно, которое ждёт перезапуска после
     обновления плагинов (respawn.json), пропускается: его поднимут и так. Файл запуска без PANTHEON_BUILD (окно поднято
     до metis-1337) или без файла окна — не сверяется. → список (имя, было, стало)."""
     pending = {a["name"] for a in respawn_candidates(agents, doms, m)} if m else set()
-    out = []
+    out, rows = [], []
     for a in respawn_candidates(agents, doms, {"since": float("inf")}):  # без отметки версии: поднято когда угодно
         name = a["name"]
         if name in pending:
@@ -4472,10 +4474,9 @@ def stale_windows(agents, doms, m):
             continue
         out.append((name, was, cur))
         was_txt = was if re.fullmatch(r"[0-9a-f]{16}", was) else "неизвестной"  # в текст — только настоящий отпечаток
-        P.alert_daily(f"window-stale-{name}-{cur}", f"Зевсу: перезапустить {name} — окно поднято со сборкой {was_txt}, "
-                      f"текущая {cur} (исключения песочницы, запреты или правила окна {win} сменились, на ходу сессия "
-                      f"их не берёт). Сохраниться и подняться заново: попроси окно `pantheon saved`, затем pantheon "
-                      f"stop {name} и pantheon resume {name}", "watch")
+        rows.append((name, was_txt, cur, win))
+    if rows:  # одной строкой на проход; новое окно или отпечаток — сразу, те же — раз в сутки
+        P.alert_fold_items("window-stale", [f"{r[0]}-{r[2]}" for r in rows], DG.stale_line(rows), "watch")
     return out
 
 
@@ -4933,18 +4934,10 @@ def event_fired(ev, t):
     return None, f"событие «{ev}» дежурный пока не видит — сверяет Пританей"
 
 
-def _revisit_told(last, cur):
-    """Уже напоминали: сроки и события строки те же, а среди сработавшего (cur[3]) нет нового (metis-0231)."""
-    try:
-        old = json.loads(last["cfg"])
-        return old[:3] == cur[:3] and set(cur[3]) <= set(old[3])
-    except (KeyError, IndexError, TypeError, ValueError):
-        return False
-
-
 def revisits():
     """Пересмотры из revisits.toml. На каждый срок и каждое срабатывание события — одно напоминание (metis-0231):
-    отметка в revisits-sent.json живёт, пока строка открыта; снова — только по новому сроку, месяцу или событию."""
+    отметка в revisits-sent.json живёт, пока строка открыта; снова — только по новому сроку, месяцу или событию
+    (swap_over — раз в 7 дней). Сработавшие за проход — одной строкой (metis-1025)."""
     t = P.now()
     p = os.path.join(P.PANTHEON, "revisits.toml")
     try:
@@ -4953,8 +4946,9 @@ def revisits():
     except (OSError, ValueError) as e:
         P.alert_once("revisits-read", type(e).__name__, f"revisits.toml не прочитать: {type(e).__name__}", "watch")
         return P.ALERTED
-    meta, d0, fired = data.get("meta") or {}, today(t), 0
+    meta, d0, told = data.get("meta") or {}, today(t), []
     sent = P.read_json(P.path("revisits-sent.json"), {})
+    sent = sent if isinstance(sent, dict) else {}
     for r in data.get("revisit") or []:
         rid = str(r.get("id") or "")
         if not rid or r.get("status", "open") != "open":
@@ -4980,16 +4974,15 @@ def revisits():
                 why.append(f"событие {ev}")
                 keys.append(key)
         cfg = json.dumps([r.get("due"), r.get("due_after"), r.get("event"), keys], ensure_ascii=False, default=str)
-        if not why or _revisit_told(sent.get(rid), json.loads(cfg)):
+        if not why or DG.revisit_quiet(sent.get(rid), json.loads(cfg), t):
             continue
-        P.alert(f"пора пересмотреть {rid} ({', '.join(why)}): {r.get('what', '')} — "
-                f"мерить: {r.get('measure', '—')}; итог готовит: {r.get('owner', 'Пританей')}; "
-                "закрыть строку или перенести срок в revisits.toml", "watch")
-        sent[rid] = {"cfg": cfg, "t": t}
-        fired += 1
+        told.append((rid, ", ".join(why), r.get("what", ""), r.get("measure", "—"), r.get("owner", "Пританей")))
+        sent[rid] = DG.revisit_mark(sent.get(rid), cfg, t)
+    if told:
+        P.alert(DG.revisit_line(told), "watch")
     P.write_json(P.path("revisits-sent.json"), sent)
     status_revisits(data)
-    print(f"напоминаний о пересмотрах: {fired}")
+    print(f"напоминаний о пересмотрах: {len(told)}")
     return 0
 
 

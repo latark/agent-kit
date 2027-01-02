@@ -405,6 +405,70 @@ def test_revisit_reminds_once_0231():
     check(was == 1 and got == [0, 1, 1], f"0231: ежемесячный: {was}, {got}")
 
 
+def test_revisits_one_line_and_swap_weekly_1025():
+    """metis-1025: сработавшие за проход пересмотры — одна строка; swap_over, который срабатывает каждый день, —
+    не чаще раза в 7 дней."""
+    e = Env()
+    with open(os.path.join(e.pantheon, "revisits.toml"), "w", encoding="utf-8") as fh:
+        fh.write('[[revisit]]\nid = "R-s"\nevent = "swap_over:6:2/day"\nwhat = "своп"\n\n'
+                 '[[revisit]]\nid = "R-d"\ndue = "2000-01-01"\nwhat = "срок"\n')
+
+    def lines(day):
+        t = T0 + day * 86400
+        os.makedirs(e.st(), exist_ok=True)
+        with open(e.st("swap.jsonl"), "w", encoding="utf-8") as fh:
+            fh.writelines(json.dumps({"t": t - s, "gb": 9}) + "\n" for s in (10, 20))
+        e.run("revisits", t=t)
+        return [ln for ln in e.alerts().splitlines() if "пора пересмотреть R-" in ln]
+    got = lines(0)
+    check(len(got) == 1 and "пора пересмотреть R-s" in got[0] and "пора пересмотреть R-d" in got[0],
+          f"1025: пересмотры не одной строкой: {got}")
+    got = [len(lines(n)) for n in (1, 6, 7.1, 8.1)]
+    check(got == [1, 1, 2, 2], f"1025: swap не раз в 7 дней: {got}")
+
+
+_PACK_PROBE = r"""
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("pantheon_lib", sys.argv[1])
+P = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(P)
+P.pack_missing = lambda name, folders: json.loads(sys.argv[2])
+P.pack_check(quiet=True)
+"""
+
+
+def test_pack_alert_flapping_1025():
+    """metis-1025: набор «нет в пакете» мигает (29 и 35 пунктов по очереди) — строка одна; новый пункт — сразу."""
+    e = Env()
+    os.makedirs(e.st(), exist_ok=True)
+    with open(e.st("domains.json"), "w", encoding="utf-8") as fh:
+        json.dump({"domains": {"aa-dir": ["/x"]}}, fh)
+
+    def count(n, miss):
+        r = e.run(LIB, json.dumps(miss), t=T0 + n * 3600, argv=[PY311, "-I", "-c", _PACK_PROBE])
+        check(r.returncode == 0, f"1025: проба пакета упала: {r.stderr}")
+        return e.alerts().count("нет в пакете")
+    got = [count(0, ["a", "b", "c"]), count(1, ["a"]), count(2, ["a", "b", "c"]), count(30, ["a"])]
+    check(got == [1, 1, 1, 1], f"1025: мигающий набор пишет строки: {got}")
+    got = count(31, ["a", "d"])
+    check(got == 2, f"1025: новый пункт молчит: {got}")
+
+
+def test_revisit_broken_sent_1025():
+    """metis-1025: битый revisits-sent.json (не словарь, запись не словарь, cfg не JSON) — напоминание пишется,
+    проход не падает."""
+    for body in ([1, 2], "str", {"R-a": "str"}, {"R-a": [1]}, {"R-a": 5}, {"R-a": {"cfg": "не json", "t": 1}},
+                 {"R-a": {"cfg": 7}}):
+        e = Env()
+        with open(os.path.join(e.pantheon, "revisits.toml"), "w", encoding="utf-8") as fh:
+            fh.write('[[revisit]]\nid = "R-a"\ndue = "2000-01-01"\nwhat = "проба"\n')
+        os.makedirs(e.st(), exist_ok=True)
+        with open(e.st("revisits-sent.json"), "w", encoding="utf-8") as fh:
+            json.dump(body, fh)
+        r = e.run("revisits", t=T0)
+        check(r.returncode == 0 and "пора пересмотреть R-a" in e.alerts(), f"1025: запись {body!r}: {r.stderr}")
+
+
 if __name__ == "__main__":
     sys.path.append(os.path.join(os.path.dirname(ROOT), "guard", "tests"))
     from _par import run_cases  # случаи параллельно, каждый в своём fork (metis-0544)

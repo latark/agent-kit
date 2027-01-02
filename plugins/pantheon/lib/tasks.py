@@ -4207,13 +4207,12 @@ def board_sync(pantheon, board, state_path, log_path, t, alert=None, notify=None
             done_lines.append(f"{tid}: разблокирована ({w} готова)" + (", открытый PR — review" if back == "review" else ""))
     tasks = load_tasks(pantheon, WORK_TYPES)
 
-    # 5. застрявшие и просроченные — по одной строке alerts.md на задачу, без уведомления macOS: застрявшая — вид журнала
-    # (notify.JOURNAL_KINDS, Зевсу числом), просроченная — строка владельцу; в утреннем дайджесте — только число просроченных
+    # 5. без уведомления macOS: застрявшая — по строке на задачу, вид журнала (notify.JOURNAL_KINDS), просроченные — владельцу
     for tid, (_, h, _) in (tasks.items() if primary else []):
         if h.get("status") == "doing" and (h.get("updated") or "") < now_iso(t - 3 * 86400):
             alert(f"stale-{tid}", h.get("updated"), f"задача застряла: {h.get('title')} ({tid}) — в работе без движения с {h.get('updated', '')[:10]}", "board")
-        if overdue(h, t, tasks):
-            alert(f"overdue-{tid}", d := _packdue.effective(h, tasks, due_ts), f"просрочена: {h.get('title')} ({tid}), срок {d}", "board")
+    late = {tid: _packdue.effective(h, tasks, due_ts) for tid, (_, h, _) in tasks.items() if overdue(h, t, tasks)}
+    _packdue.tell_overdue(late, state, tasks, alert, primary)  # новые просрочки прохода — одной строкой (metis-1025)
 
     # 5б. застрявший открытый PR — одна тревога владельцу задачи на repo#N (metis-1170)
     if primary:

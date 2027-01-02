@@ -791,6 +791,46 @@ def test_ghost_question_failed_start_keeps_repeat_1540():
     check("возвращался" not in e.alerts(), f"1540: тревога без подъёма: {e.alerts()!r}")
 
 
+def test_ghosts_one_line_1025():
+    """metis-1025: два призрака одного прохода — одна строка; те же — не чаще раза в 7 дней; новый — сразу."""
+    t = T0 + 60
+    e = _ghost_env("zz-gm", updated=T0 - 1000)
+    for n in ("zz-gn", "zz-go"):   # дежурный смотрит только окна Пантеона: имя — направление (is_pantheon)
+        e.direction(n)
+    two = [dict(bg(n, "blocked", s), waitingFor="какую базу брать?")
+           for n, s in (("zz-gm", "cccccccc-1"), ("zz-gn", "dddddddd-1"))]
+
+    def lines():
+        return [ln for ln in e.alerts().splitlines() if "процесс умер, в claude agents" in ln]
+    e.agents(two)
+    e.run("watch", t=t)
+    got = lines()
+    check(len(got) == 1 and "(cccccccc): процесс умер" in got[0] and "(dddddddd): процесс умер" in got[0],
+          f"1025: два призрака не одной строкой: {got}")
+    e.run("watch", t=t + 86400 + 100)
+    check(len(lines()) == 1, f"1025: повтор раньше 7 дней: {lines()}")
+    e.run("watch", t=t + 7 * 86400 + 100)
+    check(len(lines()) == 2, f"1025: нет повтора через 7 дней: {lines()}")
+    e.agents([*two, dict(bg("zz-go", "blocked", "eeeeeeee-1"), waitingFor="что дальше?")])
+    e.run("watch", t=t + 7 * 86400 + 200)
+    check(len(lines()) == 3 and "(eeeeeeee): процесс умер" in lines()[-1], f"1025: новый призрак молчит: {lines()}")
+
+
+def test_ghost_mark_unwritable_1025():
+    """metis-1025: отметка watch-state-<sid> не читается и не пишется — ключ строки призрака один на всех проходах."""
+    import importlib.util
+    import types
+    spec = importlib.util.spec_from_file_location("ghost_ask_probe", os.path.join(ROOT, "lib", "ghost_ask.py"))
+    GA = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(GA)
+    mark = tempfile.mkdtemp()  # папка на месте отметки: чтение падает
+    GA.P = types.SimpleNamespace(once_path=lambda key: mark, _mark_write=lambda path, text: False)
+    lines = []
+    for t in (T0, T0 + 300):
+        GA.ghost({"listedState": "blocked"}, ("zz-gm", "cccccccc", ""), None, [], t, lines)
+    check(len(lines) == 2 and lines[0][0] == lines[1][0], f"1025: ключ зависит от прохода: {[x[0] for x in lines]}")
+
+
 if __name__ == "__main__":
     sys.path.append(os.path.join(os.path.dirname(ROOT), "guard", "tests"))
     from _par import run_cases  # случаи параллельно, каждый в своём fork (metis-0544)
