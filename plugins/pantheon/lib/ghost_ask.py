@@ -4,8 +4,8 @@
 самозапуск. Раньше вопрос жил только в тревоге и в одном сообщении Зевсу: сообщение потерялось — вопрос тоже, а
 мигание записи давало тревогу снова и снова. Здесь вопрос — запись в STATE/ghost-asks.json:
 
-- seen()     — дежурный видит призрака с вопросом: карточка владельцу с вариантами, тревога не чаще раза в сутки на
-               вопрос (а не на сессию), одно уведомление; ответ — пора ли передать вопрос Зевсу (раз в сутки;
+- seen()     — дежурный видит призрака с вопросом: карточка владельцу с вариантами, строка alerts.md на вопрос (а не
+               на сессию; flush — одна на проход, неизменное раз в 7 дней), одно уведомление; ответ — пора ли передать вопрос Зевсу (раз в сутки;
                передача ещё живого окна не в счёт);
 - how()      — что Зевсу сделать: спросить владельца окном вопросов дословно, с теми же вариантами;
 - answers()  — ответ владельца из журнала owner-log (окно вопросов и чат Зевса — zeus.md, доска — board.jsonl)
@@ -219,25 +219,43 @@ def _settled(rec, sid, name, agents, t):
     return done["how"] == "drop" or t - done["t"] < SETTLE_AFTER or bool(P.live_copies(name, agents))
 
 
-def ghost(a, item, once_key, agents, t):
+def ghost(a, item, once_key, agents, t, lines):
     """Призрак в проходе дежурного; once_key — ключ прежней тревоги сессии, если у него вопрос владельцу, иначе None.
-    → [item], если вопрос пора передать Зевсу."""
+    → [item], если вопрос пора передать Зевсу. Строка alerts.md копится в lines: (ключ, «имя (sid)», текст) — flush."""
     name, sid, why = item
     if once_key is None:
-        P.alert_once(f"watch-state-{sid}", "ghost", f"{name} ({sid}): процесс умер, в claude agents осталась запись "
-                     f"«{a.get('listedState')}»" + (f", ждала: {why}" if why else "")
-                     + f" — имя свободно, поднять: pantheon wake {name}", "watch")
+        mark = P.once_path(f"watch-state-{sid}")  # с какого прохода мёртв: ожил и умер снова — новый ключ строки
+        try:
+            with open(mark, encoding="utf-8") as fh:
+                was = fh.read()
+        except OSError:
+            was = ""
+        if not was.startswith("ghost"):
+            was = f"ghost {t}"
+            P._mark_write(mark, was)
+        lines.append((f"{sid} {was}", f"{name} ({sid})", f"{name} ({sid}): процесс умер, в claude agents осталась запись "
+                      f"«{a.get('listedState')}»" + (f", ждала: {why}" if why else "")
+                      + f" — имя свободно, поднять: pantheon wake {name}"))
         return []
     P.clear_once(once_key)
-    return [item] if seen(a, name, sid, why, agents, t) else []
+    return [item] if seen(a, name, sid, why, agents, t, lines) else []
 
 
-def seen(a, name, sid, why, agents, t):
+def flush(lines):
+    """Призраки прохода — одной строкой (metis-1025): новый призрак или вопрос — сразу, неизменное — раз в 7 дней."""
+    if not lines:
+        return
+    text = lines[0][2] if len(lines) == 1 else (f"умершие окна ({len(lines)}): {', '.join(x[1] for x in lines)} — "
+                                                 + "; ".join(x[2] for x in lines))
+    P.alert_fold_items("ghosts", [x[0] for x in lines], text, "watch", window=7 * DAY)
+
+
+def seen(a, name, sid, why, agents, t, lines):
     """Призрак с вопросом в этом проходе. → True — вопрос пора передать Зевсу (не чаще раза в сутки)."""
     text = (f"{name} ({sid}): процесс умер, в claude agents осталась запись «{a.get('listedState')}»"
             + (f", ждала: {why}" if why else "") + f" — {GHOST_ASK}")
     if _dry() or name.startswith("zeus"):   # в окно Зевса владелец смотрит сам
-        P.alert_daily(f"ghost-{name}-{hashlib.sha256(why.encode()).hexdigest()[:8]}", text, "watch")
+        lines.append((f"{name} {hashlib.sha256(why.encode()).hexdigest()[:8]}", f"{name} ({sid})", text))
         return True
     st = _load()
     key, q = _find(st, a, name, sid, why, t)
@@ -253,7 +271,8 @@ def seen(a, name, sid, why, agents, t):
     if not rec.get("card"):
         rec["card"] = _card(rec, t)
         P.write_json(_path(), st)
-    P.alert_daily(f"ghost-{key}", text + (f", карточка {rec['card']}" if rec["card"] else ""), "watch")
+    lines.append((f"{key} {rec['since']}", f"{name} ({sid})",
+                  text + (f", карточка {rec['card']}" if rec["card"] else "")))
     # ключ — вопрос, а не сессия: мигание записи не сбрасывает его, и уведомление одно
     P.notify_soon(f"ghost-{key}", f"{name} ждёт вас" + (f": {why[:80]}" if why else ""), group=f"session-{name}", once=True)
     if t - (rec.get("relayed") or 0) < DAY:

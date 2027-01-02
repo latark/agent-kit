@@ -355,6 +355,11 @@ def pack_due_checks(env, home):
     out = run(env, "board", t=int(T.due_ts("2026-10-31"))).stdout
     check("0756 доска: после срока пачки — «просрочена» со сроком пачки",
           any("просрочена" in ln and f"({a}), срок 2026-10-30" in ln for ln in out.splitlines()), out)
+    late = [new(env, "--title", f"Долг {i}", "--due", "2026-10-02")[0] for i in (1, 2)]
+    out = run(env, "board", t=int(T.due_ts("2026-10-31")) + 60).stdout
+    got = [ln for ln in out.splitlines() if "просрочен" in ln and any(x in ln for x in late)]
+    check("1025 доска: новые просрочки прохода — одной строкой",
+          len(got) == 1 and "просрочены задачи (2)" in got[0] and all(x in got[0] for x in late), out)
 
 
 def main():

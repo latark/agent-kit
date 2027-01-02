@@ -791,6 +791,29 @@ def test_ghost_question_failed_start_keeps_repeat_1540():
     check("возвращался" not in e.alerts(), f"1540: тревога без подъёма: {e.alerts()!r}")
 
 
+def test_ghosts_one_line_1025():
+    """metis-1025: два призрака одного прохода — одна строка; те же — не чаще раза в 7 дней; новый — сразу."""
+    t = T0 + 60
+    e = _ghost_env("zz-gm", updated=T0 - 1000)
+    two = [dict(bg(n, "blocked", s), waitingFor="какую базу брать?")
+           for n, s in (("zz-gm", "cccccccc-1"), ("zz-gn", "dddddddd-1"))]
+
+    def lines():
+        return [ln for ln in e.alerts().splitlines() if "процесс умер, в claude agents" in ln]
+    e.agents(two)
+    e.run("watch", t=t)
+    got = lines()
+    check(len(got) == 1 and "(cccccccc): процесс умер" in got[0] and "(dddddddd): процесс умер" in got[0],
+          f"1025: два призрака не одной строкой: {got}")
+    e.run("watch", t=t + 86400 + 100)
+    check(len(lines()) == 1, f"1025: повтор раньше 7 дней: {lines()}")
+    e.run("watch", t=t + 7 * 86400 + 100)
+    check(len(lines()) == 2, f"1025: нет повтора через 7 дней: {lines()}")
+    e.agents([*two, dict(bg("zz-go", "blocked", "eeeeeeee-1"), waitingFor="что дальше?")])
+    e.run("watch", t=t + 7 * 86400 + 200)
+    check(len(lines()) == 3 and "(eeeeeeee): процесс умер" in lines()[-1], f"1025: новый призрак молчит: {lines()}")
+
+
 if __name__ == "__main__":
     sys.path.append(os.path.join(os.path.dirname(ROOT), "guard", "tests"))
     from _par import run_cases  # случаи параллельно, каждый в своём fork (metis-0544)

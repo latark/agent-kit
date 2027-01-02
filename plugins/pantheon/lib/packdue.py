@@ -69,3 +69,19 @@ def warnings(tasks):
         if w and not w[0] <= str(h["due"])[:10] <= w[1][:10]:
             out.append((tid, f"due задачи вне срока её пачки: {h['due']}, пачка {h['parent']} — {w[0]}…{w[1][:10]}"))
     return out
+
+
+def tell_overdue(late, state, tasks, alert, primary):
+    """late — {id: срок} просроченных этого прохода доски; новые с прошлого прохода (state["overdue"]) — одной строкой
+    alerts.md (metis-1025), одна новая — своей. Копия (не primary) просрочки не смотрит и отметку не трогает."""
+    if not primary:
+        return
+    told = state.get("overdue") or {}
+    new = [(tid, d) for tid, d in late.items() if told.get(tid) != d]
+    if len(new) == 1:
+        tid, d = new[0]
+        alert(f"overdue-{tid}", d, f"просрочена: {tasks[tid][1].get('title')} ({tid}), срок {d}", "board")
+    elif new:
+        alert("overdue-batch", ",".join(f"{tid}={d}" for tid, d in new),
+              f"просрочены задачи ({len(new)}): " + ", ".join(f"{tid} (срок {d})" for tid, d in new), "board")
+    state["overdue"] = late
