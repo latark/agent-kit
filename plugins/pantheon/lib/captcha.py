@@ -129,8 +129,9 @@ def guard(browser, win, task, host, mark, what):
 def cmd_show(args):
     """Владелец: вывести вперёд вкладку с капчей — только её."""
     err = B["err"]
-    if B["P"]._plugin_map_mod("owner_tty").by_agent():
-        err("pantheon browser show: только владелец в своём терминале, не из окна Claude Code")
+    who = B["P"]._plugin_map_mod("owner_tty")
+    if who.by_agent():
+        err(f"pantheon browser show: только владелец в своём терминале, не из Claude Code, Codex или Kimi. {who.HINT}")
         return 2
     if len(args) != 1 or not ID_RE.fullmatch(args[0]):
         err("pantheon browser show НОМЕР — номер из уведомления о капче")
@@ -152,7 +153,7 @@ def cmd_show(args):
         err(f"pantheon browser show: вкладка не показана: {str(out['error'])[:300]}")
         return 1
     try:   # activateTarget выбирает вкладку и окно; само приложение поднимает open
-        ok = subprocess.run(["open", "-a", APPS[browser]], capture_output=True, timeout=15).returncode == 0
+        ok = subprocess.run(["open", "-a", APPS[browser]], env=who.clean_env(), capture_output=True, timeout=15).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         ok = False
     if not ok:

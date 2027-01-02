@@ -832,7 +832,8 @@ def run_env():
 # Роль окна и её агент — переменные ОКНА, а не машины (metis-0321, находка СБ 20.10): `claude --bg`, `claude agents`,
 # respawn и прочие вызовы claude поднимают общий `claude daemon`, он наследует окружение первого позвавшего, а фоновые
 # окна идут из его запасных процессов. Запущенный из окна Пританея демон раздал бы PANTHEON_ROLE=hq всем фоновым окнам.
-ROLE_ENV = ("PANTHEON_ROLE", "PANTHEON_SESSION", "CLAUDE_CODE_AGENT", "PANTHEON_ORIGIN")
+# CLAUDE_CODE_ENTRYPOINT: окно, поднятое из чата Orca, иначе считалось бы чатом Orca (metis-1721); claude ставит свою сам.
+ROLE_ENV = ("PANTHEON_ROLE", "PANTHEON_SESSION", "CLAUDE_CODE_AGENT", "PANTHEON_ORIGIN", "CLAUDE_CODE_ENTRYPOINT")
 
 
 def claude_env():
@@ -2696,7 +2697,7 @@ HQ_GH = [f"gh pr {c}{tail}" for c in ("view", "checks", "list") for tail in ("",
 # теперь не видит ни ключей, ни known_hosts — сеть git только через эту обёртку
 GIT_OUT = ["pantheon git push", "pantheon git push *", "pantheon git fetch", "pantheon git fetch *"]
 COORDINATOR_COMPACT = 200000
-# Пароль демона CDP (~/.claude/tools/cdp-daemon.mjs, браузер с входами владельца): без него демон отвечает 401. Окнам
+# Пароль демона CDP (lib/cdp-daemon.mjs, браузер с входами владельца): без него демон отвечает 401. Окнам
 # ролей файл закрыт на чтение — и песочницей Bash, и правилом Read ([sb-simplify] 27.10)
 CDP_TOKEN_DIR = os.path.join(HOME, ".config", "cdp-daemon")
 # Ключи проектов `pantheon outside` (metis-1016, argus #410 Б2): dev-ключи серверов (STATE/outside/env) и ключи тестов —
@@ -8128,6 +8129,24 @@ def link_current(target):
     return target
 
 
+COMMANDS = ("pantheon", "heavy", "pantheon-claude")  # heavy — обёртка тяжёлых команд для ролей (MEM-03)
+
+
+def link_commands(replace=False):
+    """Ссылки команд в ~/.local/bin → CURRENT/bin. Без replace — только недостающие (плановый проход: команда, появившаяся
+    в новой версии, приходит без `pantheon install`, metis-1721); занятое имя, даже битую ссылку, не трогает."""
+    for cmd in COMMANDS:
+        link, target = os.path.join(HOME, ".local", "bin", cmd), os.path.join(CURRENT, "bin", cmd)
+        if os.path.lexists(link):
+            if not replace:
+                continue
+            os.remove(link)
+        elif not replace and not os.path.isfile(target):
+            continue
+        os.makedirs(os.path.dirname(link), exist_ok=True)
+        os.symlink(target, link)
+
+
 def install():
     """Задача launchd, команда pantheon и обработчики слияния ~/ai/pantheon — через неизменную ссылку CURRENT."""
     os.makedirs(path("logs"), exist_ok=True)
@@ -8142,12 +8161,7 @@ def install():
                          os.path.join(HOME, ".local", "bin"), "/usr/bin:/bin:/usr/sbin:/sbin"])
     with open(PLIST, "w") as fh:
         fh.write(PLIST_TMPL.format(label=LABEL, tick=tick_bin, path=env_path, log=path("logs", "tick.log")))
-    for cmd in ("pantheon", "heavy", "pantheon-claude"):  # heavy — обёртка тяжёлых команд для ролей (MEM-03)
-        link = os.path.join(HOME, ".local", "bin", cmd)
-        os.makedirs(os.path.dirname(link), exist_ok=True)
-        if os.path.islink(link) or os.path.exists(link):
-            os.remove(link)
-        os.symlink(os.path.join(CURRENT, "bin", cmd), link)
+    link_commands(replace=True)
     link = os.path.join(HOME, ".local", "bin", "pantheon")
     with contextlib.suppress(OSError):  # файл или ссылка на месте папки — не повод ронять сборку
         os.makedirs(path("locks", "heavy-queue"), exist_ok=True)  # билеты очереди обёртки heavy (metis-0659)
@@ -8303,7 +8317,7 @@ def uninstall():
                 if not dry:
                     subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{f[:-6]}"], capture_output=True)
                 os.remove(os.path.join(agents, f))
-    for p in (PLIST, *(os.path.join(HOME, ".local", "bin", c) for c in ("pantheon", "heavy", "pantheon-claude"))):
+    for p in (PLIST, *(os.path.join(HOME, ".local", "bin", c) for c in COMMANDS)):
         with contextlib.suppress(FileNotFoundError):
             os.remove(p)
     print("снято: задачи launchd (плановый проход и службы) и команды pantheon, heavy и pantheon-claude (метки в ~/.local/state/pantheon остались)")

@@ -710,9 +710,11 @@ def cmd_allow(args):
     if (args[0], len(args)) not in (("add", 2), ("rm", 2), ("key", 3)):
         O.err(USAGE_ALLOW)
         return 2
-    if P._plugin_map_mod("owner_tty").by_agent() or not sys.stdin.isatty():
-        O.err("pantheon outside run-allow: список и ключи правит владелец в своём терминале, не окно Claude Code; "
-              "ничего не изменено")
+    who = P._plugin_map_mod("owner_tty")
+    agent = who.by_agent()
+    if agent or not sys.stdin.isatty():
+        O.err("pantheon outside run-allow: список и ключи правит владелец в своём терминале, не Claude Code, Codex или "
+              "Kimi; ничего не изменено" + (f". {who.HINT}" if agent else ""))
         return 1
     try:
         return {"add": allow_add, "rm": allow_rm, "key": allow_key}[args[0]](*args[1:])

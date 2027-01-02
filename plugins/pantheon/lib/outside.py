@@ -4694,8 +4694,9 @@ def cmd_key(args):
     if name not in TEST_KEYS:
         err(f"pantheon outside key: имя {name} не из ключей тестов ({', '.join(TEST_KEYS)})")
         return 2
-    if P._plugin_map_mod("owner_tty").by_agent():
-        err("pantheon outside key: ключ кладёт владелец в своём терминале, не окно Claude Code")
+    who = P._plugin_map_mod("owner_tty")
+    if who.by_agent():
+        err(f"pantheon outside key: ключ кладёт владелец в своём терминале, не Claude Code, Codex или Kimi. {who.HINT}")
         return 1
     if not sys.stdin.isatty():
         err("pantheon outside key: нужен терминал — значение вводится скрыто, не из конвейера")
